@@ -3963,7 +3963,13 @@ class DefaultCpModelSolver : public CpModelSolver {
     // number and type of subsolvers).
 
     direct_solver_model_->Register<WallTimer>(model_->GetOrCreate<WallTimer>());
-    direct_solver_model_->Register<UserTimer>(model_->GetOrCreate<UserTimer>());
+    // UserTimer is currently a typedef of WallTimer (see ortools/base/timer.h),
+    // so registering it as well would violate the singleton invariant in
+    // Model::Register(). Only register it once it becomes a distinct type.
+    if constexpr (!std::is_same_v<WallTimer, UserTimer>) {
+      direct_solver_model_->Register<UserTimer>(
+          model_->GetOrCreate<UserTimer>());
+    }
 
     direct_solver_ = std::make_unique<DirectSolverThread>(
         model_proto_, *presolved_model_proto_, direct_solver_model_.get(),
