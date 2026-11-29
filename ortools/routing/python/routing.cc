@@ -541,6 +541,10 @@ PYBIND11_MODULE(routing, m) {
       DOC(operations_research, routing, Model, SolveWithParameters));
   rm.def("status", &Model::status,
          DOC(operations_research, routing, Model, status));
+  rm.def("get_automatic_first_solution_strategy",
+         &Model::GetAutomaticFirstSolutionStrategy,
+         DOC(operations_research, routing, Model,
+             GetAutomaticFirstSolutionStrategy));
   rm.def("nodes", &Model::nodes,
          DOC(operations_research, routing, Model, nodes));
   rm.def("vehicles", &Model::vehicles,
