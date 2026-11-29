@@ -140,6 +140,24 @@ TEST(StopAfterFirstSolutionTest, BooleanLinearOptimizationProblem) {
   LOG(INFO) << CpSolverResponseStats(response);
 }
 
+TEST(DirectSolveTest, DirectSolveWithTwoWorkers) {
+  // Regression test for https://github.com/google/or-tools/issues/5659:
+  // StartDirectSolver() used to register both WallTimer and UserTimer in the
+  // direct solver model, but UserTimer is a typedef of WallTimer, so the
+  // second registration violated the singleton invariant in Model::Register().
+  const CpModelProto model_proto = RandomLinearProblem(20, 5);
+  LOG(INFO) << CpModelStats(model_proto);
+
+  SatParameters params;
+  params.set_num_workers(2);
+  params.set_cp_model_presolve(true);
+  params.set_cp_model_direct_solve(true);
+
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  LOG(INFO) << CpSolverResponseStats(response);
+}
+
 TEST(RelativeGapLimitTest, BooleanLinearOptimizationProblem) {
   const CpModelProto model_proto = RandomLinearProblem(100, 100);
   LOG(INFO) << CpModelStats(model_proto);
