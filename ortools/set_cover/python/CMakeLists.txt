@@ -30,6 +30,7 @@ endif()
 
 target_link_libraries(set_cover_pybind11 PRIVATE
   ${PROJECT_NAMESPACE}::ortools
+  pybind11_abseil::absl_casters
   pybind11_native_proto_caster
 )
 add_library(${PROJECT_NAMESPACE}::set_cover_pybind11 ALIAS set_cover_pybind11)

@@ -147,8 +147,12 @@ bool GreedySolutionOptimizer::OptimizeImpl(
         subset_seen[subset] = true;
         const BaseInt marginal_impact(inv()->num_free_elements()[subset]);
         if (marginal_impact > 0) {
-          const float priority = marginal_impact / costs[subset];
-          pq.Update({priority, subset});
+          // Subsets outside the focus were never added to pq, and Update()
+          // requires the element to be in the heap.
+          if (pq.Contains(subset)) {
+            const float priority = marginal_impact / costs[subset];
+            pq.Update({priority, subset});
+          }
         } else {
           pq.Remove(subset);
         }

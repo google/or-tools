@@ -33,6 +33,7 @@
 #include "pybind11/pybind11.h"
 #include "pybind11/pytypes.h"
 #include "pybind11/stl.h"
+#include "pybind11_abseil/absl_casters.h"
 #include "pybind11_protobuf/native_proto_caster.h"
 
 using ::operations_research::BaseInt;
@@ -88,7 +89,8 @@ namespace {
 std::vector<SubsetIndex> VectorIntToVectorSubsetIndex(
     absl::Span<const BaseInt> ints) {
   std::vector<SubsetIndex> subs;
-  std::transform(ints.begin(), ints.end(), subs.begin(),
+  subs.reserve(ints.size());
+  std::transform(ints.begin(), ints.end(), std::back_inserter(subs),
                  [](int subset) -> SubsetIndex { return SubsetIndex(subset); });
   return subs;
 }
@@ -442,7 +444,7 @@ void BindInvariant(py::module& m) {
       .def("compress_trace", &SetCoverInvariant::CompressTrace)
       .def("load_solution",
            [](SetCoverInvariant& invariant,
-              absl::Span<const bool> solution) -> void {
+              const std::vector<bool>& solution) -> void {
              SubsetBoolVector sol(solution.begin(), solution.end());
              return invariant.LoadSolution(sol);
            })

@@ -222,6 +222,74 @@ class SetCoverTest(absltest.TestCase):
             inv.check_consistency(set_cover.consistency_level.FREE_AND_UNCOVERED)
         )
 
+    def test_load_solution_from_list(self):
+        model = create_initial_cover_model()
+        inv = set_cover.SetCoverInvariant(model)
+        inv.load_solution([True, True, False, False])
+        inv.recompute(set_cover.consistency_level.COST_AND_COVERAGE)
+        self.assertEqual(inv.is_selected(), [True, True, False, False])
+        self.assertEqual(inv.cost(), 2.0)
+        self.assertTrue(
+            inv.check_consistency(set_cover.consistency_level.COST_AND_COVERAGE)
+        )
+
+    def test_compute_coverage_in_focus(self):
+        model = create_initial_cover_model()
+        inv = set_cover.SetCoverInvariant(model)
+        inv.load_solution([True, True, False, False])
+        self.assertEqual(inv.compute_coverage_in_focus([1]), [0, 1, 1])
+        self.assertEqual(inv.compute_coverage_in_focus([0, 1]), [1, 1, 1])
+        self.assertEqual(inv.compute_coverage_in_focus((0, 1)), [1, 1, 1])
+        # Subsets 2 and 3 are not selected, so they cover nothing.
+        self.assertEqual(inv.compute_coverage_in_focus([2, 3]), [0, 0, 0])
+
+    def test_optimize_with_focus(self):
+        # Without a focus, the cheapest cover is {0, 1}. Restricting the focus to
+        # subsets 0, 2 and 3 leaves {0, 2, 3} as the only cover. Passing the
+        # focus as a list of subset ids or as a Boolean mask must give the same
+        # result; in particular [0, 2, 3] must not be read as a 3-entry mask.
+        expected = [True, False, True, True]
+        for generator_class in (
+            set_cover.TrivialSolutionGenerator,
+            set_cover.RandomSolutionGenerator,
+            set_cover.GreedySolutionOptimizer,
+            set_cover.ElementDegreeSolutionGenerator,
+            set_cover.LazyElementDegreeSolutionGenerator,
+        ):
+            for focus in ([0, 2, 3], (0, 2, 3), [True, False, True, True]):
+                with self.subTest(generator=generator_class.__name__, focus=focus):
+                    model = create_initial_cover_model()
+                    inv = set_cover.SetCoverInvariant(model)
+                    generator = generator_class(inv)
+                    self.assertTrue(generator.optimize(focus))
+                    self.assertEqual(inv.is_selected(), expected)
+                    self.assertEqual(inv.cost(), 3.0)
+                    self.assertTrue(
+                        inv.check_consistency(
+                            set_cover.consistency_level.COST_AND_COVERAGE
+                        )
+                    )
+
+    def test_clear_random_subsets_with_focus(self):
+        model = create_initial_cover_model()
+        inv = set_cover.SetCoverInvariant(model)
+        inv.load_solution([True, True, False, False])
+        inv.recompute(set_cover.consistency_level.COST_AND_COVERAGE)
+        # Nothing in the focus is selected, so nothing is cleared.
+        self.assertEqual(set_cover.clear_random_subsets([2, 3], 1, inv), [])
+        self.assertEqual(inv.is_selected(), [True, True, False, False])
+        self.assertEqual(set_cover.clear_random_subsets([1], 1, inv), [1])
+        self.assertEqual(inv.is_selected(), [True, False, False, False])
+
+    def test_clear_most_covered_elements_with_focus(self):
+        model = create_initial_cover_model()
+        inv = set_cover.SetCoverInvariant(model)
+        # Element 1 is covered by subsets 1 and 2.
+        inv.load_solution([True, True, True, False])
+        inv.recompute(set_cover.consistency_level.COST_AND_COVERAGE)
+        self.assertEqual(set_cover.clear_most_covered_elements([2, 3], 5, inv), [2])
+        self.assertEqual(inv.is_selected(), [True, True, False, False])
+
     # TODO(user): KnightsCoverGreedyAndTabu, KnightsCoverGreedyRandomClear,
     # KnightsCoverElementDegreeRandomClear, KnightsCoverRandomClearMip,
     # KnightsCoverMip
