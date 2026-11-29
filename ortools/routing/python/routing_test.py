@@ -110,6 +110,27 @@ class ModelTest(absltest.TestCase):
         self.assertIsNotNone(assignment)
         self.assertEqual(0, assignment.objective_value())
 
+    def test_automatic_first_solution_strategy(self) -> None:
+        manager = routing.IndexManager(4, 1, 0)
+        for with_pickup, expected in (
+            (False, FirstSolutionStrategy.PATH_CHEAPEST_ARC),
+            (True, FirstSolutionStrategy.PARALLEL_CHEAPEST_INSERTION),
+        ):
+            with self.subTest(with_pickup=with_pickup):
+                model = routing.Model(manager)
+                self.assertEqual(
+                    FirstSolutionStrategy.UNSET,
+                    model.get_automatic_first_solution_strategy(),
+                )
+                if with_pickup:
+                    model.add_pickup_and_delivery(
+                        manager.node_to_index(1), manager.node_to_index(2)
+                    )
+                model.close_model()
+                self.assertEqual(
+                    expected, model.get_automatic_first_solution_strategy()
+                )
+
     def test_solve_multi_depot(self) -> None:
         manager = routing.IndexManager(42, 3, [1, 2, 3], [4, 5, 6])
         self.assertIsNotNone(manager)
