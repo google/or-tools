@@ -54,10 +54,6 @@ trivial optimal solution:
      machine type.
   2. For each VM type in the order above, buy machines from #1 preferred machine
      type, until either you have met all demand for the VM type.
-
-MOE:begin_strip
-This example is motivated by the Cloudy problem, see go/fluid-model.
-MOE:end_strip
 """
 
 import dataclasses
