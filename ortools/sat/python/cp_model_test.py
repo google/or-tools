@@ -2193,6 +2193,68 @@ class CpModelTest(absltest.TestCase):
         )
         _ = z.apply(lambda x: ~x)
 
+    def test_int_var_series_with_duplicate_index(self) -> None:
+        model = cp_model.CpModel()
+        index = pd.Index(["a", "a"])
+        lower = pd.Series([1, 4], index=index)
+        upper = pd.Series([2, 7], index=index)
+        x = model.new_int_var_series("x", index, lower, upper)
+        model.maximize(sum(x))
+        solver = cp_model.CpSolver()
+        self.assertEqual(cp_model.OPTIMAL, solver.solve(model))
+        self.assertEqual(solver.values(x).to_list(), [2, 7])
+        self.assertTrue(x.index.equals(index))
+        self.assertNotEqual(x.iloc[0].index, x.iloc[1].index)
+
+    def test_interval_var_series_with_duplicate_index(self) -> None:
+        index = pd.Index(["a", "a"])
+        starts = pd.Series([0, 5], index=index)
+        sizes = pd.Series([2, 3], index=index)
+        ends = pd.Series([2, 8], index=index)
+        for optional in (False, True):
+            for fixed_size in (False, True):
+                with self.subTest(optional=optional, fixed_size=fixed_size):
+                    model = cp_model.CpModel()
+                    if optional:
+                        presences = model.new_bool_var_series("present", index)
+                        model.add(presences.iloc[0] == 1)
+                        model.add(presences.iloc[1] == 0)
+                        if fixed_size:
+                            intervals = model.new_optional_fixed_size_interval_var_series(
+                                "interval", index, starts, sizes, presences
+                            )
+                        else:
+                            intervals = model.new_optional_interval_var_series(
+                                "interval", index, starts, sizes, ends, presences
+                            )
+                        self.assertEqual(
+                            intervals.iloc[0].presence_literals(), [presences.iloc[0]]
+                        )
+                        self.assertEqual(
+                            intervals.iloc[1].presence_literals(), [presences.iloc[1]]
+                        )
+                    elif fixed_size:
+                        intervals = model.new_fixed_size_interval_var_series(
+                            "interval", index, starts, sizes
+                        )
+                    else:
+                        intervals = model.new_interval_var_series(
+                            "interval", index, starts, sizes, ends
+                        )
+                    self.assertTrue(intervals.index.equals(index))
+                    model.add_no_overlap(intervals)
+                    solver = cp_model.CpSolver()
+                    self.assertEqual(cp_model.OPTIMAL, solver.solve(model))
+                    self.assertEqual(
+                        [solver.value(i.start_expr()) for i in intervals], [0, 5]
+                    )
+                    self.assertEqual(
+                        [solver.value(i.size_expr()) for i in intervals], [2, 3]
+                    )
+                    self.assertEqual(
+                        [solver.value(i.end_expr()) for i in intervals], [2, 8]
+                    )
+
     def test_bool_var_series(self) -> None:
         df = pd.DataFrame([1, -1, 1], columns=["coeffs"])
         model = cp_model.CpModel()
