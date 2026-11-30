@@ -21,11 +21,18 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <sstream>
+#include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "absl/base/attributes.h"
 #include "absl/log/check.h"
+#include "absl/strings/has_absl_stringify.h"
+#include "absl/strings/has_ostream_operator.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
 #include "absl/types/span.h"
 #include "ortools/graph/hash_or_tree_container.h"
 
@@ -53,6 +60,7 @@ class Index {
   std::optional<int> Lookup(const T& object) const {
     return impl_->Lookup(object);
   }
+  int LookupOrDie(const T& object) const;
 
   // DCHECKs that the index is valid.
   const T& operator[](int index) const { return impl_->operator[](index); }
@@ -65,6 +73,8 @@ class Index {
   std::pair<int, bool> TryEmplace(U&& object) {
     return impl_->TryEmplace(std::forward<U>(object));
   }
+  template <typename U>
+  int AddOrDie(U&& object);
 
   // For direct range iteration.
   absl::Span<const T>::iterator begin() const { return span().begin(); }
@@ -83,12 +93,52 @@ class Index {
   std::unique_ptr<Impl> impl_;
 };
 
+// =============================================================================
+// IMPLEMENTATION DETAILS BELOW THIS LINE
+// =============================================================================
+
+// Internal helpers.
 namespace internal {
 template <typename H, typename ValueT>
 concept LooksLikeHasher = requires(const H& h, const ValueT& v) {
   { h(v) } -> std::integral;
 };
+
+// To print a T object in the OrDie() variants's CHECK message, we try to use
+// AbslStringify(), else <<, else we just print the pointer.
+template <typename T>
+std::string PrintForCheck(T&& value) {
+  using BaseT = std::remove_cv_t<std::remove_reference_t<T>>;
+  if constexpr (absl::HasAbslStringify<BaseT>::value) {
+    return absl::StrCat(value);
+  } else if constexpr (absl::HasOstreamOperator<BaseT>::value) {
+    std::ostringstream oss;
+    oss << value;
+    return oss.str();
+  } else {
+    return absl::StrFormat("<%d bytes object at %p>", sizeof(BaseT),
+                           std::addressof(value));
+  }
+}
 }  // namespace internal
+
+template <typename T, typename CompareOrHashT, typename Eq>
+int Index<T, CompareOrHashT, Eq>::LookupOrDie(const T& object) const {
+  const std::optional<int> index = impl_->Lookup(object);
+  CHECK(index.has_value()) << "Not found: " << internal::PrintForCheck(object);
+  return *index;
+}
+
+template <typename T, typename CompareOrHashT, typename Eq>
+template <typename U>
+int Index<T, CompareOrHashT, Eq>::AddOrDie(U&& object) {
+  const auto [index, inserted] = impl_->TryEmplace(std::forward<U>(object));
+  // NOTE(user): TryEmplace() may move `object`, but only if it is inserted.
+  // So we can safely refer to it again in the CHECK message.
+  CHECK(inserted) << "Already exists: "
+                  << internal::PrintForCheck(std::forward<U>(object));
+  return index;
+}
 
 // Implementation of `Index`. Conceptually this is a `vector<T>` of objects, and
 // a set of `T*` (represented has a hash set or ordered set depending on

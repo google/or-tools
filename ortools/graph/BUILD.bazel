@@ -170,6 +170,9 @@ or_cc_library(
         ":hash_or_tree_container",
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:has_ostream_operator",
+        "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/types:span",
     ],
 )
@@ -441,6 +444,7 @@ or_cc_test(
         "@abseil-cpp//absl/hash",
         "@abseil-cpp//absl/random",
         "@abseil-cpp//absl/random:distributions",
+        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:string_view",
     ],
 )
