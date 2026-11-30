@@ -427,11 +427,13 @@ or_cc_test(
     name = "scip_callback_test",
     srcs = ["scip_callback_test.cc"],
     deps = [
+        ":linear_solver_callback",
         ":linear_solver_lib",
         ":linear_solver_scip",
         ":scip_callback",
         "//ortools/base:gmock",
         "//ortools/base:gmock_main",
+        "@abseil-cpp//absl/log:check",
     ],
 )
 
