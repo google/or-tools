@@ -76,7 +76,7 @@ function build_cpp() {
   log -n "Build C++..."
   cmake -S. -Btemp_cpp -DBUILD_SAMPLES=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DEPS=ON
   cmake --build temp_cpp --target all
-  (cd temp_cpp && cpack -B pack)
+  (cd temp_cpp && cpack -G TGZ -B pack)
   log "DONE"
 
   # move archive to export
