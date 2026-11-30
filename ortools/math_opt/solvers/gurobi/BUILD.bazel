@@ -33,7 +33,6 @@ or_cc_library(
     deps = [
         "//ortools/base:status_builder",
         "//ortools/gurobi/isv_public:gurobi_isv",
-        "//ortools/math_opt/solvers:gurobi_cc_proto",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/log:die_if_null",

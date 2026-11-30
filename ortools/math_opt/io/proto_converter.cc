@@ -14,6 +14,7 @@
 #include "ortools/math_opt/io/proto_converter.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <limits>
@@ -28,6 +29,7 @@
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
@@ -272,7 +274,7 @@ MPModelProtoToMathOptModel(const ::operations_research::MPModelProto& model) {
       output.mutable_linear_constraints();
   const int num_constraints = model.constraint_size();
   const bool constraints_have_name = AnyConstraintNamed(model);
-  int num_non_zeros = 0;
+  size_t num_non_zeros = 0;
   constraints->mutable_lower_bounds()->Reserve(num_constraints);
   constraints->mutable_upper_bounds()->Reserve(num_constraints);
   if (constraints_have_name) {
@@ -286,14 +288,20 @@ MPModelProtoToMathOptModel(const ::operations_research::MPModelProto& model) {
     if (constraints_have_name) {
       constraints->add_names(constraint.name());
     }
-    num_non_zeros += constraint.var_index_size();
+    num_non_zeros += static_cast<size_t>(constraint.var_index_size());
   }
+  if (num_non_zeros > static_cast<size_t>(std::numeric_limits<int>::max())) {
+    return absl::InvalidArgumentError(absl::StrCat(
+        "Total number of linear constraint non-zeros (", num_non_zeros,
+        ") exceeds INT_MAX (", std::numeric_limits<int>::max(), ")"));
+  }
+  const int reserved_non_zeros = static_cast<int>(num_non_zeros);
 
   SparseDoubleMatrixProto* const matrix =
       output.mutable_linear_constraint_matrix();
-  matrix->mutable_column_ids()->Reserve(num_non_zeros);
-  matrix->mutable_row_ids()->Reserve(num_non_zeros);
-  matrix->mutable_coefficients()->Reserve(num_non_zeros);
+  matrix->mutable_column_ids()->Reserve(reserved_non_zeros);
+  matrix->mutable_row_ids()->Reserve(reserved_non_zeros);
+  matrix->mutable_coefficients()->Reserve(reserved_non_zeros);
   // This allocation is reused across loop iterations, use caution!
   std::vector<std::pair<int, double>> terms_in_order;
   for (int i = 0; i < num_constraints; ++i) {
