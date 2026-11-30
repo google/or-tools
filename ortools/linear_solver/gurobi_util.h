@@ -16,7 +16,6 @@
 
 #include <string>
 
-#include "absl/flags/declare.h"
 #include "absl/status/statusor.h"
 #include "ortools/third_party_solvers/gurobi_environment.h"
 
