@@ -7620,36 +7620,8 @@ FeasibilityStatus CpModelPresolver::EncodeAllAffineRelations() {
       if (context_->VariableIsNotUsedAnymore(var)) continue;
       DCHECK(!context_->IsFixed(r.representative));
 
-      // Emit the 2-variable equality directly in canonical kLinear form: we
-      // cannot call CanonicalizeConstraintsLazily() afterwards because
-      // `context_->affine_relations_` is still active (needed below for
-      // search_strategy, objective, and variable-mapping heuristics) and would
-      // substitute `var` back to `r.representative`, cancelling this constraint
-      // to 0 == 0 and deleting it.
       ++num_added;
-      int v0 = var;
-      int64_t c0 = 1;
-      int v1 = r.representative;
-      int64_t c1 = -r.coeff;
-      int64_t rhs = r.offset;
-      if (v0 > v1) {
-        std::swap(v0, v1);
-        std::swap(c0, c1);
-      }
-      if (c0 < 0) {
-        c0 = -c0;
-        c1 = -c1;
-        rhs = -rhs;
-      }
-      context_->AddConstraint([&](ConstraintProto* new_ct) {
-        auto* arg = new_ct->mutable_linear();
-        arg->add_vars(v0);
-        arg->add_coeffs(c0);
-        arg->add_vars(v1);
-        arg->add_coeffs(c1);
-        arg->add_domain(rhs);
-        arg->add_domain(rhs);
-      });
+      context_->AddAffineRelationConstraint(var, r);
     }
     timer.Advance(affine_vars.size(), num_added);
   }
@@ -8355,6 +8327,10 @@ CpSolverStatus CpModelPresolver::Presolve() {
     }
   }
 
+  if (time_limit_->LimitReached()) {
+    return CpSolverStatus::UNKNOWN;
+  }
+
   if (context_->InitializeNewDomains().unsat()) return InfeasibleStatus();
   if (!context_->solution_crush().SolutionIsLoaded()) {
     context_->LoadAndClampSolutionHint();
@@ -8667,6 +8643,10 @@ CpSolverStatus CpModelPresolver::Presolve() {
     const int64_t num_ops =
         context_->num_presolve_operations() - old_num_presolve_op;
     if (num_ops == 0) break;
+  }
+
+  if (time_limit_->LimitReached()) {
+    return CpSolverStatus::UNKNOWN;
   }
 
   if (MergeNoOverlapConstraints().unsat()) return InfeasibleStatus();

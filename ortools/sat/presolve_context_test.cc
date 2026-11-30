@@ -724,6 +724,29 @@ TEST(PresolveContextTest, DetectVarEqValueHalfEncoding) {
   EXPECT_EQ(encoding_literal, kLiteral);
 }
 
+TEST(PresolveContextTest, VariableIsUnfixedRepresentative) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 3, 3 ] }
+    variables { domain: [ 0, 5 ] }
+  )pb");
+  PresolveContext context(&model, &working_model, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+
+  EXPECT_TRUE(context.VariableIsUnfixedRepresentative(0));
+  EXPECT_TRUE(context.VariableIsUnfixedRepresentative(NegatedRef(0)));
+  EXPECT_FALSE(context.VariableIsUnfixedRepresentative(2));
+
+  ASSERT_EQ(context.StoreAffineRelation(1, 0, 1, 0), kOk);
+  EXPECT_FALSE(context.VariableIsUnfixedRepresentative(1));
+  EXPECT_FALSE(context.VariableIsUnfixedRepresentative(NegatedRef(1)));
+
+  context.MarkVariableAsRemoved(3);
+  EXPECT_FALSE(context.VariableIsUnfixedRepresentative(3));
+}
+
 TEST(PresolveContextTest, GetLiteralRepresentative) {
   Model model;
   CpModelProto working_model = ParseTestProto(R"pb(
@@ -3793,6 +3816,89 @@ TEST(PresolveContextTest, ModifyConstraintMarksCanonicalizationAndGraph) {
                                }),
       "active_modified_constraint_index");
 #endif
+}
+
+TEST(PresolveContextTest,
+     ReifiedPrecedenceCacheReturnsRepresentativeAfterBooleanMerge) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
+  )pb");
+  PresolveContext context(&model, &working_model, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+
+  LinearExpressionProto expr1;
+  expr1.add_vars(3);
+  expr1.add_coeffs(1);
+  LinearExpressionProto expr2;
+  expr2.add_vars(4);
+  expr2.add_coeffs(1);
+
+  const int lit =
+      context.GetOrCreateReifiedPrecedenceLiteral(expr1, expr2, 1, 2);
+  // Merge `lit` with var 0 (smaller index -> var 0 becomes representative).
+  ASSERT_EQ(context.StoreBooleanEqualityRelation(lit, 0), kOk);
+  ASSERT_FALSE(context.VariableIsUnfixedRepresentative(lit));
+  ASSERT_TRUE(context.VariableIsUnfixedRepresentative(0));
+
+  EXPECT_EQ(context.GetOrCreateReifiedPrecedenceLiteral(expr1, expr2, 1, 2), 0);
+
+  // Creating the reverse precedence links against the representative `0`
+  // without referencing the demoted `lit`.
+  const int rev_lit =
+      context.GetOrCreateReifiedPrecedenceLiteral(expr2, expr1, 2, 1);
+  EXPECT_TRUE(context.VariableIsUnfixedRepresentative(rev_lit));
+  EXPECT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+}
+
+TEST(PresolveContextTest, AddAffineRelationConstraintEmitsCanonicalEquality) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 3, 23 ] }
+  )pb");
+  PresolveContext context(&model, &working_model, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.StoreAffineRelation(1, 0, 2, 3), kOk);
+  ASSERT_FALSE(context.VariableIsUnfixedRepresentative(1));
+
+  context.AddAffineRelationConstraint(1, context.GetAffineRelation(1));
+  EXPECT_FALSE(context.NeedsCanonicalization());
+  ASSERT_EQ(context.NumConstraints(), 1);
+  EXPECT_THAT(context.Constraint(0), testing::EqualsProto(R"pb(
+                linear {
+                  vars: [ 0, 1 ]
+                  coeffs: [ 2, -1 ]
+                  domain: [ -3, -3 ]
+                }
+              )pb"));
+}
+
+TEST(PresolveContextTest, AddEnforcedConstraintMapsLiteralsToRepresentatives) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 5 ] }
+  )pb");
+  PresolveContext context(&model, &working_model, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+
+  // Demoting literal 1 -> ~0 before AddEnforcedConstraint maps enforcement
+  // literals to their active representative.
+  ASSERT_EQ(context.StoreBooleanEqualityRelation(1, NegatedRef(0)), kOk);
+  const int c = context.AddEnforcedConstraint({1}, [](ConstraintProto* new_ct) {
+    new_ct->mutable_linear()->add_vars(2);
+    new_ct->mutable_linear()->add_coeffs(1);
+    new_ct->mutable_linear()->add_domain(2);
+    new_ct->mutable_linear()->add_domain(2);
+  });
+  EXPECT_THAT(context.Constraint(c).enforcement_literal(),
+              testing::ElementsAre(NegatedRef(0)));
 }
 }  // namespace
 }  // namespace sat

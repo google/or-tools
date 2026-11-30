@@ -56,7 +56,7 @@ TEST(TableTest, DuplicateVariablesInTable) {
   PresolveContext context(&model, &model_proto, nullptr);
   EXPECT_EQ(context.InitializeNewDomains(), kOk);
 
-  CanonicalizeTable(&context, model_proto.mutable_constraints(0));
+  NormalizeTable(&context, model_proto.mutable_constraints(0));
 
   const CpModelProto expected_presolved_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 2 ] }
@@ -73,9 +73,10 @@ TEST(TableTest, DuplicateVariablesInTable) {
     }
   )pb");
   EXPECT_THAT(expected_presolved_model, testing::EqualsProto(model_proto));
+  EXPECT_FALSE(TableNeedsNormalization(model_proto.constraints(0), context));
 }
 
-TEST(TableTest, CanonicalizeTableFixedColumns) {
+TEST(TableTest, NormalizeTableFixedColumns) {
   CpModelProto model_proto = ParseTestProto(R"pb(
     variables { domain: [ 0, 2 ] }
     variables { domain: [ 1, 1 ] }
@@ -97,8 +98,10 @@ TEST(TableTest, CanonicalizeTableFixedColumns) {
   Model model;
   PresolveContext context(&model, &model_proto, nullptr);
   EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_TRUE(TableNeedsNormalization(model_proto.constraints(0), context));
 
-  CanonicalizeTable(&context, model_proto.mutable_constraints(0));
+  NormalizeTable(&context, model_proto.mutable_constraints(0));
+  EXPECT_FALSE(TableNeedsNormalization(model_proto.constraints(0), context));
 
   const CpModelProto expected_presolved_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 2 ] }
@@ -141,7 +144,7 @@ TEST(TableTest, NormalizeNoRemove) {
   PresolveContext context(&model, &model_proto, nullptr);
   EXPECT_EQ(context.InitializeNewDomains(), kOk);
 
-  CanonicalizeTable(&context, model_proto.mutable_constraints(0));
+  NormalizeTable(&context, model_proto.mutable_constraints(0));
 
   const CpModelProto expected_presolved_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 2 ] }

@@ -1847,5 +1847,103 @@ TEST(RoutingSearchTest, SlowRestoreAndTimeLimits) {
   }
 }
 
+TEST(RoutingSearchTest, InterruptDuringModelPopulation) {
+  for (bool use_generalized_cp_sat : {false, true}) {
+    SCOPED_TRACE(DUMP_VARS(use_generalized_cp_sat));
+    RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+    parameters.set_use_cp(BOOL_FALSE);
+    if (use_generalized_cp_sat) {
+      parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+    } else {
+      parameters.set_use_cp_sat(BOOL_TRUE);
+    }
+    constexpr int kNumNodes = 80;
+    constexpr int kNumVehicles = 4;
+    IndexManager manager(kNumNodes, kNumVehicles, NodeIndex(0));
+    Model model(manager);
+    int num_cost_evaluations = 0;
+    bool arm_interrupt_on_evaluation = false;
+    const int cost_callback = model.RegisterTransitCallback(
+        [&model, &num_cost_evaluations, &arm_interrupt_on_evaluation](
+            int64_t from_index, int64_t to_index) -> int64_t {
+          if (arm_interrupt_on_evaluation && ++num_cost_evaluations == 500) {
+            *model.GetMutableCPSatInterrupt() = true;
+          }
+          return from_index == to_index ? 0 : 10;
+        });
+    model.SetArcCostEvaluatorOfAllVehicles(cost_callback);
+    for (int pair = 0; pair < 20; ++pair) {
+      const int64_t pickup = manager.NodeToIndex(NodeIndex(1 + 2 * pair));
+      const int64_t delivery = manager.NodeToIndex(NodeIndex(2 + 2 * pair));
+      model.AddPickupAndDelivery(pickup, delivery);
+    }
+    model.CloseModelWithParameters(parameters);
+    arm_interrupt_on_evaluation = true;
+    SearchStats stats;
+    Assignment sat_solution(model.solver());
+    EXPECT_FALSE(SolveModelWithSat(&model, &stats, parameters,
+                                   /*initial_solution=*/nullptr,
+                                   &sat_solution));
+    EXPECT_TRUE(model.GetMutableCPSatInterrupt()->load());
+    EXPECT_EQ(stats.num_cp_sat_calls_in_routing, 0);
+    EXPECT_EQ(stats.num_generalized_cp_sat_calls_in_routing, 0);
+  }
+}
+
+TEST(RoutingSearchTest, LargeGeneralizedModelRespectsTightTimeLimit) {
+  RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+  parameters.set_use_cp(BOOL_FALSE);
+  parameters.set_use_cp_sat(BOOL_TRUE);
+  parameters.mutable_time_limit()->set_nanos(20'000'000);  // 20ms.
+
+  constexpr int kNumNodes = 250;
+  constexpr int kNumVehicles = 4;
+  IndexManager manager(kNumNodes, kNumVehicles, NodeIndex(0));
+  Model model(manager);
+  for (int vehicle = 0; vehicle < kNumVehicles; ++vehicle) {
+    const int cost_callback = model.RegisterTransitCallback(
+        [vehicle](int64_t from_index, int64_t to_index) -> int64_t {
+          return from_index == to_index ? 0 : (vehicle + 1) * 10;
+        });
+    model.SetArcCostEvaluatorOfVehicle(cost_callback, vehicle);
+  }
+  const int demand_callback =
+      model.RegisterUnaryTransitCallback([](int64_t) -> int64_t { return 1; });
+  model.AddDimension(demand_callback, /*slack_max=*/100, /*capacity=*/1000,
+                     /*fix_start_cumul_to_zero=*/true, "time");
+  for (int pair = 0; pair < 100; ++pair) {
+    const int64_t pickup = manager.NodeToIndex(NodeIndex(1 + 2 * pair));
+    const int64_t delivery = manager.NodeToIndex(NodeIndex(2 + 2 * pair));
+    model.AddPickupAndDelivery(pickup, delivery);
+  }
+
+  const absl::Time start_time = absl::Now();
+  const Assignment* solution = model.SolveWithParameters(parameters);
+  const absl::Duration elapsed = absl::Now() - start_time;
+  EXPECT_EQ(solution, nullptr);
+  EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_FAIL_TIMEOUT);
+  EXPECT_LT(elapsed, absl::Seconds(5));
+}
+
+TEST(RoutingSearchTest, InfeasibleModelWithTimeLimitReportsRoutingFail) {
+  RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+  parameters.set_use_cp(BOOL_FALSE);
+  parameters.set_use_cp_sat(BOOL_TRUE);
+  parameters.mutable_time_limit()->set_seconds(10);
+
+  IndexManager manager(/*num_nodes=*/3, /*num_vehicles=*/1, NodeIndex(0));
+  Model model(manager);
+  const int demand_callback =
+      model.RegisterUnaryTransitCallback([&manager](int64_t index) -> int64_t {
+        return manager.IndexToNode(index) == NodeIndex(0) ? 0 : 10;
+      });
+  model.AddDimension(demand_callback, /*slack_max=*/0, /*capacity=*/15,
+                     /*fix_start_cumul_to_zero=*/true, "capacity");
+
+  const Assignment* solution = model.SolveWithParameters(parameters);
+  EXPECT_EQ(solution, nullptr);
+  EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_FAIL);
+}
+
 }  // namespace
 }  // namespace operations_research::routing

@@ -7495,6 +7495,58 @@ TEST(SolveCpModelTest, NoOverlapReasonLargeIntervalOffsets) {
   EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
 }
 
+TEST(LoadCpModelTest, FloatingPointObjectiveWithExpiredLimit) {
+  CpModelProto cp_model;
+  for (int i = 0; i < 20; ++i) {
+    IntegerVariableProto* var = cp_model.add_variables();
+    var->add_domain(2);
+    var->add_domain(10);
+  }
+  FloatObjectiveProto* obj = cp_model.mutable_floating_point_objective();
+  obj->add_vars(12);
+  obj->add_coeffs(1.5);
+
+  // Already expired before initial copy: stops in CopyInputProto().
+  SatParameters params;
+  params.set_max_time_in_seconds(0.0);
+  EXPECT_EQ(SolveWithParameters(cp_model, params).status(),
+            CpSolverStatus::UNKNOWN);
+
+  // Expires during initial copy: enters Presolve(), scales the floating-point
+  // objective, then aborts before objective canonicalization.
+  params.clear_max_time_in_seconds();
+  params.set_max_deterministic_time(1e-9);
+  const CpSolverResponse response = SolveWithParameters(cp_model, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::UNKNOWN);
+  EXPECT_EQ(response.best_objective_bound(),
+            -std::numeric_limits<double>::infinity());
+}
+
+TEST(LoadCpModelTest, PresolveSkipsFinalizationOnExpiredLimit) {
+  CpModelProto cp_model;
+  for (int i = 0; i < 10; ++i) {
+    IntegerVariableProto* var = cp_model.add_variables();
+    var->add_domain(2);
+    var->add_domain(10);
+  }
+  CpObjectiveProto* obj = cp_model.mutable_objective();
+  obj->add_vars(0);
+  obj->add_coeffs(3);
+
+  SatParameters params;
+  params.set_max_deterministic_time(1e-9);
+  const CpSolverResponse response = SolveWithParameters(cp_model, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::UNKNOWN);
+  EXPECT_EQ(response.best_objective_bound(),
+            -std::numeric_limits<double>::infinity());
+
+  params.set_fill_tightened_domains_in_response(true);
+  const CpSolverResponse response_with_domains =
+      SolveWithParameters(cp_model, params);
+  EXPECT_EQ(response_with_domains.status(), CpSolverStatus::UNKNOWN);
+  EXPECT_EQ(response_with_domains.tightened_variables_size(), 0);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

@@ -824,8 +824,13 @@ class PresolveContext {
   // canonicalized first.
   int GetLiteralRepresentative(int ref) const;
 
-  // Check if an integer variable is an affine representative.
-  bool VariableIsAffineRepresentative(int var) const;
+  // Returns true if `PositiveRef(ref)` is unfixed, has not been removed, and is
+  // its own affine representative.
+  bool VariableIsUnfixedRepresentative(int ref) const {
+    const int var = PositiveRef(ref);
+    return !IsFixed(var) && !VariableWasRemoved(var) &&
+           VariableIsAffineRepresentative(var);
+  }
 
   // Used for statistics.
   int NumAffineRelations() const { return affine_relations_.NumRelations(); }
@@ -1045,6 +1050,14 @@ class PresolveContext {
   // the problem, so we don't count it as part of an affine relation anymore.
   void RemoveVariableFromAffineRelation(int var);
   void RemoveAllVariablesFromAffineRelationConstraint();
+
+  // Appends the canonical 2-variable equality `var - r.coeff * r.representative
+  // == r.offset` to `working_model_` during `EncodeAllAffineRelations()`.
+  //
+  // TODO(user): Remove this and `EncodeAllAffineRelations()` once
+  // `!cp_model_presolve()`, `assumptions`, and late objective affine relations
+  // remap non-representative variables directly.
+  void AddAffineRelationConstraint(int var, const AffineRelation::Relation& r);
 
   // Variable <-> constraint graph.
   // The vector list is sorted and contains unique elements.
@@ -1302,6 +1315,9 @@ class PresolveContext {
   // were already related in `repo` (or neither representative was allowed).
   bool AddRelation(int x, int y, int64_t c, int64_t o, AffineRelation* repo);
 
+  // Returns true if an integer variable is its own affine representative.
+  bool VariableIsAffineRepresentative(int var) const;
+
   // Note that this function does not update the constraint graph; it assumes
   // this is done elsewhere.
   FeasibilityStatus MarkConstraintAsFalse(ConstraintProto* ct,
@@ -1316,6 +1332,14 @@ class PresolveContext {
   ChangeStatus CanonicalizeConstraint(ConstraintProto* ct);
   ChangeStatus CanonicalizeConstraintInternal(int c,
                                               bool force_variable_usage_update);
+
+  // Expands `canonicalization_.constraints_to_canonicalize` to
+  // `NumConstraints()` (marking newly appended non-empty constraints dirty and
+  // registering new `kRoutes` constraints with dimensions) and marks all
+  // constraints referencing variables in `vars_invalidating_canonicality_`
+  // dirty, clearing `vars_invalidating_canonicality_`. Returns an estimate of
+  // the deterministic work performed.
+  int64_t PropagateDirtyStateToConstraints();
 
   // Updates *sum_min and *sum_max, which must be objective overflow sums (see
   // objective_overflow_sum_min_), for a change of the objective coefficient of
@@ -1456,7 +1480,7 @@ class PresolveContext {
   // the reservoir constraint. This cache is only valid during the expansion
   // phase, and is cleared afterwards.
   absl::flat_hash_map<std::tuple<int, int64_t, int, int64_t, int64_t, int, int>,
-                      int>
+                      SavedLiteral>
       reified_precedences_cache_;
 
   // Canonical (a, b) pairs for implications added via

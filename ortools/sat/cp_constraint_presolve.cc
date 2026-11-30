@@ -2961,8 +2961,8 @@ ChangeStatus CpConstraintPresolver::PresolveEnforcedLinear2EqCst(int c,
                                                                  int64_t rhs) {
   const ConstraintProto& ct = context_->Constraint(c);
   CHECK(!ct.enforcement_literal().empty());
-  DCHECK(context_->VariableIsAffineRepresentative(ct.linear().vars(0)));
-  DCHECK(context_->VariableIsAffineRepresentative(ct.linear().vars(1)));
+  DCHECK(context_->VariableIsUnfixedRepresentative(ct.linear().vars(0)));
+  DCHECK(context_->VariableIsUnfixedRepresentative(ct.linear().vars(1)));
   const LinearConstraintProto& arg = ct.linear();
 
   const int var1 = arg.vars(0);
@@ -4367,7 +4367,7 @@ FeasibilityStatus CpConstraintPresolver::FixVariablesExceedingRhs(
     }
     const int64_t bound =
         fix_to_min ? context_->MinOf(var) : context_->MaxOf(var);
-    DCHECK(context_->VariableIsAffineRepresentative(PositiveRef(var)));
+    DCHECK(context_->VariableIsUnfixedRepresentative(var));
     CHECK_EQ(context_->IntersectDomainWith(var, Domain(bound), &domain_changed),
              kOk);
   }
@@ -6027,7 +6027,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveTable(int c) {
 
   if (ct.table().exprs_size() > 0) {
     context_->ModifyConstraint(c, [this](ConstraintProto* mutable_ct) {
-      CanonicalizeTable(context_, mutable_ct);
+      NormalizeTable(context_, mutable_ct);
     });
   }
 
@@ -6064,7 +6064,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveTable(int c) {
 
   if (num_fixed_exprs > 0) {
     context_->ModifyConstraint(c, [this](ConstraintProto* mutable_ct) {
-      CanonicalizeTable(context_, mutable_ct);
+      NormalizeTable(context_, mutable_ct);
     });
   }
 

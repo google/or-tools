@@ -458,8 +458,8 @@ EncodingScanStatus ProcessEncodingConstraints(
     int var, PresolveContext* context, ValueEncoding& values,
     OrderEncoding& order,
     std::vector<std::vector<EncodingLinear1>>& linear_ones_by_type,
-    std::vector<int>& constraint_indices,
-    bool& var_has_positive_objective_coefficient) {
+    const std::vector<int>& constraint_indices, bool var_in_objective,
+    bool var_has_positive_objective_coefficient) {
   // We have a variable that appears only in linear1 constraints. That means
   // that the model should not change feasibility as long as the values that
   // the variable takes do not change the satisfiability of the linear1s. Thus,
@@ -503,39 +503,28 @@ EncodingScanStatus ProcessEncodingConstraints(
   //
   // TODO(user): At the expense of a more complex hint manipulation, we could
   // only use one optional value per variable.
-  const Domain& var_domain = context->DomainOf(var);
-  constraint_indices.clear();
-  var_has_positive_objective_coefficient = false;
-  bool var_in_objective = false;
-  for (const int c : context->VarToConstraints(var)) {
-    if (c == kObjectiveConstraint) {
-      const int64_t obj_coeff = context->ObjectiveMap().at(var);
-      var_in_objective = true;
-      var_has_positive_objective_coefficient = obj_coeff > 0;
-      continue;
-    }
-    if (c < 0) continue;
-    constraint_indices.push_back(c);
-  }
-
+  const Domain initial_var_domain = context->DomainOf(var);
   const bool push_down_when_unconstrained =
       !var_in_objective || var_has_positive_objective_coefficient;
 
-  // Sort the constraint indices to make the encoding deterministic.
-  absl::c_sort(constraint_indices);
   for (const int c : constraint_indices) {
+    if (context->CanonicalizeConstraint(c).unsat()) {
+      return EncodingScanStatus::kUnsat;
+    }
     const ConstraintProto& ct = context->Constraint(c);
-    DCHECK_EQ(ct.constraint_case(), ConstraintProto::kLinear);
-    DCHECK_EQ(ct.linear().vars().size(), 1);
+    if (ct.constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET) continue;
+    if (ct.constraint_case() != ConstraintProto::kLinear ||
+        ct.linear().vars().size() != 1 || ct.linear().vars(0) != var) {
+      return EncodingScanStatus::kAbort;
+    }
     DCHECK(RefIsPositive(ct.linear().vars(0)));
-    DCHECK_EQ(ct.linear().vars(0), var);
     if (ct.enforcement_literal().size() != 1) {
       context->UpdateRuleStats(
           "TODO variables: linear1 with multiple enforcement literals");
       return EncodingScanStatus::kAbort;
     }
 
-    const auto [opt_lin, status] = ProcessLinear1(ct, c, var_domain);
+    const auto [opt_lin, status] = ProcessLinear1(ct, c, initial_var_domain);
     if (!opt_lin.has_value()) {
       if (status == EncodingLinear1Status::kFalse) {
         if (context->SetLiteralToFalse(ct.enforcement_literal(0)).unsat()) {
@@ -548,48 +537,48 @@ EncodingScanStatus ProcessEncodingConstraints(
 
     const EncodingLinear1& lin = opt_lin.value();
     VLOG(3) << "ProcessVariableOnlyUsedInEncoding(): var(" << var
-            << ") domain: " << var_domain << " linear1: " << lin;
+            << ") domain: " << initial_var_domain << " linear1: " << lin;
 
     switch (lin.type) {
       case EncodingLinear1Type::kVarEqValue:
         values.AddReferencedValueToEncode(lin.value);
         if (push_down_when_unconstrained) {
-          if (lin.value < var_domain.Max()) {
+          if (lin.value < initial_var_domain.Max()) {
             values.AddOptionalValueToEncode(
-                var_domain.ValueAtOrAfter(lin.value + 1));
+                initial_var_domain.ValueAtOrAfter(lin.value + 1));
           }
         } else {
-          if (lin.value > var_domain.Min()) {
+          if (lin.value > initial_var_domain.Min()) {
             values.AddOptionalValueToEncode(
-                var_domain.ValueAtOrBefore(lin.value - 1));
+                initial_var_domain.ValueAtOrBefore(lin.value - 1));
           }
         }
         break;
       case EncodingLinear1Type::kVarNeValue:
         values.AddReferencedValueToEncode(lin.value);
         if (push_down_when_unconstrained) {
-          if (lin.value < var_domain.Max()) {
+          if (lin.value < initial_var_domain.Max()) {
             values.AddOptionalValueToEncode(
-                var_domain.ValueAtOrAfter(lin.value + 1));
+                initial_var_domain.ValueAtOrAfter(lin.value + 1));
           }
         } else {
-          if (lin.value > var_domain.Min()) {
+          if (lin.value > initial_var_domain.Min()) {
             values.AddOptionalValueToEncode(
-                var_domain.ValueAtOrBefore(lin.value - 1));
+                initial_var_domain.ValueAtOrBefore(lin.value - 1));
           }
         }
         break;
       case EncodingLinear1Type::kVarGeValue: {
         values.AddReferencedValueToEncode(lin.value);
         values.AddReferencedValueToEncode(
-            var_domain.ValueAtOrBefore(lin.value - 1));
+            initial_var_domain.ValueAtOrBefore(lin.value - 1));
         order.InsertGeLiteral(lin.value, lin.enforcement_literal);
         break;
       }
       case EncodingLinear1Type::kVarLeValue: {
         values.AddReferencedValueToEncode(lin.value);
         values.AddReferencedValueToEncode(
-            var_domain.ValueAtOrAfter(lin.value + 1));
+            initial_var_domain.ValueAtOrAfter(lin.value + 1));
         order.InsertLeLiteral(lin.value, lin.enforcement_literal);
         break;
       }
@@ -600,6 +589,11 @@ EncodingScanStatus ProcessEncodingConstraints(
     }
 
     linear_ones_by_type[static_cast<int>(lin.type)].push_back(lin);
+  }
+  if (!context->VariableIsUnfixedRepresentative(var) ||
+      context->CanBeUsedAsLiteral(var) ||
+      context->DomainOf(var) != initial_var_domain) {
+    return EncodingScanStatus::kAbort;
   }
   const bool has_le_ge_linear1 =
       !linear_ones_by_type[static_cast<int>(EncodingLinear1Type::kVarGeValue)]
@@ -614,29 +608,49 @@ EncodingScanStatus ProcessEncodingConstraints(
 
 FeasibilityStatus TryToReplaceVariableByItsEncoding(
     int var, PresolveContext* context, SolutionCrush& solution_crush) {
+  // Early abort if we know that the variable is not fully encoded (not enough
+  // linear 1), has a large domain and appears in a constrained objective.
+  const bool initial_var_in_objective =
+      context->VarToConstraints(var).contains(kObjectiveConstraint);
+  if (initial_var_in_objective && context->ObjectiveDomainIsConstraining() &&
+      context->DomainOf(var).Size() > 2500 &&
+      context->VarToConstraints(var).size() < context->DomainOf(var).Size()) {
+    VLOG(2) << "Early abort. Large domain not fully encoded with objective "
+               "constraining";
+    return kOk;
+  }
+
+  std::vector<int> constraint_indices;
+  for (const int c : context->VarToConstraints(var)) {
+    if (c >= 0) constraint_indices.push_back(c);
+  }
+  // Sort the constraint indices to make the encoding deterministic.
+  absl::c_sort(constraint_indices);
+  for (const int c : constraint_indices) {
+    if (context->CanonicalizeConstraint(c).unsat()) return kUnsat;
+  }
+  if (!context->VariableIsUnfixedRepresentative(var) ||
+      context->CanBeUsedAsLiteral(var) ||
+      !context->VariableIsOnlyUsedInEncodingAndMaybeInObjective(var)) {
+    return kOk;
+  }
+
   const Domain var_domain = context->DomainOf(var);
   std::vector<std::vector<EncodingLinear1>> linear_ones_by_type(
       kNumEncodingLinear1Types);
   ValueEncoding values(var, context);
   OrderEncoding order(var, context, solution_crush);
   bool var_has_positive_objective_coefficient = false;
-  std::vector<int> constraint_indices;
-
-  // Early abort if we know that the variable is not fully encoded (not enough
-  // linear 1), has a large domain and appears in a constrained objective.
   const bool var_in_objective =
       context->VarToConstraints(var).contains(kObjectiveConstraint);
-  if (var_in_objective && context->ObjectiveDomainIsConstraining() &&
-      var_domain.Size() > 2500 &&
-      context->VarToConstraints(var).size() < var_domain.Size()) {
-    VLOG(2) << "Early abort. Large domain not fully encoded with objective "
-               "constraining";
-    return kOk;
+  if (var_in_objective) {
+    var_has_positive_objective_coefficient =
+        context->ObjectiveMap().at(var) > 0;
   }
 
   const EncodingScanStatus scan_status = ProcessEncodingConstraints(
       var, context, values, order, linear_ones_by_type, constraint_indices,
-      var_has_positive_objective_coefficient);
+      var_in_objective, var_has_positive_objective_coefficient);
   if (scan_status == EncodingScanStatus::kUnsat) return kUnsat;
   if (scan_status == EncodingScanStatus::kAbort) return kOk;
 
@@ -682,6 +696,7 @@ FeasibilityStatus TryToReplaceVariableByItsEncoding(
     if (modified) {
       context->UpdateRuleStats(
           "var_encoding: restrict domain due to partition");
+      return kOk;
     }
   }
 
