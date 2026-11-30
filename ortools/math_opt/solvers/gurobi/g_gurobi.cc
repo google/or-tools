@@ -32,7 +32,6 @@
 #include "absl/types/span.h"
 #include "ortools/base/status_builder.h"
 #include "ortools/gurobi/isv_public/gurobi_isv.h"
-#include "ortools/math_opt/solvers/gurobi.pb.h"
 #include "ortools/third_party_solvers/gurobi_environment.h"
 
 namespace operations_research::math_opt {
