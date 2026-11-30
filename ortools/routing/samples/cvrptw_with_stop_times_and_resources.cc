@@ -42,20 +42,6 @@
 #include "ortools/routing/routing.h"
 #include "ortools/routing/types.h"
 
-using operations_research::Assignment;
-using operations_research::IntervalVar;
-using operations_research::IntVar;
-using operations_research::Solver;
-using operations_research::routing::DefaultRoutingSearchParameters;
-using operations_research::routing::Dimension;
-using operations_research::routing::GetSeed;
-using operations_research::routing::IndexManager;
-using operations_research::routing::LocationContainer;
-using operations_research::routing::Model;
-using operations_research::routing::NodeIndex;
-using operations_research::routing::RandomDemand;
-using operations_research::routing::RoutingSearchParameters;
-
 ABSL_FLAG(int, vrp_stops, 25, "Stop locations in the problem.");
 ABSL_FLAG(int, vrp_orders_per_stop, 5, "Nodes for each stop.");
 ABSL_FLAG(int, vrp_vehicles, 20,
@@ -69,15 +55,9 @@ ABSL_FLAG(std::string, routing_search_parameters, "",
 const char* kTime = "Time";
 const char* kCapacity = "Capacity";
 
-int main(int argc, char** argv) {
-  InitGoogle(argv[0], &argc, &argv, true);
-  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfo);
-  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_stops))
-      << "Specify an instance size greater than 0.";
-  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_orders_per_stop))
-      << "Specify an instance size greater than 0.";
-  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_vehicles))
-      << "Specify a non-null vehicle fleet size.";
+namespace operations_research::routing {
+
+void Main() {
   const int vrp_orders =
       absl::GetFlag(FLAGS_vrp_stops) * absl::GetFlag(FLAGS_vrp_orders_per_stop);
   // Nodes are indexed from 0 to vrp_orders, the starts and ends of the routes
@@ -124,10 +104,10 @@ int main(int argc, char** argv) {
   // Adding time dimension constraints.
   const int64_t kStopTime = 300;
   const int64_t kHorizon = 24 * 3600;
-  operations_research::routing::StopServiceTimePlusTransition time(
-      kStopTime, locations, [&locations](NodeIndex i, NodeIndex j) {
-        return locations.ManhattanTime(i, j);
-      });
+  StopServiceTimePlusTransition time(kStopTime, locations,
+                                     [&locations](NodeIndex i, NodeIndex j) {
+                                       return locations.ManhattanTime(i, j);
+                                     });
   routing.AddDimension(
       routing.RegisterTransitCallback([&time, &manager](int64_t i, int64_t j) {
         return time.Compute(manager.IndexToNode(i), manager.IndexToNode(j));
@@ -212,9 +192,9 @@ int main(int argc, char** argv) {
       absl::GetFlag(FLAGS_routing_search_parameters), &parameters));
   const Assignment* solution = routing.SolveWithParameters(parameters);
   if (solution != nullptr) {
-    operations_research::routing::DisplayPlan(
-        manager, routing, *solution, /*use_same_vehicle_costs=*/false,
-        /*max_nodes_per_group=*/0, /*same_vehicle_cost=*/0, {kCapacity, kTime});
+    DisplayPlan(manager, routing, *solution, /*use_same_vehicle_costs=*/false,
+                /*max_nodes_per_group=*/0, /*same_vehicle_cost=*/0,
+                {kCapacity, kTime});
     LOG(INFO) << "Stop intervals:";
     for (IntervalVar* const interval : intervals) {
       if (solution->PerformedValue(interval)) {
@@ -224,5 +204,19 @@ int main(int argc, char** argv) {
   } else {
     LOG(INFO) << "No solution found.";
   }
+}
+
+}  // namespace operations_research::routing
+
+int main(int argc, char** argv) {
+  InitGoogle(argv[0], &argc, &argv, true);
+  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfo);
+  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_stops))
+      << "Specify an instance size greater than 0.";
+  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_orders_per_stop))
+      << "Specify an instance size greater than 0.";
+  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_vehicles))
+      << "Specify a non-null vehicle fleet size.";
+  operations_research::routing::Main();
   return EXIT_SUCCESS;
 }
