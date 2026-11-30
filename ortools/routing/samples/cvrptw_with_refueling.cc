@@ -40,19 +40,6 @@
 #include "ortools/routing/routing.h"
 #include "ortools/routing/types.h"
 
-using operations_research::Assignment;
-using operations_research::Solver;
-using operations_research::routing::DefaultRoutingSearchParameters;
-using operations_research::routing::Dimension;
-using operations_research::routing::GetSeed;
-using operations_research::routing::IndexManager;
-using operations_research::routing::LocationContainer;
-using operations_research::routing::Model;
-using operations_research::routing::NodeIndex;
-using operations_research::routing::RandomDemand;
-using operations_research::routing::RoutingSearchParameters;
-using operations_research::routing::ServiceTimePlusTransition;
-
 ABSL_FLAG(int, vrp_orders, 20, "Nodes in the problem.");
 ABSL_FLAG(int, vrp_vehicles, 4,
           "Size of the Vehicle Routing Problem instance.");
@@ -66,6 +53,8 @@ const char* kTime = "Time";
 const char* kCapacity = "Capacity";
 const char* kFuel = "Fuel";
 
+namespace operations_research::routing {
+
 // Returns true if node is a refueling node (based on node / refuel node ratio).
 namespace {
 bool IsRefuelNode(int64_t node) {
@@ -74,13 +63,7 @@ bool IsRefuelNode(int64_t node) {
 }
 }  // namespace
 
-int main(int argc, char** argv) {
-  InitGoogle(argv[0], &argc, &argv, true);
-  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfo);
-  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_orders))
-      << "Specify an instance size greater than 0.";
-  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_vehicles))
-      << "Specify a non-null vehicle fleet size.";
+void Main() {
   // VRP of size absl::GetFlag(FLAGS_vrp_size).
   // Nodes are indexed from 0 to absl::GetFlag(FLAGS_vrp_orders), the starts and
   // ends of the routes are at node 0.
@@ -204,12 +187,23 @@ int main(int argc, char** argv) {
       absl::GetFlag(FLAGS_routing_search_parameters), &parameters));
   const Assignment* solution = routing.SolveWithParameters(parameters);
   if (solution != nullptr) {
-    operations_research::routing::DisplayPlan(
-        manager, routing, *solution, /*use_same_vehicle_costs=*/false,
-        /*max_nodes_per_group=*/0, /*same_vehicle_cost=*/0,
-        {kTime, kCapacity, kFuel});
+    DisplayPlan(manager, routing, *solution, /*use_same_vehicle_costs=*/false,
+                /*max_nodes_per_group=*/0, /*same_vehicle_cost=*/0,
+                {kTime, kCapacity, kFuel});
   } else {
     LOG(INFO) << "No solution found.";
   }
+}
+
+}  // namespace operations_research::routing
+
+int main(int argc, char** argv) {
+  InitGoogle(argv[0], &argc, &argv, true);
+  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfo);
+  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_orders))
+      << "Specify an instance size greater than 0.";
+  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_vehicles))
+      << "Specify a non-null vehicle fleet size.";
+  operations_research::routing::Main();
   return EXIT_SUCCESS;
 }
