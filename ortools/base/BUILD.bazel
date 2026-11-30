@@ -535,10 +535,12 @@ or_cc_test(
 
 proto_library(
     name = "recordio_test_proto",
+    testonly = True,
     srcs = ["recordio_test.proto"],
 )
 
 cc_proto_library(
     name = "recordio_test_cc_proto",
+    testonly = True,
     deps = [":recordio_test_proto"],
 )
