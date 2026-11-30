@@ -442,10 +442,33 @@ TEST(DomainTest, NegationCornerCases) {
 
 TEST(DomainTest, ContinuousMultiplicationByBasicCases) {
   EXPECT_EQ(Domain().ContinuousMultiplicationBy(3), Domain());
+  EXPECT_EQ(Domain().ContinuousMultiplicationBy(-2), Domain());
+  EXPECT_EQ(Domain().ContinuousMultiplicationBy(kint64min), Domain());
+  EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(0), Domain(0));
   EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(3), Domain(15, 21));
   EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(-2), Domain(-14, -10));
-  EXPECT_EQ(Domain::AllValues().ContinuousMultiplicationBy(-2),
+  EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(kint64min),
+            Domain(kint64min));
+  EXPECT_EQ(Domain::AllValues().ContinuousMultiplicationBy(-1),
             Domain(-kint64max, kint64max));
+  EXPECT_EQ(Domain::AllValues().ContinuousMultiplicationBy(-2),
+            Domain::AllValues());
+}
+
+TEST(DomainTest, ContinuousMultiplicationByDomainBasicCases) {
+  EXPECT_EQ(Domain().ContinuousMultiplicationBy(Domain(3)), Domain());
+  EXPECT_EQ(Domain().ContinuousMultiplicationBy(Domain(-2)), Domain());
+  EXPECT_EQ(Domain().ContinuousMultiplicationBy(Domain(kint64min)), Domain());
+  EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(Domain(0)), Domain(0));
+  EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(Domain(3)), Domain(15, 21));
+  EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(Domain(-2)),
+            Domain(-14, -10));
+  EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(Domain(kint64min)),
+            Domain(kint64min));
+  EXPECT_EQ(Domain::AllValues().ContinuousMultiplicationBy(Domain(-1)),
+            Domain(-kint64max, kint64max));
+  EXPECT_EQ(Domain::AllValues().ContinuousMultiplicationBy(Domain(-2)),
+            Domain::AllValues());
 }
 
 TEST(DomainTest, ContinuousMultiplicationBetweenDomains) {
