@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <utility>
 
 #include "absl/cleanup/cleanup.h"
 #include "absl/log/check.h"
@@ -86,7 +87,22 @@ void UpdateRow::ComputeUnitRowLeftInverse(RowIndex leaving_row) {
 }
 
 void UpdateRow::ComputeUpdateRow(RowIndex leaving_row) {
-  if (update_row_computed_for_ == leaving_row) return;
+  ComputeUpdateRowWithExtraProduct(leaving_row, nullptr, nullptr);
+}
+
+bool UpdateRow::ComputeUpdateRowWithExtraProduct(RowIndex leaving_row,
+                                                 const DenseRow* extra_lhs,
+                                                 DenseRow* extra_products) {
+  if (update_row_computed_for_ == leaving_row) return false;
+  bool fused = false;
+  auto column_wise = [&]() {
+    if (extra_lhs != nullptr) {
+      ComputeUpdatesColumnWiseWithProduct(*extra_lhs, extra_products);
+      fused = true;
+    } else {
+      ComputeUpdatesColumnWise();
+    }
+  };
   update_row_computed_for_ = leaving_row;
   ComputeUnitRowLeftInverse(leaving_row);
   SCOPED_TIME_STAT(&stats_);
@@ -142,7 +158,7 @@ void UpdateRow::ComputeUpdateRow(RowIndex leaving_row) {
       ComputeUpdatesForSingleRow(
           unit_row_left_inverse_filtered_non_zeros_.front());
       num_operations += num_row_wise_entries.value();
-      return;
+      return false;
     }
 
     // Number of entries that ComputeUpdatesColumnWise() will need to look at.
@@ -167,15 +183,16 @@ void UpdateRow::ComputeUpdateRow(RowIndex leaving_row) {
             num_row_wise_entries.value() + matrix_.num_rows().value();
       }
     } else {
-      ComputeUpdatesColumnWise();
+      column_wise();
       num_operations +=
           num_col_wise_entries.value() + matrix_.num_cols().value();
     }
   } else {
-    ComputeUpdatesColumnWise();
+    column_wise();
     num_operations += variables_info_.GetNumEntriesInRelevantColumns().value() +
                       matrix_.num_cols().value();
   }
+  return fused;
 }
 
 void UpdateRow::ComputeUpdateRowForBenchmark(const DenseRow& lhs,
@@ -327,6 +344,35 @@ void UpdateRow::ComputeUpdatesColumnWise() {
     if (std::abs(coeff) > drop_tolerance) {
       *non_zeros++ = col;
       output_coeffs[col] = coeff;
+    }
+  }
+  num_non_zeros_ = non_zeros - non_zero_position_list_.data();
+}
+
+void UpdateRow::ComputeUpdatesColumnWiseWithProduct(const DenseRow& extra_lhs,
+                                                    DenseRow* extra_products) {
+  SCOPED_TIME_STAT(&stats_);
+  coefficient_.resize(matrix_.num_cols(), 0.0);
+  extra_products->resize(matrix_.num_cols(), 0.0);
+  non_zero_position_list_.resize(matrix_.num_cols().value());
+  auto* non_zeros = non_zero_position_list_.data();
+  const ColIndex first_slack =
+      matrix_.num_cols() - RowToColIndex(matrix_.num_rows());
+  const Fractional drop_tolerance = parameters_.drop_tolerance();
+  const auto output_coeffs = coefficient_.view();
+  const auto output_extra = extra_products->view();
+  const auto view = matrix_.view();
+  const auto lhs = unit_row_left_inverse_.values.const_view();
+  const auto rhs = extra_lhs.const_view();
+  for (const ColIndex col : variables_info_.GetIsRelevantBitRow()) {
+    const auto [coeff, extra] =
+        col >= first_slack
+            ? std::pair{lhs[col - first_slack], rhs[col - first_slack]}
+            : view.ColumnScalarProductPair(col, lhs, rhs);
+    if (std::abs(coeff) > drop_tolerance) {
+      *non_zeros++ = col;
+      output_coeffs[col] = coeff;
+      output_extra[col] = extra;
     }
   }
   num_non_zeros_ = non_zeros - non_zero_position_list_.data();

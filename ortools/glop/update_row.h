@@ -67,6 +67,11 @@ class UpdateRow {
   // VariablesInfo) of the update row. The result is only computed once
   // if leaving_row do not change, this until the next Invalidate() call.
   void ComputeUpdateRow(RowIndex leaving_row);
+  // Returns true when the column-wise kernel also computed extra_lhs * A.
+  // Otherwise the caller must calculate those products separately.
+  bool ComputeUpdateRowWithExtraProduct(RowIndex leaving_row,
+                                        const DenseRow* extra_lhs,
+                                        DenseRow* extra_products);
 
   // Returns the left inverse of the unit row as computed by the last call to
   // ComputeUpdateRow().
@@ -121,6 +126,8 @@ class UpdateRow {
   void ComputeUpdatesRowWise();
   void ComputeUpdatesRowWiseHypersparse();
   void ComputeUpdatesColumnWise();
+  void ComputeUpdatesColumnWiseWithProduct(const DenseRow& extra_lhs,
+                                           DenseRow* extra_products);
   void ComputeUpdatesForSingleRow(ColIndex row_as_col);
 
   // Problem data that should be updated from outside.

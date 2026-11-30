@@ -13,6 +13,7 @@
 
 #include "ortools/glop/update_row.h"
 
+#include <cmath>
 #include <random>
 #include <string>
 #include <vector>
@@ -31,6 +32,38 @@ namespace glop {
 namespace {
 
 using ::testing::ContainerEq;
+
+TEST(UpdateRowTest, PairedDotProductPreservesEveryAccumulation) {
+  std::mt19937 rng(2026);
+  const RowIndex num_rows(256);
+  const ColIndex num_cols(128);
+  SparseMatrix matrix;
+  matrix.PopulateFromZero(num_rows, num_cols);
+  DenseRow first(RowToColIndex(num_rows), 0.0),
+      second(RowToColIndex(num_rows), 0.0);
+  for (ColIndex i(0); i < first.size(); ++i) {
+    first[i] =
+        std::ldexp(double(int(rng() % 2001) - 1000), int(rng() % 601) - 300);
+    second[i] =
+        std::ldexp(double(int(rng() % 2001) - 1000), int(rng() % 601) - 300);
+  }
+  for (ColIndex column(0); column < num_cols; ++column) {
+    for (int i = 0; i < column.value(); ++i) {
+      matrix.mutable_column(column)->SetCoefficient(
+          RowIndex(i),
+          std::ldexp(double(int(rng() % 2001) - 1000), int(rng() % 601) - 300));
+    }
+  }
+  matrix.CleanUp();
+  CompactSparseMatrix compact(matrix);
+  const auto view = compact.view();
+  for (ColIndex column(0); column < num_cols; ++column) {
+    auto [a, b] = view.ColumnScalarProductPair(column, first.const_view(),
+                                               second.const_view());
+    EXPECT_EQ(view.ColumnScalarProduct(column, first.const_view()), a);
+    EXPECT_EQ(view.ColumnScalarProduct(column, second.const_view()), b);
+  }
+}
 
 TEST(UpdateRowTest, RecomputationTest) {
   SparseMatrix matrix{
@@ -132,6 +165,30 @@ TEST(UpdateRowTest, ResultIsTheSameWithAllAlgorithmVersions) {
       update_row.GetNonZeroPositions().begin(),
       update_row.GetNonZeroPositions().end());
   DenseRow lhs = update_row.GetUnitRowLeftInverse().values;
+
+  // Use the same column-wise algorithm for both reference and fused paths.
+  GlopParameters parameters;
+  parameters.set_use_transposed_matrix(false);
+  update_row.SetParameters(parameters);
+  update_row.Invalidate();
+  update_row.ComputeUpdateRow(kLeavingRow);
+  DenseRow column_reference = update_row.GetCoefficients();
+  ColIndexVector positions(update_row.GetNonZeroPositions().begin(),
+                           update_row.GetNonZeroPositions().end());
+  DenseRow extra(RowToColIndex(num_rows), 0.0);
+  for (ColIndex j(0); j < extra.size(); ++j)
+    extra[j] = double(j.value()) - 15.0;
+  DenseRow products;
+  update_row.Invalidate();
+  ASSERT_TRUE(update_row.ComputeUpdateRowWithExtraProduct(kLeavingRow, &extra,
+                                                          &products));
+  EXPECT_EQ(update_row.GetNonZeroPositions(), positions);
+  for (ColIndex col : positions) {
+    EXPECT_EQ(update_row.GetCoefficient(col), column_reference[col]);
+    EXPECT_EQ(products[col], compact_matrix.ColumnScalarProduct(col, extra));
+  }
+  EXPECT_FALSE(update_row.ComputeUpdateRowWithExtraProduct(kLeavingRow, &extra,
+                                                           &products));
 
   // And we test it against the 3 algorithm variants.
   // Note that the coefficients outside the non zeros position can be garbage.

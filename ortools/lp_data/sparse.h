@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -331,6 +332,12 @@ class CompactSparseMatrix {
     // index col of this matrix.
     Fractional ColumnScalarProduct(ColIndex col,
                                    DenseRow::ConstView vector) const;
+    // Two independent dot products on the same column. Exactly the same four
+    // accumulators and tail order as the scalar routine, but each sparse
+    // coefficient and row position is read only once.
+    std::pair<Fractional, Fractional> ColumnScalarProductPair(
+        ColIndex col, DenseRow::ConstView first,
+        DenseRow::ConstView second) const;
 
    private:
     const Fractional* const coefficients_;
@@ -556,6 +563,43 @@ inline Fractional CompactSparseMatrix::ConstView::ColumnScalarProduct(
     }
   }
   return result;
+}
+
+inline std::pair<Fractional, Fractional>
+CompactSparseMatrix::ConstView::ColumnScalarProductPair(
+    ColIndex col, DenseRow::ConstView first, DenseRow::ConstView second) const {
+  int i = starts_[col.value()].value();
+  const int end = starts_[col.value() + 1].value();
+  const int shifted_end = end - 3;
+  Fractional a1 = 0.0, a2 = 0.0, a3 = 0.0, a4 = 0.0;
+  Fractional b1 = 0.0, b2 = 0.0, b3 = 0.0, b4 = 0.0;
+  for (; i < shifted_end; i += 4) {
+    const ColIndex r0 = RowToColIndex(rows_[i]);
+    const ColIndex r1 = RowToColIndex(rows_[i + 1]);
+    const ColIndex r2 = RowToColIndex(rows_[i + 2]);
+    const ColIndex r3 = RowToColIndex(rows_[i + 3]);
+    const Fractional c0 = coefficients_[i];
+    const Fractional c1 = coefficients_[i + 1];
+    const Fractional c2 = coefficients_[i + 2];
+    const Fractional c3 = coefficients_[i + 3];
+    a1 += c0 * first[r0];
+    b1 += c0 * second[r0];
+    a2 += c1 * first[r1];
+    b2 += c1 * second[r1];
+    a3 += c2 * first[r2];
+    b3 += c2 * second[r2];
+    a4 += c3 * first[r3];
+    b4 += c3 * second[r3];
+  }
+  Fractional a = a1 + a2 + a3 + a4;
+  Fractional b = b1 + b2 + b3 + b4;
+  for (; i < end; ++i) {
+    const ColIndex r = RowToColIndex(rows_[i]);
+    const Fractional c = coefficients_[i];
+    a += c * first[r];
+    b += c * second[r];
+  }
+  return {a, b};
 }
 
 // A matrix view of the basis columns of a CompactSparseMatrix, with basis
