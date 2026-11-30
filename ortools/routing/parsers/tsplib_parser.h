@@ -82,7 +82,10 @@ class TspLibParser final {
   const std::vector<int64_t>& demands() const { return demands_; }
   // Returns the pairs of nodes corresponding to forced edges (second node is
   // directly after the first).
-  std::set<std::pair<int, int>> fixed_edges() const { return fixed_edges_; }
+  const std::set<std::pair<int, int>>& fixed_edges() const
+      ABSL_ATTRIBUTE_LIFETIME_BOUND {
+    return fixed_edges_;
+  }
   // Returns edges of the graph on which Hamiltonian cycles need to be built.
   // Edges are represented as adjacency lists for each node.
   const std::vector<std::vector<int>>& edges() const { return edges_; }
@@ -90,10 +93,6 @@ class TspLibParser final {
   const std::string& name() const { return name_; }
   // Returns the comments attached to the data.
   const std::string& comments() const { return comments_; }
-  // Build a tour output in TSPLIB95 format from a vector of routes, a route
-  // being a sequence of node indices.
-  std::string BuildTourFromRoutes(
-      absl::Span<const std::vector<int>> routes) const;
 
  private:
   enum Sections {

@@ -32,7 +32,6 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/ascii.h"
 #include "absl/strings/numbers.h"
-#include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
@@ -977,20 +976,6 @@ absl::Status TspLibParser::ProcessNewLine(absl::string_view line) {
     }
   }
   return absl::OkStatus();
-}
-
-std::string TspLibParser::BuildTourFromRoutes(
-    absl::Span<const std::vector<int>> routes) const {
-  std::string tours = absl::StrCat(
-      "NAME : ", name_, "\nCOMMENT :\nTYPE : TOUR\nDIMENSION : ", size(),
-      "\nTOUR_SECTION\n");
-  for (const auto& route : routes) {
-    for (const int node : route) {
-      absl::StrAppend(&tours, node + 1, "\n");
-    }
-    absl::StrAppend(&tours, "-1\n");
-  }
-  return absl::StrCat(tours, "EOF");
 }
 
 const absl::flat_hash_map<std::string, TspLibParser::Sections>* const
