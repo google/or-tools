@@ -682,6 +682,14 @@ TEST(ApplyToAllVariableIndicesTest, DoesNotPopulateUnsetIntervalSubmessages) {
   EXPECT_FALSE(unperformed_interval_stub.interval().has_end());
 }
 
+TEST(AffineExprSolutionHelpersTest, ValueAt) {
+  const std::vector<int64_t> sol = {3, 9, -4};
+
+  EXPECT_EQ(AffineExpr::Const(42).ValueAt(sol), 42);
+  EXPECT_EQ((AffineExpr{0, 2, 1}).ValueAt(sol), 7);
+  EXPECT_EQ((AffineExpr{2, -3, 5}).ValueAt(sol), 17);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

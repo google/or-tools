@@ -337,8 +337,11 @@ int PresolveContext::AddEnforcedConstraint(
     absl::Span<const int> enforcement_literals,
     absl::FunctionRef<void(ConstraintProto*)> callback) {
   DCHECK_EQ(canonicalization_.active_modified_constraint_index, -1);
-  tmp_set_literals_.assign(enforcement_literals.begin(),
-                           enforcement_literals.end());
+  tmp_set_literals_.clear();
+  tmp_set_literals_.reserve(enforcement_literals.size());
+  for (const int lit : enforcement_literals) {
+    tmp_set_literals_.push_back(GetLiteralRepresentative(lit));
+  }
   return AddConstraint([this, callback](ConstraintProto* new_ct) {
     new_ct->mutable_enforcement_literal()->Assign(tmp_set_literals_.begin(),
                                                   tmp_set_literals_.end());
@@ -1093,6 +1096,46 @@ FeasibilityStatus PresolveContext::PropagateAffineRelation(int var, int rep,
 
 void PresolveContext::RemoveAllVariablesFromAffineRelationConstraint() {
   graph_.RemoveAllVariablesFromAffineRelationConstraint();
+}
+
+void PresolveContext::AddAffineRelationConstraint(
+    int var, const AffineRelation::Relation& r) {
+  DCHECK(RefIsPositive(var));
+  DCHECK_NE(var, r.representative);
+  // Flush any pending newly added constraints and
+  // `vars_invalidating_canonicality_` before appending below and resizing
+  // `constraints_to_canonicalize`.
+  PropagateDirtyStateToConstraints();
+
+  int v0 = var;
+  int64_t c0 = 1;
+  int v1 = r.representative;
+  int64_t c1 = -r.coeff;
+  int64_t rhs = r.offset;
+  if (v0 > v1) {
+    std::swap(v0, v1);
+    std::swap(c0, c1);
+  }
+  if (c0 < 0) {
+    c0 = -c0;
+    c1 = -c1;
+    rhs = -rhs;
+  }
+  ConstraintProto* ct = working_model_->add_constraints();
+  auto* arg = ct->mutable_linear();
+  arg->add_vars(v0);
+  arg->add_coeffs(c0);
+  arg->add_vars(v1);
+  arg->add_coeffs(c1);
+  arg->add_domain(rhs);
+  arg->add_domain(rhs);
+
+  // Leave this constraint unmarked in `constraints_to_canonicalize`: it is
+  // already in canonical kLinear form, and `affine_relations_` is still active
+  // for subsequent search_strategy / objective / postsolve mapping steps (so
+  // canonicalizing it would substitute `var` back to `r.representative` and
+  // delete it).
+  canonicalization_.constraints_to_canonicalize.Resize(NumConstraints());
 }
 
 void PresolveContext::RemoveNonRepresentativeAffineVariableIfUnused(int var) {
@@ -2843,10 +2886,10 @@ int PresolveContext::GetOrCreateReifiedPrecedenceLiteral(
   const std::tuple<int, int64_t, int, int64_t, int64_t, int, int> key =
       GetReifiedPrecedenceKey(time_i, time_j, active_i, active_j);
   const auto& it = reified_precedences_cache_.find(key);
-  if (it != reified_precedences_cache_.end()) return it->second;
+  if (it != reified_precedences_cache_.end()) return it->second.Get(this);
 
   const int result = NewBoolVar("precedences");
-  reified_precedences_cache_[key] = result;
+  reified_precedences_cache_[key] = SavedLiteral(result);
 
   solution_crush_.SetVarToReifiedPrecedenceLiteral(result, time_i, time_j,
                                                    active_i, active_j);
@@ -2920,7 +2963,7 @@ int PresolveContext::GetOrCreateReifiedPrecedenceLiteral(
   const auto& rev_it = reified_precedences_cache_.find(
       GetReifiedPrecedenceKey(time_j, time_i, active_j, active_i));
   if (rev_it != reified_precedences_cache_.end()) {
-    const int rev_lit = rev_it->second;
+    const int rev_lit = rev_it->second.Get(this);
     const bool active_i_true = LiteralIsTrue(active_i);
     const bool active_j_true = LiteralIsTrue(active_j);
     AddConstraint([&](ConstraintProto* new_ct) {
@@ -4372,56 +4415,62 @@ bool PresolveContext::NeedsCanonicalization() const {
          !vars_invalidating_canonicality_.PositionsSetAtLeastOnce().empty();
 }
 
+int64_t PresolveContext::PropagateDirtyStateToConstraints() {
+  int64_t work = 0;
+  // 1. Expand bitset and mark newly appended constraints.
+  const int old_size = canonicalization_.constraints_to_canonicalize.size();
+  const int num_constraints = NumConstraints();
+  DCHECK_LE(old_size, num_constraints);
+  if (old_size < num_constraints) {
+    canonicalization_.constraints_to_canonicalize.Resize(num_constraints);
+    work += num_constraints - old_size;
+    for (int c = old_size; c < num_constraints; ++c) {
+      if (!ConstraintIsEmpty(c)) {
+        canonicalization_.MarkDirty(c);
+      }
+      if (Constraint(c).constraint_case() == ConstraintProto::kRoutes &&
+          !Constraint(c).routes().dimensions().empty()) {
+        canonicalization_.routes_with_dimensions.push_back(c);
+      }
+    }
+  }
+
+  // 2. Expand dirty variables -> dirty constraints via graph_.LazyUpdate().
+  if (!vars_invalidating_canonicality_.PositionsSetAtLeastOnce().empty()) {
+    graph_.LazyUpdate();
+    for (const int v :
+         vars_invalidating_canonicality_.PositionsSetAtLeastOnce()) {
+      work += VarToConstraints(v).size();
+      for (const int c : VarToConstraints(v)) {
+        if (c >= 0 && c < num_constraints) {
+          canonicalization_.MarkDirty(c);
+        }
+      }
+    }
+    if (!canonicalization_.routes_with_dimensions.empty()) {
+      work += canonicalization_.routes_with_dimensions.size();
+      int write = 0;
+      for (const int c : canonicalization_.routes_with_dimensions) {
+        if (c < num_constraints &&
+            Constraint(c).constraint_case() == ConstraintProto::kRoutes &&
+            !Constraint(c).routes().dimensions().empty()) {
+          canonicalization_.routes_with_dimensions[write++] = c;
+          canonicalization_.MarkDirty(c);
+        }
+      }
+      canonicalization_.routes_with_dimensions.resize(write);
+    }
+    vars_invalidating_canonicality_.ResetAllToFalse();
+  }
+  return work;
+}
+
 FeasibilityStatus PresolveContext::CanonicalizeConstraintsLazily() {
   DCHECK_EQ(canonicalization_.active_modified_constraint_index, -1);
   DeterministicTimer<{.scale = 4.1e-08, .offset = 2.5e-08}> timer(time_limit_);
   int64_t work = 0;
   while (NeedsCanonicalization()) {
-    // 1. Expand bitset and mark newly appended constraints.
-    const int old_size = canonicalization_.constraints_to_canonicalize.size();
-    const int num_constraints = NumConstraints();
-    DCHECK_LE(old_size, num_constraints);
-    if (old_size < num_constraints) {
-      canonicalization_.constraints_to_canonicalize.Resize(num_constraints);
-      work += num_constraints - old_size;
-      for (int c = old_size; c < num_constraints; ++c) {
-        if (!ConstraintIsEmpty(c)) {
-          canonicalization_.MarkDirty(c);
-        }
-        if (Constraint(c).constraint_case() == ConstraintProto::kRoutes &&
-            !Constraint(c).routes().dimensions().empty()) {
-          canonicalization_.routes_with_dimensions.push_back(c);
-        }
-      }
-    }
-
-    // 2. Expand dirty variables -> dirty constraints via graph_.LazyUpdate().
-    if (!vars_invalidating_canonicality_.PositionsSetAtLeastOnce().empty()) {
-      graph_.LazyUpdate();
-      for (const int v :
-           vars_invalidating_canonicality_.PositionsSetAtLeastOnce()) {
-        work += VarToConstraints(v).size();
-        for (const int c : VarToConstraints(v)) {
-          if (c >= 0 && c < num_constraints) {
-            canonicalization_.MarkDirty(c);
-          }
-        }
-      }
-      if (!canonicalization_.routes_with_dimensions.empty()) {
-        work += canonicalization_.routes_with_dimensions.size();
-        int write = 0;
-        for (const int c : canonicalization_.routes_with_dimensions) {
-          if (c < num_constraints &&
-              Constraint(c).constraint_case() == ConstraintProto::kRoutes &&
-              !Constraint(c).routes().dimensions().empty()) {
-            canonicalization_.routes_with_dimensions[write++] = c;
-            canonicalization_.MarkDirty(c);
-          }
-        }
-        canonicalization_.routes_with_dimensions.resize(write);
-      }
-      vars_invalidating_canonicality_.ResetAllToFalse();
-    }
+    work += PropagateDirtyStateToConstraints();
 
     // 3. Collect and sort dirty constraint indices for deterministic execution.
     canonicalization_.tmp_dirty_constraints.clear();
@@ -4553,11 +4602,18 @@ void PresolveContext::MoveMappingConstraintsToWorkingModel() {
   DCHECK_NE(mapping_model_, nullptr);
   DCHECK_EQ(canonicalization_.active_modified_constraint_index, -1);
   if (mapping_model_->constraints().empty()) return;
+  // Flush any pending newly added constraints (`[old_size, NumConstraints())`)
+  // and `vars_invalidating_canonicality_` into `constraints_to_canonicalize`
+  // before appending the mapping constraints and resizing the bitset below, so
+  // earlier pending constraints are still marked dirty while the moved mapping
+  // constraints stay unmarked.
+  PropagateDirtyStateToConstraints();
   UpdateRuleStats("TODO: mapping model not empty with presolve disabled");
   for (const ConstraintProto& ct : mapping_model_->constraints()) {
     *working_model_->add_constraints() = ct;
   }
   mapping_model_->clear_constraints();
+  canonicalization_.constraints_to_canonicalize.Resize(NumConstraints());
 }
 
 ConstraintProto* PresolveContext::NewMappingConstraint(absl::string_view file,

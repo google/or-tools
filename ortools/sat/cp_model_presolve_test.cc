@@ -10969,6 +10969,214 @@ TEST(PresolveCpModelTest, ReplaceVariableByEncodingMappingOverflowFallback) {
   EXPECT_EQ(response.solution(2), 2000000000000000000LL);
 }
 
+TEST(PresolveCpModelTest,
+     VariableOnlyUsedInEncodingShrinksToBooleanDuringScan) {
+  // Variable 3 in [0, 2] is only used in linear1 constraints, while variable 4
+  // in [0, 2] is processed first in ProcessVariablesOnlyUsedInEncoding and has
+  // an impossible enforced linear1 (b0 => v4 == 10, impossible) that fixes
+  // b0 = 0, i.e., ~b0 = 1. Canonicalizing (~b0 => v3 in [0, 1]) inside
+  // TryToReplaceVariableByItsEncoding(3) shrinks v3 to Boolean [0, 1], which
+  // must abort v3's integer-encoding replacement rather than using v3 as its
+  // own encoding literal and then marking v3 removed.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    constraints {
+      enforcement_literal: [ -1 ]
+      linear {
+        vars: 3
+        coeffs: 1
+        domain: [ 0, 1 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 1 ]
+      linear {
+        vars: 3
+        coeffs: 1
+        domain: [ 0, 0 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 2 ]
+      linear {
+        vars: 3
+        coeffs: 1
+        domain: [ 2, 2 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 0 ]
+      linear {
+        vars: 4
+        coeffs: 1
+        domain: [ 0, 1 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 1 ]
+      linear {
+        vars: 4
+        coeffs: 1
+        domain: [ 0, 0 ]
+      }
+    }
+    constraints { bool_or { literals: [ 1, 2 ] } }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+  // Also directly exercise partition restriction shrinking var to [0, 1].
+  const CpModelProto partition_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ -1, 3 ] }
+    constraints {
+      enforcement_literal: [ 0 ]
+      linear {
+        vars: 3
+        coeffs: 1
+        domain: [ 0, 1 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ -1 ]
+      linear {
+        vars: 3
+        coeffs: 1
+        domain: [ 0, 1 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 1 ]
+      linear {
+        vars: 3
+        coeffs: 1
+        domain: [ 0, 2 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 2 ]
+      linear {
+        vars: 3
+        coeffs: 1
+        domain: [ 1, 1 ]
+        domain: [ 3, 3 ]
+      }
+    }
+    constraints { bool_or { literals: [ 0, 1, 2 ] } }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(partition_model), "");
+
+  for (const CpModelProto* proto : {&initial_model, &partition_model}) {
+    const CpSolverResponse response = Solve(*proto);
+    ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_TRUE(SolutionIsFeasible(*proto, response.solution()));
+  }
+}
+
+TEST(PresolveCpModelTest,
+     ExpandAutomatonAndElementDemoteSizeTwoVarDuringExpansion) {
+  // 1. Enforced automaton referencing size-2 non-Boolean variable v1 in
+  // {10, 20}: step 0 encodes v1 via GetOrCreateVarValueEncoding (demoting v1 to
+  // a new Boolean representative), and step 1 restricts v1 to {10} in
+  // EnforcedDomains, exercising MaybeAddEnforcedDomainConstraints().
+  // 2. Element where index (v2 - 1) and target (v2) share size-2 non-Boolean
+  // variable v2 in {1, 2} that also appears in exprs, exercising
+  // ExpandElementWhenTargetShareVarWithIndex().
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 10, 10, 20, 20 ] }
+    variables { domain: [ 1, 2 ] }
+    variables { domain: [ 0, 10 ] }
+    constraints {
+      enforcement_literal: [ 0 ]
+      automaton {
+        starting_state: 0
+        final_states: [ 2 ]
+        transition_tail: [ 0, 0, 1 ]
+        transition_head: [ 1, 1, 2 ]
+        transition_label: [ 10, 20, 10 ]
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+      }
+    }
+    constraints {
+      element {
+        linear_index { vars: 2 coeffs: 1 offset: -1 }
+        linear_target { vars: 2 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        exprs { vars: 3 coeffs: 1 }
+      }
+    }
+    constraints { bool_or { literals: [ 0 ] } }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model_proto), "");
+
+  SatParameters params;
+  params.set_cp_model_presolve(false);
+  const CpSolverResponse no_presolve = SolveWithParameters(model_proto, params);
+  ASSERT_EQ(no_presolve.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(model_proto, no_presolve.solution()));
+  EXPECT_EQ(no_presolve.solution(1), 10);
+
+  const CpSolverResponse with_presolve = Solve(model_proto);
+  ASSERT_EQ(with_presolve.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(model_proto, with_presolve.solution()));
+  EXPECT_EQ(with_presolve.solution(1), 10);
+}
+
+TEST(PresolveCpModelTest, ExpandTableAfterEarlierExpansionDemotesTableVar) {
+  // PresolveTable shrinks v0 from [10, 25] to {10, 20} during
+  // PresolveToFixPoint(). In ExpandCpModel() Pass 1, expanding the enforced
+  // automaton first encodes v0 via GetOrCreateVarValueEncoding(),
+  // canonicalizing v0 into 10 * b + 10; expanding the table next must re-run
+  // NormalizeTable after CanonicalizeConstraint() substitutes 10 * b + 10
+  // into table.exprs(0).
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    variables { domain: [ 10, 25 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      enforcement_literal: [ 4 ]
+      automaton {
+        starting_state: 0
+        final_states: [ 1 ]
+        transition_tail: [ 0, 0 ]
+        transition_head: [ 1, 1 ]
+        transition_label: [ 10, 20 ]
+        exprs { vars: 0 coeffs: 1 }
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        values: [ 10, 0, 1, 10, 1, 2, 20, 2, 0 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 1, 2, 3 ]
+        coeffs: [ 1, 1, 1 ]
+        domain: [ 1, 5 ]
+      }
+    }
+    constraints { bool_or { literals: [ 4 ] } }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model_proto), "");
+
+  const CpSolverResponse response = Solve(model_proto);
+  ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

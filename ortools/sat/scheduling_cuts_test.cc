@@ -856,6 +856,373 @@ TEST(SchedulingCutsOverflowTest, ScaledAffineIntervalsDoNotProduceInvalidCuts) {
   }
 }
 
+TEST(CumulativeEnergyCutGenerator,
+     MakespanWithSubwindowOverloadAfterMakespanMin) {
+  Model model;
+
+  // Task 1 and Task 2 are optional in [5, 10] with size 4, demand 6 on a fixed
+  // capacity of 10, while Task 3 spans [0, 20] so max_end_max = 20 and all
+  // tasks belong to one connected component. makespan has lower bound 0 and LP
+  // value 20.0.
+  // The sub-window [5, 10] (> makespan_min = 0 and < max_end_max = 20) has
+  // available energy 50, while LP energy in [5, 10] is 24 + 24 + 5 * 4 = 68 >
+  // 50.
+  const BooleanVariable b1 = model.Add(NewBooleanVariable());
+  const IntegerVariable b1_view = model.Add(NewIntegerVariable(0, 1));
+  const BooleanVariable b2 = model.Add(NewBooleanVariable());
+  const IntegerVariable b2_view = model.Add(NewIntegerVariable(0, 1));
+  auto* integer_encoder = model.GetOrCreate<IntegerEncoder>();
+  integer_encoder->AssociateToIntegerEqualValue(Literal(b1, true), b1_view,
+                                                IntegerValue(1));
+  integer_encoder->AssociateToIntegerEqualValue(Literal(b2, true), b2_view,
+                                                IntegerValue(1));
+
+  const IntegerVariable start1 = model.Add(NewIntegerVariable(5, 6));
+  const IntegerVariable end1 = model.Add(NewIntegerVariable(9, 10));
+  const IntegerVariable size1 = model.Add(NewIntegerVariable(4, 4));
+  const IntervalVariable i1 =
+      model.Add(NewOptionalInterval(start1, end1, size1, Literal(b1, true)));
+
+  const IntegerVariable start2 = model.Add(NewIntegerVariable(5, 6));
+  const IntegerVariable end2 = model.Add(NewIntegerVariable(9, 10));
+  const IntegerVariable size2 = model.Add(NewIntegerVariable(4, 4));
+  const IntervalVariable i2 =
+      model.Add(NewOptionalInterval(start2, end2, size2, Literal(b2, true)));
+
+  const IntegerVariable start3 = model.Add(NewIntegerVariable(0, 5));
+  const IntegerVariable end3 = model.Add(NewIntegerVariable(10, 20));
+  const IntegerVariable size3 = model.Add(NewIntegerVariable(10, 10));
+  const IntervalVariable i3 = model.Add(NewInterval(start3, end3, size3));
+
+  const IntegerVariable makespan = model.Add(NewIntegerVariable(0, 20));
+
+  SchedulingConstraintHelper* helper =
+      model.GetOrCreate<IntervalsRepository>()->GetOrCreateHelper(
+          /*enforcement_literals=*/{}, {i1, i2, i3});
+  SchedulingDemandHelper* demands_helper = new SchedulingDemandHelper(
+      {AffineExpression(IntegerValue(6)), AffineExpression(IntegerValue(6)),
+       AffineExpression(IntegerValue(4))},
+      helper, &model);
+  model.TakeOwnership(demands_helper);
+
+  CutGenerator cumulative = CreateCumulativeEnergyCutGenerator(
+      helper, demands_helper, AffineExpression(IntegerValue(10)),
+      AffineExpression(makespan), &model);
+  LinearConstraintManager* const manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  lp_values[b1_view] = 1.0;
+  lp_values[b2_view] = 1.0;
+  lp_values[makespan] = 20.0;
+
+  cumulative.generate_cuts(manager);
+  ASSERT_EQ(manager->num_cuts(), 1);
+  const LinearConstraint& cut = manager->AllConstraints().front().constraint;
+  // Cuts off the infeasible solution (b1 = 1, b2 = 1).
+  EXPECT_GT(ComputeActivity(cut, lp_values), ToDouble(cut.ub));
+  // Keeps feasible solutions (b1 = 1, b2 = 0) and (b1 = 0, b2 = 1).
+  lp_values[b2_view] = 0.0;
+  EXPECT_LE(ComputeActivity(cut, lp_values), ToDouble(cut.ub));
+  lp_values[b1_view] = 0.0;
+  lp_values[b2_view] = 1.0;
+  EXPECT_LE(ComputeActivity(cut, lp_values), ToDouble(cut.ub));
+}
+
+TEST(CumulativeTimeTableCutGeneratorTest,
+     AbortsOnUnpropagatedDecomposedEnergy) {
+  Model model;
+
+  const IntegerVariable start1 = model.Add(NewIntegerVariable(0, 3));
+  const IntegerVariable end1 = model.Add(NewIntegerVariable(7, 10));
+  const IntegerVariable size1 = model.Add(NewIntegerVariable(7, 7));
+  const IntervalVariable i1 = model.Add(NewInterval(start1, end1, size1));
+
+  const IntegerVariable start2 = model.Add(NewIntegerVariable(3, 6));
+  const IntegerVariable end2 = model.Add(NewIntegerVariable(10, 13));
+  const IntegerVariable size2 = model.Add(NewIntegerVariable(7, 7));
+  const IntervalVariable i2 = model.Add(NewInterval(start2, end2, size2));
+
+  const IntegerVariable demand1 = model.Add(NewIntegerVariable(5, 10));
+  const IntegerVariable demand2 = model.Add(NewIntegerVariable(5, 10));
+  const IntegerVariable capacity = model.Add(NewIntegerVariable(10, 10));
+
+  const BooleanVariable b1 = model.Add(NewBooleanVariable());
+  const BooleanVariable b2 = model.Add(NewBooleanVariable());
+  const IntegerVariable b1_view = model.Add(NewIntegerVariable(0, 1));
+  const IntegerVariable b2_view = model.Add(NewIntegerVariable(0, 1));
+  auto* integer_encoder = model.GetOrCreate<IntegerEncoder>();
+  integer_encoder->AssociateToIntegerEqualValue(Literal(b1, true), b1_view,
+                                                IntegerValue(1));
+  integer_encoder->AssociateToIntegerEqualValue(Literal(b2, true), b2_view,
+                                                IntegerValue(1));
+
+  SchedulingConstraintHelper* helper =
+      model.GetOrCreate<IntervalsRepository>()->GetOrCreateHelper(
+          /*enforcement_literals=*/{}, {i1, i2});
+  SchedulingDemandHelper* demands_helper =
+      new SchedulingDemandHelper({demand1, demand2}, helper, &model);
+  model.TakeOwnership(demands_helper);
+  // Branch 1 has fixed_demand = 12 > demand1_max = 10, so decomposed energy is
+  // not propagated to the demand bounds.
+  demands_helper->OverrideDecomposedEnergies(
+      {{{Literal(b1, true), IntegerValue(7), IntegerValue(12)},
+        {Literal(b2, true), IntegerValue(7), IntegerValue(5)}},
+       {}});
+
+  CutGenerator cumulative = CreateCumulativeTimeTableCutGenerator(
+      helper, demands_helper, capacity, &model);
+  LinearConstraintManager* const manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  lp_values[demand1] = 8.0;
+  lp_values[demand2] = 8.0;
+  lp_values[capacity] = 10.0;
+  lp_values[b1_view] = 0.5;
+  lp_values[b2_view] = 0.5;
+
+  EXPECT_TRUE(cumulative.generate_cuts(manager));
+  EXPECT_EQ(manager->num_cuts(), 0);
+}
+
+TEST(CumulativeTimeTableCutGeneratorTest, OptionalTaskDoesNotTagEnergy) {
+  Model model;
+
+  const IntegerVariable start1 = model.Add(NewIntegerVariable(0, 3));
+  const IntegerVariable end1 = model.Add(NewIntegerVariable(7, 10));
+  const IntegerVariable size1 = model.Add(NewIntegerVariable(7, 7));
+  const IntervalVariable i1 = model.Add(NewInterval(start1, end1, size1));
+
+  const BooleanVariable presence = model.Add(NewBooleanVariable());
+  const IntegerVariable presence_view = model.Add(NewIntegerVariable(0, 1));
+  const BooleanVariable alt1 = model.Add(NewBooleanVariable());
+  const BooleanVariable alt2 = model.Add(NewBooleanVariable());
+  auto* integer_encoder = model.GetOrCreate<IntegerEncoder>();
+  integer_encoder->AssociateToIntegerEqualValue(Literal(presence, true),
+                                                presence_view, IntegerValue(1));
+
+  const IntegerVariable start2 = model.Add(NewIntegerVariable(3, 6));
+  const IntegerVariable end2 = model.Add(NewIntegerVariable(10, 13));
+  const IntegerVariable size2 = model.Add(NewIntegerVariable(5, 7));
+  const IntervalVariable i2 = model.Add(
+      NewOptionalInterval(start2, end2, size2, Literal(presence, true)));
+
+  const IntegerVariable demand1 = model.Add(NewIntegerVariable(5, 10));
+  const IntegerVariable demand2 = model.Add(NewIntegerVariable(3, 10));
+  const IntegerVariable capacity = model.Add(NewIntegerVariable(10, 10));
+
+  SchedulingConstraintHelper* helper =
+      model.GetOrCreate<IntervalsRepository>()->GetOrCreateHelper(
+          /*enforcement_literals=*/{}, {i1, i2});
+  SchedulingDemandHelper* demands_helper =
+      new SchedulingDemandHelper({demand1, demand2}, helper, &model);
+  model.TakeOwnership(demands_helper);
+  demands_helper->OverrideDecomposedEnergies(
+      {{},
+       {{Literal(alt1, true), IntegerValue(5), IntegerValue(10)},
+        {Literal(alt2, true), IntegerValue(7), IntegerValue(3)}}});
+
+  CutGenerator cumulative = CreateCumulativeTimeTableCutGenerator(
+      helper, demands_helper, capacity, &model);
+  LinearConstraintManager* const manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  lp_values[presence_view] = 1.0;
+  lp_values[demand1] = 8.0;
+  lp_values[demand2] = 7.0;
+  lp_values[capacity] = 10.0;
+
+  EXPECT_TRUE(cumulative.generate_cuts(manager));
+  ASSERT_EQ(manager->num_cuts(), 1);
+  EXPECT_TRUE(
+      manager->type_to_num_cuts().contains("CumulativeTimeTable_optional"));
+  EXPECT_FALSE(manager->type_to_num_cuts().contains(
+      "CumulativeTimeTable_optional_energy"));
+}
+
+TEST(NoOverlapPrecedenceCutGeneratorTest,
+     InfeasiblePairEmitsDetectedPrecedenceNotBalas) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+
+  const IntegerValue one(1);
+  // Task 1: start in [0, 3], size = 5 -> end in [5, 8].
+  // Task 2: start in [1, 4], size = 5 -> end in [6, 9].
+  // Neither task can precede the other (end_min_1 = 5 > start_max_2 = 4 and
+  // end_min_2 = 6 > start_max_1 = 3).
+  const IntegerVariable start1 = model.Add(NewIntegerVariable(0, 3));
+  const IntegerValue size1(5);
+  const IntervalVariable i1 = intervals_repository->CreateInterval(
+      start1, AffineExpression(start1, one, size1), AffineExpression(size1),
+      kNoLiteralIndex, /*add_linear_relation=*/false);
+
+  const IntegerVariable start2 = model.Add(NewIntegerVariable(1, 4));
+  const IntegerValue size2(5);
+  const IntervalVariable i2 = intervals_repository->CreateInterval(
+      start2, AffineExpression(start2, one, size2), AffineExpression(size2),
+      kNoLiteralIndex, /*add_linear_relation=*/false);
+
+  CutGenerator disjunctive = CreateNoOverlapPrecedenceCutGenerator(
+      intervals_repository->GetOrCreateHelper(/*enforcement_literals=*/{},
+                                              {i1, i2}),
+      &model);
+  LinearConstraintManager* const manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  lp_values[start1] = 0.0;
+  lp_values[NegationOf(start1)] = 0.0;
+  lp_values[start2] = 1.0;
+  lp_values[NegationOf(start2)] = -1.0;
+
+  EXPECT_TRUE(disjunctive.generate_cuts(manager));
+  ASSERT_EQ(manager->num_cuts(), 1);
+  EXPECT_TRUE(
+      manager->type_to_num_cuts().contains("NoOverlapDetectedPrecedence"));
+  EXPECT_FALSE(
+      manager->type_to_num_cuts().contains("NoOverlapDisjunctionOnStart"));
+  EXPECT_THAT(manager->AllConstraints().front().constraint.DebugString(),
+              EndsWith("1*I0 -1*I1 <= -5"));
+}
+
+TEST(ComputeMinSumOfEndMinsTest, CompletionTimeEventUsesDecomposedEnergyMin) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+
+  const IntegerVariable start = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable size = model.Add(NewIntegerVariable(2, 4));
+  const IntegerVariable end = model.Add(NewIntegerVariable(2, 14));
+  const IntervalVariable interval = model.Add(NewInterval(start, end, size));
+  const IntegerVariable demand = model.Add(NewIntegerVariable(3, 6));
+
+  const BooleanVariable b1 = model.Add(NewBooleanVariable());
+  const BooleanVariable b2 = model.Add(NewBooleanVariable());
+
+  SchedulingConstraintHelper* helper = intervals_repository->GetOrCreateHelper(
+      /*enforcement_literals=*/{}, {interval});
+  SchedulingDemandHelper* demands_helper =
+      new SchedulingDemandHelper({demand}, helper, &model);
+  model.TakeOwnership(demands_helper);
+  // Base demand_min * size_min = 3 * 2 = 6, while decomposed energy is 12 on
+  // every alternative (2 * 6 = 12 and 4 * 3 = 12).
+  demands_helper->OverrideDecomposedEnergies(
+      {{{Literal(b1, true), IntegerValue(2), IntegerValue(6)},
+        {Literal(b2, true), IntegerValue(4), IntegerValue(3)}}});
+  ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+  ASSERT_TRUE(demands_helper->CacheAllEnergyValues());
+
+  const CompletionTimeEvent event(0, helper, demands_helper);
+  EXPECT_EQ(event.energy_min, IntegerValue(12));
+  EXPECT_TRUE(event.use_decomposed_energy_min);
+}
+
+TEST(ComputeMinSumOfEndMinsTest, CutUsePrecedencesResetsBetweenCalls) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+  const IntegerValue one(1);
+
+  std::vector<IntervalVariable> intervals;
+  for (int i = 0; i < 3; ++i) {
+    const IntegerVariable s = model.Add(NewIntegerVariable(0, 20));
+    intervals.push_back(intervals_repository->CreateInterval(
+        s, AffineExpression(s, one, IntegerValue(3)), IntegerValue(3),
+        kNoLiteralIndex, /*add_linear_relation=*/false));
+  }
+  SchedulingConstraintHelper* helper = intervals_repository->GetOrCreateHelper(
+      /*enforcement_literals=*/{}, intervals);
+  ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+
+  std::vector<std::unique_ptr<CompletionTimeEvent>> events;
+  for (int i = 0; i < 3; ++i) {
+    events.push_back(std::make_unique<CompletionTimeEvent>(i, helper, nullptr));
+  }
+  CtExhaustiveHelper ct_helper;
+  ct_helper.Init(absl::MakeSpan(events), &model);
+
+  IntegerValue min_sum_of_end_mins(0);
+  IntegerValue min_sum_of_weighted_end_mins(0);
+  bool cut_use_precedences = true;
+  int exploration_credit = 100;
+  std::vector<CompletionTimeEvent*> events_ptr = {
+      events[0].get(), events[1].get(), events[2].get()};
+
+  ASSERT_EQ(ComputeMinSumOfWeightedEndMins(
+                absl::MakeSpan(events_ptr), IntegerValue(1), 0.01, 0.01,
+                ct_helper, min_sum_of_end_mins, min_sum_of_weighted_end_mins,
+                cut_use_precedences, exploration_credit),
+            CompletionTimeExplorationStatus::FINISHED);
+  EXPECT_FALSE(cut_use_precedences);
+}
+
+TEST(CumulativeCompletionTimeCutGeneratorTest,
+     ExhaustiveWeightedCutTagsEnergy) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+  const IntegerValue one(1);
+
+  const IntegerVariable start0 = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable size0 = model.Add(NewIntegerVariable(2, 4));
+  const IntegerVariable end0 = model.Add(NewIntegerVariable(2, 14));
+  const IntervalVariable i0 = model.Add(NewInterval(start0, end0, size0));
+  const IntegerVariable demand0 = model.Add(NewIntegerVariable(3, 6));
+  const BooleanVariable b1 = model.Add(NewBooleanVariable());
+  const BooleanVariable b2 = model.Add(NewBooleanVariable());
+
+  const IntegerVariable start1 = model.Add(NewIntegerVariable(0, 10));
+  const AffineExpression end1(start1, one, IntegerValue(3));
+  const IntervalVariable i1 = intervals_repository->CreateInterval(
+      start1, end1, IntegerValue(3), kNoLiteralIndex,
+      /*add_linear_relation=*/false);
+  const IntegerVariable start2 = model.Add(NewIntegerVariable(0, 10));
+  const AffineExpression end2(start2, one, IntegerValue(3));
+  const IntervalVariable i2 = intervals_repository->CreateInterval(
+      start2, end2, IntegerValue(3), kNoLiteralIndex,
+      /*add_linear_relation=*/false);
+
+  SchedulingConstraintHelper* helper = intervals_repository->GetOrCreateHelper(
+      /*enforcement_literals=*/{}, {i0, i1, i2});
+  SchedulingDemandHelper* demands_helper =
+      new SchedulingDemandHelper({demand0, AffineExpression(IntegerValue(4)),
+                                  AffineExpression(IntegerValue(4))},
+                                 helper, &model);
+  model.TakeOwnership(demands_helper);
+  demands_helper->OverrideDecomposedEnergies(
+      {{{Literal(b1, true), IntegerValue(2), IntegerValue(6)},
+        {Literal(b2, true), IntegerValue(4), IntegerValue(3)}},
+       {},
+       {}});
+
+  CutGenerator ct_cuts = CreateCumulativeCompletionTimeCutGenerator(
+      helper, demands_helper, AffineExpression(IntegerValue(6)), &model);
+  LinearConstraintManager* const manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  lp_values[end0] = 2.0;
+  lp_values[start1] = 0.0;
+  lp_values[start2] = 0.0;
+
+  EXPECT_TRUE(ct_cuts.generate_cuts(manager));
+  EXPECT_TRUE(manager->type_to_num_cuts().contains(
+      "CumulativeCompletionTimeExhaustive_energy_weighted"));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

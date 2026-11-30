@@ -32,7 +32,7 @@
 namespace operations_research {
 namespace sat {
 
-void CanonicalizeTable(PresolveContext* context, ConstraintProto* ct) {
+void NormalizeTable(PresolveContext* context, ConstraintProto* ct) {
   DCHECK(ct->table().vars().empty());
   if (ct->table().exprs().empty()) {
     CHECK(ct->table().values().empty());
@@ -40,7 +40,7 @@ void CanonicalizeTable(PresolveContext* context, ConstraintProto* ct) {
   }
 
   if (ct->table().values().empty()) {
-    // Make the trivial table constraint canonical.
+    // Make the trivial table constraint normalized.
     ct->mutable_table()->clear_exprs();
     ct->mutable_table()->add_exprs()->set_offset(0);
     return;
@@ -176,6 +176,25 @@ void CanonicalizeTable(PresolveContext* context, ConstraintProto* ct) {
   for (const std::vector<int64_t>& tuple : new_tuples) {
     ct->mutable_table()->mutable_values()->Add(tuple.begin(), tuple.end());
   }
+}
+
+bool TableNeedsNormalization(const ConstraintProto& ct,
+                             const PresolveContext& context) {
+  const TableConstraintProto& table = ct.table();
+  if (table.values().empty()) {
+    return !table.exprs().empty() &&
+           (table.exprs_size() != 1 || table.exprs(0).offset() != 0 ||
+            !table.exprs(0).vars().empty());
+  }
+  absl::flat_hash_set<int> seen_vars;
+  for (const LinearExpressionProto& expr : table.exprs()) {
+    if (expr.offset() != 0 || expr.vars_size() != 1 || expr.coeffs(0) != 1 ||
+        context.IsFixed(expr.vars(0)) ||
+        !seen_vars.insert(expr.vars(0)).second) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void CompressTuples(absl::Span<const int64_t> domain_sizes,

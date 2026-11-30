@@ -147,6 +147,14 @@ struct AffineExpr {
     return H::combine(std::move(h), expr.var, expr.coeff, expr.offset);
   }
 
+  // Evaluates `var * coeff + offset` against `solution`.
+  int64_t ValueAt(absl::Span<const int64_t> solution) const {
+    if (is_constant()) return offset;
+    DCHECK_GE(var, 0);
+    DCHECK_LT(var, solution.size());
+    return solution[var] * coeff + offset;
+  }
+
   std::string ToString() const;
 
   template <typename Sink>

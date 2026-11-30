@@ -912,9 +912,8 @@ FeasibilityStatus DualBoundStrengthening::Strengthen(PresolveContext* context) {
     for (IntegerVariable var(0); var < num_locks_.size(); ++var) {
       const int ref = VarDomination::IntegerVariableToRef(var);
       const int positive_ref = PositiveRef(ref);
-      if (context->IsFixed(positive_ref)) continue;
+      if (!context->VariableIsUnfixedRepresentative(positive_ref)) continue;
       if (context->VariableIsNotUsedAnymore(positive_ref)) continue;
-      if (context->VariableWasRemoved(positive_ref)) continue;
 
       if (num_locks_[var] != 1) continue;
       ++inner_work;
@@ -1046,6 +1045,7 @@ FeasibilityStatus DualBoundStrengthening::Strengthen(PresolveContext* context) {
             ct.enforcement_literal().size() == 1 &&
             ct.enforcement_literal(0) == NegatedRef(ref)) {
           const int var = ct.linear().vars(0);
+          if (!context->VariableIsUnfixedRepresentative(var)) continue;
           const Domain var_domain = context->DomainOf(var);
           const Domain rhs = ReadDomainFromProto(ct.linear())
                                  .InverseMultiplicationBy(ct.linear().coeffs(0))
@@ -2301,6 +2301,7 @@ FeasibilityStatus ExploitDominanceRelations(const VarDomination& var_domination,
           }
         }
 
+        if (!context->VariableIsUnfixedRepresentative(positive_ref)) continue;
         if (!context->CanBeUsedAsLiteral(positive_ref)) continue;
         const absl::Span<const IntegerVariable> dominating_vars =
             var_domination.DominatingVariables(ref);
@@ -2308,9 +2309,8 @@ FeasibilityStatus ExploitDominanceRelations(const VarDomination& var_domination,
         for (const IntegerVariable dom : dominating_vars) {
           if (increase_is_forbidden[dom]) continue;
           const int dom_ref = VarDomination::IntegerVariableToRef(dom);
-          if (context->IsFixed(dom_ref)) continue;
+          if (!context->VariableIsUnfixedRepresentative(dom_ref)) continue;
           if (context->VariableIsNotUsedAnymore(dom_ref)) continue;
-          if (context->VariableWasRemoved(PositiveRef(dom_ref))) continue;
           if (!context->CanBeUsedAsLiteral(dom_ref)) continue;
           if (implications.contains({ref, dom_ref})) continue;
 

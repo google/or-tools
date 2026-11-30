@@ -3080,6 +3080,10 @@ bool CpModelSolver::ValidateInputProto() {
 
 bool CpModelSolver::CopyInputProto() {
   if (!options_.copy_input_proto) return true;
+  if (shared_time_limit_->LimitReached()) {
+    SOLVER_LOG(logger_, "Stopped before initial copy.");
+    return false;
+  }
 
   SOLVER_LOG(logger_, "");
   SOLVER_LOG(logger_, "Initial ", CpModelStats(model_proto_));
@@ -3197,6 +3201,27 @@ bool CpModelSolver::Presolve() {
   // Delete the context as soon as the presolve is done. Note that only
   // postsolve_mapping_ and mapping_proto_ are needed for postsolve.
   context.reset(nullptr);
+
+  // If presolve timed out and skipped finalization, stop immediately to avoid
+  // post-presolve symmetry detection and SharedClasses setup on an unfinalized
+  // model.
+  if (presolve_status == CpSolverStatus::UNKNOWN &&
+      shared_time_limit_->LimitReached()) {
+    SOLVER_LOG(logger_, "Stopped after presolve.");
+    if (presolved_model_proto_->has_objective()) {
+      if (presolved_model_proto_->objective().domain().empty()) {
+        FillDomainInProto(Domain(kint64min, kint64max),
+                          presolved_model_proto_->mutable_objective());
+      }
+      shared_response_manager_->InitializeObjective(*presolved_model_proto_);
+    }
+    CpSolverResponse status_response;
+    shared_response_manager_->FillSolveStatsInResponse(model_,
+                                                       &status_response);
+    shared_response_manager_->AppendResponseToBeMerged(status_response);
+    shared_response_manager_->NotifyPresolveEnd(CpModelProto());
+    return false;
+  }
 
   // If the objective was a floating point one, do some postprocessing on
   // responses and best-bound callbacks.
@@ -3777,9 +3802,17 @@ class DirectSolverThread : public CpModelSolver {
     shared_time_limit_->Stop();
     thread_pool_.reset();
 
+    // `shared_time_limit_` belongs to `direct_solver_model_`, while
+    // `global_model_`'s ModelSharedTimeLimit is an independent limit (started
+    // earlier, tracking presolve deterministic time and external stop
+    // booleans). Checking both preserves any feasible solution found here if
+    // presolve aborted early on `global_model_`'s limit (safe after joining
+    // `thread_pool_`).
     if (limit_reached || shared_response_manager_->ProblemIsSolved() ||
         (shared_response_manager_->HasFeasibleSolution() &&
-         params_.stop_after_first_solution())) {
+         (params_.stop_after_first_solution() ||
+          global_model_->GetOrCreate<ModelSharedTimeLimit>()
+              ->LimitReached()))) {
       SolverLogger* logger = model_->GetOrCreate<SolverLogger>();
       logger->EnableLogging(params_.log_search_progress());
       logger->SetLogToStdOut(params_.log_to_stdout());
@@ -3950,6 +3983,7 @@ class DefaultCpModelSolver : public CpModelSolver {
     if (params_.cp_model_direct_solve() && params_.num_workers() > 1 &&
         params_.cp_model_presolve() && !params_.check_lrat_proof() &&
         !params_.output_lrat_proof() && !params_.enumerate_all_solutions() &&
+        !shared_time_limit_->LimitReached() &&
         model_proto_.assumptions().empty()) {
       StartDirectSolver();
     }

@@ -57,10 +57,11 @@ FeasibilityStatus ExpandAlwaysFalseConstraint(int c, PresolveContext* context,
   if (ct.enforcement_literal().empty()) {
     return context->NotifyUnsat(message);
   }
-  context->AddConstraint([&ct](ConstraintProto* new_ct) {
+  context->AddConstraint([&ct, context](ConstraintProto* new_ct) {
     BoolArgumentProto* bool_or = new_ct->mutable_bool_or();
     for (const int literal : ct.enforcement_literal()) {
-      bool_or->add_literals(NegatedRef(literal));
+      bool_or->add_literals(
+          NegatedRef(context->GetLiteralRepresentative(literal)));
     }
   });
   context->ClearConstraint(c);
@@ -195,15 +196,19 @@ class EnforcedDomains {
     }
     std::sort(vars.begin(), vars.end());
     const ConstraintProto& ct = context_->Constraint(c_);
+    LinearExpressionProto expr;
     for (const int var : vars) {
       // enforcement_literal => var in domain
       const Domain& domain = domains_.at(var);
+      expr.Clear();
+      expr.add_vars(var);
+      expr.add_coeffs(1);
+      context_->CanonicalizeLinearExpression({}, &expr);
       context_->AddEnforcedConstraint(
-          ct, [var, &domain](ConstraintProto* new_ct) {
+          ct, [&expr, &domain](ConstraintProto* new_ct) {
             LinearConstraintProto* const lin = new_ct->mutable_linear();
-            lin->add_vars(var);
-            lin->add_coeffs(1);
             FillDomainInProto(domain, lin);
+            AddLinearExpressionToLinearConstraint(expr, 1, lin);
           });
     }
   }
@@ -1074,12 +1079,14 @@ void ExpandElementWhenTargetShareVarWithIndex(
   for (const int64_t v : reduced_index_var_domain.Values()) {
     const int64_t index_value = AffineExpressionValueAt(index, v);
     const int64_t target_value = AffineExpressionValueAt(target, v);
-    const LinearExpressionProto& expr = element.exprs(index_value);
     const int index_lit = context->GetOrCreateVarValueEncoding(index_var, v);
+    LinearExpressionProto canonical_expr = element.exprs(index_value);
+    context->CanonicalizeLinearExpression({}, &canonical_expr);
     context->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
       new_ct->add_enforcement_literal(index_lit);
       FillDomainInProto(target_value, new_ct->mutable_linear());
-      AddLinearExpressionToLinearConstraint(expr, 1, new_ct->mutable_linear());
+      AddLinearExpressionToLinearConstraint(canonical_expr, 1,
+                                            new_ct->mutable_linear());
     });
   }
 
@@ -1139,8 +1146,9 @@ FeasibilityStatus ExpandConstantArrayElement(
         context->GetOrCreateAffineValueEncoding(target, expr_value);
     if (index_var_literals.size() == 1 && ct.enforcement_literal().empty()) {
       if (context
-              ->StoreBooleanEqualityRelation(target_literal,
-                                             index_var_literals[0])
+              ->StoreBooleanEqualityRelation(
+                  target_literal,
+                  context->GetLiteralRepresentative(index_var_literals[0]))
               .unsat()) {
         return kUnsat;
       }
@@ -1149,7 +1157,8 @@ FeasibilityStatus ExpandConstantArrayElement(
       context->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
         new_ct->mutable_exactly_one()->add_literals(NegatedRef(target_literal));
         for (const int64_t lit : index_var_literals) {
-          new_ct->mutable_exactly_one()->add_literals(lit);
+          new_ct->mutable_exactly_one()->add_literals(
+              context->GetLiteralRepresentative(lit));
         }
       });
     }
@@ -1274,12 +1283,13 @@ FeasibilityStatus ExpandVariableElement(
         DCHECK_LT(index_value, element.exprs_size());
         const int index_lit =
             context->GetOrCreateVarValueEncoding(index_var, v);
-        const LinearExpressionProto& expr = element.exprs(index_value);
+        LinearExpressionProto canonical_expr = element.exprs(index_value);
+        context->CanonicalizeLinearExpression({}, &canonical_expr);
 
         context->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
           new_ct->add_enforcement_literal(index_lit);
           FillDomainInProto(target_domain, new_ct->mutable_linear());
-          AddLinearExpressionToLinearConstraint(expr, 1,
+          AddLinearExpressionToLinearConstraint(canonical_expr, 1,
                                                 new_ct->mutable_linear());
         });
       }
@@ -1336,21 +1346,31 @@ FeasibilityStatus ExpandVariableElement(
       }
     } else {
       const int index_lit = context->GetOrCreateVarValueEncoding(index_var, v);
-      if (context->IsFixed(target)) {
-        if (context->IsFixed(expr)) {
-          DCHECK_EQ(context->FixedValue(target), context->FixedValue(expr));
+      // `GetOrCreateVarValueEncoding(index_var, v)` can canonicalize a size-2
+      // `index_var` into a Boolean representative, demoting `index_var` if it
+      // also appears in `target` or `expr`.
+      LinearExpressionProto canonical_target = target;
+      context->CanonicalizeLinearExpression({}, &canonical_target);
+      LinearExpressionProto canonical_expr = expr;
+      context->CanonicalizeLinearExpression({}, &canonical_expr);
+      if (context->IsFixed(canonical_target)) {
+        if (context->IsFixed(canonical_expr)) {
+          DCHECK_EQ(context->FixedValue(canonical_target),
+                    context->FixedValue(canonical_expr));
         } else {
-          add_imply_eq_value_ct(expr, context->FixedValue(target), index_lit);
+          add_imply_eq_value_ct(
+              canonical_expr, context->FixedValue(canonical_target), index_lit);
         }
-      } else if (context->IsFixed(expr)) {
-        add_imply_eq_value_ct(target, context->FixedValue(expr), index_lit);
+      } else if (context->IsFixed(canonical_expr)) {
+        add_imply_eq_value_ct(canonical_target,
+                              context->FixedValue(canonical_expr), index_lit);
       } else {  // target and expr are not fixed.
         context->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
           new_ct->add_enforcement_literal(index_lit);
           FillDomainInProto(0, new_ct->mutable_linear());
-          AddLinearExpressionToLinearConstraint(target, -1,
+          AddLinearExpressionToLinearConstraint(canonical_target, -1,
                                                 new_ct->mutable_linear());
-          AddLinearExpressionToLinearConstraint(expr, 1,
+          AddLinearExpressionToLinearConstraint(canonical_expr, 1,
                                                 new_ct->mutable_linear());
         });
       }
@@ -1488,10 +1508,14 @@ FeasibilityStatus LinkLiteralsAndValues(
   // Using an exactly one conveys more structure and has a better linear
   // relaxation. Even if we could theoretically infer it back from the other
   // encoding.
-  for (const auto& [encoding_lit, support] : encoding_lit_to_support) {
+  for (const auto& [raw_encoding_lit, support] : encoding_lit_to_support) {
     CHECK(!support.empty());
+    const int encoding_lit =
+        context->GetLiteralRepresentative(raw_encoding_lit);
     if (support.size() == 1 && enforcement_literals.empty()) {
-      if (context->StoreBooleanEqualityRelation(encoding_lit, support[0])
+      if (context
+              ->StoreBooleanEqualityRelation(
+                  encoding_lit, context->GetLiteralRepresentative(support[0]))
               .unsat()) {
         return kUnsat;
       }
@@ -1501,7 +1525,7 @@ FeasibilityStatus LinkLiteralsAndValues(
             BoolArgumentProto* exo = new_ct->mutable_exactly_one();
             exo->add_literals(NegatedRef(encoding_lit));
             for (const int lit : support) {
-              exo->add_literals(lit);
+              exo->add_literals(context->GetLiteralRepresentative(lit));
             }
           });
     }
@@ -1519,14 +1543,16 @@ void AddImplyInReachableValues(
     PresolveContext* context) {
   gtl::STLSortAndRemoveDuplicates(&reachable_values);
   if (reachable_values.size() == encoding.size()) return;  // No constraint.
+  const int rep_literal = context->GetLiteralRepresentative(literal);
   if (reachable_values.size() <= encoding.size() / 2) {
     // Bool or encoding.
     context->AddEnforcedConstraint(
         enforcement_literals, [&](ConstraintProto* new_ct) {
-          new_ct->add_enforcement_literal(literal);
+          new_ct->add_enforcement_literal(rep_literal);
           BoolArgumentProto* bool_or = new_ct->mutable_bool_or();
           for (const int64_t v : reachable_values) {
-            bool_or->add_literals(encoding.at(v));
+            bool_or->add_literals(
+                context->GetLiteralRepresentative(encoding.at(v)));
           }
         });
   } else {
@@ -1535,11 +1561,12 @@ void AddImplyInReachableValues(
                                      reachable_values.end());
     context->AddEnforcedConstraint(
         enforcement_literals, [&](ConstraintProto* new_ct) {
-          new_ct->add_enforcement_literal(literal);
+          new_ct->add_enforcement_literal(rep_literal);
           BoolArgumentProto* bool_and = new_ct->mutable_bool_and();
           for (const auto [value, enc_lit] : encoding) {
             if (!set.contains(value)) {
-              bool_and->add_literals(NegatedRef(enc_lit));
+              bool_and->add_literals(
+                  NegatedRef(context->GetLiteralRepresentative(enc_lit)));
             }
           }
         });
@@ -1789,12 +1816,18 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
       for (int i = 0; i < num_tuples; ++i) {
         context->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
           auto* bool_or = new_ct->mutable_bool_or();
-          bool_or->add_literals(NegatedRef(in_encoding.at(in_states[i])));
-          bool_or->add_literals(NegatedRef(encoding.at(labels[i])));
-          bool_or->add_literals(out_encoding.at(out_states[i]));
+          bool_or->add_literals(NegatedRef(
+              context->GetLiteralRepresentative(in_encoding.at(in_states[i]))));
+          bool_or->add_literals(NegatedRef(
+              context->GetLiteralRepresentative(encoding.at(labels[i]))));
+          bool_or->add_literals(context->GetLiteralRepresentative(
+              out_encoding.at(out_states[i])));
         });
       }
 
+      for (auto& [state, lit] : out_encoding) {
+        lit = context->GetLiteralRepresentative(lit);
+      }
       in_encoding.swap(out_encoding);
       out_encoding.clear();
       continue;
@@ -1818,11 +1851,14 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
       for (int i = 0; i < num_tuples; ++i) {
         int tuple_literal;
         if (in_count[in_states[i]] == 1 && !in_encoding.empty()) {
-          tuple_literal = in_encoding[in_states[i]];
+          tuple_literal =
+              context->GetLiteralRepresentative(in_encoding[in_states[i]]);
         } else if (transition_count[labels[i]] == 1 && !encoding.empty()) {
-          tuple_literal = encoding[labels[i]];
+          tuple_literal =
+              context->GetLiteralRepresentative(encoding[labels[i]]);
         } else if (out_count[out_states[i]] == 1 && !out_encoding.empty()) {
-          tuple_literal = out_encoding[out_states[i]];
+          tuple_literal =
+              context->GetLiteralRepresentative(out_encoding[out_states[i]]);
         } else {
           tuple_literal = context->NewBoolVar("automaton expansion");
           new_transition_vars.push_back(
@@ -1859,6 +1895,9 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
       }
     }
 
+    for (auto& [state, lit] : out_encoding) {
+      lit = context->GetLiteralRepresentative(lit);
+    }
     in_encoding.swap(out_encoding);
     out_encoding.clear();
   }
@@ -1875,7 +1914,7 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
   return kOk;
 }
 
-bool TableIsInCanonicalForm(const ConstraintProto& ct) {
+bool TableIsNormalized(const ConstraintProto& ct) {
   const TableConstraintProto& table = ct.table();
   if (!table.vars().empty()) {
     LOG(ERROR) << "Table is in the legacy format.";
@@ -1921,7 +1960,7 @@ bool TableIsInCanonicalForm(const ConstraintProto& ct) {
 
 void ExpandNegativeTable(int c, PresolveContext* context) {
   const ConstraintProto& ct = context->Constraint(c);
-  DCHECK(TableIsInCanonicalForm(ct));
+  DCHECK(TableIsNormalized(ct));
   const TableConstraintProto& table = ct.table();
   if (table.values().empty()) {  // Early exit.
     context->UpdateRuleStats("table: empty negated constraint");
@@ -2117,14 +2156,18 @@ FeasibilityStatus AddSizeTwoTable(
   auto add_support_constraint =
       [context, &num_clause_added, &num_large_clause_added, &num_implications,
        &num_exo_added, &num_equivalences_added](
-          int lit, absl::Span<const int> support_literals, int max_support_size,
+          int raw_lit, absl::Span<const int> support_literals,
+          int max_support_size,
           const absl::btree_map<int, std::vector<int>>& other_map)
       -> FeasibilityStatus {
     if (support_literals.size() == max_support_size) return kOk;
+    const int lit = context->GetLiteralRepresentative(raw_lit);
     if (support_literals.size() == 1) {
-      const int support_literal = support_literals.front();
-      const auto& it = other_map.find(support_literal);
+      const int raw_support_literal = support_literals.front();
+      const auto& it = other_map.find(raw_support_literal);
       CHECK(it != other_map.end());
+      const int support_literal =
+          context->GetLiteralRepresentative(raw_support_literal);
       if (it->second.size() > 1) {
         context->AddImplication(lit, support_literal);
         num_implications++;
@@ -2149,7 +2192,8 @@ FeasibilityStatus AddSizeTwoTable(
         context->AddConstraint([&](ConstraintProto* new_ct) {
           BoolArgumentProto* exo = new_ct->mutable_exactly_one();
           for (const int support_literal : support_literals) {
-            exo->add_literals(support_literal);
+            exo->add_literals(
+                context->GetLiteralRepresentative(support_literal));
           }
           exo->add_literals(NegatedRef(lit));
         });
@@ -2158,7 +2202,8 @@ FeasibilityStatus AddSizeTwoTable(
         context->AddConstraint([&](ConstraintProto* new_ct) {
           BoolArgumentProto* bool_or = new_ct->mutable_bool_or();
           for (const int support_literal : support_literals) {
-            bool_or->add_literals(support_literal);
+            bool_or->add_literals(
+                context->GetLiteralRepresentative(support_literal));
           }
           bool_or->add_literals(NegatedRef(lit));
         });
@@ -2565,7 +2610,7 @@ void CompressAndExpandPositiveTable(int c, bool last_column_is_cost,
 // we can remove the need to create tuple literals.
 FeasibilityStatus ExpandPositiveTable(int c, PresolveContext* context) {
   const ConstraintProto& ct = context->Constraint(c);
-  DCHECK(TableIsInCanonicalForm(ct));
+  DCHECK(TableIsNormalized(ct));
   const TableConstraintProto& table = ct.table();
   if (table.exprs().empty()) {
     CHECK(table.values().empty());
@@ -3186,6 +3231,20 @@ FeasibilityStatus ExpandCpModel(PresolveContext* context) {
   ScanModelForAllDiffExpansion(*context, var_will_be_fully_encoded,
                                var_to_num_eq_neq_encoding);
 
+  const auto canonicalize_before_expand =
+      [context](int c, ConstraintProto::ConstraintCase expected_case,
+                bool* skip, FeasibilityStatus* status) {
+        if (context->CanonicalizeConstraint(c).unsat()) {
+          *status = kUnsat;
+          return false;
+        }
+        if (context->Constraint(c).constraint_case() != expected_case) {
+          *skip = true;
+          return false;
+        }
+        return true;
+      };
+
   // First pass: we look at constraints that may fully encode variables.
   {
     DeterministicTimer<{.scale = 1.3e-08, .offset = 1.9e-07}> timer(
@@ -3200,40 +3259,78 @@ FeasibilityStatus ExpandCpModel(PresolveContext* context) {
           // This way we don't need to call FinalExpansionForLinearConstraint().
           if (ct.linear().domain().size() > 2 &&
               !context->params().cp_model_presolve()) {
-            ExpandComplexLinearConstraint(c, context);
+            if (canonicalize_before_expand(c, ConstraintProto::kLinear, &skip,
+                                           &status) &&
+                ct.linear().domain().size() > 2) {
+              ExpandComplexLinearConstraint(c, context);
+            } else if (!status.unsat()) {
+              skip = true;
+            }
+          } else {
+            skip = true;
           }
           break;
         case ConstraintProto::kReservoir:
           if (context->params().expand_reservoir_constraints()) {
-            status = ExpandReservoir(c, context);
+            if (canonicalize_before_expand(c, ConstraintProto::kReservoir,
+                                           &skip, &status)) {
+              status = ExpandReservoir(c, context);
+            }
+          } else {
+            skip = true;
           }
           break;
         case ConstraintProto::kCumulative:
           if (context->params().encode_cumulative_as_reservoir()) {
-            status = EncodeCumulativeAsReservoir(c, context);
+            if (canonicalize_before_expand(c, ConstraintProto::kCumulative,
+                                           &skip, &status)) {
+              status = EncodeCumulativeAsReservoir(c, context);
+            }
+          } else {
+            skip = true;
           }
           break;
         case ConstraintProto::kIntMod:
-          status = ExpandIntMod(c, context);
+          if (canonicalize_before_expand(c, ConstraintProto::kIntMod, &skip,
+                                         &status)) {
+            status = ExpandIntMod(c, context);
+          }
           break;
         case ConstraintProto::kIntProd:
-          ExpandIntProd(c, context);
+          if (canonicalize_before_expand(c, ConstraintProto::kIntProd, &skip,
+                                         &status)) {
+            ExpandIntProd(c, context);
+          }
           break;
         case ConstraintProto::kElement:
-          status = ExpandElement(c, context);
+          if (canonicalize_before_expand(c, ConstraintProto::kElement, &skip,
+                                         &status)) {
+            status = ExpandElement(c, context);
+          }
           break;
         case ConstraintProto::kInverse:
-          status = ExpandInverse(c, context);
+          if (canonicalize_before_expand(c, ConstraintProto::kInverse, &skip,
+                                         &status)) {
+            status = ExpandInverse(c, context);
+          }
           break;
         case ConstraintProto::kAutomaton:
-          status = ExpandAutomaton(c, context);
+          if (canonicalize_before_expand(c, ConstraintProto::kAutomaton, &skip,
+                                         &status)) {
+            status = ExpandAutomaton(c, context);
+          }
           break;
         case ConstraintProto::kTable:
+          if (!canonicalize_before_expand(c, ConstraintProto::kTable, &skip,
+                                          &status)) {
+            break;
+          }
           if (!context->params().cp_model_presolve() ||
-              context->time_limit()->LimitReached()) {
+              context->time_limit()->LimitReached() ||
+              TableNeedsNormalization(ct, *context)) {
             context->ModifyConstraint(c,
                                       [context](ConstraintProto* mutable_ct) {
-                                        CanonicalizeTable(context, mutable_ct);
+                                        NormalizeTable(context, mutable_ct);
                                       });
           }
           if (ct.table().negated()) {
@@ -3245,7 +3342,14 @@ FeasibilityStatus ExpandCpModel(PresolveContext* context) {
         case ConstraintProto::kLinMax:
           if (ct.lin_max().exprs().size() <=
               context->params().max_lin_max_size_for_expansion()) {
-            ExpandLinMax(c, context);
+            if (canonicalize_before_expand(c, ConstraintProto::kLinMax, &skip,
+                                           &status) &&
+                ct.lin_max().exprs().size() <=
+                    context->params().max_lin_max_size_for_expansion()) {
+              ExpandLinMax(c, context);
+            } else if (!status.unsat()) {
+              skip = true;
+            }
           } else {
             skip = true;
           }
@@ -3286,12 +3390,19 @@ FeasibilityStatus ExpandCpModel(PresolveContext* context) {
         case ConstraintProto::kExactlyOne:
           // We do those in the second pass since MaybeExpandAllDiff() below may
           // create such constraints.
-          ExpandEnforcedAtMostOneOrExactlyOneConstraint(c, context,
-                                                        &tmp_literals);
+          if (ct.enforcement_literal().empty()) {
+            skip = true;
+          } else {
+            ExpandEnforcedAtMostOneOrExactlyOneConstraint(c, context,
+                                                          &tmp_literals);
+          }
           break;
         case ConstraintProto::kAllDiff:
-          status = MaybeExpandAllDiff(c, context, var_will_be_fully_encoded,
-                                      var_to_num_eq_neq_encoding);
+          if (canonicalize_before_expand(c, ConstraintProto::kAllDiff, &skip,
+                                         &status)) {
+            status = MaybeExpandAllDiff(c, context, var_will_be_fully_encoded,
+                                        var_to_num_eq_neq_encoding);
+          }
           break;
         default:
           skip = true;

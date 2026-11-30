@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -871,6 +872,7 @@ FeasibilityStatus DetectAllEncodedComplexDomain(
 FeasibilityStatus MaybeTransferLinear1ToAnotherVariable(
     VariableEncodingLocalModel& local_model, PresolveContext* context) {
   if (local_model.var == -1) return kOk;
+  if (!context->VariableIsUnfixedRepresentative(local_model.var)) return kOk;
   if (local_model.variable_coeff_in_objective != 0) return kOk;
   if (local_model.single_constraint_using_the_var_outside_the_local_model ==
       -1) {
@@ -878,6 +880,8 @@ FeasibilityStatus MaybeTransferLinear1ToAnotherVariable(
   }
   const int other_c =
       local_model.single_constraint_using_the_var_outside_the_local_model;
+  if (context->CanonicalizeConstraint(other_c).unsat()) return kUnsat;
+  if (!context->VariableIsUnfixedRepresentative(local_model.var)) return kOk;
 
   const std::vector<int>& to_rewrite = local_model.linear1_constraints;
 
@@ -902,12 +906,13 @@ FeasibilityStatus MaybeTransferLinear1ToAnotherVariable(
   // TODO(user): implement more! Note that the linear2 case was tempting, but if
   // we don't have an equality, we can't transfer, and if we do, we actually
   // have affine equivalence already.
+  std::string_view rule_stats;
   if (other_ct.constraint_case() == ConstraintProto::kLinMax &&
       other_ct.lin_max().target().vars().size() == 1 &&
       other_ct.lin_max().target().vars(0) == var &&
       std::abs(other_ct.lin_max().target().coeffs(0)) == 1 &&
       IsAffineIntAbs(other_ct)) {
-    context->UpdateRuleStats("linear1: transferred from abs(X) to X");
+    rule_stats = "linear1: transferred from abs(X) to X";
     const LinearExpressionProto& target = other_ct.lin_max().target();
     const LinearExpressionProto& expr = other_ct.lin_max().exprs(0);
     transfer_f = [target = target, expr = expr](const Domain& implied) {
@@ -931,15 +936,54 @@ FeasibilityStatus MaybeTransferLinear1ToAnotherVariable(
     return kOk;
   }
 
-  // Applies transfer_f to all linear1.
-  const Domain var_domain = context->DomainOf(var);
+  // Canonicalize and validate all `to_rewrite` constraints before mutating any
+  // constraint or transferring `var`'s domain.
+  for (const int c : to_rewrite) {
+    if (context->CanonicalizeConstraint(c).unsat()) return kUnsat;
+  }
+  if (!context->VariableIsUnfixedRepresentative(var) ||
+      !context->VariableIsUnfixedRepresentative(
+          other_ct.lin_max().exprs(0).vars(0))) {
+    return kOk;
+  }
+  const auto mentions_var = [var](int ref) { return PositiveRef(ref) == var; };
   for (const int c : to_rewrite) {
     const ConstraintProto& ct = context->Constraint(c);
-    if (ct.linear().vars(0) != var || ct.linear().coeffs(0) != 1) {
+    if (ct.constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET) continue;
+    if (absl::c_any_of(ct.enforcement_literal(), mentions_var)) {
+      LOG(INFO) << "Aborted in MaybeTransferLinear1ToAnotherVariable()";
+      return kOk;
+    }
+    if (ct.constraint_case() == ConstraintProto::kBoolOr &&
+        absl::c_none_of(ct.bool_or().literals(), mentions_var)) {
+      continue;
+    }
+    if (ct.constraint_case() != ConstraintProto::kLinear ||
+        ct.linear().vars_size() != 1 || ct.linear().vars(0) != var ||
+        ct.linear().coeffs(0) != 1) {
       // This shouldn't happen.
       LOG(INFO) << "Aborted in MaybeTransferLinear1ToAnotherVariable()";
       return kOk;
     }
+  }
+
+  context->UpdateRuleStats(rule_stats);
+
+  // Propagate `var`'s own domain onto `new_var` first (including any unenforced
+  // `linear1` absorbed into `DomainOf(var)` during canonicalization above), so
+  // removing `other_c` and `var` preserves `DomainOf(var)` during postsolve.
+  const Domain var_domain = context->DomainOf(var);
+  {
+    const auto [new_var, new_domain] = transfer_f(var_domain);
+    if (context->IntersectDomainWith(new_var, new_domain).unsat()) {
+      return kUnsat;
+    }
+  }
+
+  // Applies transfer_f to all remaining linear1 constraints.
+  for (const int c : to_rewrite) {
+    const ConstraintProto& ct = context->Constraint(c);
+    if (ct.constraint_case() != ConstraintProto::kLinear) continue;
 
     const Domain implied =
         var_domain.IntersectionWith(ReadDomainFromProto(ct.linear()));

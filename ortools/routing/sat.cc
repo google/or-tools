@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <utility>
 #include <vector>
@@ -672,9 +673,10 @@ void AddGeneralizedPickupDeliveryConstraints(
 // by 1 in comparison to the routing::Model. Each start node has only 1
 // incoming arc (from depot), each end node has only 1 outgoing arc (to
 // depot). The mapping from CPModelProto arcs to their corresponding arc
-// variable is returned.
-ArcVarMap PopulateGeneralizedRouteModelFromRoutingModel(
-    const routing::Model& model, CpModelProto* cp_model) {
+// variable is returned, or std::nullopt if `stop_search()` becomes true.
+std::optional<ArcVarMap> PopulateGeneralizedRouteModelFromRoutingModel(
+    const routing::Model& model, const std::function<bool()>& stop_search,
+    CpModelProto* cp_model) {
   ArcVarMap arc_vars;
   const int depot = 0;
   const int num_nodes = model.Nexts().size();
@@ -813,6 +815,7 @@ ArcVarMap PopulateGeneralizedRouteModelFromRoutingModel(
       }
     }
   }
+  if (stop_search()) return std::nullopt;
   // Limit the number of routes to the maximum number of vehicles.
   {
     AddLinearConstraint(
@@ -884,7 +887,11 @@ ArcVarMap PopulateGeneralizedRouteModelFromRoutingModel(
   std::vector<absl::flat_hash_map<int, int>> vehicle_class_performs_arc(
       num_vehicle_classes);
   // Set "arc" costs.
+  // Check the time limit periodically rather than on every arc to keep overhead
+  // negligible while still aborting promptly on large models.
+  int num_arcs = 0;
   for (const auto [arc, arc_var] : arc_vars) {
+    if ((++num_arcs % 2048) == 0 && stop_search()) return std::nullopt;
     const auto [cp_tail, cp_head] = arc;
     if (cp_tail == depot || cp_head == depot) continue;
     const int tail = cp_tail - 1;
@@ -951,6 +958,7 @@ ArcVarMap PopulateGeneralizedRouteModelFromRoutingModel(
 
   AddGeneralizedPickupDeliveryConstraints(
       model, arc_vars, vehicle_performs_node, is_unperformed, cp_model);
+  if (stop_search()) return std::nullopt;
 
   AddGeneralizedDimensions(model, arc_vars, vehicle_performs_node,
                            vehicle_class_performs_arc, cp_model);
@@ -1084,29 +1092,38 @@ void AddSolutionAsHintToModel(const Assignment* solution,
 // Returns the response of the search.
 CpSolverResponse SolveRoutingModel(
     const CpModelProto& cp_model, absl::Duration remaining_time,
-    std::atomic<bool>* interrupt_solve,
+    routing::Model* routing_model,
     const RoutingSearchParameters& search_parameters,
     const std::function<void(const CpSolverResponse& response)>& observer) {
   // Copying to set remaining time.
   SatParameters sat_parameters = search_parameters.sat_parameters();
-  if (!sat_parameters.has_max_time_in_seconds()) {
+  const bool limited_by_routing_time =
+      !sat_parameters.has_max_time_in_seconds() ||
+      absl::Seconds(sat_parameters.max_time_in_seconds()) > remaining_time;
+  if (limited_by_routing_time) {
     sat_parameters.set_max_time_in_seconds(
         absl::ToDoubleSeconds(remaining_time));
-  } else {
-    sat_parameters.set_max_time_in_seconds(
-        std::min(absl::ToDoubleSeconds(remaining_time),
-                 sat_parameters.max_time_in_seconds()));
   }
   Model model;
   model.Add(NewSatParameters(sat_parameters));
-  model.GetOrCreate<TimeLimit>()->RegisterExternalBooleanAsLimit(
-      interrupt_solve);
+  TimeLimit* const time_limit = model.GetOrCreate<TimeLimit>();
+  time_limit->RegisterExternalBooleanAsLimit(
+      routing_model->GetMutableCPSatInterrupt());
   if (observer != nullptr) {
     model.Add(NewFeasibleSolutionObserver(observer));
   }
   // TODO(user): Add an option to dump the CP-SAT model or check if the
   // cp_model_dump_file flag in cp_model_solver.cc is good enough.
-  return SolveCpModel(cp_model, &model);
+  const CpSolverResponse response = SolveCpModel(cp_model, &model);
+  if (response.status() == CpSolverStatus::UNKNOWN && limited_by_routing_time &&
+      time_limit->GetTimeLeft() == 0.0 &&
+      time_limit->CurrentState() == TimeLimit::State::kTime) {
+    // CP-SAT receives a slacked time limit (before the full routing limit
+    // elapses); expire the routing limit so UpdateStatusOnFailure() reports
+    // ROUTING_FAIL_TIMEOUT instead of ROUTING_FAIL.
+    routing_model->UpdateTimeLimit(absl::ZeroDuration());
+  }
+  return response;
 }
 
 // Check if all the nodes are present in arcs. Otherwise, CP-SAT solver may
@@ -1132,9 +1149,6 @@ bool SolveModelWithSat(routing::Model* model, SearchStats* search_stats,
                        const RoutingSearchParameters& search_parameters,
                        const Assignment* initial_solution,
                        Assignment* solution) {
-  // Adding a bit of slack to the time limit for the CP-SAT solver.
-  const absl::Duration remaining_time = model->RemainingTime() * 0.95;
-  const absl::Time deadline = model->solver()->Now() + remaining_time;
   sat::CpModelProto cp_model;
   cp_model.mutable_objective()->set_scaling_factor(
       search_parameters.log_cost_scaling_factor());
@@ -1142,14 +1156,35 @@ bool SolveModelWithSat(routing::Model* model, SearchStats* search_stats,
   const sat::CpObjectiveProto& objective = cp_model.objective();
   const std::function<void(const sat::CpSolverResponse& response)>
       null_observer;
+  std::atomic<bool>* const interrupt = model->GetMutableCPSatInterrupt();
+  const auto stop_search = [model, interrupt]() {
+    if (interrupt->load(std::memory_order_relaxed)) return true;
+    if (model->CheckLimit(model->TimeBuffer())) {
+      // Stopped due to the time buffer (possibly before the full limit
+      // elapsed), not external cancellation; expire the limit so
+      // UpdateStatusOnFailure() reports ROUTING_FAIL_TIMEOUT in the routing
+      // model.
+      model->UpdateTimeLimit(absl::ZeroDuration());
+      return true;
+    }
+    return false;
+  };
   if (search_parameters.use_generalized_cp_sat() == BOOL_TRUE ||
       !sat::RoutingModelCanBeSolvedBySat(*model)) {
-    const sat::ArcVarMap arc_vars =
-        sat::PopulateGeneralizedRouteModelFromRoutingModel(*model, &cp_model);
+    const std::optional<sat::ArcVarMap> generalized_arc_vars =
+        sat::PopulateGeneralizedRouteModelFromRoutingModel(*model, stop_search,
+                                                           &cp_model);
+    if (!generalized_arc_vars.has_value()) return false;
+    const sat::ArcVarMap& arc_vars = *generalized_arc_vars;
     const int max_node_index = model->Nexts().size() + model->vehicles();
     if (!sat::IsFeasibleArcVarMap(arc_vars, max_node_index)) return false;
     sat::AddSolutionAsHintToGeneralizedModel(initial_solution, *model, arc_vars,
                                              &cp_model);
+    if (stop_search()) return false;
+    // Adding a bit of slack to the time limit for the CP-SAT solver.
+    const absl::Duration remaining_time =
+        std::max(absl::ZeroDuration(), model->RemainingTime() * 0.95);
+    const absl::Time deadline = model->solver()->Now() + remaining_time;
     const std::function<void(const sat::CpSolverResponse& response)> observer =
         search_parameters.report_intermediate_cp_sat_solutions() ?
         [model, &objective, &arc_vars, solution, deadline]
@@ -1167,8 +1202,7 @@ bool SolveModelWithSat(routing::Model* model, SearchStats* search_stats,
         } : null_observer;
     if (search_stats) search_stats->num_generalized_cp_sat_calls_in_routing++;
     return sat::ConvertGeneralizedResponseToSolution(
-        sat::SolveRoutingModel(cp_model, remaining_time,
-                               model->GetMutableCPSatInterrupt(),
+        sat::SolveRoutingModel(cp_model, remaining_time, model,
                                search_parameters, observer),
         objective, *model, arc_vars, solution);
   }
@@ -1176,6 +1210,11 @@ bool SolveModelWithSat(routing::Model* model, SearchStats* search_stats,
   const sat::ArcVarMap arc_vars =
       sat::PopulateModelFromRoutingModel(*model, &cp_model);
   sat::AddSolutionAsHintToModel(initial_solution, *model, arc_vars, &cp_model);
+  if (stop_search()) return false;
+  // Adding a bit of slack to the time limit for the CP-SAT solver.
+  const absl::Duration remaining_time =
+      std::max(absl::ZeroDuration(), model->RemainingTime() * 0.95);
+  const absl::Time deadline = model->solver()->Now() + remaining_time;
   const std::function<void(const sat::CpSolverResponse& response)> observer =
       search_parameters.report_intermediate_cp_sat_solutions() ?
       [model, &objective, &arc_vars, solution, deadline]
@@ -1191,9 +1230,8 @@ bool SolveModelWithSat(routing::Model* model, SearchStats* search_stats,
       } : null_observer;
   if (search_stats) search_stats->num_cp_sat_calls_in_routing++;
   return sat::ConvertToSolution(
-      sat::SolveRoutingModel(cp_model, remaining_time,
-                             model->GetMutableCPSatInterrupt(),
-                             search_parameters, observer),
+      sat::SolveRoutingModel(cp_model, remaining_time, model, search_parameters,
+                             observer),
       objective, *model, arc_vars, solution);
 }
 

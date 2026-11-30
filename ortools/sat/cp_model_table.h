@@ -28,11 +28,17 @@
 namespace operations_research {
 namespace sat {
 
-// Canonicalizes the table constraint by removing all unreachable tuples, and
-// all columns which have the same variable as a previous column.
-//
-// This also sorts all the tuples and removes all fixed columns from the table.
-void CanonicalizeTable(PresolveContext* context, ConstraintProto* ct);
+// Normalizes the table constraint so every column expression has the form
+// `1 * var + 0` with distinct unfixed variables, removing unreachable tuples,
+// fixed columns, and columns which have the same variable as a previous column,
+// and sorting the remaining tuples.
+void NormalizeTable(PresolveContext* context, ConstraintProto* ct);
+
+// Returns true if `ct.table()` has fixed, scaled, offset, or duplicate-variable
+// expressions (or an unnormalized empty-tuples representation) requiring a
+// `NormalizeTable()` pass before expansion.
+bool TableNeedsNormalization(const ConstraintProto& ct,
+                             const PresolveContext& context);
 
 // This method tries to compress a list of tuples by merging complementary
 // tuples, that is a set of tuples that only differ on one variable, and that
