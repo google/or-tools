@@ -3737,7 +3737,11 @@ void Model::UpdateStatusOnFailure(
     const RoutingSearchParameters& search_parameters, int64_t start_time_ns) {
   const absl::Duration elapsed_time =
       absl::Nanoseconds(absl::GetCurrentTimeNanos() - start_time_ns);
-  if (elapsed_time >= GetTimeLimit(search_parameters)) {
+  // Check both the total wall time since InitializeSearch() (which includes
+  // setup before `limit_` is armed) and `limit_` itself via CheckLimit() (which
+  // sub-solvers like CP-SAT may expire early when stopping on their slacked
+  // time limit or time buffer).
+  if (elapsed_time >= GetTimeLimit(search_parameters) || CheckLimit()) {
     status_ = RoutingSearchStatus::ROUTING_FAIL_TIMEOUT;
   } else {
     status_ = RoutingSearchStatus::ROUTING_FAIL;
