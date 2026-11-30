@@ -4,6 +4,17 @@
 #   python3 tools/build/bazel2cmake.py examples/python/BUILD.bazel
 
 add_python_binary(
+  NAME bzl_py_example_appointments_py3
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/appointments.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_appointments_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/appointments_py_test.bintest
+  ENVIRONMENT BINTEST_appointments_py3=$<TARGET_FILE:bzl_py_example_appointments_py3>
+)
+
+add_python_binary(
   NAME bzl_py_example_arc_flow_cutting_stock_sat_py3
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/arc_flow_cutting_stock_sat.py
 )
@@ -103,6 +114,17 @@ ortools_cxx_bintest(
 )
 
 add_python_binary(
+  NAME bzl_py_example_cryptarithm_sat_py3
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/cryptarithm_sat.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_cryptarithm_sat_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/cryptarithm_sat_py_test.bintest
+  ENVIRONMENT BINTEST_cryptarithm_sat_py3=$<TARGET_FILE:bzl_py_example_cryptarithm_sat_py3>
+)
+
+add_python_binary(
   NAME bzl_py_example_flexible_job_shop_sat_py3
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/flexible_job_shop_sat.py
 )
@@ -126,6 +148,17 @@ ortools_cxx_bintest(
 )
 
 add_python_binary(
+  NAME bzl_py_example_golomb8_py3
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/golomb8.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_golomb8_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/golomb8_py_test.bintest
+  ENVIRONMENT BINTEST_golomb8_py3=$<TARGET_FILE:bzl_py_example_golomb8_py3>
+)
+
+add_python_binary(
   NAME bzl_py_example_golomb_sat_py3
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/golomb_sat.py
 )
@@ -145,6 +178,28 @@ ortools_cxx_bintest(
   NAME bzl_py_example_hidato_sat_py_test
   SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/hidato_sat_py_test.bintest
   ENVIRONMENT BINTEST_hidato_sat_py3=$<TARGET_FILE:bzl_py_example_hidato_sat_py3>
+)
+
+add_python_binary(
+  NAME bzl_py_example_horse_jumping_show_py3
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/horse_jumping_show.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_horse_jumping_show_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/horse_jumping_show_py_test.bintest
+  ENVIRONMENT BINTEST_horse_jumping_show_py3=$<TARGET_FILE:bzl_py_example_horse_jumping_show_py3>
+)
+
+add_python_binary(
+  NAME bzl_py_example_integer_programming_py3
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/integer_programming.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_integer_programming_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/integer_programming_py_test.bintest
+  ENVIRONMENT BINTEST_integer_programming_py3=$<TARGET_FILE:bzl_py_example_integer_programming_py3>
 )
 
 add_python_binary(
@@ -206,6 +261,45 @@ ortools_cxx_bintest(
 )
 
 add_python_binary(
+  NAME bzl_py_example_linear_assignment_api_py3
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/linear_assignment_api.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_linear_assignment_api_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/linear_assignment_api_py_test.bintest
+  ENVIRONMENT BINTEST_linear_assignment_api_py3=$<TARGET_FILE:bzl_py_example_linear_assignment_api_py3>
+)
+
+add_python_binary(
+  NAME bzl_py_example_linear_programming_py3
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/linear_programming.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_linear_programming_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/linear_programming_py_test.bintest
+  ENVIRONMENT BINTEST_linear_programming_py3=$<TARGET_FILE:bzl_py_example_linear_programming_py3>
+)
+
+add_python_binary(
+  NAME bzl_py_example_magic_sequence_distribute_py3
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/magic_sequence_distribute.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_magic_sequence_distribute_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/magic_sequence_distribute_py_test.bintest
+  ENVIRONMENT BINTEST_magic_sequence_distribute_py3=$<TARGET_FILE:bzl_py_example_magic_sequence_distribute_py3>
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_magic_sequence_distribute_with_arg_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/magic_sequence_distribute_with_arg_py_test.bintest
+  ENVIRONMENT BINTEST_magic_sequence_distribute_py3=$<TARGET_FILE:bzl_py_example_magic_sequence_distribute_py3>
+)
+
+add_python_binary(
   NAME bzl_py_example_maximize_combinations_sat_py3
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/maximize_combinations_sat.py
 )
@@ -225,6 +319,17 @@ ortools_cxx_bintest(
   NAME bzl_py_example_maze_escape_sat_py_test
   SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/maze_escape_sat_py_test.bintest
   ENVIRONMENT BINTEST_maze_escape_sat_py3=$<TARGET_FILE:bzl_py_example_maze_escape_sat_py3>
+)
+
+add_python_binary(
+  NAME bzl_py_example_memory_layout_and_infeasibility_sat_py3
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/memory_layout_and_infeasibility_sat.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_memory_layout_and_infeasibility_sat_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/memory_layout_and_infeasibility_sat_py_test.bintest
+  ENVIRONMENT BINTEST_memory_layout_and_infeasibility_sat_py3=$<TARGET_FILE:bzl_py_example_memory_layout_and_infeasibility_sat_py3>
 )
 
 add_python_binary(
@@ -249,6 +354,17 @@ ortools_cxx_bintest(
   SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/no_wait_baking_scheduling_sat_py_test.bintest
   ENVIRONMENT BINTEST_no_wait_baking_scheduling_sat_py3=$<TARGET_FILE:bzl_py_example_no_wait_baking_scheduling_sat_py3>
   DISABLED
+)
+
+add_python_binary(
+  NAME bzl_py_example_nqueens_sat_py3
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/nqueens_sat.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_nqueens_sat_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/nqueens_sat_py_test.bintest
+  ENVIRONMENT BINTEST_nqueens_sat_py3=$<TARGET_FILE:bzl_py_example_nqueens_sat_py3>
 )
 
 add_python_binary(
@@ -322,6 +438,17 @@ ortools_cxx_bintest(
 )
 
 add_python_binary(
+  NAME bzl_py_example_pyflow_example_py3
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/pyflow_example.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_pyflow_example_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/pyflow_example_py_test.bintest
+  ENVIRONMENT BINTEST_pyflow_example_py3=$<TARGET_FILE:bzl_py_example_pyflow_example_py3>
+)
+
+add_python_binary(
   NAME bzl_py_example_qubo_sat_py3
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/qubo_sat.py
 )
@@ -354,6 +481,30 @@ add_python_binary(
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/rcpsp_sat.py
 )
 
+ortools_cxx_bintest(
+  NAME bzl_py_example_rcpsp_sat_rip1_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/rcpsp_sat_rip1_py_test.bintest
+  ENVIRONMENT
+    BINTEST_rcpsp_sat_py3=$<TARGET_FILE:bzl_py_example_rcpsp_sat_py3>
+    BINTEST_rip1.sch=${CMAKE_SOURCE_DIR}/ortools/scheduling/testdata/rip1.sch
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_rcpsp_sat_testset_mm30_psp3_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/rcpsp_sat_testset_mm30_psp3_py_test.bintest
+  ENVIRONMENT
+    BINTEST_rcpsp_sat_py3=$<TARGET_FILE:bzl_py_example_rcpsp_sat_py3>
+    BINTEST_testset_mm30_psp3.sch=${CMAKE_SOURCE_DIR}/ortools/scheduling/testdata/testset_mm30_psp3.sch
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_rcpsp_sat_ubo_10_psp2_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/rcpsp_sat_ubo_10_psp2_py_test.bintest
+  ENVIRONMENT
+    BINTEST_rcpsp_sat_py3=$<TARGET_FILE:bzl_py_example_rcpsp_sat_py3>
+    BINTEST_ubo_10_psp2.sch=${CMAKE_SOURCE_DIR}/ortools/scheduling/testdata/ubo_10_psp2.sch
+)
+
 add_python_binary(
   NAME bzl_py_example_shift_scheduling_sat_py3
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/shift_scheduling_sat.py
@@ -375,6 +526,17 @@ ortools_cxx_bintest(
   SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/single_machine_scheduling_with_setup_release_due_dates_sat_py_test.bintest
   ENVIRONMENT BINTEST_single_machine_scheduling_with_setup_release_due_dates_sat_py3=$<TARGET_FILE:bzl_py_example_single_machine_scheduling_with_setup_release_due_dates_sat_py3>
   DISABLED
+)
+
+add_python_binary(
+  NAME bzl_py_example_spillover_sat
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/spillover_sat.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_spillover_sat_test_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/spillover_sat_test_py_test.bintest
+  ENVIRONMENT BINTEST_spillover_sat=$<TARGET_FILE:bzl_py_example_spillover_sat>
 )
 
 add_python_binary(
@@ -490,6 +652,17 @@ ortools_cxx_bintest(
   SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/wedding_optimal_chart_sat_py_test.bintest
   ENVIRONMENT BINTEST_wedding_optimal_chart_sat_py3=$<TARGET_FILE:bzl_py_example_wedding_optimal_chart_sat_py3>
   DISABLED
+)
+
+add_python_binary(
+  NAME bzl_py_example_weighted_latency_problem_sat_py3
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/weighted_latency_problem_sat.py
+)
+
+ortools_cxx_bintest(
+  NAME bzl_py_example_weighted_latency_problem_sat_py_test
+  SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/weighted_latency_problem_sat_py_test.bintest
+  ENVIRONMENT BINTEST_weighted_latency_problem_sat_py3=$<TARGET_FILE:bzl_py_example_weighted_latency_problem_sat_py3>
 )
 
 add_python_binary(
