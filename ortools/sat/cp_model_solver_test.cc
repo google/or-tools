@@ -7547,6 +7547,66 @@ TEST(LoadCpModelTest, PresolveSkipsFinalizationOnExpiredLimit) {
   EXPECT_EQ(response_with_domains.tightened_variables_size(), 0);
 }
 
+TEST(SolveCpModelTest, TimeTableEdgeFindingLargeHorizonCapacityOverflow) {
+  // Regression test for https://github.com/google/or-tools/issues/5672.
+  // max_demand * H <= INT64_MAX, but capacity * H > INT64_MAX.
+  constexpr int64_t kHorizon = 6248110797LL;
+  constexpr int64_t kCapacity = 2147483647LL;
+  const std::vector<std::pair<int64_t, int64_t>> tasks = {
+      {748103, 731363471},
+      {590310, 687781569},
+      {739147, 1273983580},
+  };
+
+  CpModelProto model_proto;
+  const int makespan = AddVariable(0, kHorizon, &model_proto);
+  std::vector<int> interval_indices;
+  for (int i = 0; i < tasks.size(); ++i) {
+    const auto [dur, dem] = tasks[i];
+    const int s = AddVariable(0, kHorizon - dur - i, &model_proto);
+    const int e = AddVariable(dur, kHorizon, &model_proto);
+
+    const int interval_idx = model_proto.constraints_size();
+    IntervalConstraintProto* interval =
+        model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(s);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_size()->set_offset(dur);
+    interval->mutable_end()->add_vars(e);
+    interval->mutable_end()->add_coeffs(1);
+    interval_indices.push_back(interval_idx);
+
+    LinearConstraintProto* makespan_ct =
+        model_proto.add_constraints()->mutable_linear();
+    makespan_ct->add_vars(makespan);
+    makespan_ct->add_coeffs(1);
+    makespan_ct->add_vars(e);
+    makespan_ct->add_coeffs(-1);
+    makespan_ct->add_domain(0);
+    makespan_ct->add_domain(kHorizon);
+  }
+  CumulativeConstraintProto* cumulative =
+      model_proto.add_constraints()->mutable_cumulative();
+  cumulative->mutable_capacity()->set_offset(kCapacity);
+  for (int i = 0; i < tasks.size(); ++i) {
+    cumulative->add_intervals(interval_indices[i]);
+    cumulative->add_demands()->set_offset(tasks[i].second);
+  }
+  model_proto.mutable_objective()->add_vars(makespan);
+  model_proto.mutable_objective()->add_coeffs(1);
+
+  for (const int num_workers : {1, 8}) {
+    SatParameters params;
+    params.set_num_workers(num_workers);
+    params.set_random_seed(42);
+    const CpSolverResponse response = SolveWithParameters(model_proto, params);
+    ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL)
+        << "num_workers=" << num_workers;
+    EXPECT_EQ(response.objective_value(), 1329457.0)
+        << "num_workers=" << num_workers;
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

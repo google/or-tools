@@ -155,23 +155,27 @@ void TimeTableEdgeFinding::BuildTimeTable() {
 }
 
 bool TimeTableEdgeFinding::TimeTableEdgeFindingPass() {
+  if (num_tasks_ == 0) return true;
+  const IntegerValue capacity_max = CapacityMax();
+  if (capacity_max < 0) return true;
   if (!demands_->CacheAllEnergyValues()) return true;
 
   IntegerValue earliest_start_min = std::numeric_limits<IntegerValue>::max();
   IntegerValue latest_end_max = std::numeric_limits<IntegerValue>::min();
-  IntegerValue maximum_demand_min = IntegerValue(0);
+  IntegerValue total_energy_min = IntegerValue(0);
+  IntegerValue total_mandatory_demand = IntegerValue(0);
   // Initialize the data structures and build the free parts.
   // --------------------------------------------------------
   for (int t = 0; t < num_tasks_; ++t) {
+    earliest_start_min = std::min(earliest_start_min, helper_->StartMin(t));
+    latest_end_max = std::max(latest_end_max, helper_->EndMax(t));
+    if (!helper_->IsPresent(t)) continue;
+
     // If the task has no mandatory part, then its free part is the task itself.
     const IntegerValue start_max = helper_->StartMax(t);
     const IntegerValue end_min = helper_->EndMin(t);
     const IntegerValue demand_min = demands_->DemandMin(t);
     IntegerValue mandatory_energy(0);
-
-    earliest_start_min = std::min(earliest_start_min, helper_->StartMin(t));
-    latest_end_max = std::max(latest_end_max, helper_->EndMax(t));
-    maximum_demand_min = std::max(maximum_demand_min, demand_min);
 
     if (start_max >= end_min) {
       size_free_[t] = helper_->SizeMin(t);
@@ -179,16 +183,19 @@ bool TimeTableEdgeFinding::TimeTableEdgeFindingPass() {
       const IntegerValue mandatory_size = end_min - start_max;
       size_free_[t] = helper_->SizeMin(t) - mandatory_size;
       mandatory_energy = mandatory_size * demand_min;
+      total_mandatory_demand = CapAddI(total_mandatory_demand, demand_min);
     }
 
     const IntegerValue min_energy = demands_->EnergyMin(t);
+    total_energy_min = CapAddI(total_energy_min, min_energy);
     energy_free_[t] = min_energy - mandatory_energy;
     DCHECK_GE(energy_free_[t], 0);
   }
 
-  if (AtMinOrMaxInt64I(CapProdI(CapSubI(latest_end_max, earliest_start_min),
-                                maximum_demand_min))) {
-    // Avoid possible overflow.
+  const IntegerValue horizon = CapSubI(latest_end_max, earliest_start_min);
+  if (AtMinOrMaxInt64I(horizon) || AtMinOrMaxInt64I(total_energy_min) ||
+      AtMinOrMaxInt64I(total_mandatory_demand)) {
+    // Avoid possible overflow in BuildTimeTable() and energy sums.
     return true;
   }
 
@@ -314,8 +321,13 @@ bool TimeTableEdgeFinding::TimeTableEdgeFindingPass() {
         if (max_task == -1 || demands_->DemandMin(max_task) == 0) continue;
 
         // Compute the amount of energy available to schedule max_task.
+        // If capacity_max * (window_max - window_min) overflows int64_t, then
+        // since energy_free_parts + energy_mandatory + energy_free_[max_task]
+        // <= total_energy_min < kMaxIntegerValue, no propagation is possible
+        // for this window.
         const IntegerValue window_energy =
-            CapacityMax() * (window_max - window_min);
+            CapProdI(capacity_max, window_max - window_min);
+        if (AtMinOrMaxInt64I(window_energy)) continue;
         const IntegerValue energy_mandatory =
             mandatory_energy_before_end_max_[end_task] -
             mandatory_energy_before_start_min_[begin_task];
@@ -334,7 +346,8 @@ bool TimeTableEdgeFinding::TimeTableEdgeFindingPass() {
           // the start as we assume the start push is just stronger. Maybe we
           // should do it in more situations?
           if (energy_free_[max_task] > available_energy &&
-              helper_->EndMin(max_task) <= window_max) {
+              helper_->EndMin(max_task) <= window_max &&
+              window_max < kMaxIntegerValue) {
             FillEnergyInWindowReason(window_min, window_max, max_task);
             demands_->AddEnergyMinReason(max_task);
             helper_->AddStartMinReason(max_task, window_min);
@@ -358,8 +371,8 @@ bool TimeTableEdgeFinding::TimeTableEdgeFindingPass() {
         // Compute the new minimum start time of max_task.
         const IntegerValue max_free_size_that_fit =
             available_energy / demands_->DemandMin(max_task);
-        const IntegerValue new_start =
-            window_max - mandatory_size_in_window - max_free_size_that_fit;
+        const IntegerValue new_start = CapSubI(
+            window_max - mandatory_size_in_window, max_free_size_that_fit);
 
         // Push and explain only if the new start is bigger than the current
         // one.
