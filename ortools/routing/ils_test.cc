@@ -2809,6 +2809,60 @@ TEST(IteratedLocalSearchTest, InfeasibleHintSupportFallback) {
   }
 }
 
+TEST(IteratedLocalSearchTest, TimeLimitAppliesToInitialSolutionSearch) {
+  const int kNumNodes = 5;
+  const int kNumVehicles = 2;
+  IndexManager manager(kNumNodes, kNumVehicles, NodeIndex(0));
+  Model model(manager);
+  // Closing the model with the default parameters sets no time limit.
+  model.CloseModel();
+
+  RoutingSearchParameters search_parameters = DefaultRoutingSearchParameters();
+  *search_parameters.mutable_iterated_local_search_parameters() =
+      RecommendedIteratedLocalSearchParameters();
+  search_parameters.set_first_solution_strategy(
+      FirstSolutionStrategy::PATH_CHEAPEST_ARC);
+  search_parameters.mutable_time_limit()->set_nanos(1);
+
+  // The time limit is reached before the initial solution search starts.
+  EXPECT_EQ(model.SolveWithIteratedLocalSearch(search_parameters), nullptr);
+}
+
+TEST(IteratedLocalSearchTest, NoPerturbationSetupWhenSearchIsOver) {
+  const int kNumNodes = 20;
+  const int kNumVehicles = 1;
+  IndexManager manager(kNumNodes, kNumVehicles, NodeIndex(0));
+  Model model(manager);
+  int64_t num_arc_cost_evaluations = 0;
+  const int cost_index = model.RegisterTransitCallback(
+      [&num_arc_cost_evaluations](int64_t /*from_index*/,
+                                  int64_t /*to_index*/) {
+        ++num_arc_cost_evaluations;
+        return 1;
+      });
+  model.SetArcCostEvaluatorOfAllVehicles(cost_index);
+  model.CloseModel();
+
+  const auto vars = GenerateSequentialNextsAndVehicles(
+      model, /*route_sizes=*/{kNumNodes - 1});
+  const Assignment* hint = CreateAssignment(&model, vars.nexts, vars.vehicles);
+  ASSERT_NE(hint, nullptr);
+  model.SetFirstSolutionHint(hint);
+
+  RoutingSearchParameters search_parameters = DefaultRoutingSearchParameters();
+  *search_parameters.mutable_iterated_local_search_parameters() =
+      RecommendedIteratedLocalSearchParameters();
+  // The restored hint reaches the solution limit.
+  search_parameters.set_solution_limit(1);
+
+  num_arc_cost_evaluations = 0;
+  ASSERT_NE(model.SolveWithIteratedLocalSearch(search_parameters), nullptr);
+  // Restoring the hint evaluates the arcs of its route. Ruin procedures would
+  // evaluate the arcs between all pairs of visits to compute neighbors.
+  const int kNumVisits = kNumNodes - 1;
+  EXPECT_LT(num_arc_cost_evaluations, kNumVisits * (kNumVisits - 1));
+}
+
 TEST(IteratedLocalSearchTest, ZeroVisitsModel) {
   // A model with exactly as many vehicles as nodes, implying 0 visits.
   const int kNumNodes = 2;

@@ -4126,6 +4126,32 @@ const Assignment* Model::SolveWithIteratedLocalSearch(
     return nullptr;
   }
 
+  // TODO(user): This lambda can probably be refactored into a function as a
+  // similar version in used in another place.
+  const auto update_time_limits = [this, start_time_ns, &parameters]() {
+    const absl::Duration elapsed_time =
+        absl::Nanoseconds(absl::GetCurrentTimeNanos() - start_time_ns);
+    const absl::Duration time_left = GetTimeLimit(parameters) - elapsed_time;
+    if (time_left < absl::ZeroDuration()) {
+      return false;
+    }
+    limit_->UpdateLimits(time_left, kint64max, kint64max,
+                         parameters.solution_limit());
+    DCHECK_NE(ls_limit_, nullptr);
+    ls_limit_->UpdateLimits(time_left, kint64max, kint64max, 1);
+    // TODO(user): Come up with a better formula. Ideally this should be
+    // calibrated in the first solution strategies.
+    time_buffer_ = std::min(absl::Seconds(1), time_left * 0.05);
+    return true;
+  };
+
+  // Apply the limits of 'parameters' to the initial solution search as well;
+  // otherwise it runs with the limits set by CloseModelWithParameters() or by
+  // a previous solve.
+  if (!update_time_limits()) {
+    return nullptr;
+  }
+
   if (hint_ != nullptr) {
     // Use the hint as the starting solution, bypassing solve_db_ which would
     // ignore the hint and run first solution heuristics from scratch.
@@ -4136,7 +4162,7 @@ const Assignment* Model::SolveWithIteratedLocalSearch(
         solver_->Compose(solver_->MakeRestoreAssignment(assignment_),
                          CreateSolutionFinalizer(parameters));
     solver_->Solve(restore_hint, monitors_);
-    if (!collect_assignments_->has_solution()) {
+    if (!collect_assignments_->has_solution() && update_time_limits()) {
       // Fallback to solve_db_ if the hint is infeasible.
       LOG(WARNING)
           << "First solution hint could not be restored; falling back to "
@@ -4152,6 +4178,14 @@ const Assignment* Model::SolveWithIteratedLocalSearch(
   Assignment* best_solution = collect_assignments_->last_solution_or_null();
   if (!best_solution) {
     return nullptr;
+  }
+
+  // Building the perturbation can be expensive (ruin procedures compute node
+  // neighbors from the arc costs of all node pairs), so skip it when the
+  // search below would stop before its first iteration.
+  if (!update_time_limits() || interrupt_cp_ ||
+      explored_solutions >= parameters.solution_limit()) {
+    return best_solution;
   }
 
   // The solution that tracks the search trajectory.
@@ -4171,25 +4205,6 @@ const Assignment* Model::SolveWithIteratedLocalSearch(
       [this]() { return CheckLimit(time_buffer_); }, filter_manager);
   perturbation_db =
       solver_->Compose(perturbation_db, CreateSolutionFinalizer(parameters));
-
-  // TODO(user): This lambda can probably be refactored into a function as a
-  // similar version in used in another place.
-  const auto update_time_limits = [this, start_time_ns, &parameters]() {
-    const absl::Duration elapsed_time =
-        absl::Nanoseconds(absl::GetCurrentTimeNanos() - start_time_ns);
-    const absl::Duration time_left = GetTimeLimit(parameters) - elapsed_time;
-    if (time_left < absl::ZeroDuration()) {
-      return false;
-    }
-    limit_->UpdateLimits(time_left, kint64max, kint64max,
-                         parameters.solution_limit());
-    DCHECK_NE(ls_limit_, nullptr);
-    ls_limit_->UpdateLimits(time_left, kint64max, kint64max, 1);
-    // TODO(user): Come up with a better formula. Ideally this should be
-    // calibrated in the first solution strategies.
-    time_buffer_ = std::min(absl::Seconds(1), time_left * 0.05);
-    return true;
-  };
 
   const IteratedLocalSearchParameters& ils_parameters =
       parameters.iterated_local_search_parameters();
