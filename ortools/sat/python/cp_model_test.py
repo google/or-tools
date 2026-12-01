@@ -1070,6 +1070,14 @@ class CpModelTest(absltest.TestCase):
         self.assertLen(model.proto.constraints[0].inverse.f_direct, 5)
         self.assertLen(model.proto.constraints[0].inverse.f_inverse, 5)
 
+    def test_reservoir_constraint_numpy_times(self) -> None:
+        times = np.array([0, 1], dtype=np.int64)
+
+        model = cp_model.CpModel()
+        model.add_reservoir_constraint(times, [1, -1], -1, 1)
+        self.assertLen(model.proto.constraints, 1)
+        self.assertEqual(cp_model.OPTIMAL, cp_model.CpSolver().solve(model))
+
     def test_max_equality(self) -> None:
         model = cp_model.CpModel()
         x = model.new_int_var(0, 4, "x")
