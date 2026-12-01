@@ -863,12 +863,12 @@ PYBIND11_MODULE(routing, m) {
          DOC(operations_research, routing, Model, SetPathEnergyCostOfVehicle));
 
   rm.def("read_assignment", &Model::ReadAssignment, py::arg("file_name"),
-         pybind11::return_value_policy::take_ownership,
+         pybind11::return_value_policy::reference_internal,
          DOC(operations_research, routing, Model, ReadAssignment));
   rm.def("write_assignment", &Model::WriteAssignment, py::arg("file_name"),
          DOC(operations_research, routing, Model, WriteAssignment));
   rm.def("restore_assignment", &Model::RestoreAssignment, py::arg("solution"),
-         pybind11::return_value_policy::take_ownership,
+         pybind11::return_value_policy::reference_internal,
          DOC(operations_research, routing, Model, RestoreAssignment));
   rm.def("read_assignment_from_routes", &Model::ReadAssignmentFromRoutes,
          py::arg("routes"), py::arg("ignore_inactive_indices"),

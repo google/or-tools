@@ -3271,9 +3271,10 @@ PYBIND11_MODULE(constraint_solver, m) {
           py::arg("vars"))
       .def("clear_objective", &Assignment::ClearObjective)
       .def("num_objectives", &Assignment::NumObjectives)
-      .def("objective", &Assignment::Objective)
+      .def("objective", &Assignment::Objective,
+           py::return_value_policy::reference_internal)
       .def("objective_from_index", &Assignment::ObjectiveFromIndex,
-           py::arg("index"))
+           py::return_value_policy::reference_internal, py::arg("index"))
       .def("has_objective", &Assignment::HasObjective)
       .def("has_objective_from_index", &Assignment::HasObjectiveFromIndex,
            py::arg("index"))

@@ -15,6 +15,7 @@
 """Test for routing pybind11 layer."""
 
 import functools
+import gc
 
 from absl.testing import absltest
 
@@ -109,6 +110,44 @@ class ModelTest(absltest.TestCase):
         self.assertEqual(RoutingSearchStatus.ROUTING_OPTIMAL, routing_model.status())
         self.assertIsNotNone(assignment)
         self.assertEqual(0, assignment.objective_value())
+
+    def test_restore_assignment_is_owned_by_model(self) -> None:
+        # RestoreAssignment() returns an assignment owned by the model. Python
+        # must not delete it, otherwise the model frees it a second time.
+        manager = routing.IndexManager(6, 2, 0)
+        routing_model = routing.Model(manager)
+        transit = routing_model.register_transit_callback(
+            lambda i, j: abs(manager.index_to_node(i) - manager.index_to_node(j))
+        )
+        routing_model.set_arc_cost_evaluator_of_all_vehicles(transit)
+        routing_model.close_model()
+        seed = constraint_solver.Assignment(routing_model.solver)
+        self.assertTrue(
+            routing_model.routes_to_assignment([[1, 2], [3, 4, 5]], False, True, seed)
+        )
+        restored = routing_model.restore_assignment(seed)
+        self.assertIsNotNone(restored)
+        self.assertEqual(14, restored.objective_value())
+        del restored
+        gc.collect()
+        self.assertEqual(10, routing_model.solve().objective_value())
+        del routing_model, seed
+        gc.collect()
+
+    def test_assignment_objective_is_owned_by_solver(self) -> None:
+        # Assignment.objective() returns the model cost variable, owned by the
+        # solver. Dropping the Python wrapper must not delete it.
+        manager = routing.IndexManager(4, 1, 0)
+        routing_model = routing.Model(manager)
+        transit = routing_model.register_transit_callback(lambda i, j: 1)
+        routing_model.set_arc_cost_evaluator_of_all_vehicles(transit)
+        solution = routing_model.solve()
+        objective = solution.objective()
+        self.assertIsNotNone(objective)
+        self.assertEqual(4, solution.objective_value())
+        del objective
+        gc.collect()
+        self.assertEqual(4, routing_model.solve().objective_value())
 
     def test_automatic_first_solution_strategy(self) -> None:
         manager = routing.IndexManager(4, 1, 0)
