@@ -230,8 +230,6 @@ void interruptXPRESS(XPRSprob& xprs_prob, CUSTOM_INTERRUPT_REASON reason) {
 #define XPRS_NAN std::numeric_limits<double>::quiet_NaN()
 #endif
 
-using std::unique_ptr;
-
 class XpressMPCallbackContext : public MPCallbackContext {
   friend class XpressInterface;
 
@@ -1162,9 +1160,9 @@ void XpressInterface::ClearConstraint(MPConstraint* const constraint) {
     InvalidateSolutionSynchronization();
 
     int const len = constraint->coefficients_.size();
-    unique_ptr<int[]> rowind(new int[len]);
-    unique_ptr<int[]> colind(new int[len]);
-    unique_ptr<double[]> val(new double[len]);
+    auto rowind = std::make_unique_for_overwrite<int[]>(len);
+    auto colind = std::make_unique_for_overwrite<int[]>(len);
+    auto val = std::make_unique_for_overwrite<double[]>(len);
     int j = 0;
     const auto& coeffs = constraint->coefficients_;
     for (auto coeff : coeffs) {
@@ -1220,8 +1218,8 @@ void XpressInterface::ClearObjective() {
 
   if (support_incremental_extraction_ || (slow_updates_ & SlowClearObjective)) {
     int const num_cols = getnumcols(lp_);
-    unique_ptr<int[]> ind(new int[num_cols]);
-    unique_ptr<double[]> zero(new double[num_cols]);
+    auto ind = std::make_unique_for_overwrite<int[]>(num_cols);
+    auto zero = std::make_unique_for_overwrite<double[]>(num_cols);
     int j = 0;
     const auto& coeffs = solver_->objective_->coefficients_;
     for (auto coeff : coeffs) {
@@ -1369,10 +1367,10 @@ void XpressInterface::ExtractNewVariables() {
   if (new_col_count > 0) {
     // There are non-extracted variables. Extract them now.
 
-    unique_ptr<double[]> obj(new double[new_col_count]);
-    unique_ptr<double[]> lb(new double[new_col_count]);
-    unique_ptr<double[]> ub(new double[new_col_count]);
-    unique_ptr<char[]> ctype(new char[new_col_count]);
+    auto obj = std::make_unique_for_overwrite<double[]>(new_col_count);
+    auto lb = std::make_unique_for_overwrite<double[]>(new_col_count);
+    auto ub = std::make_unique_for_overwrite<double[]>(new_col_count);
+    auto ctype = std::make_unique_for_overwrite<char[]>(new_col_count);
 
     for (int j = 0, var_idx = last_extracted; j < new_col_count;
          ++j, ++var_idx) {
@@ -1406,7 +1404,7 @@ void XpressInterface::ExtractNewVariables() {
 
         // For each column count the size of the intersection with
         // existing constraints.
-        unique_ptr<int[]> collen(new int[new_col_count]);
+        auto collen = std::make_unique_for_overwrite<int[]>(new_col_count);
         for (int j = 0; j < new_col_count; ++j) collen[j] = 0;
         int nonzeros = 0;
         // TODO: Use a bitarray to flag the constraints that actually
@@ -1429,9 +1427,9 @@ void XpressInterface::ExtractNewVariables() {
           // old constraint. We have to create the new columns via
           // XPRSaddcols().
           use_new_cols = false;
-          unique_ptr<int[]> begin(new int[new_col_count + 2]);
-          unique_ptr<int[]> cmatind(new int[nonzeros]);
-          unique_ptr<double[]> cmatval(new double[nonzeros]);
+          auto begin = std::make_unique_for_overwrite<int[]>(new_col_count + 2);
+          auto cmatind = std::make_unique_for_overwrite<int[]>(nonzeros);
+          auto cmatval = std::make_unique_for_overwrite<double[]>(nonzeros);
 
           // Here is how cmatbeg[] is setup:
           // - it is initialized as
@@ -1475,8 +1473,8 @@ void XpressInterface::ExtractNewVariables() {
         // We can just use XPRSnewcols() to create the new variables.
         std::vector<int> collen(new_col_count, 0);
         std::vector<int> cmatbeg(new_col_count, 0);
-        unique_ptr<int[]> cmatind(new int[1]);
-        unique_ptr<double[]> cmatval(new double[1]);
+        auto cmatind = std::make_unique_for_overwrite<int[]>(1);
+        auto cmatval = std::make_unique_for_overwrite<double[]>(1);
         cmatind[0] = 0;
         cmatval[0] = 1.0;
 
@@ -1485,7 +1483,7 @@ void XpressInterface::ExtractNewVariables() {
                                  lb.get(), ub.get()));
 
         int const num_cols = getnumcols(lp_);
-        unique_ptr<int[]> ind(new int[new_col_count]);
+        auto ind = std::make_unique_for_overwrite<int[]>(new_col_count);
         for (int j = 0; j < num_cols; ++j) ind[j] = j;
         CHECK_STATUS(XPRSchgcoltype(lp_, num_cols - last_extracted, ind.get(),
                                     ctype.get()));
@@ -1498,7 +1496,7 @@ void XpressInterface::ExtractNewVariables() {
           // Query the actual number of columns in case we did not
           // manage to extract all columns.
           int const num_cols = getnumcols(lp_);
-          unique_ptr<int[]> ind(new int[new_col_count]);
+          auto ind = std::make_unique_for_overwrite<int[]>(new_col_count);
           for (int j = last_extracted; j < num_cols; ++j)
             ind[j - last_extracted] = j;
           CHECK_STATUS(XPRSchgcoltype(lp_, num_cols - last_extracted, ind.get(),
@@ -1554,12 +1552,12 @@ void XpressInterface::ExtractNewConstraints() {
     for (int c = offset; c < total; ++c) set_constraint_as_extracted(c, true);
 
     try {
-      unique_ptr<int[]> rmatind(new int[num_cols]);
-      unique_ptr<double[]> rmatval(new double[num_cols]);
-      unique_ptr<int[]> rmatbeg(new int[chunk]);
-      unique_ptr<char[]> sense(new char[chunk]);
-      unique_ptr<double[]> rhs(new double[chunk]);
-      unique_ptr<double[]> rngval(new double[chunk]);
+      auto rmatind = std::make_unique_for_overwrite<int[]>(num_cols);
+      auto rmatval = std::make_unique_for_overwrite<double[]>(num_cols);
+      auto rmatbeg = std::make_unique_for_overwrite<int[]>(chunk);
+      auto sense = std::make_unique_for_overwrite<char[]>(chunk);
+      auto rhs = std::make_unique_for_overwrite<double[]>(chunk);
+      auto rngval = std::make_unique_for_overwrite<double[]>(chunk);
       std::vector<int> delayed_rows;
       // Loop over the new constraints, collecting rows for up to
       // CHUNK constraints into the arrays so that adding constraints
@@ -1632,8 +1630,8 @@ void XpressInterface::ExtractObjective() {
   int const num_cols = getnumcols(lp_);
   // DCHECK_EQ(last_variable_index_, num_cols);
 
-  unique_ptr<int[]> ind(new int[num_cols]);
-  unique_ptr<double[]> val(new double[num_cols]);
+  auto ind = std::make_unique_for_overwrite<int[]>(num_cols);
+  auto val = std::make_unique_for_overwrite<double[]>(num_cols);
   for (int j = 0; j < num_cols; ++j) {
     ind[j] = j;
     val[j] = 0.0;
@@ -1958,7 +1956,7 @@ MPSolver::ResultStatus XpressInterface::Solve(MPSolverParameters const& param) {
     // If there is a primal feasible solution then capture it.
     if (feasible) {
       if (num_cols > 0) {
-        unique_ptr<double[]> x(new double[num_cols]);
+        auto x = std::make_unique_for_overwrite<double[]>(num_cols);
         CHECK_STATUS(XPRSgetmipsol(lp_, x.get(), 0));
         for (int i = 0; i < solver_->variables_.size(); ++i) {
           MPVariable* const var = solver_->variables_[i];
@@ -1979,8 +1977,8 @@ MPSolver::ResultStatus XpressInterface::Solve(MPSolverParameters const& param) {
   } else {
     // Continuous problem.
     if (num_cols > 0) {
-      unique_ptr<double[]> x(new double[num_cols]);
-      unique_ptr<double[]> dj(new double[num_cols]);
+      auto x = std::make_unique_for_overwrite<double[]>(num_cols);
+      auto dj = std::make_unique_for_overwrite<double[]>(num_cols);
       if (feasible) CHECK_STATUS(XPRSgetlpsol(lp_, x.get(), 0, 0, dj.get()));
       for (int i = 0; i < solver_->variables_.size(); ++i) {
         MPVariable* const var = solver_->variables_[i];
@@ -2006,7 +2004,7 @@ MPSolver::ResultStatus XpressInterface::Solve(MPSolverParameters const& param) {
     }
 
     if (num_rows > 0) {
-      unique_ptr<double[]> pi(new double[num_rows]);
+      auto pi = std::make_unique_for_overwrite<double[]>(num_rows);
       if (feasible) {
         CHECK_STATUS(XPRSgetlpsol(lp_, 0, 0, pi.get(), 0));
       }
@@ -2225,8 +2223,8 @@ void XpressInterface::AddSolutionHintToOptimizer() {
     // hint is empty, nothing to do
     return;
   }
-  unique_ptr<int[]> col_ind(new int[len]);
-  unique_ptr<double[]> val(new double[len]);
+  auto col_ind = std::make_unique_for_overwrite<int[]>(len);
+  auto val = std::make_unique_for_overwrite<double[]>(len);
 
   for (std::size_t i = 0; i < len; ++i) {
     col_ind[i] = solver_->solution_hint_[i].first->index();
@@ -2294,8 +2292,8 @@ double XpressMPCallbackContext::SuggestSolution(
            "a kMipSolution event. Try another call-back.";
     return NAN;
   }
-  unique_ptr<int[]> colind(new int[len]);
-  unique_ptr<double[]> val(new double[len]);
+  auto colind = std::make_unique_for_overwrite<int[]>(len);
+  auto val = std::make_unique_for_overwrite<double[]>(len);
   int i = 0;
   for (const auto& [var, value] : solution) {
     colind[i] = var->index();

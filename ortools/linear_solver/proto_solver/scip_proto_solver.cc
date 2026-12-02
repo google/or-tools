@@ -23,7 +23,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/cleanup/cleanup.h"
 #include "absl/container/btree_set.h"
 #include "absl/flags/flag.h"
@@ -988,7 +987,7 @@ absl::StatusOr<MPSolutionResponse> ScipSolveProtoInternal(
       response.set_status_str(
           "The model may actually be unbounded: SCIP returned "
           "SCIP_STATUS_INFORUNBD");
-      ABSL_FALLTHROUGH_INTENDED;
+      [[fallthrough]];
     case SCIP_STATUS_INFEASIBLE:
       response.set_status(MPSOLVER_INFEASIBLE);
       break;

@@ -594,8 +594,8 @@ void SCIPInterface::ExtractNewConstraints() {
         max_row_length = ct->coefficients_.size();
       }
     }
-    std::unique_ptr<SCIP_VAR*[]> vars(new SCIP_VAR*[max_row_length]);
-    std::unique_ptr<double[]> coeffs(new double[max_row_length]);
+    auto vars = std::make_unique_for_overwrite<SCIP_VAR*[]>(max_row_length);
+    auto coeffs = std::make_unique_for_overwrite<double[]>(max_row_length);
     // Add each new constraint.
     for (int i = last_constraint_index_; i < total_num_rows; ++i) {
       MPConstraint* const ct = solver_->constraints_[i];

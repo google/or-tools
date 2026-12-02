@@ -300,8 +300,8 @@ MPSolver::ResultStatus CBCInterface::Solve(const MPSolverParameters& param) {
           max_row_length = ct->coefficients_.size();
         }
       }
-      std::unique_ptr<int[]> indices(new int[max_row_length]);
-      std::unique_ptr<double[]> coefs(new double[max_row_length]);
+      auto indices = std::make_unique_for_overwrite<int[]>(max_row_length);
+      auto coefs = std::make_unique_for_overwrite<double[]>(max_row_length);
 
       for (int i = 0; i < solver_->constraints_.size(); ++i) {
         MPConstraint* const ct = solver_->constraints_[i];

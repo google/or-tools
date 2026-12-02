@@ -505,7 +505,7 @@ void SparseVector<IndexType, IteratorType>::Reserve(EntryIndex new_capacity) {
   const size_t index_buffer_size = new_capacity.value() * sizeof(Index);
   const size_t value_buffer_size = new_capacity.value() * sizeof(Fractional);
   const size_t new_buffer_size = index_buffer_size + value_buffer_size;
-  std::unique_ptr<char[]> new_buffer(new char[new_buffer_size]);
+  auto new_buffer = std::make_unique_for_overwrite<char[]>(new_buffer_size);
   IndexType* const new_index = reinterpret_cast<Index*>(new_buffer.get());
   Fractional* const new_coefficient =
       reinterpret_cast<Fractional*>(new_index + new_capacity.value());

@@ -715,7 +715,8 @@ MPSolutionResponse SatSolveProtoInternal(
       logger->SetLoggingPrefix(
           absl::StrCat(old_prefix, "[MIP solution checker] "));
       CheckerOptions options;
-      options.constraint_tolerance = params.mip_wanted_precision();
+      // Each constraint in `copy_for_solution_check` already carries its
+      // per-constraint tolerance from `MPModelProtoWrapper`.
       options.logger = logger;
       absl::StatusOr<bool> status_or_verified = SolutionIsFeasible(
           copy_for_solution_check.value(), response.variable_value(), options);
