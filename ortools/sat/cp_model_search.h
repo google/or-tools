@@ -165,8 +165,8 @@ class SubsolverNameFilter {
   }
 
  private:
-  // Copy of absl::log_internal::FNMatch().
-  bool FNMatch(absl::string_view pattern, absl::string_view str);
+  // Glob matching supporting '*' and '?'.
+  static bool FNMatch(absl::string_view pattern, absl::string_view str);
 
   std::vector<std::string> filter_patterns_;
   std::vector<std::string> ignore_patterns_;

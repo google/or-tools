@@ -1292,47 +1292,32 @@ bool SubsolverNameFilter::Keep(absl::string_view name) {
 
 bool SubsolverNameFilter::FNMatch(absl::string_view pattern,
                                   absl::string_view str) {
-  bool in_wildcard_match = false;
-  while (true) {
-    if (pattern.empty()) {
-      return in_wildcard_match || str.empty();
-    }
-    if (str.empty()) {
-      return pattern.find_first_not_of('*') == pattern.npos;
-    }
-    switch (pattern.front()) {
-      case '*':
-        pattern.remove_prefix(1);
-        in_wildcard_match = true;
-        break;
-      case '?':
-        pattern.remove_prefix(1);
-        str.remove_prefix(1);
-        break;
-      default:
-        if (in_wildcard_match) {
-          absl::string_view fixed_portion = pattern;
-          const size_t end = fixed_portion.find_first_of("*?");
-          if (end != fixed_portion.npos) {
-            fixed_portion = fixed_portion.substr(0, end);
-          }
-          const size_t match = str.find(fixed_portion);
-          if (match == str.npos) {
-            return false;
-          }
-          pattern.remove_prefix(fixed_portion.size());
-          str.remove_prefix(match + fixed_portion.size());
-          in_wildcard_match = false;
-        } else {
-          if (pattern.front() != str.front()) {
-            return false;
-          }
-          pattern.remove_prefix(1);
-          str.remove_prefix(1);
-        }
-        break;
+  // Glob matching ('*' and '?') with backtracking to the last '*'.
+  size_t pattern_index = 0;
+  size_t str_index = 0;
+  size_t last_star_index = absl::string_view::npos;
+  size_t star_match_index = 0;
+  while (str_index < str.size()) {
+    if (pattern_index < pattern.size() &&
+        (pattern[pattern_index] == '?' ||
+         pattern[pattern_index] == str[str_index])) {
+      ++pattern_index;
+      ++str_index;
+    } else if (pattern_index < pattern.size() &&
+               pattern[pattern_index] == '*') {
+      last_star_index = pattern_index++;
+      star_match_index = str_index;
+    } else if (last_star_index != absl::string_view::npos) {
+      pattern_index = last_star_index + 1;
+      str_index = ++star_match_index;
+    } else {
+      return false;
     }
   }
+  while (pattern_index < pattern.size() && pattern[pattern_index] == '*') {
+    ++pattern_index;
+  }
+  return pattern_index == pattern.size();
 }
 
 }  // namespace sat
