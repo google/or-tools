@@ -112,11 +112,6 @@ endif()
 include(CMakeDependentOption)
 
 # Optional components (enabled by default)
-
-# Core contains (base,port,util,graph*,algorithms,bop,glop,pdlp,sat,set_cover,lp_data,linear_solver)
-# TODO(mizux): move out linear_solver from core.
-set(BUILD_CORE ON)
-message(STATUS "Build Core: ${BUILD_CORE}")
 option(BUILD_PACKING "Build the packing solver" ON)
 message(STATUS "Build Packing: ${BUILD_PACKING}")
 option(BUILD_ROUTING "Build the routing and cp solver" ON)

@@ -33,7 +33,7 @@ target_link_libraries(${NAME} PRIVATE
   absl::str_format
   protobuf::libprotobuf
   ortools::ortools_core
-  ortools::math_opt_proto
+  ortools::ortools_proto
   $<$<BOOL:${USE_COINOR}>:Coin::Cbc>)
 
 ortools_cxx_library(

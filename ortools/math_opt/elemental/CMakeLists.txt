@@ -26,7 +26,7 @@ target_include_directories(${NAME} PUBLIC
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
   $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}>)
 target_link_libraries(${NAME} PRIVATE
-  ${PROJECT_NAMESPACE}::math_opt_proto
+  ${PROJECT_NAMESPACE}::ortools_proto
   absl::strings
 )
 

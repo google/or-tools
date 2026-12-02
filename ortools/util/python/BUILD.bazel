@@ -177,33 +177,58 @@ or_cc_library(
 )
 
 or_cc_binary(
-    name = "gen_wrappers_test_message_pybind11",
-    testonly = True,
-    srcs = ["gen_wrappers_test_message_pybind11.cc"],
+    name = "gen_proto_pybind11",
+    srcs = ["gen_proto_pybind11.cc"],
     deps = [
         ":wrappers",
-        "//ortools/util/testdata:wrappers_test_message_cc_proto",
-        "@abseil-cpp//absl/flags:parse",
-        "@abseil-cpp//absl/flags:usage",
-        "@abseil-cpp//absl/log:die_if_null",
-        "@abseil-cpp//absl/log:initialize",
+        "//ortools/base",
+        "@abseil-cpp//absl/flags:flag",
+        "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings",  # IWYU pragma: keep
-        "@abseil-cpp//absl/strings:str_format",
+        "@protobuf",
+    ],
+)
+
+# TODO(user): Use a bazel macro to pack filegroup/genrule/pybind_library
+# together.
+# Wrap the proto_library in a filegroup so genrule receives its DefaultInfo
+# output (the direct descriptor set) instead of its transitive .proto sources.
+filegroup(
+    name = "wrappers_test_message_proto_descriptor_set",
+    testonly = True,
+    srcs = [
+        "//ortools/util/testdata:wrappers_test_message_proto",
     ],
 )
 
 genrule(
-    name = "run_gen_wrappers_test_message_pybind11",
+    name = "gen_wrappers_test_message_pybind11",
     testonly = True,
-    outs = ["wrappers_test_message_pybind11.h"],
-    cmd = "$(location :gen_wrappers_test_message_pybind11) > $@",
-    tools = [":gen_wrappers_test_message_pybind11"],
+    srcs = [
+        ":wrappers_test_message_proto_descriptor_set",
+    ],
+    outs = [
+        "pybind_wrappers_test_message.h",
+        "pybind_wrappers_test_message.cc",
+    ],
+    cmd = """
+      $(execpath :gen_proto_pybind11) --name=WrappersTestMessage --namespace_name=operations_research::util --roots=operations_research.util.WrappersTestMessage --descriptor_set=$< --output_filebase=$(@D)/pybind_wrappers_test_message
+      """,
+    tools = [":gen_proto_pybind11"],
 )
 
-or_cc_library(
-    name = "wrappers_test_message_pybind11",
+or_pybind_library(
+    name = "pybind_wrappers_test_message",
     testonly = True,
-    hdrs = ["wrappers_test_message_pybind11.h"],
+    srcs = ["pybind_wrappers_test_message.cc"],
+    hdrs = ["pybind_wrappers_test_message.h"],
+    deps = [
+        ":gen_wrappers_test_message_pybind11",
+        "//ortools/port:proto_utils",
+        "//ortools/util/testdata:wrappers_test_message_cc_proto",
+        "@abseil-cpp//absl/strings",
+        "@protobuf",
+    ],
 )
 
 or_pybind_extension(
@@ -211,12 +236,7 @@ or_pybind_extension(
     testonly = True,
     srcs = ["wrappers_test_message_extension.cc"],
     visibility = ["//visibility:public"],
-    deps = [
-        ":wrappers_test_message_pybind11",
-        "//ortools/port:proto_utils",
-        "//ortools/util/testdata:wrappers_test_message_cc_proto",
-        "@abseil-cpp//absl/strings",
-    ],
+    deps = [":pybind_wrappers_test_message"],
 )
 
 py_test(

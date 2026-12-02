@@ -34,6 +34,6 @@ target_link_libraries(${NAME} PRIVATE
   protobuf::libprotobuf
   ${RE2_DEPS}
   ortools::ortools_core
-  ortools::routing_proto
+  ortools::ortools_proto
 )
 #add_library(${PROJECT_NAMESPACE}::routing_parsers ALIAS ${NAME})

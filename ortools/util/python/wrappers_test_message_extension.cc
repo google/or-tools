@@ -11,19 +11,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "absl/strings/str_join.h"     // IWYU pragma: keep
-#include "ortools/port/proto_utils.h"  // IWYU: keep
-#include "ortools/util/testdata/wrappers_test_message.pb.h"
+#include "ortools/util/python/pybind_wrappers_test_message.h"
 #include "pybind11/pybind11.h"
-
-namespace py = pybind11;
 
 namespace operations_research::util::python {
 
 PYBIND11_MODULE(wrappers_test_message_extension, m) {
-#define IMPORT_PROTO_WRAPPER_CODE
-#include "ortools/util/python/wrappers_test_message_pybind11.h"
-#undef IMPORT_PROTO_WRAPPER_CODE
+  DefinePybindWrapperForWrappersTestMessage(m);
 }
 
 }  // namespace operations_research::util::python

@@ -38,7 +38,7 @@ target_link_libraries(${NAME} PRIVATE
   absl::str_format
   protobuf::libprotobuf
   ortools::ortools_core
-  ortools::routing_proto
+  ortools::ortools_proto
 )
-add_dependencies(ortools_routing_solver routing_proto)
+add_dependencies(ortools_routing_solver ortools_proto)
 #add_library(${PROJECT_NAMESPACE}::routing ALIAS ${NAME})

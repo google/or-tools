@@ -27,19 +27,14 @@ ortools_cxx_library(
     SHARED
   SOURCES
     ${_SRCS}
-    $<TARGET_OBJECTS:scheduling_proto>
   COMPILE_DEFINITIONS
     ${OR_TOOLS_COMPILE_DEFINITIONS}
   COMPILE_OPTIONS
     ${OR_TOOLS_COMPILE_OPTIONS}
   LINK_LIBRARIES
+    ortools::ortools_proto
     ortools::ortools_core
     absl::strings
     protobuf::libprotobuf
 )
-if(MSVC AND BUILD_SHARED_LIBS)
-  target_compile_definitions(ortools_scheduling PUBLIC "OR_SCHEDULING_PROTO_DLL=__declspec(dllimport)")
- else()
-  target_compile_definitions(ortools_scheduling PUBLIC "OR_SCHEDULING_PROTO_DLL=")
-endif()
 

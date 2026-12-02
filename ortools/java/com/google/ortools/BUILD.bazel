@@ -33,7 +33,6 @@ or_cc_binary(
         "//ortools/sat/java:sat_cc",
         "//ortools/util/java:java_swig_solve_interrupter_swig_cc",
         "//ortools/util/java:sorted_interval_list_cc",
-        "//ortools/util/java:wrappers_test_message_cc",
     ],
 )
 
@@ -55,7 +54,6 @@ or_cc_binary(
         "//ortools/sat/java:sat_cc",
         "//ortools/util/java:java_swig_solve_interrupter_swig_cc",
         "//ortools/util/java:sorted_interval_list_cc",
-        "//ortools/util/java:wrappers_test_message_cc",
         "@rules_jni//jni:libjvm",
     ],
 )
@@ -78,7 +76,6 @@ or_cc_binary(
         "//ortools/sat/java:sat_cc",
         "//ortools/util/java:java_swig_solve_interrupter_swig_cc",
         "//ortools/util/java:sorted_interval_list_cc",
-        "//ortools/util/java:wrappers_test_message_cc",
         "@rules_jni//jni:libjvm",
     ],
 )
