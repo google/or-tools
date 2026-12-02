@@ -150,6 +150,7 @@ def main(m=3, n=6, minimize_val=0):
         solver.add(comp[d % m, 1] == solver.sum(b2))
 
     # objective
+    objective = None
     if minimize_val != 0:
         print("Minimizing max_val")
         objective = solver.minimize(max_val, 1)
@@ -166,7 +167,7 @@ def main(m=3, n=6, minimize_val=0):
         cp.IntValueStrategy.ASSIGN_MIN_VALUE,
     )
 
-    if minimize_val:
+    if objective is not None:
         solver.new_search(db, [objective])
     else:
         solver.new_search(db)

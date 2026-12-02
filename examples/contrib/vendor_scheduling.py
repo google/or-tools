@@ -1,3 +1,5 @@
+"""Vendor scheduling problem."""
+
 from ortools.constraint_solver.python import constraint_solver as cp
 
 

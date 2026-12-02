@@ -555,6 +555,14 @@ void SolveInstance(const Instance& instance,
   MPSolver solver("ColumnGeneration", solver_type);
   solver.SuppressOutput();
   solver.MutableObjective()->SetMinimization();
+  MPSolverParameters params;
+  if (solver_type == MPSolver::GLOP_LINEAR_PROGRAMMING) {
+    // Disable presolve for incremental column generation so Glop warm-starts
+    // directly on the unpresolved 0/1 model without mismatched basis state or
+    // presolve/postsolve numerical inconsistencies.
+    params.SetIntegerParam(MPSolverParameters::PRESOLVE,
+                           MPSolverParameters::PRESOLVE_OFF);
+  }
 
   // Construct problem.
   CoveringProblem problem(&solver, instance);
@@ -568,7 +576,7 @@ void SolveInstance(const Instance& instance,
     }
 
     // Solve with existing columns.
-    CHECK_EQ(MPSolver::OPTIMAL, solver.Solve());
+    CHECK_EQ(MPSolver::OPTIMAL, solver.Solve(params));
     if (absl::GetFlag(FLAGS_colgen_verbose)) {
       LOG(INFO) << problem.PrintCovering();
     }
@@ -592,7 +600,7 @@ void SolveInstance(const Instance& instance,
 
   if (step_number >= absl::GetFlag(FLAGS_colgen_max_iterations)) {
     // Solve one last time with all generated columns.
-    CHECK_EQ(MPSolver::OPTIMAL, solver.Solve());
+    CHECK_EQ(MPSolver::OPTIMAL, solver.Solve(params));
   }
 
   LOG(INFO) << step_number << " columns added";

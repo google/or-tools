@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Solve a School Scheduling Problem"""
+"""Solve a School Scheduling Problem."""
 
 from ortools.sat.python import cp_model
 

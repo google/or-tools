@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 #include <random>
 #include <string>
 #include <utility>
@@ -563,7 +564,7 @@ class NetworkRoutingSolver {
 
   // ----- Main Solve routine -----
 
-  int64_t Solve() {
+  std::optional<int64_t> Solve() {
     LOG(INFO) << "Solving model";
     const int num_demands = demands_array_.size();
     const int num_arcs = count_arcs();
@@ -655,7 +656,11 @@ class NetworkRoutingSolver {
       num_solutions++;
     }));
     const CpSolverResponse response = SolveCpModel(cp_model.Build(), &model);
-    return response.objective_value();
+    if (response.status() == CpSolverStatus::OPTIMAL ||
+        response.status() == CpSolverStatus::FEASIBLE) {
+      return static_cast<int64_t>(response.objective_value());
+    }
+    return std::nullopt;
   }
 
  private:
@@ -693,6 +698,10 @@ int main(int argc, char** argv) {
   operations_research::sat::NetworkRoutingSolver solver;
   solver.Init(data, absl::GetFlag(FLAGS_extra_hops),
               absl::GetFlag(FLAGS_max_paths));
-  LOG(INFO) << "Final cost = " << solver.Solve();
+  if (const std::optional<int64_t> cost = solver.Solve(); cost.has_value()) {
+    LOG(INFO) << "Final cost = " << *cost;
+  } else {
+    LOG(INFO) << "No solution found.";
+  }
   return EXIT_SUCCESS;
 }

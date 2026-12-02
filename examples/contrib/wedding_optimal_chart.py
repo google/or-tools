@@ -13,9 +13,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from ortools.constraint_solver import solver_parameters_pb2
-from ortools.constraint_solver.python import constraint_solver as cp
-
 """Finding an optimal wedding seating chart.
 
 From
@@ -39,6 +36,8 @@ minimize stress and arguments.
 Adapted from
 https://github.com/google/or-tools/blob/main/examples/csharp/wedding_optimal_chart.cs
 """
+
+from ortools.constraint_solver.python import constraint_solver as cp
 
 
 def main():

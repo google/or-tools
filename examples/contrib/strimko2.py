@@ -48,7 +48,7 @@ import sys
 from ortools.constraint_solver.python import constraint_solver as cp
 
 
-def main(streams="", placed=""):
+def main(streams=None, placed=None):
 
     # Create the solver.
     solver = cp.Solver("Strimko")
@@ -56,7 +56,7 @@ def main(streams="", placed=""):
     #
     # default problem
     #
-    if streams == "":
+    if streams is None or placed is None:
         streams = [
             [1, 1, 2, 2, 2, 2, 2],
             [1, 1, 2, 3, 3, 3, 2],
@@ -156,7 +156,10 @@ def main(streams="", placed=""):
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         problem_file = sys.argv[1]
-        exec(compile(open(problem_file).read(), problem_file, "exec"))
-        main(streams, placed)
+        ns = {}
+        exec(
+            compile(open(problem_file).read(), problem_file, "exec"), ns
+        )  # pylint: disable=exec-used
+        main(ns["streams"], ns["placed"])
     else:
         main()
