@@ -32,6 +32,40 @@ namespace operations_research {
 namespace sat {
 namespace {
 
+TEST(LinearEvaluatorTest, DisjointDomainWeightUpdates) {
+  for (const Domain& rhs : {Domain(0, 4), Domain::FromValues({0, 4}),
+                            Domain::FromValues({0, 4, 8})}) {
+    for (int x = 0; x <= 8; ++x) {
+      if (rhs.Distance(x) == 0) continue;
+      for (int y = 0; y <= 8; ++y) {
+        LinearIncrementalEvaluator evaluator;
+        const int c = evaluator.NewConstraint(rhs);
+        evaluator.AddTerm(c, 0, 1);
+        const std::vector<int64_t> variation{8}, solution{x}, delta{y - x};
+        evaluator.PrecomputeCompactView(variation);
+        evaluator.ComputeInitialActivities(solution);
+        evaluator.ClearAffectedVariables();
+        std::vector<double> change(1, 0.0);
+        evaluator.UpdateScoreOnWeightUpdate(c, delta, absl::MakeSpan(change));
+        EXPECT_EQ(change[0], rhs.Distance(y) - rhs.Distance(x))
+            << rhs.ToString() << " x=" << x << " y=" << y;
+      }
+    }
+  }
+}
+
+TEST(LinearEvaluatorTest, DisjointDomainIsNotConvex) {
+  for (const Domain& rhs : {Domain(0, 4), Domain::FromValues({0, 4}),
+                            Domain::FromValues({0, 4, 8})}) {
+    LinearIncrementalEvaluator evaluator;
+    const int c = evaluator.NewConstraint(rhs);
+    evaluator.AddTerm(c, 0, 1);
+    evaluator.PrecomputeCompactView(std::vector<int64_t>{8});
+    evaluator.ComputeInitialActivities(std::vector<int64_t>{0});
+    EXPECT_EQ(evaluator.ViolationChangeIsConvex(0), rhs.NumIntervals() == 1);
+  }
+}
+
 using ::google::protobuf::contrib::parse_proto::ParseTestProto;
 using ::testing::ElementsAre;
 
