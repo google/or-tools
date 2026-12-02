@@ -29,7 +29,6 @@
 #include "absl/random/distributions.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
-#include "ortools/base/stl_util.h"
 #include "ortools/base/strong_vector.h"
 #include "ortools/set_cover/base_types.h"
 #include "ortools/set_cover/set_cover_heuristics.h"
@@ -1026,7 +1025,7 @@ class RedundancyRemover {
     // the added complexity.
 
     if (partial_cost_ < cost_cutoff) {
-      gtl::STLEraseAllFromSequenceIf(&sol_subsets, [&](const auto j) {
+      std::erase_if(sol_subsets, [&](const auto j) {
         return absl::c_any_of(cols_to_remove_,
                               [j](const auto j_r) { return j_r == j; });
       });
@@ -1217,7 +1216,7 @@ void FixBestColumns(CoreModel& model, PrimalDualState& state) {
   }
 
   // Remove columns that overlap with each other.
-  gtl::STLEraseAllFromSequenceIf(&cols_to_fix, [&](const SubsetIndex j) {
+  std::erase_if(cols_to_fix, [&](const SubsetIndex j) {
     return absl::c_any_of(model.columns()[j], [&](const ElementIndex i) {
       return row_coverage[i] > 1;
     });
