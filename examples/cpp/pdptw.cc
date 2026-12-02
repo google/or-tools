@@ -313,7 +313,7 @@ bool LoadAndSolve(absl::string_view pdp_file,
   SetupModel(parser, manager, &model, &search_parameters);
 
   // Solve pickup and delivery problem.
-  SimpleCycleTimer timer;
+  WallTimer timer;
   timer.Start();
   const Assignment* assignment = model.SolveWithParameters(search_parameters);
   timer.Stop();

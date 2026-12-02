@@ -71,7 +71,7 @@ default_puzzle = [
 ]
 
 
-def main(puzzle="", n=""):
+def main(puzzle=None, n=0):
 
     # Create the solver.
     solver = cp.Solver("Fill-a-Pix")
@@ -81,7 +81,7 @@ def main(puzzle="", n=""):
     #
 
     # Set default problem
-    if puzzle == "":
+    if puzzle is None:
         puzzle = default_puzzle
         n = default_n
     else:
@@ -184,7 +184,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         file = sys.argv[1]
         print("Problem instance from", file)
-        [puzzle, n] = read_problem(file)
-        main(puzzle, n)
+        [loaded_puzzle, loaded_n] = read_problem(file)
+        main(loaded_puzzle, loaded_n)
     else:
         main()

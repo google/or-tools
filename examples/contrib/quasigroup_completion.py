@@ -67,7 +67,7 @@ default_puzzle = [
 ]
 
 
-def main(puzzle="", n=0):
+def main(puzzle=None, n=0):
 
     # Create the solver.
     solver = cp.Solver("Quasigroup completion")
@@ -76,7 +76,7 @@ def main(puzzle="", n=0):
     # data
     #
 
-    if puzzle == "":
+    if puzzle is None:
         puzzle = default_puzzle
         n = default_n
 
@@ -209,7 +209,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         file = sys.argv[1]
         print("Problem instance from", file)
-        [game, n] = read_problem(file)
-        main(game, n)
+        [game, loaded_n] = read_problem(file)
+        main(game, loaded_n)
     else:
         main()

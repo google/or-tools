@@ -1,4 +1,5 @@
-#!/usr/bin/env python3
+"""Local search API example."""
+
 from ortools.constraint_solver.python import constraint_solver as cp
 
 

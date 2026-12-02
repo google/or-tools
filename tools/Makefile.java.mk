@@ -171,7 +171,6 @@ test:
 	#$(MAKE) run SOURCE=examples/DivisibleBy9Through1/src/main/java/com/google/ortools/DivisibleBy9Through1.java
 	#$(MAKE) run SOURCE=examples/FlowExample/src/main/java/com/google/ortools/FlowExample.java
 	#$(MAKE) run SOURCE=examples/IntegerProgramming/src/main/java/com/google/ortools/IntegerProgramming.java
-	#$(MAKE) run SOURCE=examples/Issue173/src/main/java/com/google/ortools/Issue173.java
 	#$(MAKE) run SOURCE=examples/KnapsackMIP/src/main/java/com/google/ortools/KnapsackMIP.java
 	#$(MAKE) run SOURCE=examples/LeastDiff/src/main/java/com/google/ortools/LeastDiff.java
 	#$(MAKE) run SOURCE=examples/LinearAssignmentAPI/src/main/java/com/google/ortools/LinearAssignmentAPI.java

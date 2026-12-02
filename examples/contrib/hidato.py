@@ -53,7 +53,7 @@ def main(r, c):
     if r == 3 and c == 3:
         puzzle = [[6, 0, 9], [0, 2, 8], [1, 0, 0]]
 
-    if r == 7 and c == 7:
+    elif r == 7 and c == 7:
         puzzle = [
             [0, 44, 41, 0, 0, 0, 0],
             [0, 43, 0, 28, 29, 0, 0],
@@ -79,7 +79,7 @@ def main(r, c):
     #    ]
 
     # Problem 2 (Practice)
-    if r == 5 and c == 5:
+    elif r == 5 and c == 5:
         puzzle = [
             [0, 0, 0, 0, 14],
             [0, 18, 12, 0, 0],
@@ -89,7 +89,7 @@ def main(r, c):
         ]
 
     # Problem 3 (Beginner)
-    if r == 6 and c == 6:
+    elif r == 6 and c == 6:
         puzzle = [
             [0, 26, 0, 0, 0, 18],
             [0, 0, 27, 0, 0, 19],
@@ -101,7 +101,7 @@ def main(r, c):
 
     # Problem 15 (Intermediate)
     # Note: This takes very long time to solve...
-    if r == 8 and c == 8:
+    elif r == 8 and c == 8:
         puzzle = [
             [64, 0, 0, 0, 0, 0, 0, 0],
             [1, 63, 0, 59, 15, 57, 53, 0],
@@ -112,6 +112,8 @@ def main(r, c):
             [27, 0, 0, 0, 36, 0, 46, 0],
             [28, 30, 0, 35, 0, 0, 0, 0],
         ]
+    else:
+        raise ValueError(f"Unsupported board size: {r}x{c}")
 
     print_game(puzzle, r, c)
 

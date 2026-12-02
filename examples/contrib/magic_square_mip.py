@@ -81,9 +81,9 @@ def main(n=3, sol="CBC", use_output_matrix=0):
                 x[i, j, k] = solver.IntVar(0, 1, "x[%i,%i,%i]" % (i, j, k))
 
     # For output. Much slower....
+    square = {}
     if use_output_matrix == 1:
         print("Using an output matrix")
-        square = {}
         for i in range_n:
             for j in range_n:
                 square[i, j] = solver.IntVar(1, n * n, "square[%i,%i]" % (i, j))

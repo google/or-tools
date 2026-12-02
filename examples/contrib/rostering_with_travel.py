@@ -1,3 +1,5 @@
+"""Rostering with travel problem."""
+
 from ortools.sat.python import cp_model
 
 
