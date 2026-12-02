@@ -37,7 +37,7 @@
 #include "absl/container/flat_hash_set.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/flags/flag.h"
-#include "absl/functional/any_invocable.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
@@ -1344,7 +1344,7 @@ bool FillDimensionValuesFromDimension(
     int64_t span_upper_bound, absl::Span<const int> path_class,
     absl::Span<const DimensionValues::Interval> cumul_of_node,
     absl::Span<const DimensionValues::Interval> slack_of_node,
-    absl::AnyInvocable<int64_t(int64_t, int64_t) const> evaluator,
+    absl::FunctionRef<int64_t(int64_t, int64_t) const> evaluator,
     DimensionValues& dimension_values) {
   using Interval = DimensionValues::Interval;
   // Copy cumul min/max data from cumul variables.
@@ -1448,9 +1448,9 @@ bool FillDimensionValuesFromDimension(
 // TODO(user): use committed values as a cache to avoid calling evaluators.
 void FillPrePostVisitValues(
     int path, const DimensionValues& dimension_values,
-    std::optional<absl::AnyInvocable<int64_t(int64_t, int64_t) const>>
+    std::optional<absl::FunctionRef<int64_t(int64_t, int64_t) const>>
         pre_travel_evaluator,
-    std::optional<absl::AnyInvocable<int64_t(int64_t, int64_t) const>>
+    std::optional<absl::FunctionRef<int64_t(int64_t, int64_t) const>>
         post_travel_evaluator,
     PrePostVisitValues& visit_values) {
   const int num_nodes = dimension_values.NumNodes(path);
@@ -2214,19 +2214,21 @@ bool PathCumulFilter::CheckPath(int path) {
     }
     // Fill pre/post travel data.
     visits_.Revert();
-    auto any_invocable = [this](int evaluator_index)
-        -> std::optional<absl::AnyInvocable<int64_t(int64_t, int64_t) const>> {
+    // Reference the stored callback instead of copying it: a copy would also
+    // copy what it captures, e.g. the matrix of RegisterTransitMatrix() or the
+    // model's callback cache.
+    auto evaluator_ref = [this](int evaluator_index)
+        -> std::optional<absl::FunctionRef<int64_t(int64_t, int64_t) const>> {
+      if (evaluator_index == -1) return std::nullopt;
       const auto& evaluator =
-          evaluator_index == -1
-              ? nullptr
-              : dimension_.model()->TransitCallback(evaluator_index);
+          dimension_.model()->TransitCallback(evaluator_index);
       if (evaluator == nullptr) return std::nullopt;
-      return evaluator;
+      return absl::FunctionRef<int64_t(int64_t, int64_t) const>(evaluator);
     };
     FillPrePostVisitValues(
         path, dimension_values_,
-        any_invocable(dimension_.GetPreTravelEvaluatorOfVehicle(path)),
-        any_invocable(dimension_.GetPostTravelEvaluatorOfVehicle(path)),
+        evaluator_ref(dimension_.GetPreTravelEvaluatorOfVehicle(path)),
+        evaluator_ref(dimension_.GetPostTravelEvaluatorOfVehicle(path)),
         visits_);
     // Loop until there are no changes, capped at a small number of iterations.
     BreakPropagator::PropagationResult result = BreakPropagator::kChanged;

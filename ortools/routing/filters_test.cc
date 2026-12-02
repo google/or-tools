@@ -3448,6 +3448,64 @@ TEST_P(RoutingFilterTestWithUnaryCallbackAndSolverType,
   }
 }
 
+// A transit callback that counts how many times it is copied.
+class CopyCountingTransitCallback {
+ public:
+  explicit CopyCountingTransitCallback(int* num_copies)
+      : num_copies_(num_copies) {}
+  CopyCountingTransitCallback(const CopyCountingTransitCallback& other)
+      : num_copies_(other.num_copies_) {
+    ++*num_copies_;
+  }
+  CopyCountingTransitCallback& operator=(const CopyCountingTransitCallback&) =
+      delete;
+  int64_t operator()(int64_t, int64_t) const { return 1; }
+
+ private:
+  int* num_copies_;
+};
+
+// PathCumulFilter must not copy the transit callback of the dimension when it
+// checks paths: a copy also copies what the callback captures, e.g. the whole
+// matrix of a callback registered with RegisterTransitMatrix().
+TEST(PathCumulFilterTest, DoesNotCopyTransitCallback) {
+  static const int kNodes = 4;
+  static const int kVehicles = 3;
+  static const int kInitialSolution[] = {1, 2, 6, 7, 3, 8};
+  static const int kDeltaSolutions[][std::size(kInitialSolution)] = {
+      {1, 2, 3, 6, 7, 8}, {2, 3, 6, 7, 1, 8}, {2, 8, 6, 7, 3, 1}};
+  IndexManager manager(kNodes, kVehicles, NodeIndex(0));
+  RoutingModelParameters model_parameters = DefaultRoutingModelParameters();
+  // Store the callback itself, not a cache of its values.
+  model_parameters.set_max_callback_cache_size(0);
+  Model model(manager, model_parameters);
+  int num_copies = 0;
+  const int callback = model.RegisterTransitCallback(
+      CopyCountingTransitCallback(&num_copies));
+  model.AddDimension(callback, kint64max, kint64max,
+                     /*fix_start_cumul_to_zero=*/false, "dimension");
+  Dimension* const dimension = model.GetMutableDimension("dimension");
+  for (int vehicle = 0; vehicle < kVehicles; ++vehicle) {
+    dimension->SetSpanUpperBoundForVehicle(2, vehicle);
+  }
+  model.CloseModel();
+  LocalSearchFilter* const filter =
+      MakePathCumulFilter(*dimension, /*propagate_own_objective_value=*/true,
+                          /*filter_objective_cost=*/false,
+                          /*may_use_optimizers=*/true);
+  const int num_copies_before_filtering = num_copies;
+  Solver* const solver = model.solver();
+  Assignment initial_solution(solver);
+  MakeAssignment(kInitialSolution, model.Nexts(), &initial_solution);
+  filter->Synchronize(&initial_solution, nullptr);
+  Assignment delta(solver);
+  for (const auto& delta_solution : kDeltaSolutions) {
+    MakeDelta(kInitialSolution, delta_solution, model.Nexts(), &delta);
+    filter->Accept(&delta, nullptr, kint64min, kint64max);
+  }
+  EXPECT_EQ(num_copies, num_copies_before_filtering);
+}
+
 using RoutingFilterTestWithSolverType =
     ::testing::TestWithParam<RoutingSearchParameters::SchedulingSolver>;
 
