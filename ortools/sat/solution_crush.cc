@@ -1036,6 +1036,7 @@ void SolutionCrush::AssignVariableToPackingArea(
   };
   std::vector<Rectangle> rectangles_for_intersections;
   std::vector<RectangleTypeAndIndex> rectangles_index;
+  std::vector<bool> box_can_be_hinted(x_intervals.size(), true);
 
   for (int i = 0; i < x_intervals.size(); ++i) {
     const ConstraintProto& x_ct = model.constraints(x_intervals[i]);
@@ -1055,7 +1056,10 @@ void SolutionCrush::AssignVariableToPackingArea(
       }
     }
     if (!present) continue;
-    if (has_unknown_presence) return;
+    if (has_unknown_presence) {
+      box_can_be_hinted[i] = false;
+      continue;
+    }
 
     const std::optional<int64_t> x_min =
         GetExpressionValue(x_ct.interval().start());
@@ -1112,6 +1116,7 @@ void SolutionCrush::AssignVariableToPackingArea(
   }
 
   for (const auto& [box_index, area_index, literal] : box_in_area_lits) {
+    if (!box_can_be_hinted[box_index]) continue;
     SetLiteralValue(literal,
                     box_to_area_pairs.contains({box_index, area_index}));
   }

@@ -7964,11 +7964,11 @@ TEST(SolveCpModelTest, NoOverlap2DSplitOptionalBoxHint) {
     const int v = AddVariable(0, 4, &model_proto);
 
     auto add_fixed_size_interval = [&](int start_var, int64_t size,
-                                       std::optional<int> enf_lit) {
+                                       int enf_lit) {
       const int idx = model_proto.constraints_size();
       ConstraintProto* ct = model_proto.add_constraints();
-      if (enf_lit.has_value()) {
-        ct->add_enforcement_literal(*enf_lit);
+      if (enf_lit >= 0) {
+        ct->add_enforcement_literal(enf_lit);
       }
       IntervalConstraintProto* interval = ct->mutable_interval();
       interval->mutable_start()->add_vars(start_var);
@@ -7991,8 +7991,8 @@ TEST(SolveCpModelTest, NoOverlap2DSplitOptionalBoxHint) {
 
     const int ix = add_fixed_size_interval(x, 2, px);
     const int iy = add_fixed_size_interval(y, 2, py);
-    const int jx = add_fixed_size_interval(u, 2, std::nullopt);
-    const int jy = add_fixed_size_interval(v, 2, std::nullopt);
+    const int jx = add_fixed_size_interval(u, 2, -1);
+    const int jy = add_fixed_size_interval(v, 2, -1);
     const int wall_x = add_const_interval(4, 1);
     const int wall_y = add_const_interval(0, 6);
 
