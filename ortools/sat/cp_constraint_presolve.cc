@@ -6953,8 +6953,9 @@ FeasibilityStatus CpConstraintPresolver::ExpandEncoded2DBinPacking(
       box_to_presence_literal[idx].push_back(NegatedRef(enforcement_literal));
     } else {
       const int interval_is_absent_literal =
-          context_->NewBoolVarWithConjunction(
-              {enforcement_literal, potentially_other_enforcement_literal});
+          context_->NewBoolVarWithClause(
+              {NegatedRef(enforcement_literal),
+               NegatedRef(potentially_other_enforcement_literal)});
 
       context_->AddConstraint([&](ConstraintProto* new_ct) {
         BoolArgumentProto* bool_or = new_ct->mutable_bool_or();

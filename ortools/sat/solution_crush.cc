@@ -1041,6 +1041,22 @@ void SolutionCrush::AssignVariableToPackingArea(
     const ConstraintProto& x_ct = model.constraints(x_intervals[i]);
     const ConstraintProto& y_ct = model.constraints(y_intervals[i]);
 
+    // An absent rectangle need not have valid geometry and must not be
+    // assigned to any real packing area.
+    bool present = true;
+    bool has_unknown_presence = false;
+    for (const ConstraintProto* ct : {&x_ct, &y_ct}) {
+      for (const int lit : ct->enforcement_literal()) {
+        if (!HasValue(PositiveRef(lit))) {
+          has_unknown_presence = true;
+        } else if (!GetLiteralValue(lit)) {
+          present = false;
+        }
+      }
+    }
+    if (!present) continue;
+    if (has_unknown_presence) return;
+
     const std::optional<int64_t> x_min =
         GetExpressionValue(x_ct.interval().start());
     const std::optional<int64_t> x_max =
