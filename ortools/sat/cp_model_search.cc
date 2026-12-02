@@ -1298,15 +1298,14 @@ bool SubsolverNameFilter::FNMatch(absl::string_view pattern,
   size_t last_star_index = absl::string_view::npos;
   size_t star_match_index = 0;
   while (str_index < str.size()) {
-    if (pattern_index < pattern.size() &&
-        (pattern[pattern_index] == '?' ||
-         pattern[pattern_index] == str[str_index])) {
-      ++pattern_index;
-      ++str_index;
-    } else if (pattern_index < pattern.size() &&
-               pattern[pattern_index] == '*') {
+    if (pattern_index < pattern.size() && pattern[pattern_index] == '*') {
       last_star_index = pattern_index++;
       star_match_index = str_index;
+    } else if (pattern_index < pattern.size() &&
+               (pattern[pattern_index] == '?' ||
+                pattern[pattern_index] == str[str_index])) {
+      ++pattern_index;
+      ++str_index;
     } else if (last_star_index != absl::string_view::npos) {
       pattern_index = last_star_index + 1;
       str_index = ++star_match_index;

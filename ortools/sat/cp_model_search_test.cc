@@ -431,6 +431,11 @@ TEST(SubsolverNameFilterTest, WildcardMatching) {
   EXPECT_TRUE(matches("*?", "a"));
   EXPECT_FALSE(matches("*?", ""));
 
+  // Literal '*' in the matched name.
+  EXPECT_TRUE(matches("*", "*a"));
+  EXPECT_TRUE(matches("*b", "*ab"));
+  EXPECT_TRUE(matches("*?", "*"));
+
   // Ignore path with suffix wildcard.
   {
     SatParameters params;
