@@ -105,7 +105,7 @@ class ZlibTrailPacker : public TrailPacker<T> {
   explicit ZlibTrailPacker(int block_size)
       : TrailPacker<T>(block_size),
         tmp_size_(compressBound(this->input_size())),
-        tmp_block_(new char[tmp_size_]) {}
+        tmp_block_(std::make_unique_for_overwrite<char[]>(tmp_size_)) {}
 
   // This type is neither copyable nor movable.
   ZlibTrailPacker(const ZlibTrailPacker&) = delete;

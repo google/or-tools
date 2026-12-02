@@ -213,7 +213,7 @@ TEST(ModelTest, NoFirstSolutionLocalOptimumNotReached) {
 
   // Compute the average time it takes to find a first solution.
   const int kSampleCount = 5;
-  CycleTimer timer;
+  WallTimer timer;
   for (int i = 0; i < kSampleCount; ++i) {
     timer.Start();
     const Assignment* solution = model.SolveWithParameters(parameters);
@@ -1999,7 +1999,7 @@ TEST(GlobalSpanCostTest, UnboundDimension) {
   Dimension* const dimension = model.GetMutableDimension("dimension");
   // NOTE: The cost needs to be > 1 to deactivate some expression optimizations.
   dimension->SetGlobalSpanCostCoefficient(2);
-  SimpleCycleTimer timer;
+  WallTimer timer;
   timer.Start();
   RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
   const int64_t kMaxTimeSeconds = 10;
@@ -2024,7 +2024,7 @@ TEST(GlobalSpanCostTest, SlowPropagation) {
   model.SetFixedCostOfAllVehicles(1);
   Dimension* const dimension = model.GetMutableDimension("dimension");
   dimension->SetGlobalSpanCostCoefficient(1);
-  SimpleCycleTimer timer;
+  WallTimer timer;
   timer.Start();
   RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
   const int64_t kMaxTimeSeconds = 10;
@@ -8370,7 +8370,6 @@ INSTANTIATE_TEST_SUITE_P(WithParameters, VariableCapacityTest,
 using ModelInspection = ::testing::TestWithParam<bool>;
 TEST_P(ModelInspection, CumulNotMemberCt) {
   const char* kDimension = "dimension";
-  const int64_t kExpectedIntervals[][2] = {{10, 20}, {30, 40}};
   const std::vector<int64_t> starts1 = {10, 30};
   const std::vector<int64_t> ends1 = {20, 32};
   const std::vector<int64_t> starts2 = {31};
@@ -8391,23 +8390,16 @@ TEST_P(ModelInspection, CumulNotMemberCt) {
   solver->AddConstraint(
       solver->MakeNotMemberCt(dimension->CumulVar(1), starts2, ends2));
   model.CloseModel();
-  EXPECT_EQ(3, dimension->forbidden_intervals().size());
-  EXPECT_EQ(std::size(kExpectedIntervals),
-            dimension->forbidden_intervals()[1].NumIntervals());
-  int index = 0;
-  for (const auto& interval : dimension->forbidden_intervals()[1]) {
-    EXPECT_EQ(kExpectedIntervals[index][0], interval.start);
-    EXPECT_EQ(kExpectedIntervals[index][1], interval.end);
-    ++index;
-  }
+  EXPECT_EQ(3, dimension->allowed_intervals().size());
+  EXPECT_EQ(dimension->allowed_intervals()[1],
+            Domain::FromIntervals({{kint64min, 9}, {21, 29}, {41, kint64max}}));
 }
 
 // Testing SetCumulVarDomain creating disjoint windows in a cumul variable.
-// Checks that forbidden intervals are computed on the current cumul range and
-// that a subsequent SetCumulVarDomain overwrites previous forbidden intervals.
+// Checks that allowed intervals are intersected with the current cumul range
+// and that a subsequent SetCumulVarDomain overwrites previous intervals.
 TEST_P(ModelInspection, SetCumulVarDomain) {
   const char* kDimension = "dimension";
-  const int64_t kExpectedIntervals[][2] = {{10, 20}, {30, 40}};
   IndexManager manager(2, 1, NodeIndex(0));
   Model model(manager);
   const int callback =
@@ -8417,7 +8409,7 @@ TEST_P(ModelInspection, SetCumulVarDomain) {
   model.AddDimension(callback, kint64max, kint64max,
                      /*fix_start_cumul_to_zero=*/true, kDimension);
   Dimension* const dimension = model.GetMutableDimension(kDimension);
-  // First set a domain with a different forbidden interval, then overwrite it.
+  // First set a domain with different allowed intervals, then overwrite it.
   dimension->SetCumulVarDomain(1, Domain::FromIntervals({{0, 14}, {26, 60}}));
   dimension->SetCumulVarDomain(
       1, Domain::FromIntervals({{0, 9}, {21, 29}, {41, 50}}));
@@ -8425,15 +8417,9 @@ TEST_P(ModelInspection, SetCumulVarDomain) {
   model.CloseModel();
   EXPECT_EQ(dimension->GetCumulVarMin(1), 0);
   EXPECT_EQ(dimension->GetCumulVarMax(1), 50);
-  EXPECT_EQ(3, dimension->forbidden_intervals().size());
-  EXPECT_EQ(std::size(kExpectedIntervals),
-            dimension->forbidden_intervals()[1].NumIntervals());
-  int index = 0;
-  for (const auto& interval : dimension->forbidden_intervals()[1]) {
-    EXPECT_EQ(kExpectedIntervals[index][0], interval.start);
-    EXPECT_EQ(kExpectedIntervals[index][1], interval.end);
-    ++index;
-  }
+  EXPECT_EQ(3, dimension->allowed_intervals().size());
+  EXPECT_EQ(dimension->allowed_intervals()[1],
+            Domain::FromIntervals({{0, 9}, {21, 29}, {41, 50}}));
 }
 
 TEST_P(ModelInspection, NotMemberCtOnNonCumulVar) {
@@ -13445,144 +13431,6 @@ TEST_P(PathEnergyCostTest, EnergyFiltersArePerfect) {
   ASSERT_TRUE(solution != nullptr);
   EXPECT_EQ(model.solver()->filtered_neighbors(),
             model.solver()->accepted_neighbors());
-}
-
-TEST(DimensionAllowedIntervals, EmptyForbidden) {
-  IndexManager manager(2, 1, NodeIndex(0));
-  Model model(manager);
-  const int callback =
-      model.RegisterUnaryTransitCallback([](int64_t) { return 1LL; });
-  model.AddDimension(callback, kint64max, kint64max,
-                     /*fix_start_cumul_to_zero=*/false, "dim");
-  Dimension* const dimension = model.GetMutableDimension("dim");
-  dimension->CumulVar(1)->SetRange(5, 15);
-  model.CloseModel();
-  SortedDisjointIntervalList allowed =
-      dimension->GetAllowedIntervalsInRange(1, 0, 20);
-  EXPECT_EQ(allowed.NumIntervals(), 1);
-  for (const ClosedInterval interval : allowed) {
-    EXPECT_EQ(interval.start, 5);
-    EXPECT_EQ(interval.end, 15);
-  }
-  allowed = dimension->GetAllowedIntervalsInRange(1, 10, 20);
-  EXPECT_EQ(allowed.NumIntervals(), 1);
-  for (const ClosedInterval interval : allowed) {
-    EXPECT_EQ(interval.start, 10);
-    EXPECT_EQ(interval.end, 15);
-  }
-  allowed = dimension->GetAllowedIntervalsInRange(1, 10, 11);
-  EXPECT_EQ(allowed.NumIntervals(), 1);
-  for (const ClosedInterval interval : allowed) {
-    EXPECT_EQ(interval.start, 10);
-    EXPECT_EQ(interval.end, 11);
-  }
-  allowed = dimension->GetAllowedIntervalsInRange(1, 0, 11);
-  EXPECT_EQ(allowed.NumIntervals(), 1);
-  for (const ClosedInterval interval : allowed) {
-    EXPECT_EQ(interval.start, 5);
-    EXPECT_EQ(interval.end, 11);
-  }
-}
-
-TEST(DimensionAllowedIntervals, OneForbidden) {
-  IndexManager manager(2, 1, NodeIndex(0));
-  Model model(manager);
-  const int callback =
-      model.RegisterUnaryTransitCallback([](int64_t) { return 1LL; });
-  model.AddDimension(callback, kint64max, kint64max,
-                     /*fix_start_cumul_to_zero=*/false, "dim");
-  Dimension* const dimension = model.GetMutableDimension("dim");
-  dimension->SetCumulVarDomain(1, Domain::FromIntervals({{5, 9}, {13, 15}}));
-  model.CloseModel();
-  SortedDisjointIntervalList allowed =
-      dimension->GetAllowedIntervalsInRange(1, 0, 20);
-  EXPECT_EQ(allowed.NumIntervals(), 2);
-  std::vector<int64_t> expected_starts = {5, 13};
-  std::vector<int64_t> expected_ends = {9, 15};
-  int count = 0;
-  for (const ClosedInterval interval : allowed) {
-    EXPECT_EQ(interval.start, expected_starts[count]);
-    EXPECT_EQ(interval.end, expected_ends[count]);
-    ++count;
-  }
-  allowed = dimension->GetAllowedIntervalsInRange(1, 10, 20);
-  expected_starts = {13};
-  expected_ends = {15};
-  count = 0;
-  EXPECT_EQ(allowed.NumIntervals(), 1);
-  for (const ClosedInterval interval : allowed) {
-    EXPECT_EQ(interval.start, expected_starts[count]);
-    EXPECT_EQ(interval.end, expected_ends[count]);
-    ++count;
-  }
-  allowed = dimension->GetAllowedIntervalsInRange(1, 10, 11);
-  EXPECT_EQ(allowed.NumIntervals(), 0);
-  allowed = dimension->GetAllowedIntervalsInRange(1, 0, 11);
-  expected_starts = {5};
-  expected_ends = {9};
-  count = 0;
-  EXPECT_EQ(allowed.NumIntervals(), 1);
-  for (const ClosedInterval interval : allowed) {
-    EXPECT_EQ(interval.start, expected_starts[count]);
-    EXPECT_EQ(interval.end, expected_ends[count]);
-    ++count;
-  }
-}
-
-TEST(DimensionAllowedIntervals, TwoForbidden) {
-  IndexManager manager(2, 1, NodeIndex(0));
-  Model model(manager);
-  const int callback =
-      model.RegisterUnaryTransitCallback([](int64_t) { return 1LL; });
-  model.AddDimension(callback, kint64max, kint64max,
-                     /*fix_start_cumul_to_zero=*/false, "dim");
-  Dimension* const dimension = model.GetMutableDimension("dim");
-  dimension->SetCumulVarDomain(
-      1, Domain::FromIntervals({{5, 9}, {13, 19}, {23, 25}}));
-  model.CloseModel();
-  SortedDisjointIntervalList allowed =
-      dimension->GetAllowedIntervalsInRange(1, 6, 24);
-  EXPECT_EQ(allowed.NumIntervals(), 3);
-  std::vector<int64_t> expected_starts = {6, 13, 23};
-  std::vector<int64_t> expected_ends = {9, 19, 24};
-  int count = 0;
-  for (const ClosedInterval interval : allowed) {
-    EXPECT_EQ(interval.start, expected_starts[count]);
-    EXPECT_EQ(interval.end, expected_ends[count]);
-    ++count;
-  }
-  allowed = dimension->GetAllowedIntervalsInRange(1, 10, 30);
-  expected_starts = {13, 23};
-  expected_ends = {19, 25};
-  count = 0;
-  EXPECT_EQ(allowed.NumIntervals(), 2);
-  for (const ClosedInterval interval : allowed) {
-    EXPECT_EQ(interval.start, expected_starts[count]);
-    EXPECT_EQ(interval.end, expected_ends[count]);
-    ++count;
-  }
-  allowed = dimension->GetAllowedIntervalsInRange(1, 10, 11);
-  EXPECT_EQ(allowed.NumIntervals(), 0);
-  allowed = dimension->GetAllowedIntervalsInRange(1, 10, 23);
-  expected_starts = {13, 23};
-  expected_ends = {19, 23};
-  count = 0;
-  EXPECT_EQ(allowed.NumIntervals(), 2);
-  for (const ClosedInterval interval : allowed) {
-    EXPECT_EQ(interval.start, expected_starts[count]);
-    EXPECT_EQ(interval.end, expected_ends[count]);
-    ++count;
-  }
-  allowed = dimension->GetAllowedIntervalsInRange(1, 0, 23);
-  expected_starts = {5, 13, 23};
-  expected_ends = {9, 19, 23};
-  count = 0;
-  EXPECT_EQ(allowed.NumIntervals(), 3);
-  for (const ClosedInterval interval : allowed) {
-    EXPECT_EQ(interval.start, expected_starts[count]);
-    EXPECT_EQ(interval.end, expected_ends[count]);
-    ++count;
-  }
 }
 
 TEST(NodeNeighborsTest, ZeroNeighborsZeroNonStartEndNodes) {

@@ -1197,10 +1197,6 @@ bool Assignment::operator==(const Assignment& assignment) const {
          objective_elements_ == assignment.objective_elements_;
 }
 
-bool Assignment::operator!=(const Assignment& assignment) const {
-  return !(*this == assignment);
-}
-
 std::ostream& operator<<(std::ostream& out, const Assignment& assignment) {
   return out << assignment.DebugString();
 }

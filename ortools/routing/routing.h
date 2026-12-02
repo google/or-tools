@@ -3289,7 +3289,7 @@ class Dimension {
   }
   /// Restricts the domain of the cumul variable associated to index to the
   /// intersection of its current range and `domain`. Overwrites any previously
-  /// set forbidden intervals for `index`.
+  /// set allowed intervals for `index`.
   void SetCumulVarDomain(int64_t index, const Domain& domain);
   /// Gets the current minimum of the cumul variable associated to index.
   int64_t GetCumulVarMin(int64_t index) const { return CumulVar(index)->Min(); }
@@ -3314,48 +3314,33 @@ class Dimension {
     return slacks_;
   }
 #if !defined(SWIGCSHARP) && !defined(SWIGJAVA)
-  /// Returns forbidden intervals for each node.
-  const std::vector<SortedDisjointIntervalList>& forbidden_intervals() const {
-    return forbidden_intervals_;
+  /// Returns allowed intervals for each node.
+  const std::vector<Domain>& allowed_intervals() const {
+    return allowed_intervals_;
   }
-  /// Returns allowed intervals for a given node in a given interval.
-  SortedDisjointIntervalList GetAllowedIntervalsInRange(
-      int64_t index, int64_t min_value, int64_t max_value) const;
-  /// Returns the smallest value outside the forbidden intervals of node 'index'
-  /// that is greater than or equal to a given 'min_value'.
+  /// Returns the smallest value in the allowed intervals of node 'index'
+  /// that is greater than or equal to a given 'min_value', or kint64max if no
+  /// such value exists.
   int64_t GetFirstPossibleGreaterOrEqualValueForNode(int64_t index,
                                                      int64_t min_value) const {
-    DCHECK_LT(index, forbidden_intervals_.size());
-    const SortedDisjointIntervalList& forbidden_intervals =
-        forbidden_intervals_[index];
-    const auto first_forbidden_interval_it =
-        forbidden_intervals.FirstIntervalGreaterOrEqual(min_value);
-    if (first_forbidden_interval_it != forbidden_intervals.end() &&
-        min_value >= first_forbidden_interval_it->start) {
-      /// min_value is in a forbidden interval.
-      return CapAdd(first_forbidden_interval_it->end, 1);
+    DCHECK_LT(index, allowed_intervals_.size());
+    const Domain& allowed = allowed_intervals_[index];
+    if (allowed.IsEmpty() || min_value > allowed.Max()) {
+      return kint64max;
     }
-    /// min_value is not forbidden.
-    return min_value;
+    return allowed.ValueAtOrAfter(min_value);
   }
-  /// Returns the largest value outside the forbidden intervals of node 'index'
-  /// that is less than or equal to a given 'max_value'.
-  /// NOTE: If this method is called with a max_value lower than the node's
-  /// cumul min, it will return -1.
+  /// Returns the largest value in the allowed intervals of node 'index'
+  /// that is less than or equal to a given 'max_value', or kint64min if no
+  /// such value exists.
   int64_t GetLastPossibleLessOrEqualValueForNode(int64_t index,
                                                  int64_t max_value) const {
-    DCHECK_LT(index, forbidden_intervals_.size());
-    const SortedDisjointIntervalList& forbidden_intervals =
-        forbidden_intervals_[index];
-    const auto last_forbidden_interval_it =
-        forbidden_intervals.LastIntervalLessOrEqual(max_value);
-    if (last_forbidden_interval_it != forbidden_intervals.end() &&
-        max_value <= last_forbidden_interval_it->end) {
-      /// max_value is in a forbidden interval.
-      return CapSub(last_forbidden_interval_it->start, 1);
+    DCHECK_LT(index, allowed_intervals_.size());
+    const Domain& allowed = allowed_intervals_[index];
+    if (allowed.IsEmpty() || max_value < allowed.Min()) {
+      return kint64min;
     }
-    /// max_value is not forbidden.
-    return max_value;
+    return allowed.ValueAtOrBefore(max_value);
   }
   /// Returns the capacities for all vehicles.
   const std::vector<int64_t>& vehicle_capacities() const {
@@ -3880,7 +3865,7 @@ class Dimension {
   }
 
   std::vector<operations_research::IntVar*> cumuls_;
-  std::vector<SortedDisjointIntervalList> forbidden_intervals_;
+  std::vector<Domain> allowed_intervals_;
   std::vector<operations_research::IntVar*> capacity_vars_;
   const std::vector<int64_t> vehicle_capacities_;
   std::vector<operations_research::IntVar*> transits_;

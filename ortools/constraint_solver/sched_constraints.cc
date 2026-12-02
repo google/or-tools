@@ -28,7 +28,6 @@
 #include <string>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
@@ -313,7 +312,7 @@ class CoverConstraint : public TreeArrayConstraint {
         break;
       case PERFORMED:
         target_var_->SetPerformed(true);
-        ABSL_FALLTHROUGH_INTENDED;
+        [[fallthrough]];
       case UNDECIDED:
         target_var_->SetStartRange(RootStartMin(), RootStartMax());
         target_var_->SetEndRange(RootEndMin(), RootEndMax());
@@ -351,7 +350,7 @@ class CoverConstraint : public TreeArrayConstraint {
           break;
         case PERFORMED:
           vars_[position]->SetPerformed(true);
-          ABSL_FALLTHROUGH_INTENDED;
+          [[fallthrough]];
         case UNDECIDED:
           vars_[position]->SetStartRange(new_start_min, new_start_max);
           vars_[position]->SetEndRange(new_end_min, new_end_max);
@@ -380,7 +379,7 @@ class CoverConstraint : public TreeArrayConstraint {
               break;
             case PERFORMED:
               must_be_performed_count++;
-              ABSL_FALLTHROUGH_INTENDED;
+              [[fallthrough]];
             case UNDECIDED:
               may_be_performed_count++;
               candidate = i;

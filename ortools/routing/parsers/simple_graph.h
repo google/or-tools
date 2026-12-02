@@ -42,8 +42,6 @@ class Edge {
            (head_ == other.tail_ && tail_ == other.head_);
   }
 
-  bool operator!=(const Edge& other) const { return !this->operator==(other); }
-
   template <typename H>
   friend H AbslHashValue(H h, const Edge& a) {
     // This hash value should not depend on the direction of the edge, hence
@@ -72,8 +70,6 @@ class Arc {
     return head_ == other.head_ && tail_ == other.tail_;
   }
 
-  bool operator!=(const Arc& other) const { return !this->operator==(other); }
-
   template <typename H>
   friend H AbslHashValue(H h, const Arc& a) {
     // Unlike the edge, this value *must* depend on the direction of the arc.
@@ -100,9 +96,6 @@ struct Coordinates2 {
   friend bool operator==(const Coordinates2& a, const Coordinates2& b) {
     return a.x == b.x && a.y == b.y;
   }
-  friend bool operator!=(const Coordinates2& a, const Coordinates2& b) {
-    return !(a == b);
-  }
   friend std::ostream& operator<<(std::ostream& stream,
                                   const Coordinates2& coordinates) {
     return stream << "{x = " << coordinates.x << ", y = " << coordinates.y
@@ -125,9 +118,6 @@ struct Coordinates3 {
 
   friend bool operator==(const Coordinates3& a, const Coordinates3& b) {
     return a.x == b.x && a.y == b.y && a.z == b.z;
-  }
-  friend bool operator!=(const Coordinates3& a, const Coordinates3& b) {
-    return !(a == b);
   }
   friend std::ostream& operator<<(std::ostream& stream,
                                   const Coordinates3& coordinates) {

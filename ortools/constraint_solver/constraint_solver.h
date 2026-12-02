@@ -3337,7 +3337,7 @@ class ProfiledDecisionBuilder : public DecisionBuilder {
  private:
   DecisionBuilder* const db_;
   const std::string name_;
-  SimpleCycleTimer timer_;
+  WallTimer timer_;
   double seconds_;
 };
 #endif

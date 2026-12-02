@@ -119,7 +119,6 @@ struct Arc {
   friend bool operator==(const Arc& a, const Arc& b) {
     return a.tail == b.tail && a.head == b.head;
   }
-  friend bool operator!=(const Arc& a, const Arc& b) { return !(a == b); }
   friend bool operator<(const Arc& a, const Arc& b) {
     return a.tail == b.tail ? a.head < b.head : a.tail < b.tail;
   }

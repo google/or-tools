@@ -225,10 +225,6 @@ class DimensionValues {
   struct Interval {
     int64_t min;
     int64_t max;
-    // Tests inequality between intervals.
-    bool operator!=(const Interval& other) const {
-      return min != other.min || max != other.max;
-    }
     // Tests equality between intervals.
     bool operator==(const Interval& other) const {
       return min == other.min && max == other.max;

@@ -162,6 +162,43 @@ TEST(PropagateCumulBoundsTest, PropagateBoundsWithForbiddenIntervals) {
   }
 }
 
+TEST(PropagateCumulBoundsTest, PropagateBoundsWithInfeasibleAllowedIntervals) {
+  const int kNodes = 2;
+  const int kVehicles = 1;
+  const IndexManager manager(kNodes, kVehicles, NodeIndex(0));
+  const std::string kDimName = "time";
+  const std::function<int(int)> next_accessor = [](int i) { return i + 1; };
+
+  // Empty allowed domain while cumul_var.Max() remains kint64max.
+  {
+    Model model(manager);
+    model.AddConstantDimensionWithSlack(5, kint64max, kint64max, false,
+                                        kDimName);
+    Dimension* const dimension = model.GetMutableDimension(kDimName);
+    dimension->SetCumulVarDomain(1, Domain());
+    model.CloseModel();
+    CumulBoundsPropagator propagator(dimension);
+    EXPECT_FALSE(
+        propagator.PropagateCumulBounds(next_accessor, /*cumul_offset=*/0));
+  }
+
+  // cumul_offset > allowed.Max() while cumul_var.Max() remains kint64max.
+  {
+    Model model(manager);
+    model.AddConstantDimensionWithSlack(5, kint64max, kint64max, false,
+                                        kDimName);
+    Dimension* const dimension = model.GetMutableDimension(kDimName);
+    Solver* const solver = model.solver();
+    solver->AddConstraint(solver->MakeNotMemberCt(
+        dimension->CumulVar(1), std::vector<int64_t>{10},
+        std::vector<int64_t>{kint64max}));
+    model.CloseModel();
+    CumulBoundsPropagator propagator(dimension);
+    EXPECT_FALSE(
+        propagator.PropagateCumulBounds(next_accessor, /*cumul_offset=*/20));
+  }
+}
+
 TEST(PropagateCumulBoundsTest, PropagateBoundsWithPrecedences) {
   const int kNodes = 4;
   const int kVehicles = 2;

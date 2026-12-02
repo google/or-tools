@@ -410,7 +410,6 @@ or_cc_library(
         ":reversible_data",
         "//ortools/base:types",
         "//ortools/util:string_array",
-        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",
@@ -935,7 +934,6 @@ or_cc_test(
         ":search",  # buildcleaner: keep
         "//ortools/base:gmock_main",
         "//ortools/base:gzipstring",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings",

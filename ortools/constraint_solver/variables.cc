@@ -1593,8 +1593,8 @@ class SimpleBitSet : public DomainIntVar::BitSet {
         bsize_(BitLength64(size_.Value())) {
     CHECK(ClosedIntervalNoLargerThan(vmin, vmax, 0xFFFFFFFF))
         << "Bitset too large: [" << vmin << ", " << vmax << "]";
-    bits_ = std::unique_ptr<uint64_t[]>(new uint64_t[bsize_]);
-    stamps_ = std::unique_ptr<uint64_t[]>(new uint64_t[bsize_]);
+    bits_ = std::make_unique_for_overwrite<uint64_t[]>(bsize_);
+    stamps_ = std::make_unique_for_overwrite<uint64_t[]>(bsize_);
     for (int i = 0; i < bsize_; ++i) {
       const int bs =
           (i == size_.Value() - 1) ? 63 - BitPos64(size_.Value()) : 0;
@@ -1614,8 +1614,8 @@ class SimpleBitSet : public DomainIntVar::BitSet {
         bsize_(BitLength64(vmax - vmin + 1)) {
     CHECK(ClosedIntervalNoLargerThan(vmin, vmax, 0xFFFFFFFF))
         << "Bitset too large: [" << vmin << ", " << vmax << "]";
-    bits_ = std::unique_ptr<uint64_t[]>(new uint64_t[bsize_]);
-    stamps_ = std::unique_ptr<uint64_t[]>(new uint64_t[bsize_]);
+    bits_ = std::make_unique_for_overwrite<uint64_t[]>(bsize_);
+    stamps_ = std::make_unique_for_overwrite<uint64_t[]>(bsize_);
     for (int i = 0; i < bsize_; ++i) {
       bits_[i] = uint64_t{0};
       stamps_[i] = s->stamp() - 1;

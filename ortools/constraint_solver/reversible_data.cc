@@ -15,6 +15,7 @@
 
 #include <bit>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -56,8 +57,8 @@ int64_t SmallRevBitSet::GetFirstOne() const {
 RevBitSet::RevBitSet(int64_t size)
     : size_(size),
       length_(BitLength64(size)),
-      bits_(new uint64_t[length_]()),
-      stamps_(new uint64_t[length_]()) {
+      bits_(std::make_unique<uint64_t[]>(length_)),
+      stamps_(std::make_unique<uint64_t[]>(length_)) {
   DCHECK_GE(size, 1);
 }
 

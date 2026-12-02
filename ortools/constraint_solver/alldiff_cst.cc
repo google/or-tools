@@ -75,7 +75,7 @@ bool ValueAllDifferent::AllMoves() {
       return false;
     }
   }
-  std::unique_ptr<int64_t[]> values(new int64_t[size()]);
+  auto values = std::make_unique_for_overwrite<int64_t[]>(size());
   for (int i = 0; i < size(); ++i) {
     values[i] = vars_[i]->Value();
   }
@@ -105,13 +105,13 @@ void ValueAllDifferent::Accept(ModelVisitor* visitor) const {
 RangeBipartiteMatching::RangeBipartiteMatching(Solver* solver, int size)
     : solver_(solver),
       size_(size),
-      intervals_(new Interval[size + 1]),
-      min_sorted_(new Interval*[size]),
-      max_sorted_(new Interval*[size]),
-      bounds_(new int64_t[2 * size + 2]),
-      tree_(new int[2 * size + 2]),
-      diff_(new int64_t[2 * size + 2]),
-      hall_(new int[2 * size + 2]),
+      intervals_(std::make_unique_for_overwrite<Interval[]>(size + 1)),
+      min_sorted_(std::make_unique_for_overwrite<Interval*[]>(size)),
+      max_sorted_(std::make_unique_for_overwrite<Interval*[]>(size)),
+      bounds_(std::make_unique_for_overwrite<int64_t[]>(2 * size + 2)),
+      tree_(std::make_unique_for_overwrite<int[]>(2 * size + 2)),
+      diff_(std::make_unique_for_overwrite<int64_t[]>(2 * size + 2)),
+      hall_(std::make_unique_for_overwrite<int[]>(2 * size + 2)),
       active_size_(0) {
   for (int i = 0; i < size; ++i) {
     max_sorted_[i] = &intervals_[i];
