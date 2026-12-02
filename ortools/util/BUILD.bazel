@@ -95,7 +95,6 @@ or_cc_library(
     deps = [
         ":bitset",
         "//ortools/base:types",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/log:check",
     ],
 )
@@ -166,7 +165,6 @@ or_cc_library(
     srcs = ["stats.cc"],
     hdrs = ["stats.h"],
     deps = [
-        "//ortools/base:timer",
         "//ortools/port:sysinfo",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/log",
@@ -503,7 +501,6 @@ or_cc_library(
     deps = [
         "//ortools/base:base_export",
         "//ortools/base:status_builder",
-        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
@@ -643,7 +640,6 @@ or_cc_binary(
     deps = [
         ":flat_matrix",
         ":random_engine",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/log:check",
         "@google_benchmark//:benchmark_main",
     ],
@@ -748,7 +744,6 @@ or_cc_test(
         ":full_precision_inequalities",
         "//ortools/base:gmock_main",
         "//ortools/base:types",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/random",
         "@abseil-cpp//absl/random:distributions",
@@ -1002,7 +997,6 @@ or_cc_library(
     deps = [
         "//ortools/base:types",
         "//ortools/port:attributes",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/container:inlined_vector",
         "@abseil-cpp//absl/log:check",
@@ -1039,11 +1033,13 @@ or_cc_test(
     name = "mp_model_solution_checker_test",
     srcs = ["mp_model_solution_checker_test.cc"],
     deps = [
+        ":full_precision_inequalities",
         ":logging",
         ":mp_model_solution_checker",
         "//ortools/base:gmock_main",
         "//ortools/base:parse_text_proto",
         "//ortools/linear_solver:linear_solver_cc_proto",
+        "//ortools/sat:mip_model_cc_proto",
         "//ortools/sat:mp_model_wrapper",
         "@abseil-cpp//absl/status",
     ],
@@ -1318,7 +1314,6 @@ or_cc_test(
         ":random_subset",
         "//ortools/base:gmock_main",
         "//ortools/base:types",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/base:no_destructor",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",

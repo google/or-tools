@@ -14,11 +14,11 @@
 #ifndef ORTOOLS_UTIL_SATURATED_ARITHMETIC_H_
 #define ORTOOLS_UTIL_SATURATED_ARITHMETIC_H_
 
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
 
-#include "absl/base/casts.h"
 #include "absl/log/check.h"
 #include "ortools/base/types.h"
 #include "ortools/util/bitset.h"
@@ -56,29 +56,21 @@ inline int64_t CapAbs(int64_t v) {
 // Implement two's complement addition and subtraction on int64s.
 //
 // The C and C++ standards specify that the overflow of signed integers is
-// undefined. This is because of the different possible representations that may
-// be used for signed integers (one's complement, two's complement, sign and
-// magnitude). Such overflows are detected by Address Sanitizer with
-// -fsanitize=signed-integer-overflow.
+// undefined behavior (even though two's complement representation is required
+// since C++20). Such overflows are detected by Undefined Behavior Sanitizer
+// with -fsanitize=signed-integer-overflow.
 //
-// Simple, portable overflow detection on current machines relies on
-// these two functions. For example, if the sign of the sum of two positive
-// integers is negative, there has been an overflow.
-//
-// Note that the static assert will break if the code is compiled on machines
-// which do not use two's complement.
+// Simple, portable overflow detection relies on these two functions. For
+// example, if the sign of the sum of two positive integers is negative, there
+// has been an overflow.
 inline int64_t TwosComplementAddition(int64_t x, int64_t y) {
-  static_assert(static_cast<uint64_t>(-1LL) == ~0ULL,
-                "The target architecture does not use two's complement.");
-  return absl::bit_cast<int64_t>(static_cast<uint64_t>(x) +
-                                 static_cast<uint64_t>(y));
+  return std::bit_cast<int64_t>(static_cast<uint64_t>(x) +
+                                static_cast<uint64_t>(y));
 }
 
 inline int64_t TwosComplementSubtraction(int64_t x, int64_t y) {
-  static_assert(static_cast<uint64_t>(-1LL) == ~0ULL,
-                "The target architecture does not use two's complement.");
-  return absl::bit_cast<int64_t>(static_cast<uint64_t>(x) -
-                                 static_cast<uint64_t>(y));
+  return std::bit_cast<int64_t>(static_cast<uint64_t>(x) -
+                                static_cast<uint64_t>(y));
 }
 
 // Helper function that returns true if an overflow has occurred in computing
@@ -209,7 +201,7 @@ inline int64_t CapProdGeneric(int64_t x, int64_t y) {
   // These can be optimized as follows (and if the condition is false, it is
   // safe to compute x * y.
   if (u_prod >= static_cast<uint64_t>(cap)) return cap;
-  const int64_t abs_result = absl::bit_cast<int64_t>(u_prod);
+  const int64_t abs_result = std::bit_cast<int64_t>(u_prod);
   return cap < 0 ? -abs_result : abs_result;
 }
 

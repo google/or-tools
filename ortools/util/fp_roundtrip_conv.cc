@@ -22,7 +22,6 @@
 #include <type_traits>
 #include <utility>
 
-#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
@@ -104,7 +103,7 @@ absl::string_view RoundTripDoubleToBuffer(const Double value,
 
 }  // namespace
 
-ABSL_CONST_INIT const bool kStdToCharsDoubleIsSupported =
+constinit const bool kStdToCharsDoubleIsSupported =
     std_to_chars_has_overload_v<double>;
 
 std::ostream& operator<<(std::ostream& out,

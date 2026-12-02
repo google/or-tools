@@ -609,12 +609,6 @@ class TightScalingErrorHelper {
 int64_t ComputeGcdOfRoundedDoubles(absl::Span<const double> x,
                                    double scaling_factor);
 
-// Returns alpha * x + (1 - alpha) * y.
-template <typename FloatType>
-inline FloatType Interpolate(FloatType x, FloatType y, FloatType alpha) {
-  return alpha * x + (1.0 - alpha) * y;
-}
-
 }  // namespace operations_research
 
 #endif  // ORTOOLS_UTIL_FP_UTILS_H_

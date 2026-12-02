@@ -14,6 +14,7 @@
 #include "ortools/util/fp_utils.h"
 
 #include <algorithm>
+#include <bit>
 #include <cfenv>  // NOLINT(build/c++11)
 #include <cmath>
 #include <cstddef>
@@ -23,7 +24,6 @@
 #include <random>
 #include <vector>
 
-#include "absl/base/casts.h"
 #include "absl/log/check.h"
 #include "absl/random/distributions.h"
 #include "absl/random/random.h"
@@ -438,7 +438,7 @@ TEST(GetBestScalingOfDoublesToInt64Test, Robustness) {
 
     // Generate i "garbage" doubles.
     for (int j = 0; j < i; ++j) {
-      input.push_back(absl::bit_cast<double>(absl::Uniform<uint64_t>(random)));
+      input.push_back(std::bit_cast<double>(absl::Uniform<uint64_t>(random)));
     }
 
     // Verify that nothing crash and that the value seems reasonable.
@@ -463,10 +463,6 @@ TEST(ComputeGcdOfRoundedDoublesTest, BasicTest) {
   EXPECT_EQ(7, ComputeGcdOfRoundedDoubles({0, -7}, 1.0));
   EXPECT_EQ(18, ComputeGcdOfRoundedDoubles({1, 0, 2, 3}, 18.0));
   EXPECT_EQ(18, ComputeGcdOfRoundedDoubles({1, 0, 2, 3}, -18.0));
-}
-
-TEST(InterpolateTest, BasicTest) {
-  EXPECT_DOUBLE_EQ(1.8, Interpolate<double>(2, 1, .8));
 }
 
 TEST(ComputeScalingErrorTest, BasicTest) {

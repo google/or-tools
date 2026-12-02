@@ -90,6 +90,12 @@ class AffineRelation {
   };
   Relation Get(int x) const;
 
+  // Returns true iff `x` is currently the representative of its class.
+  // Equivalent to `Get(x).representative == x`, without path compression.
+  bool IsRepresentative(int x) const {
+    return x >= representative_.size() || representative_[x] == x;
+  }
+
   // Advanced usage. This is a bit hacky and will just decrease the class size
   // of a variable without any extra checks. Use with care. In particular when
   // this is called, then x should never be used anymore in any of the non const

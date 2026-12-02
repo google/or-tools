@@ -26,7 +26,6 @@
 #include <utility>
 
 #include "absl/base/attributes.h"
-#include "absl/base/casts.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
 #include "absl/numeric/int128.h"
@@ -193,14 +192,20 @@ class TightSum {
   bool IsFinite() const { return inf_sign_ == std::strong_ordering::equal; }
 
   // Returns currently known bounds on the sum.
-  ABSL_DEPRECATED("Use TightBounds() instead.")
-  std::pair<double, double> LooseBounds() const { return TightBounds(); }
+  [[deprecated("Use TightBounds() instead.")]]
+  std::pair<double, double> LooseBounds() const {
+    return TightBounds();
+  }
 
-  ABSL_DEPRECATED("Use TightLowerBound() instead.")
-  double LooseLowerBound() const { return TightLowerBound(); }
+  [[deprecated("Use TightLowerBound() instead.")]]
+  double LooseLowerBound() const {
+    return TightLowerBound();
+  }
 
-  ABSL_DEPRECATED("Use TightUpperBound() instead.")
-  double LooseUpperBound() const { return TightUpperBound(); }
+  [[deprecated("Use TightUpperBound() instead.")]]
+  double LooseUpperBound() const {
+    return TightUpperBound();
+  }
 
   // Returns the tight bounds of the sum. In other words, returns [lb, ub]
   // such that lb <= sum <= ub and
@@ -418,12 +423,12 @@ constexpr double FastStepUp(const double v) {
   DCHECK(!std::isnan(v));
 
   constexpr int64_t kInfBits =
-      absl::bit_cast<int64_t>(std::numeric_limits<double>::infinity());
-  constexpr int64_t kNegZeroBits = absl::bit_cast<int64_t>(-0.0);
-  int64_t i = absl::bit_cast<int64_t>(v);
+      std::bit_cast<int64_t>(std::numeric_limits<double>::infinity());
+  constexpr int64_t kNegZeroBits = std::bit_cast<int64_t>(-0.0);
+  int64_t i = std::bit_cast<int64_t>(v);
   if (i == kNegZeroBits) i = 0;
   i += (i != kInfBits) ? ((i >= 0) ? 1 : -1) : 0;
-  return absl::bit_cast<double>(i);
+  return std::bit_cast<double>(i);
 }
 
 constexpr double FastStepDown(const double v) {
@@ -434,12 +439,12 @@ constexpr double FastStepDown(const double v) {
   DCHECK(!std::isnan(v));
 
   constexpr int64_t kNegInfBits =
-      absl::bit_cast<int64_t>(-std::numeric_limits<double>::infinity());
-  constexpr int64_t kNegZeroBits = absl::bit_cast<int64_t>(-0.0);
-  int64_t i = absl::bit_cast<int64_t>(v);
+      std::bit_cast<int64_t>(-std::numeric_limits<double>::infinity());
+  constexpr int64_t kNegZeroBits = std::bit_cast<int64_t>(-0.0);
+  int64_t i = std::bit_cast<int64_t>(v);
   if (i == 0) i = kNegZeroBits;
   i += (i != kNegInfBits) ? ((i >= 0) ? -1 : 1) : 0;
-  return absl::bit_cast<double>(i);
+  return std::bit_cast<double>(i);
 }
 
 constexpr int FastILogB(const double v) {
@@ -448,7 +453,7 @@ constexpr int FastILogB(const double v) {
   static_assert(sizeof(double) == sizeof(uint64_t), "double must be 64 bits.");
   DCHECK(!std::isnan(v));
 
-  const uint64_t i = absl::bit_cast<uint64_t>(v);
+  const uint64_t i = std::bit_cast<uint64_t>(v);
   const int biased_exp = (i >> 52) & 0x7ff;
   // inf or NaN.
   if (biased_exp == 2047) return std::numeric_limits<int>::max();
@@ -466,10 +471,10 @@ constexpr double FastTwoExp(const int exponent) {
 
   if (exponent > 1023) return std::numeric_limits<double>::infinity();
   if (exponent >= -1022) {
-    return absl::bit_cast<double>(static_cast<uint64_t>(exponent + 1023) << 52);
+    return std::bit_cast<double>(static_cast<uint64_t>(exponent + 1023) << 52);
   }
   if (exponent >= -1074) {
-    return absl::bit_cast<double>(uint64_t{1} << (exponent + 1074));
+    return std::bit_cast<double>(uint64_t{1} << (exponent + 1074));
   }
   return 0.0;
 }
@@ -485,38 +490,37 @@ constexpr double FastLdExp(const double v, const int exponent) {
   if (v == 0.0) return 0.0;
   if (!std::isfinite(v)) return v;
 
-  const uint64_t i = absl::bit_cast<uint64_t>(v);
+  const uint64_t i = std::bit_cast<uint64_t>(v);
   const int64_t biased_exp = (i >> 52) & 0x7ff;
   int64_t new_biased_exp = biased_exp + exponent;
   if (new_biased_exp <= -52) return 0.0;
   if (biased_exp > 0) {
     if (new_biased_exp >= 2047) return v < 0 ? -kInf : kInf;
     if (new_biased_exp > 0) {
-      return absl::bit_cast<double>(i +
-                                    (static_cast<uint64_t>(exponent) << 52));
+      return std::bit_cast<double>(i + (static_cast<uint64_t>(exponent) << 52));
     }
     const uint64_t mantissa = (i & kMantissaMask) | (uint64_t{1} << 52);
-    return absl::bit_cast<double>((mantissa >> (1 - new_biased_exp)) |
-                                  (i & (uint64_t{1} << 63)));
+    return std::bit_cast<double>((mantissa >> (1 - new_biased_exp)) |
+                                 (i & (uint64_t{1} << 63)));
   }
   // biased_exp == 0.
   uint64_t mantissa = i & kMantissaMask;
   if (exponent < 0) {
-    const double res = absl::bit_cast<double>((mantissa >> -exponent) |
-                                              (i & (uint64_t{1} << 63)));
+    const double res = std::bit_cast<double>((mantissa >> -exponent) |
+                                             (i & (uint64_t{1} << 63)));
     return res == -0.0 ? 0.0 : res;
   }
   const int s = std::countl_zero(mantissa) - 11;
   if (exponent < s) {
-    return absl::bit_cast<double>((mantissa << exponent) |
-                                  (i & (uint64_t{1} << 63)));
+    return std::bit_cast<double>((mantissa << exponent) |
+                                 (i & (uint64_t{1} << 63)));
   }
   mantissa <<= s;
   new_biased_exp -= s - 1;  // new_biased_exp = exponent - (s - 1) > 0.
   if (new_biased_exp >= 2047) return v < 0 ? -kInf : kInf;
-  return absl::bit_cast<double>((mantissa & kMantissaMask) |
-                                (new_biased_exp << 52) |
-                                (i & (uint64_t{1} << 63)));
+  return std::bit_cast<double>((mantissa & kMantissaMask) |
+                               (new_biased_exp << 52) |
+                               (i & (uint64_t{1} << 63)));
 }
 
 inline bool IsPowerOfTwo(const double v) {
@@ -530,7 +534,7 @@ inline uint64_t OddSignificand(const double v) {
   DCHECK_GT(v, 0.0);
   DCHECK(std::isfinite(v));
 
-  const uint64_t bits = absl::bit_cast<uint64_t>(v);
+  const uint64_t bits = std::bit_cast<uint64_t>(v);
   const uint64_t biased_exp = (bits >> 52) & 0x7ff;
   const uint64_t sig = (bits & ((uint64_t{1} << 52) - 1)) |
                        (biased_exp > 0 ? (uint64_t{1} << 52) : 0);
@@ -573,7 +577,7 @@ constexpr double RoundToPrecision(const double v,
   if (v == 0.0) return 0.0;
   if (!std::isfinite(v)) return v;
 
-  const uint64_t i = absl::bit_cast<uint64_t>(v);
+  const uint64_t i = std::bit_cast<uint64_t>(v);
   int64_t exp = ((i >> 52) & 0x7ff) - 1023;
   const bool subnormal = exp == -1023;
   if (subnormal) exp = -1022;
@@ -590,9 +594,9 @@ constexpr double RoundToPrecision(const double v,
   // Note that the special case where we leak into the exponent works as well.
   const double res =
       first_lost_bit
-          ? absl::bit_cast<double>(truncated +
-                                   (uint64_t{1} << (first_lost_position + 1)))
-          : absl::bit_cast<double>(truncated);
+          ? std::bit_cast<double>(truncated +
+                                  (uint64_t{1} << (first_lost_position + 1)))
+          : std::bit_cast<double>(truncated);
   return res == -0.0 ? 0.0 : res;
 }
 
@@ -606,14 +610,14 @@ constexpr double TruncToPrecision(const double v,
   if (v == 0.0) return 0.0;
   if (!std::isfinite(v)) return v;
 
-  const uint64_t i = absl::bit_cast<uint64_t>(v);
+  const uint64_t i = std::bit_cast<uint64_t>(v);
   int64_t exp = ((i >> 52) & 0x7ff) - 1023;
   if (exp == -1023) exp = -1022;
   if (exp - 52 >= precision_exponent) return v;
   if (exp + 1 <= precision_exponent) return 0.0;
   const int first_kept_position = 52 + precision_exponent - exp;
   const double res =
-      absl::bit_cast<double>(i & (~uint64_t{0} << first_kept_position));
+      std::bit_cast<double>(i & (~uint64_t{0} << first_kept_position));
   return res == -0.0 ? 0.0 : res;
 }
 
@@ -627,7 +631,7 @@ constexpr double RoundAwayFromZeroToPrecision(const double v,
   if (v == 0.0) return 0.0;
   if (!std::isfinite(v)) return v;
 
-  const uint64_t i = absl::bit_cast<uint64_t>(v);
+  const uint64_t i = std::bit_cast<uint64_t>(v);
   int64_t exp = ((i >> 52) & 0x7ff) - 1023;
   if (exp == -1023) exp = -1022;
   if (exp - 52 >= precision_exponent) return v;
@@ -640,9 +644,9 @@ constexpr double RoundAwayFromZeroToPrecision(const double v,
   const uint64_t truncated = i & (~uint64_t{0} << (first_kept_position));
   // Note that the special case where we leak into the exponent works as well.
   const double res =
-      lost_bits != 0 ? absl::bit_cast<double>(
+      lost_bits != 0 ? std::bit_cast<double>(
                            truncated + (uint64_t{1} << (first_kept_position)))
-                     : absl::bit_cast<double>(truncated);
+                     : std::bit_cast<double>(truncated);
   return res == -0.0 ? 0.0 : res;
 }
 
@@ -668,7 +672,7 @@ inline TightSum::Term TightSum::ToTerm(const double x) {
   static_assert(sizeof(double) == sizeof(uint64_t), "double must be 64 bits.");
 
   DCHECK(!std::isnan(x));
-  const int64_t bits = absl::bit_cast<int64_t>(x);
+  const int64_t bits = std::bit_cast<int64_t>(x);
   const bool negative = bits < 0;
   int biased_exp = (bits >> 52) & 0x7ff;
   int64_t mantissa = bits & ((int64_t{1} << 52) - 1);

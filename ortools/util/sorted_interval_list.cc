@@ -68,11 +68,9 @@ std::string IntervalsAsString(const Intervals& intervals) {
 
 void SortAndRemoveInvalidIntervals(
     absl::InlinedVector<ClosedInterval, 1>* intervals) {
-  intervals->erase(std::remove_if(intervals->begin(), intervals->end(),
-                                  [](const ClosedInterval& interval) {
-                                    return interval.start > interval.end;
-                                  }),
-                   intervals->end());
+  absl::erase_if(*intervals, [](const ClosedInterval& interval) {
+    return interval.start > interval.end;
+  });
   std::sort(intervals->begin(), intervals->end());
 }
 

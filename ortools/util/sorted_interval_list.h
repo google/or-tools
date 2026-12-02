@@ -529,10 +529,6 @@ class Domain {
     return intervals_ == other.intervals_;
   }
 
-  bool operator!=(const Domain& other) const {
-    return intervals_ != other.intervals_;
-  }
-
   template <typename H>
   friend H AbslHashValue(H h, const Domain& domain) {
     return H::combine(std::move(h), domain.intervals_);
@@ -708,7 +704,6 @@ class ClosedInterval::Iterator {
   void operator++(int) { ++current_; }
 
   bool operator==(Iterator other) const { return current_ == other.current_; }
-  bool operator!=(Iterator other) const { return current_ != other.current_; }
 
   Iterator& operator=(const Iterator&) = default;
 
@@ -739,9 +734,7 @@ class ClosedInterval::Iterator {
   // arithmetic.
   uint64_t current_;
 };
-#if __cplusplus >= 202002L
 static_assert(std::input_iterator<ClosedInterval::Iterator>);
-#endif
 // begin()/end() are required for iteration over ClosedInterval in a range for
 // loop.
 inline ClosedInterval::Iterator begin(ClosedInterval interval) {

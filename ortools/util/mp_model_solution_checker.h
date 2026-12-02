@@ -28,7 +28,6 @@ namespace operations_research {
 // Options for the MP model solution checker. Note that all tolerances are 0 by
 // default.
 struct CheckerOptions {
-  double constraint_tolerance = 0.0;
   double variable_tolerance = 0.0;
   double integer_tolerance = 0.0;
   SolverLogger* logger = nullptr;
@@ -40,19 +39,23 @@ struct CheckerOptions {
 // arithmetic, so you might need something else if you have millions of
 // solutions to check.
 //
-// constraint_tolerance and variable_tolerance are absolute tolerances used to
-// determine whether a constraint or variable bound value is violated.
-// Tolerances are strict in the sense that the output is the same as if the
-// computation were done with full precision.
+// options.variable_tolerance is an absolute tolerance used to determine whether
+// a variable bound is violated. Constraints use their own `tolerance()` from
+// `model`: an active constraint `ct` is satisfied iff
+//   ct.lower_bound() - ct.tolerance() <= a * x <= ct.upper_bound() +
+//   ct.tolerance().
+// Tolerances are strict in the sense that the computation is performed in full
+// precision over R, without rounding bounds or tolerances.
 // If a logger is provided, detailed logs will be written to it.
 //
 // Preconditions:
-//   solution.size() == model.num_variables();
-//   constraint_tolerance >= 0;
-//   variable_tolerance >= 0;
-//   integer_tolerance >= 0.
+//   - solution.size() == model.num_variables().
+//   - options.variable_tolerance >= 0.
+//   - options.integer_tolerance >= 0.
+//   - Every constraint's `tolerance()` in `model` is finite and >= 0.
 //
-// In case of violation of the preconditions, the function returns a status.
+// In case of violation of the preconditions, the function returns an error
+// status.
 absl::StatusOr<bool> SolutionIsFeasible(const sat::MPModelProtoWrapper& model,
                                         absl::Span<const double> solution,
                                         const CheckerOptions& options);

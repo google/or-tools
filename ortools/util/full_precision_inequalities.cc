@@ -23,7 +23,6 @@
 #include <tuple>
 #include <utility>
 
-#include "absl/base/casts.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
 #include "absl/numeric/int128.h"
@@ -238,9 +237,9 @@ double ReconstructDouble(uint64_t mantissa, int64_t biased_exp,
   static_assert(std::numeric_limits<double>::is_iec559);
   static_assert(std::numeric_limits<double>::radix == 2);
   static_assert(sizeof(double) == sizeof(uint64_t), "double must be 64 bits.");
-  return absl::bit_cast<double>((negative ? uint64_t{1} << 63 : 0) |
-                                (biased_exp << 52) |
-                                (mantissa & ~(uint64_t{1} << 52)));
+  return std::bit_cast<double>((negative ? uint64_t{1} << 63 : 0) |
+                               (biased_exp << 52) |
+                               (mantissa & ~(uint64_t{1} << 52)));
 }
 
 // Returns tight bounds for t, where t is a term.
