@@ -668,6 +668,10 @@ void LPSolver::ResizeSolution(RowIndex num_rows, ColIndex num_cols) {
   solution_.dual_values.resize(num_rows, 0.0);
   constraint_activities_.resize(num_rows, 0.0);
   solution_.constraint_statuses.resize(num_rows, ConstraintStatus::FREE);
+
+  solution_.primal_ray.reset();
+  solution_.dual_ray.reset();
+  variable_bounds_dual_ray_.reset();
 }
 
 std::pair<SolveStatus, ProblemSolution> LPSolver::RunRevisedSimplex(

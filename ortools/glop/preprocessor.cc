@@ -28,7 +28,6 @@
 #include <variant>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/functional/overload.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -2890,6 +2889,9 @@ bool SingletonPreprocessor::MakeConstraintAnEqualityIfPossible(
       row_sum_is_cached_.resize(new_size);
       row_lb_sum_.resize(new_size);
       row_ub_sum_.resize(new_size);
+    } else {
+      row_lb_sum_[e.row] = SumWithNegativeInfiniteAndOneMissing();
+      row_ub_sum_[e.row] = SumWithPositiveInfiniteAndOneMissing();
     }
     row_sum_is_cached_[e.row] = true;
     row_lb_sum_[e.row].Add(cst_lower_bound);
@@ -2898,12 +2900,12 @@ bool SingletonPreprocessor::MakeConstraintAnEqualityIfPossible(
          transpose.column(RowToColIndex(e.row))) {
       const ColIndex row_as_col = RowToColIndex(entry.row());
 
-      // Tricky: Even if later more columns are deleted, these "cached" sums
-      // will actually still be valid because we only delete columns in a
-      // compatible way.
-      //
-      // TODO(user): Find a more robust way? it seems easy to add new deletion
-      // rules that may break this assumption.
+      // Tricky: Zero-cost singleton column deletions keep these cached sums
+      // valid because `UpdateConstraintBoundsWithVariableBounds()` folds the
+      // deleted column's exact contribution into the constraint bounds.
+      // Relaxing a finite constraint bound to infinity in
+      // `MakeConstraintAnEqualityIfPossible()` breaks that invariant and
+      // explicitly invalidates `row_sum_is_cached_`.
       if (column_deletion_helper_.IsColumnMarked(row_as_col)) continue;
       if (entry.coefficient() > 0.0) {
         row_lb_sum_[e.row].Add(-entry.coefficient() * variable_ubs[row_as_col]);
@@ -2920,6 +2922,9 @@ bool SingletonPreprocessor::MakeConstraintAnEqualityIfPossible(
   // Now that the lb/ub sum for the row is cached, we can use it to compute the
   // implied bounds on the variable from this constraint and the other
   // variables.
+  DCHECK(cst_lower_bound != -kInfinity ||
+         row_lb_sum_[e.row].Sum() == -kInfinity);
+  DCHECK(cst_upper_bound != kInfinity || row_ub_sum_[e.row].Sum() == kInfinity);
   const Fractional c = e.coeff;
   const Fractional lb =
       c > 0.0 ? row_lb_sum_[e.row].SumWithoutLb(-c * variable_ubs[e.col]) / c
@@ -2979,6 +2984,13 @@ bool SingletonPreprocessor::MakeConstraintAnEqualityIfPossible(
     // is needed for the optimality of the initial problem since the
     // constraint will be at its upper bound, and the corresponding slack
     // condition is that the dual value needs to be <= 0.
+    //
+    // Relaxing the variable bound makes one constraint bound infinite in
+    // DeleteSingletonColumnInEquality(), so the cached sums become stale if
+    // that bound was finite.
+    if (IsFinite(cst_lower_bound) && IsFinite(cst_upper_bound)) {
+      row_sum_is_cached_[e.row] = false;
+    }
     lp->SetVariableBounds(e.col, lp->variable_lower_bounds()[e.col], kInfinity);
   }
   if (cost > 0.0 && IsSmallerWithinPreprocessorZeroTolerance(
@@ -3010,6 +3022,13 @@ bool SingletonPreprocessor::MakeConstraintAnEqualityIfPossible(
     }
 
     // Same remark as above for a lower bounded variable this time.
+    //
+    // Relaxing the variable bound makes one constraint bound infinite in
+    // DeleteSingletonColumnInEquality(), so the cached sums become stale if
+    // that bound was finite.
+    if (IsFinite(cst_lower_bound) && IsFinite(cst_upper_bound)) {
+      row_sum_is_cached_[e.row] = false;
+    }
     lp->SetVariableBounds(e.col, -kInfinity,
                           lp->variable_upper_bounds()[e.col]);
   }
@@ -3503,7 +3522,7 @@ void DoubletonEqualityRowPreprocessor::RecoverSolutionImpl(
       // When the modified variable is either basic or free, we keep it as is,
       // and simply make the deleted one basic.
       case VariableStatus::FREE:
-        ABSL_FALLTHROUGH_INTENDED;
+        [[fallthrough]];
       case VariableStatus::BASIC:
         // Several code paths set the deleted column as basic. The code that
         // sets its value in that case is below, after the switch() block.
@@ -3511,7 +3530,7 @@ void DoubletonEqualityRowPreprocessor::RecoverSolutionImpl(
         new_basic_columns[r.col[DELETED]] = true;
         break;
       case VariableStatus::AT_LOWER_BOUND:
-        ABSL_FALLTHROUGH_INTENDED;
+        [[fallthrough]];
       case VariableStatus::AT_UPPER_BOUND: {
         // The bound was induced by a bound of one of the two original
         // variables. Put that original variable at its bound, and make
@@ -4012,7 +4031,7 @@ void ShiftVariableBoundsPreprocessor::RecoverSolutionImpl(
     } else {
       switch (solution->variable_statuses[col]) {
         case VariableStatus::FIXED_VALUE:
-          ABSL_FALLTHROUGH_INTENDED;
+          [[fallthrough]];
         case VariableStatus::AT_LOWER_BOUND:
           solution->primal_values[col] = variable_initial_lbs_[col];
           break;
@@ -4020,7 +4039,7 @@ void ShiftVariableBoundsPreprocessor::RecoverSolutionImpl(
           solution->primal_values[col] = variable_initial_ubs_[col];
           break;
         case VariableStatus::BASIC:
-          ABSL_FALLTHROUGH_INTENDED;
+          [[fallthrough]];
         case VariableStatus::FREE:
           solution->primal_values[col] += offsets_[col];
           break;
@@ -4087,7 +4106,7 @@ void ScalingPreprocessor::RecoverSolutionImpl(SolveStatus& solve_status,
   for (ColIndex col(0); col < num_cols; ++col) {
     switch (solution->variable_statuses[col]) {
       case VariableStatus::AT_UPPER_BOUND:
-        ABSL_FALLTHROUGH_INTENDED;
+        [[fallthrough]];
       case VariableStatus::FIXED_VALUE:
         solution->primal_values[col] = variable_upper_bounds_[col];
         break;
@@ -4095,7 +4114,7 @@ void ScalingPreprocessor::RecoverSolutionImpl(SolveStatus& solve_status,
         solution->primal_values[col] = variable_lower_bounds_[col];
         break;
       case VariableStatus::FREE:
-        ABSL_FALLTHROUGH_INTENDED;
+        [[fallthrough]];
       case VariableStatus::BASIC:
         break;
     }

@@ -17,7 +17,6 @@
 #include <cstdlib>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/types/span.h"
@@ -93,7 +92,7 @@ void VariableValues::ResetAllNonBasicVariableValues(
   for (ColIndex col(0); col < num_cols; ++col) {
     switch (statuses[col]) {
       case VariableStatus::FIXED_VALUE:
-        ABSL_FALLTHROUGH_INTENDED;
+        [[fallthrough]];
       case VariableStatus::AT_LOWER_BOUND:
         variable_values_[col] = lower_bounds[col];
         break;

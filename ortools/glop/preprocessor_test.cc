@@ -1109,6 +1109,81 @@ TEST(SingletonPreprocessorTest, CatastrophicCancellationInLongRowPostsolve) {
   EXPECT_EQ(exact_activity.TightUpperBound(), 0.25);
 }
 
+TEST(SingletonPreprocessorTest,
+     MakeConstraintAnEqualityInvalidatesLowerBoundCache) {
+  // Two nonzero-cost singleton columns share a narrowly ranged constraint
+  // `28 <= x0 + x1 <= 28 + 1e-10`. Processing `x1` first caches the finite
+  // `row_lb_sum_`, makes the row an equality, relaxes `x1`'s upper bound to
+  // `+inf`, and turns the constraint's lower bound into `-inf`. Processing `x0`
+  // next must not reuse the stale finite `row_lb_sum_` (which would falsely
+  // imply `lb == 28` and trigger `INFEASIBLE_OR_UNBOUNDED` / `DCHECK_EQ`).
+  LinearProgram lp;
+  const RowIndex row = lp.CreateNewConstraint();
+  lp.SetConstraintBounds(row, 28.0, 28.0 + 1e-10);
+  const ColIndex x0 = lp.CreateNewVariable();
+  lp.SetVariableBounds(x0, 28.0, 28.0);
+  lp.SetObjectiveCoefficient(x0, 5.0);
+  lp.SetCoefficient(row, x0, 1.0);
+  const ColIndex x1 = lp.CreateNewVariable();
+  lp.SetVariableBounds(x1, -10.0, 1e-10);
+  lp.SetObjectiveCoefficient(x1, -1.0);
+  lp.SetCoefficient(row, x1, 1.0);
+
+  std::unique_ptr<TimeLimit> time_limit = TimeLimit::Infinite();
+  GlopParameters params;
+  SingletonPreprocessor preprocessor(&params);
+  preprocessor.SetTimeLimit(time_limit.get());
+  const Preprocessor::Result result = preprocessor.Run(&lp);
+  EXPECT_TRUE(result.postsolve_is_needed);
+  EXPECT_EQ(result.solve_status, std::nullopt);
+  EXPECT_EQ(lp.num_variables(), ColIndex(1));
+  EXPECT_EQ(lp.num_constraints(), RowIndex(0));
+
+  ProblemSolution solution(lp.num_constraints(), lp.num_variables());
+  solution.primal_values[ColIndex(0)] = 28.0;
+  solution.variable_statuses[ColIndex(0)] = VariableStatus::FIXED_VALUE;
+  SolveStatus solve_status = OptimalSolveStatus();
+  preprocessor.RecoverSolution(solve_status, &solution);
+  EXPECT_DOUBLE_EQ(solution.primal_values[x0], 28.0);
+  EXPECT_NEAR(solution.primal_values[x1], 1e-10, 1e-12);
+}
+
+TEST(SingletonPreprocessorTest,
+     MakeConstraintAnEqualityInvalidatesUpperBoundCache) {
+  // Mirror case where eliminating `x1` relaxes its lower bound to `-inf` and
+  // turns the constraint's upper bound into `+inf`, invalidating the cached
+  // finite `row_ub_sum_` before `x0` is processed.
+  LinearProgram lp;
+  const RowIndex row = lp.CreateNewConstraint();
+  lp.SetConstraintBounds(row, 28.0, 28.0 + 1e-10);
+  const ColIndex x0 = lp.CreateNewVariable();
+  lp.SetVariableBounds(x0, 28.0, 28.0);
+  lp.SetObjectiveCoefficient(x0, -5.0);
+  lp.SetCoefficient(row, x0, 1.0);
+  const ColIndex x1 = lp.CreateNewVariable();
+  lp.SetVariableBounds(x1, 0.0, 10.0);
+  lp.SetObjectiveCoefficient(x1, 1.0);
+  lp.SetCoefficient(row, x1, 1.0);
+
+  std::unique_ptr<TimeLimit> time_limit = TimeLimit::Infinite();
+  GlopParameters params;
+  SingletonPreprocessor preprocessor(&params);
+  preprocessor.SetTimeLimit(time_limit.get());
+  const Preprocessor::Result result = preprocessor.Run(&lp);
+  EXPECT_TRUE(result.postsolve_is_needed);
+  EXPECT_EQ(result.solve_status, std::nullopt);
+  EXPECT_EQ(lp.num_variables(), ColIndex(1));
+  EXPECT_EQ(lp.num_constraints(), RowIndex(0));
+
+  ProblemSolution solution(lp.num_constraints(), lp.num_variables());
+  solution.primal_values[ColIndex(0)] = 28.0;
+  solution.variable_statuses[ColIndex(0)] = VariableStatus::FIXED_VALUE;
+  SolveStatus solve_status = OptimalSolveStatus();
+  preprocessor.RecoverSolution(solve_status, &solution);
+  EXPECT_DOUBLE_EQ(solution.primal_values[x0], 28.0);
+  EXPECT_NEAR(solution.primal_values[x1], 0.0, 1e-12);
+}
+
 // --------------------------------------------------------
 // IncrementalScalarProducts
 // --------------------------------------------------------
