@@ -247,6 +247,28 @@ or_cc_library(
     ],
 )
 
+or_cc_test(
+    name = "parse_test_proto_test",
+    srcs = ["parse_test_proto_test.cc"],
+    deps = [
+        ":gmock_main",
+        ":parse_test_proto",
+        ":parse_test_proto_test_cc_proto",
+    ],
+)
+
+proto_library(
+    name = "parse_test_proto_test_proto",
+    testonly = True,
+    srcs = ["parse_test_proto_test_proto.proto"],
+)
+
+cc_proto_library(
+    name = "parse_test_proto_test_cc_proto",
+    testonly = True,
+    deps = [":parse_test_proto_test_proto"],
+)
+
 or_cc_library(
     name = "path",
     srcs = ["path.cc"],

@@ -25,7 +25,7 @@ target_include_directories(${NAME} PUBLIC
   $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}>)
 target_link_libraries(${NAME} PRIVATE
   absl::strings
-  ${PROJECT_NAMESPACE}::math_opt_proto)
+  ${PROJECT_NAMESPACE}::ortools_proto)
 
 ortools_cxx_library(
   NAME

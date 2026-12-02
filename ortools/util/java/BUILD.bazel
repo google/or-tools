@@ -15,6 +15,7 @@
 # some generic utilities for SWIG java.
 
 load("@contrib_rules_jvm//java:defs.bzl", "java_junit5_test")
+load("@rules_java//java:java_library.bzl", "java_library")
 load("//bazel:or_cc_rules.bzl", "or_cc_binary", "or_cc_library", "or_cc_test")
 load("//bazel:or_java_wrap_cc.bzl", "or_java_wrap_cc")
 
@@ -145,6 +146,7 @@ genrule(
 
 or_java_wrap_cc(
     name = "wrappers_test_message",
+    testonly = True,
     srcs = ["wrappers_test_message.swig"],
     java_deps = [
         "@maven//:com_google_errorprone_error_prone_annotations",
@@ -163,12 +165,62 @@ or_java_wrap_cc(
     ],
 )
 
+or_cc_binary(
+    name = "libjniwrappers_test_message.so",
+    testonly = True,
+    linkshared = True,
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [":wrappers_test_message_cc"],
+)
+
+or_cc_binary(
+    name = "libjniwrappers_test_message.dylib",
+    testonly = True,
+    linkshared = True,
+    target_compatible_with = select({
+        "@platforms//os:osx": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":wrappers_test_message_cc",
+        "@rules_jni//jni:libjvm",
+    ],
+)
+
+or_cc_binary(
+    name = "jniwrappers_test_message.dll",
+    testonly = True,
+    linkshared = True,
+    target_compatible_with = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":wrappers_test_message_cc",
+        "@rules_jni//jni:libjvm",
+    ],
+)
+
+java_library(
+    name = "wrappers_test_message_jni",
+    testonly = True,
+    runtime_deps = select({
+        "@platforms//os:linux": [":libjniwrappers_test_message.so"],
+        "@platforms//os:osx": [":libjniwrappers_test_message.dylib"],
+        "@platforms//os:windows": [":jniwrappers_test_message.dll"],
+    }),
+)
+
 java_junit5_test(
     name = "WrappersTestMessageTest",
     srcs = ["WrappersTestMessageTest.java"],
     test_class = "WrappersTestMessageTest",
     deps = [
         ":wrappers_test_message",
+        ":wrappers_test_message_jni",
         "//ortools/java/com/google/ortools:Loader",
         "@maven//:org_junit_jupiter_junit_jupiter_api",
         "@maven//:org_junit_jupiter_junit_jupiter_engine",

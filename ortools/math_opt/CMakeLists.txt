@@ -35,7 +35,6 @@ ortools_cxx_library(
     SHARED
   SOURCES
     $<TARGET_OBJECTS:ortools_gurobi>
-    $<TARGET_OBJECTS:math_opt_proto>
     $<TARGET_OBJECTS:${NAME}_core>
     $<TARGET_OBJECTS:${NAME}_core_c_api>
     $<TARGET_OBJECTS:${NAME}_constraints_indicator>
@@ -51,12 +50,8 @@ ortools_cxx_library(
     $<TARGET_OBJECTS:${NAME}_storage>
     $<TARGET_OBJECTS:${NAME}_validators>
   LINK_LIBRARIES
+    ortools::ortools_proto
     ortools::ortools_core
     protobuf::libprotobuf
 )
-if(MSVC AND BUILD_SHARED_LIBS)
-  target_compile_definitions(${NAME} PUBLIC "OR_MATH_OPT_PROTO_DLL=__declspec(dllimport)")
- else()
-  target_compile_definitions(${NAME} PUBLIC "OR_MATH_OPT_PROTO_DLL=")
-endif()
 

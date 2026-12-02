@@ -16,6 +16,7 @@
 
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 #include "google/protobuf/message.h"
 #include "google/protobuf/text_format.h"
@@ -28,7 +29,9 @@ namespace parse_proto_internal {
 class ParseProtoHelper {
  public:
   explicit ParseProtoHelper(std::string_view asciipb) : asciipb_(asciipb) {}
-  template <class T>
+  template <class T, typename = std::enable_if_t<
+                         std::is_base_of_v<google::protobuf::Message, T> &&
+                         !std::is_same_v<google::protobuf::Message, T>>>
   operator T() {  // NOLINT(runtime/explicit)
     T result;
     const bool ok = google::protobuf::TextFormat::TextFormat::ParseFromString(

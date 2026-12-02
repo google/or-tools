@@ -25,7 +25,7 @@ target_include_directories(${NAME} PUBLIC
 target_link_libraries(${NAME} PRIVATE
   absl::status_builder
   absl::strings
-  ${PROJECT_NAMESPACE}::math_opt_proto)
+  ${PROJECT_NAMESPACE}::ortools_proto)
 #install(TARGETS ${NAME} EXPORT ${PROJECT_NAME}Targets)
 
 if(BUILD_CXX_TESTING)
