@@ -642,13 +642,13 @@ CostValue SolveMinCostFlowWithLP(GenericMinCostFlow<Graph>* min_cost_flow) {
   const Graph* graph = min_cost_flow->graph();
   const typename Graph::NodeIndex num_nodes = graph->num_nodes();
   const typename Graph::ArcIndex num_arcs = graph->num_arcs();
-  std::unique_ptr<MPConstraint*[]> constraint(new MPConstraint*[num_nodes]);
+  auto constraint = std::make_unique_for_overwrite<MPConstraint*[]>(num_nodes);
   for (typename Graph::NodeIndex node = 0; node < graph->num_nodes(); ++node) {
     constraint[node] = solver.MakeRowConstraint();
     FlowQuantity supply = min_cost_flow->Supply(node);
     constraint[node]->SetBounds(supply, supply);
   }
-  std::unique_ptr<MPVariable*[]> var(new MPVariable*[num_arcs]);
+  auto var = std::make_unique_for_overwrite<MPVariable*[]>(num_arcs);
   MPObjective* const objective = solver.MutableObjective();
   for (typename Graph::ArcIndex arc = 0; arc < graph->num_arcs(); ++arc) {
     var[arc] = solver.MakeNumVar(0.0, min_cost_flow->Capacity(arc),

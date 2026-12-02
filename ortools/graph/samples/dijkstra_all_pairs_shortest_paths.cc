@@ -25,12 +25,12 @@
 // The problem is naturally modeled on an undirected graph, but our APSP is
 // implemented for directed graphs, so we include each edge as two arcs.
 
-#define _USE_MATH_DEFINES  // Needed for visual studio for M_PI.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <numbers>
 #include <utility>
 #include <vector>
 
@@ -53,8 +53,6 @@ ABSL_FLAG(double, expected_neighbors, 5,
           "will not be connected.");
 
 namespace {
-
-constexpr double kPi = M_PI;  // Post C++ 20, prefer std::numbers::pi
 
 std::vector<std::pair<double, double>> GenerateRandomPoints(int32_t n) {
   absl::BitGen bit_gen;
@@ -138,7 +136,7 @@ int main(int argc, char** argv) {
   //    (n-1)*pi*(max_edge_distance)**2 = expected_neighbors
   //    sqrt(expected_neighbors/((n-1) * pi)) = max_edge_distance
   const double max_edge_distance =
-      std::sqrt(expected_neighbors / ((n - 1) * kPi));
+      std::sqrt(expected_neighbors / ((n - 1) * std::numbers::pi));
   std::cout << "Building graph..." << std::endl;
   const auto [graph, arc_lengths] =
       MakeGraph(node_locations, max_edge_distance);
@@ -148,7 +146,8 @@ int main(int argc, char** argv) {
   // only reach points within euclidean distance of limit, but not all these
   // points will actually be reachable, you need a path of points separated by
   // at most max_edge_distance.
-  const double estimated_connected_pairs = (kPi * limit * limit * n) * n / 2;
+  const double estimated_connected_pairs =
+      (std::numbers::pi * limit * limit * n) * n / 2;
   std::cout << "Nodes: " << n << std::endl;
   std::cout << "Estimated neighbors per node: " << expected_neighbors
             << std::endl;

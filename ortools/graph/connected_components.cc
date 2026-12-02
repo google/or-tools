@@ -21,7 +21,6 @@
 #include <vector>
 
 #include "absl/log/check.h"
-#include "ortools/base/stl_util.h"
 
 void DenseConnectedComponentsFinder::SetNumberOfNodes(int num_nodes) {
   const int old_num_nodes = GetNumberOfNodes();
@@ -77,8 +76,7 @@ const std::vector<int>& DenseConnectedComponentsFinder::GetComponentRoots() {
   // Remove the roots that have been merged with other components. Each node
   // only gets removed once from the roots vector, so the cost of FindRoot() is
   // amortized against adding the edge.
-  gtl::STLEraseAllFromSequenceIf(
-      &roots_, [&](const int node) { return node != FindRoot(node); });
+  std::erase_if(roots_, [&](const int node) { return node != FindRoot(node); });
 
   num_nodes_at_last_get_roots_call_ = num_nodes;
   return roots_;

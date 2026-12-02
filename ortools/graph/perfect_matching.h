@@ -32,7 +32,6 @@
 #include <string>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "ortools/base/adjustable_priority_queue.h"
 #include "ortools/base/strong_vector.h"
@@ -94,7 +93,7 @@ class MinCostPerfectMatching {
     // instance.
     COST_OVERFLOW = 3,
   };
-  ABSL_MUST_USE_RESULT Status Solve();
+  [[nodiscard]] Status Solve();
 
   // Returns the cost of the perfect matching. Only valid when the last solve
   // status was OPTIMAL.
@@ -308,7 +307,7 @@ class BlossomGraph {
   // Heuristic to start with a dual-feasible solution and some matched edges.
   // To be called once all edges are added. Returns false if the problem is
   // detected to be INFEASIBLE.
-  ABSL_MUST_USE_RESULT bool Initialize();
+  [[nodiscard]] bool Initialize();
 
   // Enters a loop that perform one of Grow()/Augment()/Shrink()/Expand() until
   // a fixed point is reached.

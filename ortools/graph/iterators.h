@@ -257,9 +257,6 @@ class ChasingIterator {
   friend bool operator==(const ChasingIterator& l, const ChasingIterator& r) {
     return l.index_ == r.index_;
   }
-  friend bool operator!=(const ChasingIterator& l, const ChasingIterator& r) {
-    return l.index_ != r.index_;
-  }
 
  private:
   IndexT index_;

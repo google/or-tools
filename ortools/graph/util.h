@@ -133,12 +133,6 @@ class UndirectedAdjacencyListsOfDirectedGraph {
       return l.arc_it_ == r.internal_arc_it();
     }
 
-    template <typename OtherArcIt>
-    friend bool operator!=(const AdjacencyListIterator& l,
-                           const AdjacencyListIterator<OtherArcIt>& r) {
-      return l.arc_it_ != r.internal_arc_it();
-    }
-
     AdjacencyListIterator& operator++() {
       ++arc_it_;
       return *this;
