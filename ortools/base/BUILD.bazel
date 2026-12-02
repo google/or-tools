@@ -364,10 +364,6 @@ or_cc_test(
 or_cc_library(
     name = "stl_util",
     hdrs = ["stl_util.h"],
-    deps = [
-        "@abseil-cpp//absl/base:core_headers",
-        "@abseil-cpp//absl/meta:type_traits",
-    ],
 )
 
 or_cc_library(
@@ -457,6 +453,17 @@ or_cc_library(
     deps = [
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/time",
+    ],
+)
+
+or_cc_test(
+    name = "timer_test",
+    size = "small",
+    srcs = ["timer_test.cc"],
+    deps = [
+        ":timer",
+        "@abseil-cpp//absl/time",
+        "@googletest//:gtest_main",
     ],
 )
 

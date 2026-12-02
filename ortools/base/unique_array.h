@@ -386,8 +386,7 @@ class ABSL_ATTRIBUTE_TRIVIAL_ABI ABSL_NULLABILITY_COMPATIBLE UniqueArray {
 template <typename T>
 UniqueArray<T> MakeUniqueArray(size_t size) {
   static_assert(std::constructible_from<T>);
-  return UniqueArray<T>(std::unique_ptr<T[]>(new T[size]()), size,
-                        std::true_type{});
+  return UniqueArray<T>(std::make_unique<T[]>(size), size, std::true_type{});
 }
 
 // Allocates memory capable of holding `size` elements and performs default
@@ -396,32 +395,15 @@ UniqueArray<T> MakeUniqueArray(size_t size) {
 template <typename T>
 UniqueArray<T> MakeUniqueArrayForOverwrite(size_t size) {
   static_assert(std::constructible_from<T>);
-  return UniqueArray<T>(std::unique_ptr<T[]>(new T[size]), size,
+  return UniqueArray<T>(std::make_unique_for_overwrite<T[]>(size), size,
                         std::true_type{});
 }
 
 // Equality operator with a null pointer. Returns `true` when `buffer` does not
-// not own an allocation, `false` otherwise.
+// own an allocation, `false` otherwise.
 template <typename T, typename D>
 inline bool operator==(const UniqueArray<T, D>& buffer, std::nullptr_t) {
   return !buffer;
-}
-
-template <typename T, typename D>
-inline bool operator==(std::nullptr_t, const UniqueArray<T, D>& buffer) {
-  return !buffer;
-}
-
-// Inequality operator with a null pointer. Returns `true` when `buffer` owns an
-// allocation, `false` otherwise.
-template <typename T, typename D>
-inline bool operator!=(const UniqueArray<T, D>& buffer, std::nullptr_t) {
-  return static_cast<bool>(buffer);
-}
-
-template <typename T, typename D>
-inline bool operator!=(std::nullptr_t, const UniqueArray<T, D>& buffer) {
-  return static_cast<bool>(buffer);
 }
 
 }  // namespace gtl

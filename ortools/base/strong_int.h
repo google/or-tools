@@ -599,20 +599,16 @@ STRONG_INT_VS_NUMERIC_BINARY_OP(>>, ValidateRightShift);
 #undef NUMERIC_VS_STRONG_INT_BINARY_OP
 
 // Define comparison operators.  We allow all comparison operators.
-#define STRONG_INT_COMPARISON_OP(op)                                      \
-  template <typename TagType, typename ValueType, typename ValidatorType> \
-  constexpr bool operator op(                                             \
-      StrongInt<TagType, ValueType, ValidatorType> lhs,                   \
-      StrongInt<TagType, ValueType, ValidatorType> rhs) {                 \
-    return lhs.value() op rhs.value();                                    \
-  }
-STRONG_INT_COMPARISON_OP(==);  // NOLINT(whitespace/operators)
-STRONG_INT_COMPARISON_OP(!=);  // NOLINT(whitespace/operators)
-STRONG_INT_COMPARISON_OP(<);   // NOLINT(whitespace/operators)
-STRONG_INT_COMPARISON_OP(<=);  // NOLINT(whitespace/operators)
-STRONG_INT_COMPARISON_OP(>);   // NOLINT(whitespace/operators)
-STRONG_INT_COMPARISON_OP(>=);  // NOLINT(whitespace/operators)
-#undef STRONG_INT_COMPARISON_OP
+template <typename TagType, typename ValueType, typename ValidatorType>
+constexpr bool operator==(StrongInt<TagType, ValueType, ValidatorType> lhs,
+                          StrongInt<TagType, ValueType, ValidatorType> rhs) {
+  return lhs.value() == rhs.value();
+}
+template <typename TagType, typename ValueType, typename ValidatorType>
+constexpr auto operator<=>(StrongInt<TagType, ValueType, ValidatorType> lhs,
+                           StrongInt<TagType, ValueType, ValidatorType> rhs) {
+  return lhs.value() <=> rhs.value();
+}
 
 // Support for-range loops. Enables easier looping over ranges of StrongInts,
 // especially looping over sub-ranges of StrongVectors.
@@ -629,9 +625,6 @@ class StrongIntRange {
     using iterator_category = std::input_iterator_tag;
 
     explicit StrongIntRangeIterator(IntType initial) : current_(initial) {}
-    bool operator!=(const StrongIntRangeIterator& other) const {
-      return current_ != other.current_;
-    }
     bool operator==(const StrongIntRangeIterator& other) const {
       return current_ == other.current_;
     }
