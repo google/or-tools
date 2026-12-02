@@ -2283,8 +2283,7 @@ MultiArmedBanditCompoundOperator::MultiArmedBanditCompoundOperator(
   DCHECK_GE(memory_coefficient_, 0);
   DCHECK_LE(memory_coefficient_, 1);
   DCHECK_GE(exploration_coefficient_, 0);
-  operators_.erase(std::remove(operators_.begin(), operators_.end(), nullptr),
-                   operators_.end());
+  std::erase(operators_, nullptr);
   operator_indices_.resize(operators_.size());
   absl::c_iota(operator_indices_, 0);
   num_neighbors_per_operator_.resize(operators_.size(), 0);

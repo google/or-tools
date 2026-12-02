@@ -92,7 +92,9 @@ bool GetCumulBoundsWithOffset(const Dimension& dimension, int64_t node_index,
       std::max(dimension.GetFirstPossibleGreaterOrEqualValueForNode(
                    node_index, cumul_offset),
                cumul_var.Min());
-  DCHECK_LT(first_after_offset, kint64max);
+  if (first_after_offset > *upper_bound || first_after_offset == kint64max) {
+    return false;
+  }
   *lower_bound = CapSub(first_after_offset, cumul_offset);
   DCHECK_GE(*lower_bound, 0);
 
@@ -1922,19 +1924,15 @@ bool DimensionCumulOptimizerCore::SetRouteCumulConstraints(
                                    current_route_max_cumuls_[pos])) {
       return false;
     }
-    const SortedDisjointIntervalList& forbidden =
-        dimension_->forbidden_intervals()[path[pos]];
-    if (forbidden.NumIntervals() > 0) {
-      std::vector<int64_t> starts;
-      std::vector<int64_t> ends;
-      for (const ClosedInterval interval :
-           dimension_->GetAllowedIntervalsInRange(
-               path[pos], CapAdd(current_route_min_cumuls_[pos], cumul_offset),
-               CapAdd(current_route_max_cumuls_[pos], cumul_offset))) {
-        starts.push_back(CapSub(interval.start, cumul_offset));
-        ends.push_back(CapSub(interval.end, cumul_offset));
-      }
-      solver->SetVariableDisjointBounds(lp_cumul, starts, ends);
+    const Domain& allowed = dimension_->allowed_intervals()[path[pos]];
+    if (allowed.NumIntervals() != 1) {
+      const Domain shifted_allowed =
+          allowed
+              .IntersectionWith(
+                  Domain(CapAdd(current_route_min_cumuls_[pos], cumul_offset),
+                         CapAdd(current_route_max_cumuls_[pos], cumul_offset)))
+              .AdditionWith(Domain(-cumul_offset));
+      solver->SetVariableDisjointBounds(lp_cumul, shifted_allowed);
     }
   }
   solver->AddRoute(path, lp_cumuls);

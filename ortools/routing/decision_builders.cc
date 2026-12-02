@@ -378,10 +378,6 @@ class SetCumulsFromLocalDimensionCosts : public DecisionBuilder {
       int vehicle_index;
       int route_size;
       bool requires_resource;
-#if __cplusplus < 202002L
-      VehicleInfo(int vi, int rs, bool rr)
-          : vehicle_index(vi), route_size(rs), requires_resource(rr) {}
-#endif
       bool operator<(const VehicleInfo& other) const {
         return std::tie(route_size, vehicle_index) <
                std::tie(other.route_size, other.vehicle_index);

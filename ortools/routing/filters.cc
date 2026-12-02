@@ -1645,8 +1645,8 @@ class PathCumulFilter : public LocalSearchFilter {
   // Propagates the transit constraint, cumul[r] + transit[r] == cumul[r+1],
   // in dimension_values_'s current path data.
   bool PropagateTransitsAndSpans(int path);
-  // Propagates both the transit constraint and cumul forbidden intervals.
-  bool PropagateTransitsWithForbiddenIntervals(int path);
+  // Propagates both the transit constraint and cumul allowed intervals.
+  bool PropagateTransitsWithAllowedIntervals(int path);
   // Propagates the span constraint, cumul[start] + span == cumul[end].
   bool PropagateSpan(int path);
   // Propagates cumul[delivery] <= cumul[pickup] + pickup_to_delivery_limit.
@@ -1737,8 +1737,8 @@ class PathCumulFilter : public LocalSearchFilter {
   // Empty if there are no linear costs, otherwise maps each node to its cost.
   const std::vector<const PiecewiseLinearFunction*>
       cumul_piecewise_linear_costs_;
-  // True iff some cumul has forbidden intervals.
-  const bool has_forbidden_intervals_;
+  // True iff some cumul has disjoint (or empty) allowed intervals.
+  const bool has_disjoint_allowed_intervals_;
 
   // Data reflecting information on path variables for the committed and the
   // current solution.
@@ -1956,10 +1956,10 @@ PathCumulFilter::PathCumulFilter(const Model& routing_model,
       cumul_soft_upper_bounds_(dimension.GetCumulVarSoftUpperBounds()),
       cumul_soft_lower_bounds_(dimension.GetCumulVarSoftLowerBounds()),
       cumul_piecewise_linear_costs_(ExtractCumulPiecewiseLinearCosts()),
-      has_forbidden_intervals_(
-          absl::c_any_of(dimension.forbidden_intervals(),
-                         [](const SortedDisjointIntervalList& intervals) {
-                           return intervals.NumIntervals() > 0;
+      has_disjoint_allowed_intervals_(
+          absl::c_any_of(dimension.allowed_intervals(),
+                         [](const Domain& intervals) {
+                           return intervals.NumIntervals() != 1;
                          })),
       dimension_values_(routing_model.vehicles(), dimension.cumuls().size()),
       visits_(routing_model.vehicles(), dimension.cumuls().size()),
@@ -2034,15 +2034,15 @@ PathCumulFilter::PathCumulFilter(const Model& routing_model,
 }
 
 bool PathCumulFilter::PropagateTransitsAndSpans(int path) {
-  if (has_forbidden_intervals_) {
-    return PropagateSpan(path) &&
-           PropagateTransitsWithForbiddenIntervals(path) && PropagateSpan(path);
+  if (has_disjoint_allowed_intervals_) {
+    return PropagateSpan(path) && PropagateTransitsWithAllowedIntervals(path) &&
+           PropagateSpan(path);
   } else {
     return PropagateTransitAndSpan(path, dimension_values_);
   }
 }
 
-bool PathCumulFilter::PropagateTransitsWithForbiddenIntervals(int path) {
+bool PathCumulFilter::PropagateTransitsWithAllowedIntervals(int path) {
   DCHECK_LT(0, dimension_values_.NumNodes(path));
   absl::Span<Interval> cumuls = dimension_values_.MutableCumuls(path);
   absl::Span<const Interval> transits = dimension_values_.Transits(path);
@@ -2201,14 +2201,12 @@ bool PathCumulFilter::CheckPath(int path) {
     if (!PropagateTransitsAndSpans(path)) return false;
   }
   if (FilterVehicleBreaks(path)) {
-    // TODO(user) using enum BreakPropagator::PropagationResult once C++20
-    // support is available in OSS.
+    using enum BreakPropagator::PropagationResult;
     const auto& interbreaks =
         dimension_.GetBreakDistanceDurationOfVehicle(path);
     if (!PropagateVehicleBreaks(path) ||
         break_propagator_.PropagateInterbreak(path, dimension_values_,
-                                              interbreaks) ==
-            BreakPropagator::PropagationResult::kInfeasible ||
+                                              interbreaks) == kInfeasible ||
         !PropagateTransitsAndSpans(path)) {
       return false;
     }
@@ -2229,22 +2227,21 @@ bool PathCumulFilter::CheckPath(int path) {
         any_invocable(dimension_.GetPostTravelEvaluatorOfVehicle(path)),
         visits_);
     // Loop until there are no changes, capped at a small number of iterations.
-    BreakPropagator::PropagationResult result = BreakPropagator::kChanged;
+    BreakPropagator::PropagationResult result = kChanged;
     int num_iterations = 2;
-    while (result == BreakPropagator::kChanged && num_iterations-- > 0) {
+    while (result == kChanged && num_iterations-- > 0) {
       result =
           break_propagator_.FastPropagations(path, dimension_values_, visits_);
-      if (result == BreakPropagator::kChanged) {
+      if (result == kChanged) {
         if (!PropagateVehicleBreaks(path) ||
             break_propagator_.PropagateInterbreak(path, dimension_values_,
-                                                  interbreaks) ==
-                BreakPropagator::PropagationResult::kInfeasible ||
+                                                  interbreaks) == kInfeasible ||
             !PropagateTransitsAndSpans(path)) {
           return false;
         }
       }
     }
-    if (result == BreakPropagator::kInfeasible) return false;
+    if (result == kInfeasible) return false;
   }
 
   // Filter costs: span (linear/quadratic/piecewise),
@@ -2811,7 +2808,7 @@ bool DimensionHasPathCumulConstraint(const Dimension& dimension) {
         !dimension.model()->IsEnd(i)) {
       return true;
     }
-    if (dimension.forbidden_intervals()[i].NumIntervals() > 0) return true;
+    if (dimension.allowed_intervals()[i].NumIntervals() != 1) return true;
   }
   return false;
 }
@@ -3010,22 +3007,14 @@ class PickupDeliveryFilter : public LocalSearchFilter {
 
   const PathState* const path_state_;
   struct PairInfo {
-    // @TODO(user): Use default member initializers once we drop C++17
-    // support on github.
-    bool is_paired : 1;
-    bool is_pickup : 1;
-    int pair_index : 30;
-    PairInfo() : is_paired(false), pair_index(-1) {}
-    PairInfo(bool is_paired, bool is_pickup, int pair_index)
-        : is_paired(is_paired), is_pickup(is_pickup), pair_index(pair_index) {}
+    bool is_paired : 1 = false;
+    bool is_pickup : 1 = false;
+    int pair_index : 30 = -1;
   };
   std::vector<PairInfo> pair_info_of_node_;
   struct PairStatus {
-    // @TODO(user): Use default member initializers once we drop C++17
-    // support on github.
-    bool pickup : 1;
-    bool delivery : 1;
-    PairStatus() : pickup(false), delivery(false) {}
+    bool pickup : 1 = false;
+    bool delivery : 1 = false;
   };
   CommittableArray<PairStatus> assigned_status_of_pair_;
   SparseBitset<int> pair_is_open_;
@@ -3046,18 +3035,18 @@ PickupDeliveryFilter::PickupDeliveryFilter(
   for (int pair_index = 0; pair_index < pairs.size(); ++pair_index) {
     const auto& [pickups, deliveries] = pairs[pair_index];
     for (const int pickup : pickups) {
-      pair_info_of_node_[pickup] =
-          // @TODO(user): Use aggregate initialization once we drop C++17
-          // support on github.
-          PairInfo{/*is_paired=*/true, /*is_pickup=*/true,
-                   /*pair_index=*/pair_index};
+      pair_info_of_node_[pickup] = PairInfo{
+          .is_paired = true,
+          .is_pickup = true,
+          .pair_index = pair_index,
+      };
     }
     for (const int delivery : deliveries) {
-      pair_info_of_node_[delivery] =
-          // @TODO(user): Use aggregate initialization once we drop C++17
-          // support on github.
-          PairInfo{/*is_paired=*/true, /*is_pickup=*/false,
-                   /*pair_index=*/pair_index};
+      pair_info_of_node_[delivery] = PairInfo{
+          .is_paired = true,
+          .is_pickup = false,
+          .pair_index = pair_index,
+      };
     }
   }
 }

@@ -87,9 +87,6 @@ class IntVarElement : public AssignmentElement {
   std::string DebugString() const;
 
   bool operator==(const IntVarElement& element) const;
-  bool operator!=(const IntVarElement& element) const {
-    return !(*this == element);
-  }
 
  private:
   IntVar* var_;
@@ -181,9 +178,6 @@ class IntervalVarElement : public AssignmentElement {
   }
   std::string DebugString() const;
   bool operator==(const IntervalVarElement& element) const;
-  bool operator!=(const IntervalVarElement& element) const {
-    return !(*this == element);
-  }
 
  private:
   int64_t start_min_;
@@ -225,9 +219,6 @@ class SequenceVarElement : public AssignmentElement {
   std::string DebugString() const;
 
   bool operator==(const SequenceVarElement& element) const;
-  bool operator!=(const SequenceVarElement& element) const {
-    return !(*this == element);
-  }
 
  private:
   bool CheckClassInvariants();
@@ -377,9 +368,6 @@ class AssignmentContainer {
       }
     }
     return true;
-  }
-  bool operator!=(const AssignmentContainer<V, E>& container) const {
-    return !(*this == container);
   }
 
  private:
@@ -591,7 +579,6 @@ class Assignment : public PropagationBaseObject {
   const SequenceContainer& SequenceVarContainer() const;
   SequenceContainer* MutableSequenceVarContainer();
   bool operator==(const Assignment& assignment) const;
-  bool operator!=(const Assignment& assignment) const;
 
  private:
   IntContainer int_var_container_;

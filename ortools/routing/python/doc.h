@@ -104,8 +104,6 @@ static const char *mkd_doc_operations_research_routing_Dimension_Dimension_3 = R
 
 static const char *mkd_doc_operations_research_routing_Dimension_FixedTransitVar = R"doc()doc";
 
-static const char *mkd_doc_operations_research_routing_Dimension_GetAllowedIntervalsInRange = R"doc(Returns allowed intervals for a given node in a given interval.)doc";
-
 static const char *mkd_doc_operations_research_routing_Dimension_GetBinaryTransitEvaluator = R"doc()doc";
 
 static const char *mkd_doc_operations_research_routing_Dimension_GetBreakDistanceDurationOfVehicle =
@@ -150,16 +148,16 @@ set, 0 is returned.)doc";
 static const char *mkd_doc_operations_research_routing_Dimension_GetCumulVarSoftUpperBounds = R"doc(Returns the soft upper bounds of all cumul variables.)doc";
 
 static const char *mkd_doc_operations_research_routing_Dimension_GetFirstPossibleGreaterOrEqualValueForNode =
-R"doc(Returns the smallest value outside the forbidden intervals of node
-'index' that is greater than or equal to a given 'min_value'.)doc";
+R"doc(Returns the smallest value in the allowed intervals of node 'index'
+that is greater than or equal to a given 'min_value', or kint64max if
+no such value exists.)doc";
 
 static const char *mkd_doc_operations_research_routing_Dimension_GetGlobalOptimizerOffset = R"doc()doc";
 
 static const char *mkd_doc_operations_research_routing_Dimension_GetLastPossibleLessOrEqualValueForNode =
-R"doc(Returns the largest value outside the forbidden intervals of node
-'index' that is less than or equal to a given 'max_value'.
-NOTE: If this method is called with a max_value lower than the node's
-cumul min, it will return -1.)doc";
+R"doc(Returns the largest value in the allowed intervals of node 'index'
+that is less than or equal to a given 'max_value', or kint64min if no
+such value exists.)doc";
 
 static const char *mkd_doc_operations_research_routing_Dimension_GetLinearConstraintsInfoForVehicle =
 R"doc(Returns the linear constraints info for the given vehicle, i.e. the
@@ -353,7 +351,7 @@ not called, the default is kUnordered.)doc";
 static const char *mkd_doc_operations_research_routing_Dimension_SetCumulVarDomain =
 R"doc(Restricts the domain of the cumul variable associated to index to the
 intersection of its current range and `domain`. Overwrites any
-previously set forbidden intervals for `index`.)doc";
+previously set allowed intervals for `index`.)doc";
 
 static const char *mkd_doc_operations_research_routing_Dimension_SetCumulVarPiecewiseLinearCost =
 R"doc(Sets a piecewise linear cost on the cumul variable of a given variable
@@ -468,6 +466,10 @@ constraints.)doc";
 
 static const char *mkd_doc_operations_research_routing_Dimension_VehicleLinearConstraintsInfo_has_break_constraints = R"doc(Whether or not the vehicle has a break constraint.)doc";
 
+static const char *mkd_doc_operations_research_routing_Dimension_allowed_intervals = R"doc(Returns allowed intervals for each node.)doc";
+
+static const char *mkd_doc_operations_research_routing_Dimension_allowed_intervals_2 = R"doc()doc";
+
 static const char *mkd_doc_operations_research_routing_Dimension_base_dimension = R"doc(Returns the parent in the dependency tree if any or nullptr otherwise.)doc";
 
 static const char *mkd_doc_operations_research_routing_Dimension_base_dimension_2 = R"doc()doc";
@@ -502,10 +504,6 @@ static const char *mkd_doc_operations_research_routing_Dimension_dependent_trans
 static const char *mkd_doc_operations_research_routing_Dimension_fixed_transits = R"doc()doc";
 
 static const char *mkd_doc_operations_research_routing_Dimension_fixed_transits_2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_routing_Dimension_forbidden_intervals = R"doc(Returns forbidden intervals for each node.)doc";
-
-static const char *mkd_doc_operations_research_routing_Dimension_forbidden_intervals_2 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_routing_Dimension_global_optimizer_offset = R"doc()doc";
 

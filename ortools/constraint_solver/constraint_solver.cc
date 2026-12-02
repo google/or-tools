@@ -30,7 +30,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/container/btree_map.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/flags/flag.h"
@@ -1608,7 +1607,7 @@ bool Solver::NextSolution() {
             case SWITCH_BRANCHES: {
               d = RevAlloc(new ReverseDecision(d));
               // We reverse the decision and fall through the normal code.
-              ABSL_FALLTHROUGH_INTENDED;
+              [[fallthrough]];
             }
             case NO_CHANGE: {
               decisions_++;

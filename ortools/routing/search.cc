@@ -34,7 +34,6 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
-#include "absl/base/attributes.h"
 #include "absl/base/nullability.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
@@ -302,11 +301,9 @@ void VehicleTypeCurator::Update(
     while (class_entry_it != class_entries.end()) {
       const int vehicle_class = class_entry_it->vehicle_class;
       std::vector<int>& vehicles = vehicles_per_vehicle_class_[vehicle_class];
-      vehicles.erase(std::remove_if(vehicles.begin(), vehicles.end(),
-                                    [&remove_vehicle](int vehicle) {
-                                      return remove_vehicle(vehicle);
-                                    }),
-                     vehicles.end());
+      std::erase_if(vehicles, [&remove_vehicle](int vehicle) {
+        return remove_vehicle(vehicle);
+      });
       if (vehicles.empty()) {
         class_entry_it = class_entries.erase(class_entry_it);
       } else {
@@ -1028,7 +1025,7 @@ void GlobalCheapestInsertionFilteredHeuristic::Initialize() {
   if (node_index_to_neighbors_by_cost_class_ == nullptr) {
     // Setup neighbors.
     const int max_neighbors = MaxNumNeighborsPerNode();
-    VLOG(0) << "max_neighbors: " << max_neighbors;
+    LOG(INFO) << "max_neighbors: " << max_neighbors;
     const int min_neighbors =
         std::min(gci_params_.min_neighbors(), max_neighbors);
     double neighbors_ratio_used = 1;
@@ -3751,7 +3748,7 @@ bool CheapestAdditionFilteredHeuristic::BuildSolutionInternal() {
               break;
             case 1:
               SortSuccessors(index, &neighbors);
-              ABSL_FALLTHROUGH_INTENDED;
+              [[fallthrough]];
             default:
               next = neighbors[i];
           }
@@ -3786,7 +3783,7 @@ bool CheapestAdditionFilteredHeuristic::BuildSolutionInternal() {
                 break;
               case 1:
                 SortSuccessors(next, &next_deliveries);
-                ABSL_FALLTHROUGH_INTENDED;
+                [[fallthrough]];
               default:
                 delivery = next_deliveries[j];
             }

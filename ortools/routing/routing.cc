@@ -3100,10 +3100,19 @@ class ModelInspector : public operations_research::ModelVisitor {
         }
         Dimension* const dimension = dim_index.first;
         const int index = dim_index.second;
-        dimension->forbidden_intervals_[index].InsertIntervals(starts_argument_,
-                                                               ends_argument_);
+        DCHECK_EQ(starts_argument_.size(), ends_argument_.size());
+        std::vector<ClosedInterval> forbidden_intervals;
+        forbidden_intervals.reserve(starts_argument_.size());
+        for (int i = 0; i < starts_argument_.size(); ++i) {
+          forbidden_intervals.emplace_back(starts_argument_[i],
+                                           ends_argument_[i]);
+        }
+        const Domain forbidden = Domain::FromIntervals(forbidden_intervals);
+        dimension->allowed_intervals_[index] =
+            dimension->allowed_intervals_[index].IntersectionWith(
+                forbidden.Complement());
         VLOG(2) << dimension->name() << " " << index << ": "
-                << dimension->forbidden_intervals_[index].DebugString();
+                << dimension->allowed_intervals_[index].ToString();
       }
       expr_ = nullptr;
       starts_argument_.clear();
@@ -3442,15 +3451,14 @@ void Model::CloseModelWithParameters(
     }
   }
 
-  // Record cumul forbidden intervals set via Dimension::SetCumulVarDomain()
+  // Record cumul allowed intervals set via Dimension::SetCumulVarDomain()
   // before running ModelInspector so we can post their NotMember constraints
   // afterward without triggering the deprecated NotMember inspection warning.
   std::vector<std::pair<const Dimension*, int>> dimension_cumul_domains_to_post;
   for (const Dimension* const dimension : dimensions_) {
-    const std::vector<SortedDisjointIntervalList>& forbidden =
-        dimension->forbidden_intervals();
-    for (int i = 0; i < forbidden.size(); ++i) {
-      if (forbidden[i].NumIntervals() > 0) {
+    const std::vector<Domain>& allowed = dimension->allowed_intervals();
+    for (int i = 0; i < allowed.size(); ++i) {
+      if (allowed[i].NumIntervals() != 1) {
         dimension_cumul_domains_to_post.emplace_back(dimension, i);
       }
     }
@@ -3463,8 +3471,11 @@ void Model::CloseModelWithParameters(
   enable_deep_serialization_ = true;
 
   for (const auto& [dimension, i] : dimension_cumul_domains_to_post) {
-    solver_->AddConstraint(solver_->MakeNotMemberCt(
-        dimension->CumulVar(i), dimension->forbidden_intervals()[i]));
+    const Domain& allowed = dimension->allowed_intervals()[i];
+    solver_->AddConstraint(solver_->MakeMemberCt(
+        dimension->CumulVar(i),
+        SortedDisjointIntervalList(
+            std::vector<ClosedInterval>(allowed.begin(), allowed.end()))));
   }
 
   for (const Dimension* const dimension : dimensions_) {
@@ -7275,7 +7286,7 @@ void Dimension::InitializeCumuls() {
     cumuls_[model_->End(v)]->SetMax(vehicle_capacity);
   }
 
-  forbidden_intervals_.resize(size);
+  allowed_intervals_.resize(size, Domain::AllValues());
   capacity_vars_.clear();
   if (min_capacity != max_capacity) {
     solver->MakeIntVarArray(size, 0, kint64max, &capacity_vars_);
@@ -7737,8 +7748,8 @@ class NextVarNodeRange {
       return *this;
     }
     int64_t operator*() const { return current_node_; }
-    bool operator!=(Iterator other) const {
-      return current_node_ != other.current_node_;
+    bool operator==(Iterator other) const {
+      return current_node_ == other.current_node_;
     }
 
    private:
@@ -7926,18 +7937,11 @@ void Dimension::SetCumulVarDomain(int64_t index, const Domain& domain) {
   DCHECK(!model_->closed_);
   DCHECK_GE(index, 0);
   DCHECK_LT(index, cumuls_.size());
-  forbidden_intervals_[index].clear();
   const Domain current_range(GetCumulVarMin(index), GetCumulVarMax(index));
-  const Domain new_domain = domain.IntersectionWith(current_range);
-  if (new_domain.IsEmpty()) {
-    forbidden_intervals_[index].InsertInterval(GetCumulVarMin(index),
-                                               GetCumulVarMax(index));
-    return;
-  }
-  SetCumulVarRange(index, new_domain.Min(), new_domain.Max());
-  for (int i = 0; i + 1 < new_domain.NumIntervals(); ++i) {
-    forbidden_intervals_[index].InsertInterval(new_domain[i].end + 1,
-                                               new_domain[i + 1].start - 1);
+  allowed_intervals_[index] = domain.IntersectionWith(current_range);
+  if (!allowed_intervals_[index].IsEmpty()) {
+    SetCumulVarRange(index, allowed_intervals_[index].Min(),
+                     allowed_intervals_[index].Max());
   }
 }
 
@@ -7955,29 +7959,6 @@ bool Dimension::AllTransitEvaluatorSignsAreUnknown() const {
     }
   }
   return true;
-}
-
-SortedDisjointIntervalList Dimension::GetAllowedIntervalsInRange(
-    int64_t index, int64_t min_value, int64_t max_value) const {
-  SortedDisjointIntervalList allowed;
-  const SortedDisjointIntervalList& forbidden = forbidden_intervals_[index];
-  IntVar* const cumul_var = cumuls_[index];
-  const int64_t min = std::max(min_value, cumul_var->Min());
-  const int64_t max = std::min(max_value, cumul_var->Max());
-  int64_t next_start = min;
-  for (SortedDisjointIntervalList::Iterator interval =
-           forbidden.FirstIntervalGreaterOrEqual(min);
-       interval != forbidden.end(); ++interval) {
-    if (next_start > max) break;
-    if (next_start < interval->start) {
-      allowed.InsertInterval(next_start, CapSub(interval->start, 1));
-    }
-    next_start = CapAdd(interval->end, 1);
-  }
-  if (next_start <= max) {
-    allowed.InsertInterval(next_start, max);
-  }
-  return allowed;
 }
 
 void Dimension::SetSpanUpperBoundForVehicle(int64_t upper_bound, int vehicle) {

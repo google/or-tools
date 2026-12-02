@@ -1091,7 +1091,9 @@ PYBIND11_MODULE(constraint_solver, m) {
       .def("set_value", &IntVarElement::SetValue, py::arg("v"))
       .def("__str__", &IntVarElement::DebugString)
       .def("__eq__", &IntVarElement::operator==)
-      .def("__ne__", &IntVarElement::operator!=);
+      .def("__ne__", [](const IntVarElement& a, const IntVarElement& b) {
+        return a != b;
+      });
 
   py::class_<IntervalVarElement, AssignmentElement>(m, "IntervalVarElement")
       .def(py::init<>())
@@ -1139,7 +1141,8 @@ PYBIND11_MODULE(constraint_solver, m) {
       .def("bound", &IntervalVarElement::Bound)
       .def("__str__", &IntervalVarElement::DebugString)
       .def("__eq__", &IntervalVarElement::operator==)
-      .def("__ne__", &IntervalVarElement::operator!=);
+      .def("__ne__", [](const IntervalVarElement& a,
+                        const IntervalVarElement& b) { return a != b; });
 
   py::class_<SequenceVarElement, AssignmentElement>(m, "SequenceVarElement")
       .def(py::init<>())
@@ -1161,7 +1164,8 @@ PYBIND11_MODULE(constraint_solver, m) {
       .def("bound", &SequenceVarElement::Bound)
       .def("__str__", &SequenceVarElement::DebugString)
       .def("__eq__", &SequenceVarElement::operator==)
-      .def("__ne__", &SequenceVarElement::operator!=);
+      .def("__ne__", [](const SequenceVarElement& a,
+                        const SequenceVarElement& b) { return a != b; });
 
   py::class_<Assignment::IntContainer>(m, "AssignmentIntContainer")
       .def("add", py::overload_cast<IntVar*>(&Assignment::IntContainer::Add),
@@ -1199,7 +1203,8 @@ PYBIND11_MODULE(constraint_solver, m) {
       .def("are_all_elements_bound",
            &Assignment::IntContainer::AreAllElementsBound)
       .def("__eq__", &Assignment::IntContainer::operator==)
-      .def("__ne__", &Assignment::IntContainer::operator!=);
+      .def("__ne__", [](const Assignment::IntContainer& a,
+                        const Assignment::IntContainer& b) { return a != b; });
 
   py::class_<Assignment::IntervalContainer>(m, "AssignmentIntervalContainer")
       .def("add",
@@ -1240,7 +1245,9 @@ PYBIND11_MODULE(constraint_solver, m) {
       .def("are_all_elements_bound",
            &Assignment::IntervalContainer::AreAllElementsBound)
       .def("__eq__", &Assignment::IntervalContainer::operator==)
-      .def("__ne__", &Assignment::IntervalContainer::operator!=);
+      .def("__ne__",
+           [](const Assignment::IntervalContainer& a,
+              const Assignment::IntervalContainer& b) { return a != b; });
 
   py::class_<Assignment::SequenceContainer>(m, "AssignmentSequenceContainer")
       .def("add",
@@ -1281,7 +1288,9 @@ PYBIND11_MODULE(constraint_solver, m) {
       .def("are_all_elements_bound",
            &Assignment::SequenceContainer::AreAllElementsBound)
       .def("__eq__", &Assignment::SequenceContainer::operator==)
-      .def("__ne__", &Assignment::SequenceContainer::operator!=);
+      .def("__ne__",
+           [](const Assignment::SequenceContainer& a,
+              const Assignment::SequenceContainer& b) { return a != b; });
 
   py::class_<ReversibleEngine>(m, "ReversibleEngine").def(py::init<>());
 

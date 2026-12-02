@@ -108,7 +108,9 @@ static int64_t GeoDistance(const Coordinates3<double>& from,
 
 static int64_t GeoMDistance(const Coordinates3<double>& from,
                             const Coordinates3<double>& to) {
-  static const double kPi = 3.14159265358979323846264;
+  // Keeping PI value from section 2.4 of TSPLIB95.
+  // https://comopt.ifi.uni-heidelberg.de/software/TSPLIB95/tsp/tsp95.pdf
+  static const double kPi = 3.141592;
   static const double kRadius = 6378388.0;
   const double from_lat = kPi * from.x / 180.0;
   const double to_lat = kPi * to.x / 180.0;

@@ -13,13 +13,13 @@
 
 #include "ortools/constraint_solver/constraint_solver.h"
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
-#include "absl/base/casts.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_format.h"
@@ -711,8 +711,8 @@ class LocalCompressedTrail {
         block_size_(block_size),
         blocks_(nullptr),
         free_blocks_(nullptr),
-        data_(new local_addrval<T>[block_size]),
-        buffer_(new local_addrval<T>[block_size]),
+        data_(std::make_unique_for_overwrite<local_addrval<T>[]>(block_size)),
+        buffer_(std::make_unique_for_overwrite<local_addrval<T>[]>(block_size)),
         buffer_used_(false),
         current_(0),
         size_(0) {}

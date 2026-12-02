@@ -981,9 +981,9 @@ class InsertionSequenceContainer {
    public:
     InsertionSequenceIterator(Insertion* data, InsertionBounds* bounds)
         : data_(data), bounds_(bounds) {}
-    bool operator!=(const InsertionSequenceIterator& other) const {
+    bool operator==(const InsertionSequenceIterator& other) const {
       DCHECK_EQ(data_, other.data_);
-      return bounds_ != other.bounds_;
+      return bounds_ == other.bounds_;
     }
     InsertionSequenceIterator& operator++() {
       ++bounds_;

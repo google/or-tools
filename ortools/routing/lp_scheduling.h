@@ -178,9 +178,7 @@ class LinearSolverWrapper {
   virtual void SetVariableName(int index, absl::string_view name) = 0;
   virtual bool SetVariableBounds(int index, int64_t lower_bound,
                                  int64_t upper_bound) = 0;
-  virtual void SetVariableDisjointBounds(int index,
-                                         const std::vector<int64_t>& starts,
-                                         const std::vector<int64_t>& ends) = 0;
+  virtual void SetVariableDisjointBounds(int index, const Domain& domain) = 0;
   virtual int64_t GetVariableLowerBound(int index) const = 0;
   virtual int64_t GetVariableUpperBound(int index) const = 0;
   virtual void SetObjectiveCoefficient(int index, double coefficient) = 0;
@@ -314,14 +312,12 @@ class GlopWrapper : public LinearSolverWrapper {
     // lp_min > lp_max case, so we must detect infeasibility here.
     return false;
   }
-  void SetVariableDisjointBounds(int index, const std::vector<int64_t>& starts,
-                                 const std::vector<int64_t>& ends) override {
+  void SetVariableDisjointBounds(int index, const Domain& domain) override {
     // TODO(user): Investigate if we can avoid rebuilding the interval list
-    // each time (we could keep a reference to the forbidden interval list in
+    // each time (we could keep a reference to the allowed interval list in
     // Dimension but we would need to store cumul offsets and use them
     // when checking intervals).
-    allowed_intervals_[index] =
-        std::make_unique<SortedDisjointIntervalList>(starts, ends);
+    allowed_intervals_[index] = domain;
   }
   int64_t GetVariableLowerBound(int index) const override {
     return linear_program_.variable_lower_bounds()[glop::ColIndex(index)];
@@ -416,12 +412,8 @@ class GlopWrapper : public LinearSolverWrapper {
     if (is_relaxation_) {
       return DimensionSchedulingStatus::RELAXED_OPTIMAL_ONLY;
     }
-    for (const auto& allowed_interval : allowed_intervals_) {
-      const int64_t value = GetVariableValue(allowed_interval.first);
-      const SortedDisjointIntervalList* const interval_list =
-          allowed_interval.second.get();
-      const auto it = interval_list->FirstIntervalGreaterOrEqual(value);
-      if (it == interval_list->end() || value < it->start) {
+    for (const auto& [var_index, allowed_domain] : allowed_intervals_) {
+      if (!allowed_domain.Contains(GetVariableValue(var_index))) {
         return DimensionSchedulingStatus::RELAXED_OPTIMAL_ONLY;
       }
     }
@@ -463,8 +455,7 @@ class GlopWrapper : public LinearSolverWrapper {
   const bool is_relaxation_;
   glop::LinearProgram linear_program_;
   glop::LPSolver lp_solver_;
-  absl::flat_hash_map<int, std::unique_ptr<SortedDisjointIntervalList>>
-      allowed_intervals_;
+  absl::flat_hash_map<int, Domain> allowed_intervals_;
 };
 
 class CPSatWrapper : public LinearSolverWrapper {
@@ -517,11 +508,9 @@ class CPSatWrapper : public LinearSolverWrapper {
     variable->set_domain(1, capped_upper_bound);
     return true;
   }
-  void SetVariableDisjointBounds(int index, const std::vector<int64_t>& starts,
-                                 const std::vector<int64_t>& ends) override {
-    DCHECK_EQ(starts.size(), ends.size());
+  void SetVariableDisjointBounds(int index, const Domain& domain) override {
     const int ct = CreateNewConstraint(1, 1);
-    for (int i = 0; i < starts.size(); ++i) {
+    for (int i = 0; i < domain.NumIntervals(); ++i) {
       const int variable = CreateNewPositiveVariable();
       if constexpr (DEBUG_MODE) {
         SetVariableName(variable,
@@ -529,7 +518,7 @@ class CPSatWrapper : public LinearSolverWrapper {
       }
       SetVariableBounds(variable, 0, 1);
       SetCoefficient(ct, variable, 1);
-      const int window_ct = CreateNewConstraint(starts[i], ends[i]);
+      const int window_ct = CreateNewConstraint(domain[i].start, domain[i].end);
       SetCoefficient(window_ct, index, 1);
       model_.mutable_constraints(window_ct)->add_enforcement_literal(variable);
     }

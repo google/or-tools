@@ -24,7 +24,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/base/optimization.h"
 #include "absl/log/check.h"
 #include "absl/strings/str_cat.h"
@@ -94,7 +93,6 @@ class Solution {
       return type == other.type && demand_id == other.demand_id &&
              arc == other.arc && arc_name == other.arc_name;
     }
-    bool operator!=(const Event& other) const { return !(*this == other); }
   };
 
   using Route = std::vector<Event>;
@@ -119,7 +117,6 @@ class Solution {
            total_distances_ == other.total_distances_ &&
            total_cost_ == other.total_cost_ && total_time_ == other.total_time_;
   }
-  bool operator!=(const Solution& other) const { return !(*this == other); }
 
   // Setters for solution metadata.
   void SetTotalTime(double total_time) { total_time_ = total_time; }
@@ -251,7 +248,7 @@ std::string FormatStatistic(absl::string_view name, T value,
   // full-fledged struct/class) for the various types of fields.
   switch (format) {
     case RoutingOutputFormat::kNone:
-      ABSL_FALLTHROUGH_INTENDED;
+      [[fallthrough]];
     case RoutingOutputFormat::kTSPLIB:
       return absl::StrCat(name, " = ", value);
     case RoutingOutputFormat::kCVRPLIB:
@@ -273,7 +270,7 @@ inline std::string FormatStatistic(absl::string_view name, double value,
                                    RoutingOutputFormat format) {
   switch (format) {
     case RoutingOutputFormat::kNone:
-      ABSL_FALLTHROUGH_INTENDED;
+      [[fallthrough]];
     case RoutingOutputFormat::kTSPLIB:
       return absl::StrFormat("%s = %f", name, value);
     case RoutingOutputFormat::kCVRPLIB:

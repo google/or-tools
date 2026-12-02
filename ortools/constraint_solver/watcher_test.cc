@@ -37,7 +37,7 @@ class HoleDemon : public Demon {
       : iterator_(var->MakeHoleIterator(false)),
         min_(var->Min()),
         size_(var->Max() - var->Min() + 1),
-        counter_(new int[size_]) {
+        counter_(std::make_unique_for_overwrite<int[]>(size_)) {
     for (int i = 0; i < size_; ++i) {
       counter_[i] = 0;
     }

@@ -31,12 +31,7 @@ class BreakPropagator {
   // kChanged means that the propagation tightened the bounds of some intervals,
   // kUnchanged means that the propagation did not change anything.
   enum class PropagationResult { kInfeasible, kChanged, kUnchanged };
-  // TODO(user): when the OSS version is at C++20, replace this by
-  // using enum PropagationResult;
-  static constexpr PropagationResult kInfeasible =
-      PropagationResult::kInfeasible;
-  static constexpr PropagationResult kChanged = PropagationResult::kChanged;
-  static constexpr PropagationResult kUnchanged = PropagationResult::kUnchanged;
+  using enum PropagationResult;
 
   // Applies fast propagations, O(log |path|) per break, to the given path.
   PropagationResult FastPropagations(int path,
