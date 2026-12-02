@@ -165,7 +165,7 @@ class SubsolverNameFilter {
   }
 
  private:
-  // Copy of absl::log_internal::FNMatch().
+  // Matches names using * for any string and ? for any single character.
   bool FNMatch(absl::string_view pattern, absl::string_view str);
 
   std::vector<std::string> filter_patterns_;

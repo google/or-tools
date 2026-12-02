@@ -1292,47 +1292,29 @@ bool SubsolverNameFilter::Keep(absl::string_view name) {
 
 bool SubsolverNameFilter::FNMatch(absl::string_view pattern,
                                   absl::string_view str) {
-  bool in_wildcard_match = false;
-  while (true) {
-    if (pattern.empty()) {
-      return in_wildcard_match || str.empty();
-    }
-    if (str.empty()) {
-      return pattern.find_first_not_of('*') == pattern.npos;
-    }
-    switch (pattern.front()) {
-      case '*':
-        pattern.remove_prefix(1);
-        in_wildcard_match = true;
-        break;
-      case '?':
-        pattern.remove_prefix(1);
-        str.remove_prefix(1);
-        break;
-      default:
-        if (in_wildcard_match) {
-          absl::string_view fixed_portion = pattern;
-          const size_t end = fixed_portion.find_first_of("*?");
-          if (end != fixed_portion.npos) {
-            fixed_portion = fixed_portion.substr(0, end);
-          }
-          const size_t match = str.find(fixed_portion);
-          if (match == str.npos) {
-            return false;
-          }
-          pattern.remove_prefix(fixed_portion.size());
-          str.remove_prefix(match + fixed_portion.size());
-          in_wildcard_match = false;
-        } else {
-          if (pattern.front() != str.front()) {
-            return false;
-          }
-          pattern.remove_prefix(1);
-          str.remove_prefix(1);
-        }
-        break;
+  absl::string_view pattern_after_star;
+  absl::string_view str_after_star;
+  bool has_star = false;
+  while (!str.empty()) {
+    if (!pattern.empty() && pattern.front() == '*') {
+      pattern.remove_prefix(1);
+      pattern_after_star = pattern;
+      str_after_star = str;
+      has_star = true;
+    } else if (!pattern.empty() &&
+               (pattern.front() == '?' || pattern.front() == str.front())) {
+      pattern.remove_prefix(1);
+      str.remove_prefix(1);
+    } else if (has_star && !str_after_star.empty()) {
+      // Retry the suffix with one more character consumed by the last star.
+      str_after_star.remove_prefix(1);
+      str = str_after_star;
+      pattern = pattern_after_star;
+    } else {
+      return false;
     }
   }
+  return pattern.find_first_not_of('*') == pattern.npos;
 }
 
 }  // namespace sat

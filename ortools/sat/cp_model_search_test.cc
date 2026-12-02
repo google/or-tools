@@ -11,6 +11,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "ortools/sat/cp_model_search.h"
+
 #include <algorithm>
 #include <random>
 #include <string>
@@ -33,6 +35,27 @@
 namespace operations_research {
 namespace sat {
 namespace {
+
+TEST(SubsolverNameFilterTest, BacktracksAfterWildcards) {
+  const std::vector<std::tuple<std::string, std::string, bool>> cases = {
+      {"*t", "quick_restart", true},
+      {"*ab?c", "abXabYc", true},
+      {"*?b", "aab", true},
+      {"a**b", "ab", true},
+      {"*", "", true},
+      {"?", "", false},
+      {"*t", "quick_restart_no_lp", false},
+      {"restart", "quick_restart", false}};
+  for (const auto& [pattern, name, matches] : cases) {
+    SCOPED_TRACE(pattern + ": " + name);
+    SatParameters include;
+    include.add_filter_subsolvers(pattern);
+    EXPECT_EQ(SubsolverNameFilter(include).Keep(name), matches);
+    SatParameters exclude;
+    exclude.add_ignore_subsolvers(pattern);
+    EXPECT_EQ(SubsolverNameFilter(exclude).Keep(name), !matches);
+  }
+}
 
 using ::google::protobuf::contrib::parse_proto::ParseTestProto;
 
