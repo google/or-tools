@@ -1826,6 +1826,8 @@ void QuickSolveWithHint(const CpModelProto& model_proto, Model* model) {
   auto* shared_response_manager = model->GetOrCreate<SharedResponseManager>();
   if (shared_response_manager->ProblemIsSolved()) return;
 
+  if (model->GetOrCreate<SatSolver>()->ModelIsUnsat()) return;
+
   // Temporarily change the parameters.
   auto* parameters = model->GetOrCreate<SatParameters>();
 
@@ -1989,6 +1991,8 @@ void MinimizeL1DistanceWithHint(const CpModelProto& model_proto, Model* model) {
   auto* shared_response_manager = model->GetOrCreate<SharedResponseManager>();
   if (shared_response_manager->ProblemIsSolved()) return;
 
+  if (model->GetOrCreate<SatSolver>()->ModelIsUnsat()) return;
+
   auto* parameters = local_model.GetOrCreate<SatParameters>();
   // TODO(user): As of now the repair hint doesn't support when
   // enumerate_all_solutions is set since the solution is created on a different
@@ -2061,6 +2065,7 @@ void MinimizeL1DistanceWithHint(const CpModelProto& model_proto, Model* model) {
   // Solve optimization problem.
   LoadCpModel(updated_model_proto, &local_model);
 
+  if (local_time_limit->LimitReached()) return;
   if (local_model.GetOrCreate<SatSolver>()->ModelIsUnsat()) {
     // TODO(user): This should mean the full model is also unsat.
     // Exploit that ?

@@ -8035,6 +8035,67 @@ TEST(SolveCpModelTest, NoOverlap2DSplitOptionalBoxHint) {
   }
 }
 
+TEST(SolveCpModelTest, InterleaveSearchWithHintInfeasibleDuringLoading) {
+  // Regression test for https://github.com/google/or-tools/issues/5687.
+  // 9 exams, 4 slots, 2 seats per slot (pigeonhole, infeasible) with a partial
+  // hint. With interleave_search and multiple workers, a worker can prove
+  // infeasibility during LoadCpModel() before SearchHeuristics::fixed_search is
+  // initialized and before the status is synchronized.
+  constexpr int kExams = 9;
+  constexpr int kSlots = 4;
+  constexpr int kSeats = 2;
+  constexpr int kHints = 3;
+
+  CpModelProto model_proto;
+  std::vector<std::vector<int>> x(kExams, std::vector<int>(kSlots));
+  std::vector<int> slot_of(kExams);
+  for (int e = 0; e < kExams; ++e) {
+    slot_of[e] = AddVariable(0, kSlots - 1, &model_proto);
+    ConstraintProto* exactly_one = model_proto.add_constraints();
+    LinearConstraintProto* link =
+        model_proto.add_constraints()->mutable_linear();
+    link->add_vars(slot_of[e]);
+    link->add_coeffs(-1);
+    link->add_domain(0);
+    link->add_domain(0);
+    for (int s = 0; s < kSlots; ++s) {
+      x[e][s] = AddVariable(0, 1, &model_proto);
+      exactly_one->mutable_exactly_one()->add_literals(x[e][s]);
+      if (s > 0) {
+        link->add_vars(x[e][s]);
+        link->add_coeffs(s);
+      }
+    }
+  }
+  for (int s = 0; s < kSlots; ++s) {
+    LinearConstraintProto* cap =
+        model_proto.add_constraints()->mutable_linear();
+    for (int e = 0; e < kExams; ++e) {
+      cap->add_vars(x[e][s]);
+      cap->add_coeffs(1);
+    }
+    cap->add_domain(0);
+    cap->add_domain(kSeats);
+  }
+  for (int e = 0; e < kHints; ++e) {
+    model_proto.mutable_solution_hint()->add_vars(slot_of[e]);
+    model_proto.mutable_solution_hint()->add_values(e % kSlots);
+  }
+
+  for (const bool repair_hint : {false, true}) {
+    for (const int num_workers : {2, 8}) {
+      SatParameters params;
+      params.set_num_workers(num_workers);
+      params.set_interleave_search(true);
+      params.set_repair_hint(repair_hint);
+      const CpSolverResponse response =
+          SolveWithParameters(model_proto, params);
+      EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE)
+          << "repair_hint=" << repair_hint << " num_workers=" << num_workers;
+    }
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
