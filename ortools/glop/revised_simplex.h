@@ -98,7 +98,6 @@
 #include <variant>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/base/nullability.h"
 #include "absl/flags/declare.h"
 #include "absl/log/die_if_null.h"
@@ -170,9 +169,9 @@ class RevisedSimplex {
 
   // Legacy version of Solve() passing a pointer on TimeLimit and expecting it
   // to be non-null; returning SolveStatus::problem_status().
-  [[deprecated("Prefer Solve(const LinearProgram&, TimeLimit&).")]]
-  ABSL_MUST_USE_RESULT Status Solve(const LinearProgram& lp,
-                                    TimeLimit* time_limit);
+  [[deprecated(
+      "Prefer Solve(const LinearProgram&, TimeLimit&).")]] [[nodiscard]] Status
+  Solve(const LinearProgram& lp, TimeLimit* time_limit);
 
   // Do not use the current solution as a warm-start for the next Solve(). The
   // next Solve() will behave as if the class just got created.
