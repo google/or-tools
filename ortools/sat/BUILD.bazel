@@ -1392,6 +1392,7 @@ or_cc_test(
     srcs = ["cp_model_solver_test.cc"],
     tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (144.3s)
     deps = [
+        ":cp_model",
         ":cp_model_cc_proto",
         ":cp_model_checker",
         ":cp_model_solver",

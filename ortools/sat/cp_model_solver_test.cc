@@ -31,6 +31,7 @@
 #include "ortools/base/macros/os_support.h"
 #include "ortools/base/parse_test_proto.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
+#include "ortools/sat/cp_model.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_checker.h"
 #include "ortools/sat/cp_model_test_utils.h"
@@ -47,6 +48,37 @@
 namespace operations_research {
 namespace sat {
 namespace {
+
+TEST(NoOverlap2dCpModelTest, GeneratesOptionalEnergyCuts) {
+  for (const bool presolve : {false, true}) {
+    CpModelBuilder builder;
+    auto no_overlap = builder.AddNoOverlap2D();
+    LinearExpr value;
+    for (int i = 0; i < 7; ++i) {
+      const BoolVar present = builder.NewBoolVar();
+      const IntVar x = builder.NewIntVar(Domain(0, i < 4 ? 1 : 6));
+      const IntVar y = builder.NewIntVar(Domain(0, i < 4 ? 1 : 2));
+      no_overlap.AddRectangle(
+          builder.NewOptionalFixedSizeIntervalVar(x, 2, present),
+          builder.NewOptionalFixedSizeIntervalVar(y, 2, present));
+      value += (i < 4 ? 5 + i : 3) * present;
+    }
+    builder.Maximize(value);
+    SatParameters params;
+    params.set_num_workers(1);
+    params.set_linearization_level(2);
+    params.set_cp_model_presolve(presolve);
+    params.set_log_search_progress(true);
+    params.set_log_to_stdout(false);
+    params.set_log_to_response(true);
+    const CpSolverResponse response =
+        SolveWithParameters(builder.Build(), params);
+    ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), 17);
+    EXPECT_NE(response.solve_log().find("NoOverlap2dXEnergy"),
+              std::string::npos);
+  }
+}
 
 using ::google::protobuf::contrib::parse_proto::ParseTestProto;
 using ::testing::AnyOf;
