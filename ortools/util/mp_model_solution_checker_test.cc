@@ -14,6 +14,7 @@
 #include "ortools/util/mp_model_solution_checker.h"
 
 #include <cmath>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,7 +24,9 @@
 #include "ortools/base/gmock.h"
 #include "ortools/base/parse_text_proto.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
+#include "ortools/sat/mip_model.pb.h"
 #include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/util/full_precision_inequalities.h"
 #include "ortools/util/logging.h"
 
 namespace operations_research {
@@ -33,6 +36,7 @@ namespace {
 using ::google::protobuf::contrib::parse_proto::ParseTextProtoOrDie;
 using ::testing::HasSubstr;
 using ::testing::Pair;
+using ::testing::UnorderedElementsAre;
 using ::testing::status::IsOkAndHolds;
 using ::testing::status::StatusIs;
 
@@ -159,21 +163,7 @@ TEST(IsSolutionFeasibleTest, ConstraintTolerance) {
   // Usual sum would make the solution feasible.
   const std::vector<double> solution = {1e100, std::nextafter(0.0, 1.0),
                                         -1e100};
-  EXPECT_THAT(
-      SolutionIsFeasible(wrapper, solution, {.constraint_tolerance = 0.0}),
-      IsOkAndHolds(false));
-  EXPECT_THAT(
-      SolutionIsFeasible(wrapper, solution,
-                         {.constraint_tolerance = std::nextafter(0.0, 1.0)}),
-      IsOkAndHolds(true));
-}
-
-TEST(IsSolutionFeasibleTest, NegativeConstraintTolerance) {
-  MPModelProto model;
-  const sat::MPModelProtoWrapper wrapper(std::move(model));
-  EXPECT_THAT(
-      SolutionIsFeasible(wrapper, {}, {.constraint_tolerance = -0.1}),
-      StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("negative")));
+  EXPECT_THAT(SolutionIsFeasible(wrapper, solution, {}), IsOkAndHolds(false));
 }
 
 TEST(IsSolutionFeasibleTest, NegativeVariableTolerance) {
@@ -208,6 +198,210 @@ TEST(IsSolutionFeasibleTest, WrongVarIndex) {
   EXPECT_THAT(
       SolutionIsFeasible(wrapper, {}, {}),
       StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("index 123")));
+}
+
+TEST(IsSolutionFeasibleTest,
+     PerConstraintToleranceAcceptsExactBoundaryAndRejectsOneUlpBeyond) {
+  constexpr double kInf = std::numeric_limits<double>::infinity();
+  const sat::MipModelProto proto = ParseTextProtoOrDie(R"pb(
+    variables { name: "x" lower_bound: -10.0 upper_bound: 10.0 }
+    variables { name: "y" lower_bound: -10.0 upper_bound: 10.0 }
+    variables {
+      name: "b"
+      lower_bound: 0.0
+      upper_bound: 1.0
+      is_integer: true
+      maximum_distance_to_integer: 0.0
+    }
+    constraints {
+      name: "c_linear"
+      vars: [ 0 ]
+      coeffs: [ 1.0 ]
+      lower_bound: 1.0
+      upper_bound: 2.0
+      tolerance: 0.25
+    }
+    constraints {
+      name: "c_indicator"
+      enforcement_vars: [ 2 ]
+      enforcement_values: [ 1 ]
+      vars: [ 1 ]
+      coeffs: [ 1.0 ]
+      lower_bound: 1.0
+      upper_bound: 2.0
+      tolerance: 0.125
+    }
+  )pb");
+  const sat::MPModelProtoWrapper wrapper =
+      sat::MPModelProtoWrapper::FromMipModelProto(proto);
+
+  // Points right on `lb - t` and `ub + t` are feasible.
+  EXPECT_THAT(SolutionIsFeasible(wrapper, {0.75, 0.875, 1.0}, {}),
+              IsOkAndHolds(true));
+  EXPECT_THAT(SolutionIsFeasible(wrapper, {2.25, 2.125, 1.0}, {}),
+              IsOkAndHolds(true));
+
+  // Points one ULP beyond `lb - t` or `ub + t` are rejected.
+  EXPECT_THAT(
+      SolutionIsFeasible(wrapper, {std::nextafter(0.75, -kInf), 1.5, 1.0}, {}),
+      IsOkAndHolds(false));
+  EXPECT_THAT(
+      SolutionIsFeasible(wrapper, {std::nextafter(2.25, kInf), 1.5, 1.0}, {}),
+      IsOkAndHolds(false));
+  EXPECT_THAT(
+      SolutionIsFeasible(wrapper, {1.5, std::nextafter(0.875, -kInf), 1.0}, {}),
+      IsOkAndHolds(false));
+  EXPECT_THAT(
+      SolutionIsFeasible(wrapper, {1.5, std::nextafter(2.125, kInf), 1.0}, {}),
+      IsOkAndHolds(false));
+
+  // Deactivating the indicator skips its check.
+  EXPECT_THAT(SolutionIsFeasible(wrapper, {1.5, 9.0, 0.0}, {}),
+              IsOkAndHolds(true));
+}
+
+TEST(IsSolutionFeasibleTest,
+     NonDyadicPerConstraintToleranceCheckedOverRealsWithoutInwardRounding) {
+  constexpr double kInf = std::numeric_limits<double>::infinity();
+  constexpr double kTol = 1e-6;
+  const sat::MipModelProto exact_proto = ParseTextProtoOrDie(R"pb(
+    variables { name: "x0" lower_bound: -10.0 upper_bound: 10.0 }
+    variables { name: "x1" lower_bound: -10.0 upper_bound: 10.0 }
+    constraints {
+      name: "eq_with_tol"
+      vars: [ 0, 1 ]
+      coeffs: [ 1.0, 1.0 ]
+      lower_bound: 1.0
+      upper_bound: 1.0
+      tolerance: 1e-6
+    }
+  )pb");
+  const sat::MPModelProtoWrapper exact_wrapper =
+      sat::MPModelProtoWrapper::FromMipModelProto(exact_proto);
+
+  // Materializing F_out by rounding `1.0 - 1e-6` up and `1.0 + 1e-6` down to
+  // double produces a strictly narrower interval that wrongly rejects points in
+  // exact F_out such as `{1.0, -1e-6}` and `{1.0, 1e-6}`.
+  const auto [lb_floor, lb_ceil] = SumBounds(1.0, -kTol);
+  const auto [ub_floor, ub_ceil] = SumBounds(1.0, kTol);
+  ASSERT_LT(lb_floor, lb_ceil);
+  ASSERT_LT(ub_floor, ub_ceil);
+  sat::MipModelProto inward_rounded_proto = exact_proto;
+  inward_rounded_proto.mutable_constraints(0)->set_lower_bound(lb_ceil);
+  inward_rounded_proto.mutable_constraints(0)->set_upper_bound(ub_floor);
+  inward_rounded_proto.mutable_constraints(0)->set_tolerance(0.0);
+  const sat::MPModelProtoWrapper inward_rounded_wrapper =
+      sat::MPModelProtoWrapper::FromMipModelProto(inward_rounded_proto);
+  EXPECT_THAT(SolutionIsFeasible(inward_rounded_wrapper, {1.0, -kTol}, {}),
+              IsOkAndHolds(false));
+  EXPECT_THAT(SolutionIsFeasible(inward_rounded_wrapper, {1.0, kTol}, {}),
+              IsOkAndHolds(false));
+  EXPECT_THAT(SolutionIsFeasible(inward_rounded_wrapper,
+                                 {1.0, -std::nextafter(kTol, 0.0)}, {}),
+              IsOkAndHolds(false));
+  EXPECT_THAT(SolutionIsFeasible(inward_rounded_wrapper,
+                                 {1.0, std::nextafter(kTol, 0.0)}, {}),
+              IsOkAndHolds(false));
+
+  // `SolutionIsFeasible` checks over R, accepting exact F_out points and
+  // rejecting points one ULP of `kTol` beyond `lb - kTol` or `ub + kTol`.
+  EXPECT_THAT(SolutionIsFeasible(exact_wrapper, {1.0, -kTol}, {}),
+              IsOkAndHolds(true));
+  EXPECT_THAT(
+      SolutionIsFeasible(exact_wrapper, {1.0, -std::nextafter(kTol, 0.0)}, {}),
+      IsOkAndHolds(true));
+  EXPECT_THAT(
+      SolutionIsFeasible(exact_wrapper, {1.0, -std::nextafter(kTol, kInf)}, {}),
+      IsOkAndHolds(false));
+  EXPECT_THAT(SolutionIsFeasible(exact_wrapper, {1.0, kTol}, {}),
+              IsOkAndHolds(true));
+  EXPECT_THAT(
+      SolutionIsFeasible(exact_wrapper, {1.0, std::nextafter(kTol, 0.0)}, {}),
+      IsOkAndHolds(true));
+  EXPECT_THAT(
+      SolutionIsFeasible(exact_wrapper, {1.0, std::nextafter(kTol, kInf)}, {}),
+      IsOkAndHolds(false));
+
+  // A tiny `ct.tolerance()` is honored exactly over R.
+  const sat::MipModelProto combined_proto = ParseTextProtoOrDie(R"pb(
+    variables { name: "x0" lower_bound: -10.0 upper_bound: 10.0 }
+    variables { name: "x1" lower_bound: -10.0 upper_bound: 10.0 }
+    constraints {
+      name: "combined_tol"
+      vars: [ 0, 1 ]
+      coeffs: [ 1.0, 1.0 ]
+      lower_bound: 0.0
+      upper_bound: 0.0
+      tolerance: 1e-20
+    }
+  )pb");
+  const sat::MPModelProtoWrapper combined_wrapper =
+      sat::MPModelProtoWrapper::FromMipModelProto(combined_proto);
+  EXPECT_THAT(SolutionIsFeasible(combined_wrapper, {-1e-20, 0.0}, {}),
+              IsOkAndHolds(true));
+  EXPECT_THAT(SolutionIsFeasible(combined_wrapper,
+                                 {-std::nextafter(1e-20, kInf), 0.0}, {}),
+              IsOkAndHolds(false));
+}
+
+TEST(IsSolutionFeasibleTest,
+     ViolationMessagesReportExactActivityWithoutConstraintTolerance) {
+  // With `x = 5` and `tolerance = 1`:
+  // - `lb_only` violates `x >= 7` by 2 (`5 + 1 < 7`).
+  // - `ub_only` violates `x <= 3` by 2 (`5 - 1 > 3`).
+  // - `both` violates both sides; its upper bound check must still use the
+  //   exact activity minus the tolerance (`5 - 1 > 3`) after the lower bound
+  //   violation was reported.
+  // Every message must report the exact activity `[5, 5]` (without the
+  // tolerance) and the exact violation amount.
+  const sat::MipModelProto proto = ParseTextProtoOrDie(R"pb(
+    variables { name: "x" lower_bound: -10.0 upper_bound: 10.0 }
+    constraints {
+      name: "lb_only"
+      vars: [ 0 ]
+      coeffs: [ 1.0 ]
+      lower_bound: 7.0
+      upper_bound: 100.0
+      tolerance: 1.0
+    }
+    constraints {
+      name: "ub_only"
+      vars: [ 0 ]
+      coeffs: [ 1.0 ]
+      lower_bound: -100.0
+      upper_bound: 3.0
+      tolerance: 1.0
+    }
+    constraints {
+      name: "both"
+      vars: [ 0 ]
+      coeffs: [ 1.0 ]
+      lower_bound: 7.0
+      upper_bound: 3.0
+      tolerance: 1.0
+    }
+  )pb");
+  const sat::MPModelProtoWrapper wrapper =
+      sat::MPModelProtoWrapper::FromMipModelProto(proto);
+  SolverLogger logger;
+  logger.EnableLogging(true);
+  std::vector<std::string> logs;
+  logger.AddInfoLoggingCallback(
+      [&](const std::string& message) { logs.push_back(message); });
+
+  EXPECT_THAT(SolutionIsFeasible(wrapper, {5.0}, {.logger = &logger}),
+              IsOkAndHolds(false));
+  EXPECT_THAT(
+      logs,
+      UnorderedElementsAre(
+          HasSubstr("'lb_only' >= 7 violated by 2 (> 1) exact activity in "
+                    "[5, 5]"),
+          HasSubstr("'ub_only' <= 3 violated by 2 (> 1) exact activity in "
+                    "[5, 5]"),
+          HasSubstr("'both' >= 7 violated by 2 (> 1) exact activity in [5, 5]"),
+          HasSubstr("'both' <= 3 violated by 2 (> 1) exact activity in "
+                    "[5, 5]"),
+          HasSubstr("solution has 4 violations with max error 2")));
 }
 
 }  // namespace

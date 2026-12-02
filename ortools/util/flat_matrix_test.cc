@@ -14,6 +14,7 @@
 #include "ortools/util/flat_matrix.h"
 
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -206,6 +207,24 @@ TEST(FlatMatrixTest, RowIteratorOnZeroColumnMatrix) {
   FlatMatrix<int> m(3, 0);
   EXPECT_THAT(m.rows(),
               ElementsAre(ElementsAre(), ElementsAre(), ElementsAre()));
+}
+
+TEST(FlatMatrixTest, RowIteratorSatisfiesForwardIterator) {
+  static_assert(std::forward_iterator<FlatMatrix<int>::ConstRowsIterator>);
+  FlatMatrix<int> m(2, 2);
+  m[0][0] = 1;
+  m[0][1] = 2;
+  m[1][0] = 3;
+  m[1][1] = 4;
+
+  auto rows = m.rows();
+  FlatMatrix<int>::ConstRowsIterator it;
+  it = rows.begin();
+  auto first = it++;
+  EXPECT_THAT(*first, ElementsAre(1, 2));
+  EXPECT_THAT(*it, ElementsAre(3, 4));
+  EXPECT_NE(first, it);
+  EXPECT_EQ(++it, rows.end());
 }
 
 }  // namespace

@@ -66,5 +66,22 @@ TEST(AffineRelationTest, ChainOfMultiple) {
   EXPECT_TRUE(r.TryAdd(0, 6, 1, 0));
 }
 
+TEST(AffineRelationTest, IsRepresentative) {
+  AffineRelation r;
+  EXPECT_TRUE(r.IsRepresentative(0));
+  EXPECT_TRUE(r.IsRepresentative(10));
+
+  EXPECT_TRUE(r.TryAdd(1, 0, /*coeff=*/2, /*offset=*/1));
+  EXPECT_TRUE(r.IsRepresentative(0));
+  EXPECT_FALSE(r.IsRepresentative(1));
+  EXPECT_TRUE(r.IsRepresentative(2));
+
+  // Connect the previous root 0 under 2 (x0 = 2 * x2 forces 2 to be the root).
+  EXPECT_TRUE(r.TryAdd(0, 2, /*coeff=*/2, /*offset=*/0));
+  EXPECT_FALSE(r.IsRepresentative(0));
+  EXPECT_FALSE(r.IsRepresentative(1));
+  EXPECT_TRUE(r.IsRepresentative(2));
+}
+
 }  // namespace
 }  // namespace operations_research

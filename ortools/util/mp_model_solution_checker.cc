@@ -63,6 +63,7 @@ class ConstraintChecker {
 
   absl::Status Check(const sat::EnforcedLinearConstraintProto& constraint,
                      const absl::string_view message_prefix) {
+    const double ct_tolerance = constraint.tolerance();
     sum_.Clear();
     for (int j = 0; j < constraint.vars().size(); ++j) {
       const int var_index = constraint.vars(j);
@@ -73,36 +74,44 @@ class ConstraintChecker {
       }
       sum_.AddProd(constraint.coeffs(j), solution_[var_index]);
     }
-    sum_.Add(options_.constraint_tolerance);
+    sum_.Add(ct_tolerance);
 
     if (sum_ < constraint.lower_bound()) {
-      // Skip tolerance.
-      sum_.Add(-options_.constraint_tolerance);
+      // Skip tolerances to report the exact activity.
+      sum_.Add(-ct_tolerance);
 
       const auto [lb, ub] = sum_.TightBounds();
       add_violation_(
-          absl::StrCat(message_prefix, " '", constraint.name(), "'",
+          absl::StrCat(message_prefix,
+                       (constraint.name().empty()
+                            ? ""
+                            : absl::StrCat(" '", constraint.name(), "'")),
                        " >= ", RoundTripDoubleFormat(constraint.lower_bound()),
                        " violated by ",
                        RoundTripDoubleFormat(constraint.lower_bound() - ub),
+                       " (> ", constraint.tolerance(), ")",
                        " exact activity in [", RoundTripDoubleFormat(lb), ", ",
                        RoundTripDoubleFormat(ub), "]"),
           constraint.lower_bound() - ub);
-      sum_.Add(options_.constraint_tolerance);
+      sum_.Add(ct_tolerance);
     }
-    // Subtract twice the tolerance in order to replace +tolerance by
+    // Subtract twice the tolerances in order to replace +tolerance by
     // -tolerance.
-    sum_.AddProd(-2, options_.constraint_tolerance);
+    sum_.AddProd(PowerOfTwo(1), -ct_tolerance);
     if (sum_ > constraint.upper_bound()) {
-      // Skip tolerance.
-      sum_.Add(options_.constraint_tolerance);
+      // Skip tolerances to report the exact activity.
+      sum_.Add(ct_tolerance);
 
       const auto [lb, ub] = sum_.TightBounds();
       add_violation_(
-          absl::StrCat(message_prefix, " '", constraint.name(), "'",
+          absl::StrCat(message_prefix,
+                       (constraint.name().empty()
+                            ? ""
+                            : absl::StrCat(" '", constraint.name(), "'")),
                        " <= ", RoundTripDoubleFormat(constraint.upper_bound()),
                        " violated by ",
                        RoundTripDoubleFormat(lb - constraint.upper_bound()),
+                       " (> ", constraint.tolerance(), ")",
                        " exact activity in [", RoundTripDoubleFormat(lb), ", ",
                        RoundTripDoubleFormat(ub), "]"),
           lb - constraint.upper_bound());
@@ -130,11 +139,6 @@ ConstraintChecker(const ViolationAdder&, const CheckerOptions&,
 absl::StatusOr<bool> SolutionIsFeasible(const sat::MPModelProtoWrapper& model,
                                         const absl::Span<const double> solution,
                                         const CheckerOptions& options) {
-  if (options.constraint_tolerance < 0) {
-    return ortools::InvalidArgumentErrorBuilder()
-           << "Constraint tolerance (" << options.constraint_tolerance
-           << ") is negative.";
-  }
   if (options.variable_tolerance < 0) {
     return ortools::InvalidArgumentErrorBuilder()
            << "Variable tolerance (" << options.variable_tolerance
@@ -220,9 +224,7 @@ absl::StatusOr<bool> SolutionIsFeasible(const sat::MPModelProtoWrapper& model,
                " violations with max error ",
                RoundTripDoubleFormat(max_observed_error),
                " with variable tolerance ",
-               RoundTripDoubleFormat(options.variable_tolerance),
-               " and constraint tolerance ",
-               RoundTripDoubleFormat(options.constraint_tolerance));
+               RoundTripDoubleFormat(options.variable_tolerance));
   }
   return num_violations == 0;
 }

@@ -33,7 +33,6 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "ortools/base/base_export.h"
-#include "ortools/base/log_severity.h"
 #include "ortools/base/macros/buildenv.h"
 #include "ortools/base/timer.h"
 #include "ortools/base/types.h"
@@ -223,7 +222,7 @@ class OR_DLL TimeLimit {
    * deterministic time doesn't advance automatically as the regular elapsed
    * time does.
    */
-  inline void AdvanceDeterministicTime(double deterministic_duration) {
+  void AdvanceDeterministicTime(double deterministic_duration) {
     DCHECK_LE(0.0, deterministic_duration);
     elapsed_deterministic_time_ += deterministic_duration;
   }
@@ -237,8 +236,8 @@ class OR_DLL TimeLimit {
    * the given name. In optimized mode, this method is equivalent to
    * \c AdvanceDeterministicTime(double).
    */
-  inline void AdvanceDeterministicTime(double deterministic_duration,
-                                       const char* counter_name) {
+  void AdvanceDeterministicTime(double deterministic_duration,
+                                const char* counter_name) {
     AdvanceDeterministicTime(deterministic_duration);
 #ifndef NDEBUG
     deterministic_counters_[counter_name] += deterministic_duration;
@@ -615,7 +614,7 @@ inline void TimeLimit::ResetTimers(double limit_in_seconds,
   deterministic_limit_ = deterministic_limit;
 
   if (absl::GetFlag(FLAGS_time_limit_use_usertime)) {
-    user_timer_.Start();
+    user_timer_.Restart();
     limit_in_seconds_ = limit_in_seconds;
   }
   start_ns_ = absl::GetCurrentTimeNanos();
@@ -671,7 +670,8 @@ inline TimeLimit::State TimeLimit::CurrentState() {
       // To avoid making many system calls, we only check the user time when
       // the "absolute" time limit has been reached. Note that the user time
       // should advance more slowly, so this is correct.
-      const double time_left_s = limit_in_seconds_ - user_timer_.Get();
+      const double time_left_s =
+          limit_in_seconds_ - absl::ToDoubleSeconds(user_timer_.GetDuration());
       if (time_left_s > kSafetyBufferSeconds) {
         limit_ns_ = static_cast<int64_t>(time_left_s * 1e9) + last_ns_;
         return State::kRunning;
@@ -692,7 +692,9 @@ inline double TimeLimit::GetTimeLeft() const {
   const int64_t delta_ns = limit_ns_ - absl::GetCurrentTimeNanos();
   if (delta_ns < 0) return 0.0;
   if (absl::GetFlag(FLAGS_time_limit_use_usertime)) {
-    return std::max(limit_in_seconds_ - user_timer_.Get(), 0.0);
+    return std::max(
+        limit_in_seconds_ - absl::ToDoubleSeconds(user_timer_.GetDuration()),
+        0.0);
   } else {
     return delta_ns * 1e-9;
   }

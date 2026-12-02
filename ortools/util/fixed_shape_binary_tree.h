@@ -15,6 +15,7 @@
 #define ORTOOLS_UTIL_FIXED_SHAPE_BINARY_TREE_H_
 
 #include <algorithm>
+#include <bit>
 #include <utility>
 
 #include "absl/log/check.h"
@@ -163,7 +164,7 @@ class FixedShapeBinaryTree {
     //   `last_leaf - first_leaf` is zero it must be a leaf, if it is one it can
     //   be one step above, etc).
     const int power_of_two_div =
-        absl::countr_zero(static_cast<unsigned int>(first_leaf.value()));
+        std::countr_zero(static_cast<unsigned int>(first_leaf.value()));
     const int log2_size = absl::bit_width(static_cast<unsigned int>(
                               last_leaf.value() - first_leaf.value() + 1)) -
                           1;
@@ -207,7 +208,7 @@ class FixedShapeBinaryTree {
                               last_leaf.value() - first_leaf.value() + 1)) -
                           1;
     const int power_of_two_div =
-        absl::countr_zero(static_cast<unsigned int>(last_leaf.value() + 1));
+        std::countr_zero(static_cast<unsigned int>(last_leaf.value() + 1));
     const int height = std::min(log2_size, power_of_two_div);
     const int pos = last_leaf.value() >> height;
     const int depth = max_depth_ - height - 1;

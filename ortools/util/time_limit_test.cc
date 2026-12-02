@@ -129,8 +129,7 @@ TEST(TimeLimitTest, SmallLimit) {
 TEST(TimeLimitTest, TimeSeemsRight) {
   for (bool usertime_flag : {false, true}) {
     SCOPED_TRACE(absl::StrFormat("usertime_flag: %v", usertime_flag));
-    // UserTimer is not implemented yet
-    if (usertime_flag) continue;
+    absl::SetFlag(&FLAGS_time_limit_use_usertime, usertime_flag);
 
     const absl::Duration kSleepInterval =
         absl::Milliseconds(10) * kTimeMultiplier;
