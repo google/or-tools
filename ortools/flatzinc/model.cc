@@ -454,8 +454,7 @@ bool Domain::RemoveValue(int64_t value) {
       return true;
     }
   } else {
-    values.erase(std::remove(values.begin(), values.end(), value),
-                 values.end());
+    std::erase(values, value);
     return true;
   }
   return false;
