@@ -147,15 +147,6 @@ bool InsertIfNotPresent(Collection* const collection, const Key& key,
 // Insert a new key into a std::set or std::unordered_set.
 // Dies if the key is already present.
 template <class Collection>
-void InsertOrDieNoPrint(Collection* const collection,
-                        const typename Collection::value_type& value) {
-  CHECK(collection->insert(value).second);
-}
-
-// Inserts a new std::pair<key,value> into a std::map or std::unordered_map.
-// Insert a new key into a std::set or std::unordered_set.
-// Dies if the key is already present.
-template <class Collection>
 void InsertOrDie(Collection* const collection,
                  const typename Collection::value_type& value) {
   CHECK(collection->insert(value).second) << "duplicate value: " << value;
@@ -199,40 +190,12 @@ bool FindCopy(const Collection& collection, const Key& key,
   return true;
 }
 
-// Test to see if a std::set, std::map, std::unordered_set or std::unordered_map
-// contains a particular key. Returns true if the key is in the collection.
-template <class Collection, class Key>
-bool ContainsKey(const Collection& collection, const Key& key) {
-  typename Collection::const_iterator it = collection.find(key);
-  return it != collection.end();
-}
-
 template <class Collection>
 const typename Collection::value_type::second_type& FindOrDie(
     const Collection& collection,
     const typename Collection::value_type::first_type& key) {
   typename Collection::const_iterator it = collection.find(key);
   CHECK(it != collection.end()) << "Map key not found: " << key;
-  return it->second;
-}
-
-// Same as FindOrDie above, but doesn't log the key on failure.
-template <class Collection>
-const typename Collection::value_type::second_type& FindOrDieNoPrint(
-    const Collection& collection,
-    const typename Collection::value_type::first_type& key) {
-  typename Collection::const_iterator it = collection.find(key);
-  CHECK(it != collection.end()) << "Map key not found";
-  return it->second;
-}
-
-// Same as above, but returns a non-const reference.
-template <class Collection>
-typename Collection::value_type::second_type& FindOrDieNoPrint(
-    Collection& collection,  // NOLINT
-    const typename Collection::value_type::first_type& key) {
-  typename Collection::iterator it = collection.find(key);
-  CHECK(it != collection.end()) << "Map key not found";
   return it->second;
 }
 

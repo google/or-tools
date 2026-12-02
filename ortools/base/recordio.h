@@ -152,9 +152,9 @@ class RecordReader {
     if (csize > RecordWriter::kMaxRecordSize) {
       return false;
     }
-    std::unique_ptr<char[]> buffer(new char[usize]);
+    auto buffer = std::make_unique_for_overwrite<char[]>(usize);
     if (csize != 0) {  // The data is compressed.
-      std::unique_ptr<char[]> compressed_buffer(new char[csize]);
+      auto compressed_buffer = std::make_unique_for_overwrite<char[]>(csize);
       if (file_->Read(compressed_buffer.get(), csize) != csize) {
         return false;
       }

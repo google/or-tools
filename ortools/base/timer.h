@@ -16,6 +16,7 @@
 
 #include <cstdint>
 
+#include "absl/log/check.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 
@@ -26,13 +27,13 @@ class WallTimer {
     running_ = false;
     sum_ = 0;
   }
-  // When Start() is called multiple times, only the most recent is used.
   void Start() {
+    DCHECK(!running_);
     running_ = true;
     start_ = absl::GetCurrentTimeNanos();
   }
   void Restart() {
-    sum_ = 0;
+    Reset();
     Start();
   }
   void Stop() {
@@ -44,9 +45,7 @@ class WallTimer {
   double Get() const { return GetNanos() * 1e-9; }
   int64_t GetInMs() const { return GetNanos() / 1000000; }
   int64_t GetInUsec() const { return GetNanos() / 1000; }
-  inline absl::Duration GetDuration() const {
-    return absl::Nanoseconds(GetNanos());
-  }
+  absl::Duration GetDuration() const { return absl::Nanoseconds(GetNanos()); }
   bool IsRunning() const { return running_; }
 
  protected:
@@ -60,38 +59,47 @@ class WallTimer {
   int64_t sum_;
 };
 
-// This is meant to measure the actual CPU usage time.
-// TODO(user): implement it properly.
-typedef WallTimer UserTimer;
-
-// This is meant to be a ultra-fast interface to the hardware cycle counter,
-// without periodic recalibration, to be even faster than
-// absl::GetCurrentTimeNanos().
-// But this current implementation just uses GetCurrentTimeNanos().
-// TODO(user): implement it.
-class CycleTimer : public WallTimer {
+// Measures user-mode CPU time spent by the current process across all threads.
+class UserTimer {
  public:
-  // This actually returns a number of nanoseconds instead of the number
-  // of CPU cycles.
-  int64_t GetCycles() const { return GetNanos(); }
-};
-
-typedef CycleTimer SimpleCycleTimer;
-
-// Conversion routines between CycleTimer::GetCycles and actual times.
-class CycleTimerBase {
- public:
-  CycleTimerBase(const CycleTimerBase&) = delete;
-  CycleTimerBase& operator=(const CycleTimerBase&) = delete;
-
-  static int64_t SecondsToCycles(double s) {
-    return static_cast<int64_t>(s * 1e9);
+  UserTimer() { Reset(); }
+  // Stops the timer and resets the accumulated time to zero.
+  void Reset() {
+    running_ = false;
+    sum_ = absl::ZeroDuration();
   }
-  static double CyclesToSeconds(int64_t c) { return c * 1e-9; }
-  static int64_t CyclesToMs(int64_t c) { return c / 1000000; }
-  static int64_t CyclesToUsec(int64_t c) { return c / 1000; }
+  // Starts the timer. Must not be called if the timer is already running.
+  void Start() {
+    DCHECK(!running_);
+    running_ = true;
+    start_ = GetProcessUserTime();
+  }
+  // Resets the accumulated time to zero and starts the timer.
+  void Restart() {
+    Reset();
+    Start();
+  }
+  // Stops the timer and accumulates the elapsed user CPU time since Start().
+  void Stop() {
+    if (running_) {
+      sum_ += GetProcessUserTime() - start_;
+      running_ = false;
+    }
+  }
+  // Returns the accumulated user CPU time as an absl::Duration, including the
+  // current running interval if IsRunning() is true.
+  absl::Duration GetDuration() const {
+    return running_ ? GetProcessUserTime() - start_ + sum_ : sum_;
+  }
+  bool IsRunning() const { return running_; }
+
+ private:
+  static absl::Duration GetProcessUserTime();
+
+  bool running_;
+  absl::Duration start_;
+  absl::Duration sum_;
 };
-typedef CycleTimerBase CycleTimerInstance;
 
 // A WallTimer clone meant to support SetClock(), for unit testing. But for now
 // we just use WallTimer directly.

@@ -122,7 +122,7 @@ int64_t File::ReadToString(std::string* line, uint64_t max_length) {
   int64_t needed = max_length;
   int bufsize = (needed < (2 << 20) ? needed : (2 << 20));
 
-  std::unique_ptr<char[]> buf(new char[bufsize]);
+  auto buf = std::make_unique_for_overwrite<char[]>(bufsize);
 
   int64_t nread = 0;
   while (needed > 0) {
