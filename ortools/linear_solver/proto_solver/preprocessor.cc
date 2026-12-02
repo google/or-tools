@@ -37,6 +37,7 @@
 #include "ortools/lp_data/lp_utils.h"
 #include "ortools/lp_data/sparse.h"
 #include "ortools/lp_data/sparse_column.h"
+#include "ortools/sat/exact_bound_propagator.h"
 #include "ortools/sat/lp_utils.h"
 #include "ortools/sat/mip_model.pb.h"
 #include "ortools/sat/mp_model_wrapper.h"
@@ -48,6 +49,7 @@
 #include "ortools/util/logging.h"
 #include "ortools/util/return_macros.h"
 #include "ortools/util/stats.h"
+#include "ortools/util/time_limit.h"
 
 using ::operations_research::glop::ColIndex;
 using ::operations_research::glop::ColToRowIndex;
@@ -876,67 +878,49 @@ bool ExactPresolve(const sat::SatParameters& params,
 
   ClearTrivialConstraints(mp_model_wrapper, logger);
 
-  // Save the constraint bounds, and enlarge the current ones by tolerance. We
-  // will restore them at the end. This allows not worrying about tolerance in
-  // the algorithms. But we still keep the old bounds at the end because some
-  // reasoning does need them.
   const int num_constraints = mp_model_wrapper->num_constraints();
-  std::vector<double> saved_constraint_lb(num_constraints);
-  std::vector<double> saved_constraint_ub(num_constraints);
-  for (int c = 0; c < num_constraints; ++c) {
-    sat::EnforcedLinearConstraintProto* ct =
-        mp_model_wrapper->mutable_constraints(c);
-    saved_constraint_lb[c] = ct->lower_bound();
-    saved_constraint_ub[c] = ct->upper_bound();
-  }
 
-  // PropagateBounds() reach a fix point by itself, but this is not the case of
-  // RestrictBoundsWithDualReasoning(). And also, if we restricted bounds with
-  // dual reasoning, we might in turn propagate more in PropagateBounds(). We do
-  // a few passes and abort early if nothing changed.
-  for (int iter = 0; iter < 3; ++iter) {
-    for (int c = 0; c < num_constraints; ++c) {
-      sat::EnforcedLinearConstraintProto* ct =
-          mp_model_wrapper->mutable_constraints(c);
-      ct->set_lower_bound(ExactSumLb(saved_constraint_lb[c], -tolerance));
-      ct->set_upper_bound(ExactSumUb(saved_constraint_ub[c], tolerance));
-    }
-
-    const bool feasible =
-        PropagateBounds(*mp_model_wrapper, absl::MakeSpan(var_lbs),
-                        absl::MakeSpan(var_ubs), logger);
-
-    // Restore constraint bounds.
-    for (int c = 0; c < num_constraints; ++c) {
-      sat::EnforcedLinearConstraintProto* ct =
-          mp_model_wrapper->mutable_constraints(c);
-      ct->set_lower_bound(saved_constraint_lb[c]);
-      ct->set_upper_bound(saved_constraint_ub[c]);
-    }
-    if (!feasible) return false;
-
-    // Note that we remove the constraint tolerance before this, so that we
-    // don't exclude points allowing to satisfy the initial constraint
-    // exactly. For instance if we just have X >= 1.5, this will propagate
-    // X <= 1.5, not X <= 1.5 - tolerance!
-    if (!sat::RestrictBoundsWithDualReasoning(
-            params, *mp_model_wrapper, absl::MakeSpan(var_lbs),
-            absl::MakeSpan(var_ubs), logger)) {
-      break;
-    }
+  // TODO(user): We probably want to explicitly support a time limit here.
+  TimeLimit time_limit;
+  if (!PropagateExactBounds(
+          *mp_model_wrapper,
+          {.enable_dual_reasoning =
+               params.mip_presolve_restrict_bounds() &&
+               !params.keep_all_feasible_solutions_in_presolve(),
+           .propagation_update_threshold = 0.0,
+           .constraint_tolerance = tolerance,
+           .favorable_direction_tightening_limit = 1e7,
+           .non_objective_var_tightening_limit = 1e4,
+           .max_iterations = 1 + 60 * static_cast<uint64_t>(num_constraints)},
+          absl::MakeSpan(var_lbs), absl::MakeSpan(var_ubs), -kInfinity,
+          kInfinity, &time_limit)) {
+    return false;
   }
 
   // Integrate the propagated bounds. Note that to keep things simple for
-  // things like implied variable detection, we always enlarge them to the
-  // nearest integer. So we always propagate INTEGER bounds.
+  // things like implied variable detection, we enlarge non-fixed bounds to the
+  // nearest integer, so unfixed variables always get INTEGER bounds.
   int num_changed = 0;
+  int num_fixed = 0;
   double min_of_all_domains = kInfinity;
   double max_of_all_domains = -kInfinity;
   double max_change = 0.0;
   for (int v = 0; v < num_variables; ++v) {
     sat::MipVariableProto* var_proto = mp_model_wrapper->mutable_variables(v);
-    var_lbs[v] = std::floor(var_lbs[v]);
-    var_ubs[v] = std::ceil(var_ubs[v]);
+    DCHECK_LE(var_lbs[v], var_ubs[v]);
+    const bool was_unfixed =
+        var_proto->lower_bound() < var_proto->upper_bound();
+    // As we enlarged variable bounds, it is possible that the dual reasoning
+    // pushed the bounds beyond the original bounds without making it
+    // infeasible. We still want bounds to stay within the original bounds.
+    var_lbs[v] = std::min(var_lbs[v], var_proto->upper_bound());
+    var_ubs[v] = std::max(var_ubs[v], var_proto->lower_bound());
+    if (var_ubs[v] != var_lbs[v]) {
+      // Push the bounds outward to the nearest integer except if we fixed the
+      // variable.
+      var_lbs[v] = std::floor(var_lbs[v]);
+      var_ubs[v] = std::ceil(var_ubs[v]);
+    }
 
     if (var_lbs[v] > var_proto->lower_bound()) {
       ++num_changed;
@@ -948,19 +932,171 @@ bool ExactPresolve(const sat::SatParameters& params,
       max_change = std::max(max_change, var_proto->upper_bound() - var_ubs[v]);
       var_proto->set_upper_bound(var_ubs[v]);
     }
+    if (was_unfixed && var_proto->lower_bound() == var_proto->upper_bound()) {
+      ++num_fixed;
+    }
     min_of_all_domains = std::min(min_of_all_domains, var_proto->lower_bound());
     max_of_all_domains = std::max(max_of_all_domains, var_proto->upper_bound());
   }
   if (num_changed > 0) {
     if (logger != nullptr) {
       SOLVER_LOG(logger, "[ExactPresolve] ", FormatCounter(num_changed),
-                 " bounds were tightened. Max change ",
+                 " bounds were tightened (", FormatCounter(num_fixed),
+                 " variables fixed). Max change ",
                  RoundTripDoubleFormat(max_change), ". All variables in [",
                  min_of_all_domains, ",", max_of_all_domains, "].");
     }
     ClearTrivialConstraints(mp_model_wrapper, logger);
   }
 
+  return true;
+}
+
+// --------------------------------------------------------
+// RemoveSingletonRows
+// --------------------------------------------------------
+
+namespace {
+
+// Which side of a constraint `lb <= a * x <= ub` is converted into a bound.
+enum class RowSide {
+  // The side `a * x >= lb`.
+  kLower,
+  // The side `a * x <= ub`.
+  kUpper,
+};
+
+// Returns the exact `excess(value)`, where `excess(x) = a * x - rhs` for the
+// lower side and `rhs - a * x` for the upper side, so that the side reads
+// `excess(x) >= 0`.
+TightSum SideExcess(const double coeff, const double value, const double rhs,
+                    const RowSide side) {
+  TightSum excess;
+  excess.AddProd(coeff, value).Add(-rhs);
+  if (side == RowSide::kUpper) {
+    excess.Negate();
+  }
+  return excess;
+}
+
+// Bounds of a variable being tightened by its singleton rows.
+struct SingletonDomain {
+  double lb;
+  double ub;
+
+  // Tightens the domain with the bound implied by one side (`a * x >= rhs` or
+  // `a * x <= rhs`) of a singleton row, and returns whether the side is
+  // redundant (within the row tolerance) for every `x` in the new domain.
+  //
+  // The bound is derived from the exact quotient bounds `QuotientBounds(rhs,
+  // a)`, rounded to the exact `ceil` / `floor` of `rhs / a` for integer
+  // variables when this is safe, so it never cuts an exactly-feasible point.
+  bool Tighten(const double coeff, const double rhs, const double tolerance,
+               const bool is_integer, const RowSide side) {
+    if (side == RowSide::kLower ? rhs == -kInfinity : rhs == kInfinity) {
+      return true;
+    }
+    const bool is_lower_bound = (side == RowSide::kLower) == (coeff > 0.0);
+    const auto [q_lb, q_ub] = QuotientBounds(rhs, coeff);
+    double bound_value;
+    if (is_integer && q_ub - q_lb <= 1.0) {
+      // `q_ub` (`ExactQuotientUb`) is the smallest double `>= q = rhs / coeff`
+      // and `q_lb` (`ExactQuotientLb`) is the largest double `<= q`. Whenever
+      // `q_ub - q_lb <= 1.0` (which covers every exact quotient and every
+      // `|q| <= 2^53`, because every integer in `[-2^53, 2^53]` is an exact
+      // double), no integer lies strictly between `q_lb` and `q_ub`, so
+      // `std::ceil(q_ub)` equals the exact `ceil(q)` and `std::floor(q_lb)`
+      // equals the exact `floor(q)`. Adding `0.0` canonicalizes `-0.0` to
+      // `+0.0`.
+      bound_value =
+          is_lower_bound ? std::ceil(q_ub) + 0.0 : std::floor(q_lb) + 0.0;
+    } else {
+      // For continuous variables, `q_lb` (`ExactQuotientLb`) is the largest
+      // double `<= q` and `q_ub` (`ExactQuotientUb`) is the smallest double
+      // `>= q`, which is bit-identical to `singleton.rs`'s `fl(rhs / a)` plus
+      // one-step outward retry whenever `fl(rhs / a)` is finite. For integer
+      // variables with `q_ub - q_lb > 1.0` (i.e., `|q| > 2^53` or overflow),
+      // finite endpoints are already exact integers and non-double integers lie
+      // strictly between `q_lb` and `q_ub`, so the outward endpoint cuts no
+      // integer point.
+      bound_value = is_lower_bound ? q_lb : q_ub;
+    }
+    // If the exact quotient overflows in the tightening direction,
+    // `bound_value` is +/-DBL_MAX, which still cuts nothing. If it overflows in
+    // the relaxing direction, `bound_value` is infinite: no bound is derived
+    // and the side is kept.
+    if (!std::isfinite(bound_value)) return false;
+
+    // Backward check: every `x` within the bound satisfies the side within the
+    // tolerance, i.e., `excess(bound_value) + tolerance >= 0`.
+    TightSum excess = SideExcess(coeff, bound_value, rhs, side);
+    excess.Add(tolerance);
+    const bool makes_side_redundant = excess >= 0.0;
+    if (is_lower_bound) {
+      if (bound_value > lb) lb = bound_value;
+    } else if (bound_value < ub) {
+      ub = bound_value;
+    }
+    return makes_side_redundant;
+  }
+};
+
+}  // namespace
+
+bool RemoveSingletonRows(sat::MPModelProtoWrapper* model,
+                         SolverLogger* logger) {
+  const int num_constraints = model->num_constraints();
+  int64_t num_tightened_bounds = 0;
+  int64_t num_removed_rows = 0;
+  std::vector<int> rows_to_remove;
+  for (int row = 0; row < num_constraints; ++row) {
+    const sat::EnforcedLinearConstraintProto& constraint =
+        model->constraints(row);
+    if (constraint.vars().size() != 1 ||
+        !constraint.enforcement_vars().empty()) {
+      continue;
+    }
+    const int var = constraint.vars(0);
+    const double coeff = constraint.coeffs(0);
+    if (coeff == 0.0) continue;
+
+    const double row_lb = constraint.lower_bound();
+    const double row_ub = constraint.upper_bound();
+    const double tolerance = constraint.tolerance();
+
+    const sat::MipVariableProto& variable = model->variables(var);
+    const bool is_integer = variable.is_integer();
+    const double old_lb = variable.lower_bound();
+    const double old_ub = variable.upper_bound();
+
+    SingletonDomain domain{.lb = old_lb, .ub = old_ub};
+    const bool lower_redundant =
+        domain.Tighten(coeff, row_lb, tolerance, is_integer, RowSide::kLower);
+    const bool upper_redundant =
+        domain.Tighten(coeff, row_ub, tolerance, is_integer, RowSide::kUpper);
+    if (domain.ub < domain.lb) return false;
+
+    sat::MipVariableProto* mutable_var = model->mutable_variables(var);
+    if (domain.lb > old_lb) {
+      mutable_var->set_lower_bound(domain.lb);
+      ++num_tightened_bounds;
+    }
+    if (domain.ub < old_ub) {
+      mutable_var->set_upper_bound(domain.ub);
+      ++num_tightened_bounds;
+    }
+    if (lower_redundant && upper_redundant) {
+      rows_to_remove.push_back(row);
+      ++num_removed_rows;
+    }
+  }
+  model->RemoveConstraints(rows_to_remove);
+  if (logger != nullptr && (num_tightened_bounds > 0 || num_removed_rows > 0)) {
+    SOLVER_LOG(logger, "[SingletonPresolve] Tightened ",
+               FormatCounter(num_tightened_bounds),
+               " variable bounds and removed ", FormatCounter(num_removed_rows),
+               " singleton rows.");
+  }
   return true;
 }
 

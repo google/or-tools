@@ -343,8 +343,8 @@ void CLPInterface::ExtractNewConstraints() {
     }
     // Make space for dummy variable.
     max_row_length = std::max(1, max_row_length);
-    std::unique_ptr<int[]> indices(new int[max_row_length]);
-    std::unique_ptr<double[]> coefs(new double[max_row_length]);
+    auto indices = std::make_unique_for_overwrite<int[]>(max_row_length);
+    auto coefs = std::make_unique_for_overwrite<double[]>(max_row_length);
     CoinBuild build_object;
     // Add each new constraint.
     for (int i = last_constraint_index_; i < total_num_rows; ++i) {

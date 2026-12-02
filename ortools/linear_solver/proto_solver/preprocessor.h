@@ -208,8 +208,8 @@ void ClearTrivialConstraints(sat::MPModelProtoWrapper* model,
 // before propagation, so it will never cut solutions that were feasible up
 // to that tolerance and not dominated via dual reasoning.
 //
-// Currently this combines ClearTrivialConstraints(), PropagateBounds(), and
-// RestrictBoundsWithDualReasoning().
+// Currently this combines ClearTrivialConstraints() and
+// sat::PropagateExactBounds().
 //
 // TODO(user): Add more like enforcement extraction, but this is a bit trickier
 // to explain what happens to updated constraint bounds if the update is not
@@ -217,6 +217,21 @@ void ClearTrivialConstraints(sat::MPModelProtoWrapper* model,
 bool ExactPresolve(const sat::SatParameters& params,
                    sat::MPModelProtoWrapper* mp_model_wrapper,
                    SolverLogger* logger = nullptr);
+
+// --------------------------------------------------------
+// RemoveSingletonRows (work on the MPModelProtoWrapper)
+// --------------------------------------------------------
+
+// Folds every unconditional singleton row (`vars.size() == 1` with a non-zero
+// coefficient) of `model` into the bounds of its variable using certified
+// TightSum arithmetic, deleting the rows whose sides are both made redundant
+// within `ct.tolerance()`.
+//
+// Returns false if the inner feasible region of `model` was proven empty
+// (certified crossing variable bounds); `model` is then left in an unspecified
+// state.
+bool RemoveSingletonRows(sat::MPModelProtoWrapper* model,
+                         SolverLogger* logger = nullptr);
 
 // --------------------------------------------------------
 // MergeExactDuplicateColumns (work on the MPModelProtoWrapper)

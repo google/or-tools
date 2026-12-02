@@ -18,7 +18,6 @@
 #include <string>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -69,7 +68,7 @@ class LPParser {
   // Accepts the string in LP file format (used by LinearProgram::Dump()).
   // On success, populates the linear program *lp and returns true. Otherwise,
   // returns false and leaves *lp in an unspecified state.
-  ABSL_MUST_USE_RESULT bool Parse(absl::string_view model, LinearProgram* lp);
+  [[nodiscard]] bool Parse(absl::string_view model, LinearProgram* lp);
 
  private:
   bool ParseEmptyLine(StringPiece line);

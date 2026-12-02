@@ -513,9 +513,9 @@ void CplexInterface::ClearConstraint(MPConstraint* const constraint) {
     InvalidateSolutionSynchronization();
 
     CPXDIM const len = constraint->coefficients_.size();
-    unique_ptr<CPXDIM[]> rowind(new CPXDIM[len]);
-    unique_ptr<CPXDIM[]> colind(new CPXDIM[len]);
-    unique_ptr<double[]> val(new double[len]);
+    auto rowind = std::make_unique_for_overwrite<CPXDIM[]>(len);
+    auto colind = std::make_unique_for_overwrite<CPXDIM[]>(len);
+    auto val = std::make_unique_for_overwrite<double[]>(len);
     CPXDIM j = 0;
     const auto& coeffs = constraint->coefficients_;
     for (auto it(coeffs.begin()); it != coeffs.end(); ++it) {
@@ -571,8 +571,8 @@ void CplexInterface::ClearObjective() {
 
   if (supportIncrementalExtraction || (slowUpdates & SlowClearObjective)) {
     CPXDIM const cols = CPXXgetnumcols(mEnv, mLp);
-    unique_ptr<CPXDIM[]> ind(new CPXDIM[cols]);
-    unique_ptr<double[]> zero(new double[cols]);
+    auto ind = std::make_unique_for_overwrite<CPXDIM[]>(cols);
+    auto zero = std::make_unique_for_overwrite<double[]>(cols);
     CPXDIM j = 0;
     const auto& coeffs = solver_->objective_->coefficients_;
     for (auto it(coeffs.begin()); it != coeffs.end(); ++it) {
@@ -639,8 +639,7 @@ MPSolver::BasisStatus CplexInterface::row_status(int constraint_index) const {
   if (CheckSolutionIsSynchronized()) {
     if (!mRstat) {
       CPXDIM const rows = CPXXgetnumrows(mEnv, mLp);
-      unique_ptr<int[]> data(new int[rows]);
-      mRstat.swap(data);
+      mRstat = std::make_unique_for_overwrite<int[]>(rows);
       CHECK_STATUS(CPXXgetbase(mEnv, mLp, 0, mRstat.get()));
     }
   } else
@@ -664,8 +663,7 @@ MPSolver::BasisStatus CplexInterface::column_status(int variable_index) const {
   if (CheckSolutionIsSynchronized()) {
     if (!mCstat) {
       CPXDIM const cols = CPXXgetnumcols(mEnv, mLp);
-      unique_ptr<int[]> data(new int[cols]);
-      mCstat.swap(data);
+      mCstat = std::make_unique_for_overwrite<int[]>(cols);
       CHECK_STATUS(CPXXgetbase(mEnv, mLp, mCstat.get(), 0));
     }
   } else
@@ -701,11 +699,11 @@ void CplexInterface::ExtractNewVariables() {
   if (newcols > 0) {
     // There are non-extracted variables. Extract them now.
 
-    unique_ptr<double[]> obj(new double[newcols]);
-    unique_ptr<double[]> lb(new double[newcols]);
-    unique_ptr<double[]> ub(new double[newcols]);
-    unique_ptr<char[]> ctype(new char[newcols]);
-    unique_ptr<const char*[]> colname(new const char*[newcols]);
+    auto obj = std::make_unique_for_overwrite<double[]>(newcols);
+    auto lb = std::make_unique_for_overwrite<double[]>(newcols);
+    auto ub = std::make_unique_for_overwrite<double[]>(newcols);
+    auto ctype = std::make_unique_for_overwrite<char[]>(newcols);
+    auto colname = std::make_unique_for_overwrite<const char*[]>(newcols);
 
     bool have_names = false;
     for (int j = 0, varidx = last_extracted; j < newcols; ++j, ++varidx) {
@@ -741,7 +739,7 @@ void CplexInterface::ExtractNewVariables() {
 
         // For each column count the size of the intersection with
         // existing constraints.
-        unique_ptr<CPXDIM[]> collen(new CPXDIM[newcols]);
+        auto collen = std::make_unique_for_overwrite<CPXDIM[]>(newcols);
         for (CPXDIM j = 0; j < newcols; ++j) collen[j] = 0;
         CPXNNZ nonzeros = 0;
         // TODO: Use a bitarray to flag the constraints that actually
@@ -764,9 +762,9 @@ void CplexInterface::ExtractNewVariables() {
           // old constraint. We have to create the new columns via
           // CPXXaddcols().
           use_newcols = false;
-          unique_ptr<CPXNNZ[]> begin(new CPXNNZ[newcols + 2]);
-          unique_ptr<CPXDIM[]> cmatind(new CPXDIM[nonzeros]);
-          unique_ptr<double[]> cmatval(new double[nonzeros]);
+          auto begin = std::make_unique_for_overwrite<CPXNNZ[]>(newcols + 2);
+          auto cmatind = std::make_unique_for_overwrite<CPXDIM[]>(nonzeros);
+          auto cmatval = std::make_unique_for_overwrite<double[]>(nonzeros);
 
           // Here is how cmatbeg[] is setup:
           // - it is initialized as
@@ -819,7 +817,7 @@ void CplexInterface::ExtractNewVariables() {
           // Query the actual number of columns in case we did not
           // manage to extract all columns.
           int const cols = CPXXgetnumcols(mEnv, mLp);
-          unique_ptr<CPXDIM[]> ind(new CPXDIM[newcols]);
+          auto ind = std::make_unique_for_overwrite<CPXDIM[]>(newcols);
           for (int j = last_extracted; j < cols; ++j)
             ind[j - last_extracted] = j;
           CHECK_STATUS(CPXXchgctype(mEnv, mLp, cols - last_extracted, ind.get(),
@@ -873,14 +871,14 @@ void CplexInterface::ExtractNewConstraints() {
       set_constraint_as_extracted(c, true);
 
     try {
-      unique_ptr<CPXDIM[]> rmatind(new CPXDIM[cols]);
-      unique_ptr<double[]> rmatval(new double[cols]);
-      unique_ptr<CPXNNZ[]> rmatbeg(new CPXNNZ[chunk]);
-      unique_ptr<char[]> sense(new char[chunk]);
-      unique_ptr<double[]> rhs(new double[chunk]);
-      unique_ptr<char const*[]> name(new char const*[chunk]);
-      unique_ptr<double[]> rngval(new double[chunk]);
-      unique_ptr<CPXDIM[]> rngind(new CPXDIM[chunk]);
+      auto rmatind = std::make_unique_for_overwrite<CPXDIM[]>(cols);
+      auto rmatval = std::make_unique_for_overwrite<double[]>(cols);
+      auto rmatbeg = std::make_unique_for_overwrite<CPXNNZ[]>(chunk);
+      auto sense = std::make_unique_for_overwrite<char[]>(chunk);
+      auto rhs = std::make_unique_for_overwrite<double[]>(chunk);
+      auto name = std::make_unique_for_overwrite<char const*[]>(chunk);
+      auto rngval = std::make_unique_for_overwrite<double[]>(chunk);
+      auto rngind = std::make_unique_for_overwrite<CPXDIM[]>(chunk);
       bool haveRanges = false;
 
       // Loop over the new constraints, collecting rows for up to
@@ -953,8 +951,8 @@ void CplexInterface::ExtractObjective() {
   CPXDIM const cols = CPXXgetnumcols(mEnv, mLp);
   CHECK(last_variable_index_ == 0 || last_variable_index_ == cols);
 
-  unique_ptr<CPXDIM[]> ind(new CPXDIM[cols]);
-  unique_ptr<double[]> val(new double[cols]);
+  auto ind = std::make_unique_for_overwrite<CPXDIM[]>(cols);
+  auto val = std::make_unique_for_overwrite<double[]>(cols);
   for (CPXDIM j = 0; j < cols; ++j) {
     ind[j] = j;
     val[j] = 0.0;
@@ -1112,15 +1110,15 @@ MPSolver::ResultStatus CplexInterface::Solve(MPSolverParameters const& param) {
   if (!solver_->solution_hint_.empty()) {
     int const sol_count = solver_->solution_hint_.size();
     long long int beg[1] = {0};
-    int* varindices = new int[sol_count];
-    double* values = new double[sol_count];
+    auto varindices = std::make_unique_for_overwrite<int[]>(sol_count);
+    auto values = std::make_unique_for_overwrite<double[]>(sol_count);
 
     for (int i = 0; i < sol_count; ++i) {
       varindices[i] = solver_->solution_hint_[i].first->index();
       values[i] = solver_->solution_hint_[i].second;
     }
-    CPXXaddmipstarts(mEnv, mLp, 1, sol_count, beg, varindices, values, NULL,
-                     NULL);
+    CPXXaddmipstarts(mEnv, mLp, 1, sol_count, beg, varindices.get(),
+                     values.get(), NULL, NULL);
   }
   // Set parameters.
   // NOTE: We must invoke SetSolverSpecificParametersAsString() _first_.
@@ -1188,7 +1186,7 @@ MPSolver::ResultStatus CplexInterface::Solve(MPSolverParameters const& param) {
     // If there is a primal feasible solution then capture it.
     if (feasible) {
       if (cols > 0) {
-        unique_ptr<double[]> x(new double[cols]);
+        auto x = std::make_unique_for_overwrite<double[]>(cols);
         CHECK_STATUS(CPXXgetx(mEnv, mLp, x.get(), 0, cols - 1));
         for (int i = 0; i < solver_->variables_.size(); ++i) {
           MPVariable* const var = solver_->variables_[i];
@@ -1209,8 +1207,8 @@ MPSolver::ResultStatus CplexInterface::Solve(MPSolverParameters const& param) {
   } else {
     // Continuous problem.
     if (cols > 0) {
-      unique_ptr<double[]> x(new double[cols]);
-      unique_ptr<double[]> dj(new double[cols]);
+      auto x = std::make_unique_for_overwrite<double[]>(cols);
+      auto dj = std::make_unique_for_overwrite<double[]>(cols);
       if (feasible) CHECK_STATUS(CPXXgetx(mEnv, mLp, x.get(), 0, cols - 1));
       if (dfeas) CHECK_STATUS(CPXXgetdj(mEnv, mLp, dj.get(), 0, cols - 1));
       for (int i = 0; i < solver_->variables_.size(); ++i) {
@@ -1235,7 +1233,7 @@ MPSolver::ResultStatus CplexInterface::Solve(MPSolverParameters const& param) {
     }
 
     if (rows > 0) {
-      unique_ptr<double[]> pi(new double[rows]);
+      auto pi = std::make_unique_for_overwrite<double[]>(rows);
       if (dfeas) CHECK_STATUS(CPXXgetpi(mEnv, mLp, pi.get(), 0, rows - 1));
       for (int i = 0; i < solver_->constraints_.size(); ++i) {
         MPConstraint* const ct = solver_->constraints_[i];
@@ -1326,7 +1324,7 @@ bool CplexInterface::SetSolverSpecificParametersAsString(
 namespace {
 
 // See MpSolverInterfaceFactoryRepository for details.
-const void* const kRegisterCplex ABSL_ATTRIBUTE_UNUSED = [] {
+[[maybe_unused]] const void* const kRegisterCplex = [] {
   MPSolverInterfaceFactoryRepository::GetInstance()->Register(
       [](MPSolver* const solver) { return new CplexInterface(solver, false); },
       MPSolver::CPLEX_LINEAR_PROGRAMMING);
@@ -1334,7 +1332,7 @@ const void* const kRegisterCplex ABSL_ATTRIBUTE_UNUSED = [] {
 }();
 
 // See MpSolverInterfaceFactoryRepository for details.
-const void* const kRegisterCplexMip ABSL_ATTRIBUTE_UNUSED = [] {
+[[maybe_unused]] const void* const kRegisterCplexMip = [] {
   MPSolverInterfaceFactoryRepository::GetInstance()->Register(
       [](MPSolver* const solver) { return new CplexInterface(solver, true); },
       MPSolver::CPLEX_MIXED_INTEGER_PROGRAMMING);
