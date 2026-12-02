@@ -18,7 +18,6 @@
 
 #include "absl/algorithm/container.h"
 #include "absl/log/check.h"
-#include "ortools/base/stl_util.h"
 #include "ortools/set_cover/base_types.h"
 #include "ortools/set_cover/set_cover_model.h"
 #include "ortools/set_cover/set_cover_views.h"
@@ -99,7 +98,7 @@ Cost SubmodelView::FixMoreColumns(
     }
   }
 
-  gtl::STLEraseAllFromSequenceIf(&columns_in_focus_, [&](const SubsetIndex j) {
+  std::erase_if(columns_in_focus_, [&](const SubsetIndex j) {
     if (column_sizes_[j] > 0) {
       column_sizes_[j] =
           absl::c_count_if(full_model_.get().columns()[j],
@@ -108,8 +107,8 @@ Cost SubmodelView::FixMoreColumns(
     return column_sizes_[j] == 0;
   });
 
-  gtl::STLEraseAllFromSequenceIf(
-      &rows_in_focus_, [&](const ElementIndex i) { return !row_sizes_[i]; });
+  std::erase_if(rows_in_focus_,
+                [&](const ElementIndex i) { return !row_sizes_[i]; });
 
   DCHECK(ValidateSubmodel(*this));
   const Cost result = fixed_cost_ - old_fixed_cost;
