@@ -20,7 +20,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/base/nullability.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/hash/hash.h"
@@ -478,7 +477,7 @@ class DoubleLinkedList {
     }
   }
 
-  ABSL_MUST_USE_RESULT Ptr<T> erase(T* absl_nonnull node) {
+  [[nodiscard]] Ptr<T> erase(T* absl_nonnull node) {
     if (node->prev) {
       node->prev->next = node->next;
     } else {
@@ -494,9 +493,9 @@ class DoubleLinkedList {
     return Ptr<T>(node);
   }
 
-  ABSL_MUST_USE_RESULT Ptr<T> pop_front() { return erase(front()); }
+  [[nodiscard]] Ptr<T> pop_front() { return erase(front()); }
 
-  ABSL_MUST_USE_RESULT Ptr<T> pop_back() { return erase(back()); }
+  [[nodiscard]] Ptr<T> pop_back() { return erase(back()); }
 
  private:
   T* absl_nullable front_ = nullptr;

@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <numbers>
 #include <utility>
 #include <vector>
 
@@ -47,13 +48,11 @@ inline int BinarySearchMidpoint(int x, int y) {
 namespace {
 
 TEST(BinarySearchTest, DoubleExample) {
-  // M_PI is problematic on windows.
-  // std::numbers::pi is C++20 (incompatible with OR-Tools).
-  const double kPi = 3.14159265358979323846;
-  const double x = BinarySearch(/*x_true=*/0.0, /*x_false=*/kPi / 2,
-                                [](double x) { return cos(x) >= 2 * sin(x); });
+  const double x =
+      BinarySearch(/*x_true=*/0.0, /*x_false=*/std::numbers::pi / 2,
+                   [](double x) { return cos(x) >= 2 * sin(x); });
   EXPECT_GE(x, 0);
-  EXPECT_LE(x, kPi / 2);
+  EXPECT_LE(x, std::numbers::pi / 2);
   EXPECT_EQ(cos(x), 2 * sin(x)) << x;
 }
 

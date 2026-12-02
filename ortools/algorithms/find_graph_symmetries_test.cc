@@ -14,6 +14,7 @@
 #include "ortools/algorithms/find_graph_symmetries.h"
 
 #include <algorithm>
+#include <bit>
 #include <cinttypes>
 #include <cmath>
 #include <cstdint>
@@ -31,7 +32,6 @@
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
-#include "absl/numeric/bits.h"
 #include "absl/numeric/int128.h"
 #include "absl/random/bit_gen_ref.h"
 #include "absl/random/distributions.h"
@@ -628,7 +628,7 @@ TEST_F(FindSymmetriesTest, DirectedHypercube) {
     // The equivalence classes are the nodes with the same hamming weight.
     std::vector<std::vector<int>> nodes_by_hamming_weight(dimension + 1);
     for (int i = 0; i < num_nodes; ++i) {
-      nodes_by_hamming_weight[absl::popcount(unsigned(i))].push_back(i);
+      nodes_by_hamming_weight[std::popcount(unsigned(i))].push_back(i);
     }
     std::vector<std::string> expected_equivalence_classes;
     for (const std::vector<int>& nodes : nodes_by_hamming_weight) {

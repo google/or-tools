@@ -13,6 +13,7 @@
 
 #include "ortools/algorithms/radix_sort.h"
 
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -23,7 +24,6 @@
 
 #include "absl/algorithm/container.h"
 #include "absl/log/log.h"
-#include "absl/numeric/bits.h"
 #include "absl/numeric/int128.h"
 #include "absl/random/bit_gen_ref.h"
 #include "absl/random/distributions.h"
@@ -139,7 +139,7 @@ TYPED_TEST_P(RadixSortTest, RandomizedCorrectnessTestAgainstStdSortSmallSizes) {
       if (!allow_negative) {
         typedef std::make_unsigned_t<TypeParam> U;
         val_bits = std::numeric_limits<U>::digits -
-                   absl::countl_zero(static_cast<U>(max_abs_val.value()));
+                   std::countl_zero(static_cast<U>(max_abs_val.value()));
       }
     }
 

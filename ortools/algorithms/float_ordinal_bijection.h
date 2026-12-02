@@ -15,13 +15,13 @@
 #define ORTOOLS_ALGORITHMS_FLOAT_ORDINAL_BIJECTION_H_
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <numeric>
 #include <type_traits>
 
-#include "absl/base/casts.h"
 #include "absl/log/check.h"
 
 namespace operations_research {
@@ -94,7 +94,7 @@ template <typename Float>
   requires kOrdinalBijectionCompatible<Float>
 Ordinal<Float> FloatToOrdinal(const Float f) {
   using Ordinal = Ordinal<Float>;
-  const Ordinal u = absl::bit_cast<Ordinal>(f);
+  const Ordinal u = std::bit_cast<Ordinal>(f);
   const bool sign_bit_set = u & kSignBitMask<Ordinal>;
   // Take one's complement if float is negative, and just flip the sign bit if
   // positive.
@@ -119,7 +119,7 @@ Float<Ordinal> OrdinalToFloat(const Ordinal u) {
   using Float = Float<Ordinal>;
   const bool sign_bit_set = u & kSignBitMask<Ordinal>;
   // Take one's complement if negative, and just flip the sign bit if positive.
-  return absl::bit_cast<Float>(sign_bit_set ? u ^ kSignBitMask<Ordinal> : ~u);
+  return std::bit_cast<Float>(sign_bit_set ? u ^ kSignBitMask<Ordinal> : ~u);
 }  // namespace operations_research
 
 // This function is unrelated to sorting. It shows that the ordinal space can be

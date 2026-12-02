@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <numeric>
 #include <type_traits>
 #include <utility>
 
@@ -34,7 +35,7 @@ namespace operations_research {
 //
 // EXAMPLES:
 //   // Finds the value x in [0,Pi/2] such that cos(x)=2sin(x):
-//   BinarySearch(/*x_true=*/0.0, /*x_false=*/M_PI/2,
+//   BinarySearch(/*x_true=*/0.0, /*x_false=*/std::numbers::pi / 2,
 //                [](double x) { return cos(x) >= 2*sin(x); });
 //
 //   // Returns 42.
@@ -173,29 +174,19 @@ bool AreNumbersOfSameSign(const T& x, const T& y) {
   return false;
 }
 
-template <typename IntT>
-constexpr bool UsesTwosComplement() {
-  if constexpr (std::is_integral_v<IntT>) {
-    if constexpr (std::is_unsigned_v<IntT>) {
-      return true;
-    } else {
-      return (IntT{-1} & IntT{3}) == IntT{3};
-    }
-  }
-  return false;
-}
-
 }  // namespace internal
 
 template <class Point>
 Point BinarySearchMidpoint(Point x, Point y) {
   Point midpoint;
-  if constexpr (internal::UsesTwosComplement<Point>()) {
-    // For integers using two's complement (all compilers in practice up to
-    // c++17, and all compilers in theory starting from c++20), we can use a
-    // trick from Hacker's delight. See e.g.
+  if constexpr (std::is_integral_v<Point>) {
+    // In C++20, signed integers are guaranteed to use two's complement, so we
+    // can use a trick from Hacker's Delight (rounding toward +infinity) without
+    // overflow. See e.g.
     // https://lemire.me/blog/2022/12/06/fast-midpoint-between-two-integers-without-overflow/
     midpoint = (x | y) - ((x ^ y) >> 1);
+  } else if constexpr (std::is_floating_point_v<Point>) {
+    midpoint = std::midpoint(x, y);
   } else {
     midpoint = !internal::AreNumbersOfSameSign(x, y)
                    ? (x + y) / 2
