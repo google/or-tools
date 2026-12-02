@@ -14,12 +14,12 @@
 #ifndef ORTOOLS_ALGORITHMS_DUPLICATE_REMOVER_H_
 #define ORTOOLS_ALGORITHMS_DUPLICATE_REMOVER_H_
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 
 #include "absl/log/check.h"
-#include "absl/numeric/bits.h"
 #include "absl/random/distributions.h"
 #include "absl/random/random.h"
 #include "absl/types/span.h"
@@ -103,7 +103,7 @@ void DenseIntDuplicateRemover::AppendAndLazilyRemoveDuplicates(
   // expensive, we only perform it every kCheckPeriod, and to compensate we
   // multiply the probability by the same amount.
   constexpr int kCheckPeriod = 8;
-  static_assert(absl::popcount(unsigned(kCheckPeriod)) == 1,
+  static_assert(std::popcount(unsigned(kCheckPeriod)) == 1,
                 "must be power of two");
   const size_t size = container->size();
   if (size & (kCheckPeriod - 1)) return;
