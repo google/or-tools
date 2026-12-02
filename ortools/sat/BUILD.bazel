@@ -1875,6 +1875,7 @@ or_cc_test(
     ],
     deps = [
         ":cp_constraint_presolve",
+        ":cp_model",
         ":cp_model_canonical_checker",
         ":cp_model_cc_proto",
         ":cp_model_checker",

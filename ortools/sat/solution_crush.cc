@@ -1039,6 +1039,16 @@ void SolutionCrush::AssignVariableToPackingArea(
     const ConstraintProto& x_ct = model.constraints(x_intervals[i]);
     const ConstraintProto& y_ct = model.constraints(y_intervals[i]);
 
+    bool is_present = true;
+    for (const ConstraintProto* ct : {&x_ct, &y_ct}) {
+      for (const int lit : ct->enforcement_literal()) {
+        if (!HasValue(PositiveRef(lit))) return;
+        is_present = is_present && GetLiteralValue(lit);
+      }
+    }
+    // An absent box must not be hinted into any of the real packing areas.
+    if (!is_present) continue;
+
     const std::optional<int64_t> x_min =
         GetExpressionValue(x_ct.interval().start());
     const std::optional<int64_t> x_max =

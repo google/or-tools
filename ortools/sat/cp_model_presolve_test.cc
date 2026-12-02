@@ -33,6 +33,7 @@
 #include "ortools/lp_data/proto_utils.h"
 #include "ortools/port/proto_utils.h"
 #include "ortools/sat/cp_constraint_presolve.h"
+#include "ortools/sat/cp_model.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_canonical_checker.h"
 #include "ortools/sat/cp_model_checker.h"
@@ -51,6 +52,43 @@
 namespace operations_research {
 namespace sat {
 namespace {
+
+TEST(PresolveCpModelTest, KeepsOptionalBoxHintsWhenSplittingRegions) {
+  for (const bool keep_all : {false, true}) {
+    for (const bool px : {false, true}) {
+      for (const bool py : {false, true}) {
+        CpModelBuilder builder;
+        const IntVar x = builder.NewIntVar(Domain(0, 7));
+        const IntVar y = builder.NewIntVar(Domain(0, 4));
+        const BoolVar p = builder.NewBoolVar();
+        const BoolVar q = builder.NewBoolVar();
+        const IntVar u = builder.NewIntVar(Domain(0, 7));
+        const IntVar v = builder.NewIntVar(Domain(0, 4));
+        auto no_overlap = builder.AddNoOverlap2D();
+        no_overlap.AddRectangle(
+            builder.NewOptionalFixedSizeIntervalVar(x, 2, p),
+            builder.NewOptionalFixedSizeIntervalVar(y, 2, q));
+        no_overlap.AddRectangle(builder.NewFixedSizeIntervalVar(u, 2),
+                                builder.NewFixedSizeIntervalVar(v, 2));
+        no_overlap.AddRectangle(builder.NewFixedSizeIntervalVar(4, 1),
+                                builder.NewFixedSizeIntervalVar(0, 6));
+        builder.AddHint(x, 0);
+        builder.AddHint(y, 0);
+        builder.AddHint(p, px);
+        builder.AddHint(q, py);
+        builder.AddHint(u, px && py ? 5 : 0);
+        builder.AddHint(v, 0);
+        SatParameters params;
+        params.set_num_workers(1);
+        params.set_maximum_regions_to_split_in_disconnected_no_overlap_2d(8);
+        params.set_keep_all_feasible_solutions_in_presolve(keep_all);
+        params.set_debug_crash_if_presolve_breaks_hint(true);
+        EXPECT_EQ(SolveWithParameters(builder.Build(), params).status(),
+                  CpSolverStatus::OPTIMAL);
+      }
+    }
+  }
+}
 
 using ::google::protobuf::contrib::parse_proto::ParseTestProto;
 using ::testing::AllOf;
