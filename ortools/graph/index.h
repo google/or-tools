@@ -108,7 +108,7 @@ concept LooksLikeHasher = requires(const H& h, const ValueT& v) {
 // AbslStringify(), else <<, else we just print the pointer.
 template <typename T>
 std::string PrintForCheck(T&& value) {
-  using BaseT = std::remove_cv_t<std::remove_reference_t<T>>;
+  using BaseT = std::remove_cvref_t<T>;
   if constexpr (absl::HasAbslStringify<BaseT>::value) {
     return absl::StrCat(value);
   } else if constexpr (absl::HasOstreamOperator<BaseT>::value) {

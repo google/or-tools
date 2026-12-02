@@ -293,7 +293,6 @@ constexpr bool operator>=(StrongUint16 a, StrongUint16 b) { return a.v >= b.v; }
 constexpr bool operator>(StrongUint16 a, StrongUint16 b) { return a.v > b.v; }
 constexpr bool operator<(StrongUint16 a, StrongUint16 b) { return a.v < b.v; }
 constexpr bool operator==(StrongUint16 a, StrongUint16 b) { return a.v == b.v; }
-constexpr bool operator!=(StrongUint16 a, StrongUint16 b) { return a.v != b.v; }
 
 // This is a bit hacky, but we need to define the overload in the std namespace.
 }  // namespace
@@ -439,7 +438,7 @@ FlowQuantity SolveMaxFlowWithLP(GenericMaxFlow<Graph>* max_flow) {
   const typename Graph::NodeIndex num_nodes = graph->num_nodes();
   const typename Graph::ArcIndex num_arcs = graph->num_arcs();
   const typename Graph::NodeIndex source_index = num_nodes - 2;
-  std::unique_ptr<MPConstraint*[]> constraint(new MPConstraint*[num_nodes]);
+  auto constraint = std::make_unique_for_overwrite<MPConstraint*[]>(num_nodes);
   for (typename Graph::NodeIndex node = 0; node < graph->num_nodes(); ++node) {
     constraint[node] = solver.MakeRowConstraint();
     if (node < source_index) {  // Node is neither source nor sink.
@@ -448,7 +447,7 @@ FlowQuantity SolveMaxFlowWithLP(GenericMaxFlow<Graph>* max_flow) {
       constraint[node]->SetBounds(-infinity, +infinity);
     }
   }
-  std::unique_ptr<MPVariable*[]> var(new MPVariable*[num_arcs]);
+  auto var = std::make_unique_for_overwrite<MPVariable*[]>(num_arcs);
   for (typename Graph::ArcIndex arc = 0; arc < graph->num_arcs(); ++arc) {
     var[arc] = solver.MakeNumVar(0.0, max_flow->Capacity(arc),
                                  absl::StrFormat("v%d", arc));

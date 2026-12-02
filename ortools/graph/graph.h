@@ -536,11 +536,6 @@ class ArcPropertyIterator {
     return l.arc_it_ == r.arc_it_;
   }
 
-  friend bool operator!=(const ArcPropertyIterator& l,
-                         const ArcPropertyIterator& r) {
-    return !(l == r);
-  }
-
  private:
   ArcIterator arc_it_;
   const Graph* graph_;
@@ -962,7 +957,7 @@ class ListGraph : public MutableGraph<ListGraph<NodeIndexType, ArcIndexType>,
     next_.reserve(bound);
   }
 
-  ABSL_DEPRECATED("Use `MutableGraphBuilder` instead")
+  [[deprecated("Use `MutableGraphBuilder` instead")]]
   void Build(std::vector<ArcIndexType>* absl_nullable permutation) {
     if (permutation != nullptr) permutation->clear();
   }
@@ -1240,7 +1235,7 @@ class ReverseArcListGraph
     return num_arcs_++;
   }
 
-  ABSL_DEPRECATED("Use `MutableGraphBuilder` instead")
+  [[deprecated("Use `MutableGraphBuilder` instead")]]
   void Build(std::vector<ArcIndexType>* absl_nullable permutation) {
     if (permutation != nullptr) permutation->clear();
   }
@@ -1400,7 +1395,7 @@ class ReverseArcStaticGraph
     return num_arcs_++;
   }
 
-  ABSL_DEPRECATED("Use `Builder` instead")
+  [[deprecated("Use `Builder` instead")]]
   void Build(std::vector<ArcIndexType>* absl_nullable permutation);
 
  private:
@@ -1782,11 +1777,6 @@ class OutgoingOrOppositeIncomingArcIteratorBase {
     return l.index_ == r.index_;
   }
 
-  friend bool operator!=(const OutgoingOrOppositeIncomingArcIteratorBase& l,
-                         const OutgoingOrOppositeIncomingArcIteratorBase& r) {
-    return l.index_ != r.index_;
-  }
-
   ImplT& operator++() {
     ImplT& impl = static_cast<ImplT&>(*this);
     if (index_ < ArcIndex(0)) {
@@ -1853,10 +1843,6 @@ class ReverseArcListGraph<NodeIndexType,
   friend bool operator==(const OutgoingOrOppositeIncomingArcIterator& l,
                          const Sentinel&) {
     return l.index_ == ReverseArcListGraph::kNilArc;
-  }
-  friend bool operator!=(const OutgoingOrOppositeIncomingArcIterator& l,
-                         const Sentinel&) {
-    return l.index_ != ReverseArcListGraph::kNilArc;
   }
 };
 
@@ -1976,10 +1962,6 @@ class ReverseArcStaticGraph<NodeIndexType,
   friend bool operator==(const OutgoingOrOppositeIncomingArcIterator& l,
                          const Sentinel& s) {
     return l.index_ == s.limit_;
-  }
-  friend bool operator!=(const OutgoingOrOppositeIncomingArcIterator& l,
-                         const Sentinel& s) {
-    return l.index_ != s.limit_;
   }
 
  private:

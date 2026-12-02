@@ -601,12 +601,11 @@ GenericMaxFlow<Graph, ArcFlowT, FlowSumT>::GenericMaxFlow(const Graph* graph,
   const NodeIndex max_num_nodes = graph_->node_capacity();
   if (max_num_nodes > 0) {
     // We will initialize them in InitializePreflow(), so no need for memset.
-    //
-    // TODO(user): Unfortunately std/absl::make_unique_for_overwrite is not
-    // yet available in open-source.
-    node_excess_ = std::make_unique<FlowSumType[]>(max_num_nodes);
-    node_potential_ = std::make_unique<NodeHeight[]>(max_num_nodes);
-    first_admissible_arc_ = std::make_unique<ArcIndex[]>(max_num_nodes);
+    node_excess_ = std::make_unique_for_overwrite<FlowSumType[]>(max_num_nodes);
+    node_potential_ =
+        std::make_unique_for_overwrite<NodeHeight[]>(max_num_nodes);
+    first_admissible_arc_ =
+        std::make_unique_for_overwrite<ArcIndex[]>(max_num_nodes);
     bfs_queue_.reserve(max_num_nodes);
   }
   const ArcIndex max_num_arcs = graph_->arc_capacity();

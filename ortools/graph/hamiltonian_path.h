@@ -123,8 +123,8 @@ template <typename Set>
 class ElementIterator {
  public:
   explicit ElementIterator(Set set) : current_set_(set) {}
-  bool operator!=(const ElementIterator& other) const {
-    return current_set_ != other.current_set_;
+  bool operator==(const ElementIterator& other) const {
+    return current_set_ == other.current_set_;
   }
 
   // Returns the smallest element in the current_set_.
@@ -217,7 +217,7 @@ class Set {
     return ElementIterator<Set>(Set(value_));
   }
   ElementIterator<Set> end() const { return ElementIterator<Set>(Set(0)); }
-  bool operator!=(const Set& other) const { return value_ != other.value_; }
+  bool operator==(const Set& other) const { return value_ == other.value_; }
 
  private:
   // The Integer representing the set.
@@ -243,8 +243,8 @@ class SetRangeIterator {
 
   // STL iterator-related methods.
   SetType operator*() const { return current_set_; }
-  bool operator!=(const SetRangeIterator& other) const {
-    return current_set_ != other.current_set_;
+  bool operator==(const SetRangeIterator& other) const {
+    return current_set_ == other.current_set_;
   }
 
   // Computes the next set with the same cardinality using Gosper's hack.
