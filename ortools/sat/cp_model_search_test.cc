@@ -11,6 +11,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "ortools/sat/cp_model_search.h"
+
 #include <algorithm>
 #include <random>
 #include <string>
@@ -20,6 +22,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_join.h"
+#include "absl/strings/string_view.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
 #include "ortools/base/parse_test_proto.h"
@@ -388,6 +391,60 @@ TEST(BasicFixedSearchBehaviorTest, RandomHalfTest) {
   // If each solution was really found with equal probability, the coefficient
   // of variation would be much lower (about 0.1 for kExpectedMean = 100).
   EXPECT_LE(std_dev / kExpectedMean, 0.5);
+}
+
+TEST(SubsolverNameFilterTest, WildcardMatching) {
+  // Regression test for https://github.com/google/or-tools/issues/5684.
+  auto matches = [](absl::string_view pattern, absl::string_view name) {
+    SatParameters params;
+    params.add_filter_subsolvers(pattern);
+    SubsolverNameFilter filter(params);
+    return filter.Keep(name);
+  };
+
+  // Suffix after '*' also appears earlier in the name.
+  EXPECT_TRUE(matches("*t", "quick_restart"));
+  EXPECT_TRUE(matches("*s", "pseudo_costs"));
+  EXPECT_TRUE(matches("*lp", "default_lp"));
+  EXPECT_TRUE(matches("*_lp", "quick_restart_no_lp"));
+  EXPECT_FALSE(matches("*t", "quick_restart_no_lp"));
+
+  // Backtracking with '?' and multiple '*'.
+  EXPECT_TRUE(matches("*a?b", "aaab"));
+  EXPECT_TRUE(matches("*a?b", "abacb"));
+  EXPECT_TRUE(matches("*a?b", "aab"));
+  EXPECT_FALSE(matches("*a?b", "ab"));
+  EXPECT_TRUE(matches("*a*b*", "bab"));
+  EXPECT_TRUE(matches("a*b*c", "aabbc"));
+  EXPECT_TRUE(matches("a*b*c", "abxbxc"));
+  EXPECT_FALSE(matches("a*b*c", "abxbxd"));
+
+  // Edge cases: empty, consecutive '*', '?'.
+  EXPECT_TRUE(matches("", ""));
+  EXPECT_FALSE(matches("", "a"));
+  EXPECT_TRUE(matches("*", ""));
+  EXPECT_TRUE(matches("***", ""));
+  EXPECT_TRUE(matches("***", "abc"));
+  EXPECT_FALSE(matches("?", ""));
+  EXPECT_TRUE(matches("?", "a"));
+  EXPECT_FALSE(matches("?", "ab"));
+  EXPECT_TRUE(matches("*?", "a"));
+  EXPECT_FALSE(matches("*?", ""));
+
+  // Literal '*' in the matched name.
+  EXPECT_TRUE(matches("*", "*a"));
+  EXPECT_TRUE(matches("*b", "*ab"));
+  EXPECT_TRUE(matches("*?", "*"));
+
+  // Ignore path with suffix wildcard.
+  {
+    SatParameters params;
+    params.add_ignore_subsolvers("*t");
+    SubsolverNameFilter filter(params);
+    EXPECT_FALSE(filter.Keep("quick_restart"));
+    EXPECT_TRUE(filter.Keep("quick_restart_no_lp"));
+    EXPECT_TRUE(filter.Keep("default_lp"));
+  }
 }
 
 }  // namespace

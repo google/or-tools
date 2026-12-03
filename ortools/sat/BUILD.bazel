@@ -1147,6 +1147,7 @@ or_cc_test(
     tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (60.1s)
     deps = [
         ":cp_model_cc_proto",
+        ":cp_model_search",
         ":cp_model_solver",
         ":model",
         ":sat_parameters_cc_proto",
