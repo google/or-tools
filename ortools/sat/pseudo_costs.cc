@@ -65,7 +65,8 @@ PseudoCosts::PseudoCosts(Model* model)
       integer_trail_(model->GetOrCreate<IntegerTrail>()),
       encoder_(model->GetOrCreate<IntegerEncoder>()),
       lp_values_(model->GetOrCreate<ModelLpValues>()),
-      lps_(model->GetOrCreate<LinearProgrammingConstraintCollection>()) {
+      lps_(model->GetOrCreate<LinearProgrammingConstraintCollection>()),
+      continuous_vars_(model->GetOrCreate<ContinuousVariables>()) {
   const int num_vars = integer_trail_->NumIntegerVariables().value();
   pseudo_costs_.resize(num_vars);
   is_relevant_.resize(num_vars, false);
@@ -198,18 +199,22 @@ PseudoCosts::BranchingInfo PseudoCosts::EvaluateVar(
 
 void PseudoCosts::UpdateBoolPseudoCosts(absl::Span<const Literal> reason,
                                         IntegerValue objective_increase) {
+  if (reason.empty()) return;
   const double relative_increase =
       ToDouble(objective_increase) / static_cast<double>(reason.size());
   for (const Literal lit : reason) {
-    if (lit.Index() >= lit_pseudo_costs_.size()) {
-      lit_pseudo_costs_.resize(lit.Index() + 1);
+    const LiteralIndex max_idx = std::max(lit.Index(), lit.NegatedIndex());
+    if (max_idx >= lit_pseudo_costs_.size()) {
+      lit_pseudo_costs_.resize(max_idx + 1);
     }
     lit_pseudo_costs_[lit].AddData(relative_increase);
   }
 }
 
 double PseudoCosts::BoolPseudoCost(Literal lit, double lp_value) const {
-  if (lit.Index() >= lit_pseudo_costs_.size()) return 0.0;
+  if (std::max(lit.Index(), lit.NegatedIndex()) >= lit_pseudo_costs_.size()) {
+    return 0.0;
+  }
 
   const double down_fractionality = lp_value;
   const double up_fractionality = 1.0 - lp_value;
@@ -311,6 +316,10 @@ IntegerVariable PseudoCosts::GetBestDecisionVar() {
     const IntegerValue lb = integer_trail_->LowerBound(positive_var);
     const IntegerValue ub = integer_trail_->UpperBound(positive_var);
     if (lb >= ub) continue;
+    if (continuous_vars_ != nullptr &&
+        continuous_vars_->IsContinuous(positive_var)) {
+      continue;
+    }
     if (scores_[positive_var] > best_score) {
       chosen_var = positive_var;
       best_score = scores_[positive_var];

@@ -95,10 +95,6 @@ class BoolVar {
     return other.builder_ == builder_ && other.index_ == index_;
   }
 
-  bool operator!=(const BoolVar& other) const {
-    return other.builder_ != builder_ || other.index_ != index_;
-  }
-
   BoolVar operator~() const { return Not(); }
 
   // Returns true if the variable is fixed to true.
@@ -174,10 +170,6 @@ class IntVar {
 
   bool operator==(const IntVar& other) const {
     return other.builder_ == builder_ && other.index_ == index_;
-  }
-
-  bool operator!=(const IntVar& other) const {
-    return other.builder_ != builder_ || other.index_ != index_;
   }
 
   // Returns the domain of the variable.
@@ -477,11 +469,6 @@ class IntervalVar {
   /// Equality test with another interval variable.
   bool operator==(const IntervalVar& other) const {
     return other.builder_ == builder_ && other.index_ == index_;
-  }
-
-  /// Difference test with another interval variable.
-  bool operator!=(const IntervalVar& other) const {
-    return other.builder_ != builder_ || other.index_ != index_;
   }
 
   /// Returns a debug string.

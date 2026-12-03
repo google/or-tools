@@ -16,6 +16,8 @@
 #include <math.h>
 
 #include <algorithm>
+#include <bit>
+#include <compare>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
@@ -31,7 +33,6 @@
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
-#include "absl/numeric/bits.h"
 #include "absl/numeric/int128.h"
 #include "absl/random/random.h"
 #include "absl/strings/str_join.h"
@@ -66,6 +67,49 @@ TEST(CompactVectorVectorTest, EmptyCornerCases) {
   const int index = storage.Add(std::vector<int>());
   EXPECT_EQ(storage.size(), 1);
   EXPECT_EQ(storage[index].size(), 0);
+}
+
+TEST(CompactVectorVectorTest, IteratorComparisons) {
+  CompactVectorVector<int, int> storage;
+  storage.Add({1, 2});
+  storage.Add({3, 4});
+  const CompactVectorVector<int, int>& const_storage = storage;
+
+  auto it0 = storage.begin();
+  auto it1 = storage.begin() + 1;
+  auto cit0 = const_storage.begin();
+  auto cit1 = const_storage.begin() + 1;
+
+  EXPECT_TRUE(it0 == it0);
+  EXPECT_TRUE(it0 != it1);
+  EXPECT_TRUE(it0 < it1);
+  EXPECT_TRUE(it0 <= it0);
+  EXPECT_TRUE(it1 > it0);
+  EXPECT_TRUE(it1 >= it1);
+  EXPECT_EQ(it0 <=> it1, std::strong_ordering::less);
+
+  EXPECT_TRUE(cit0 == cit0);
+  EXPECT_TRUE(cit0 != cit1);
+  EXPECT_TRUE(cit0 < cit1);
+  EXPECT_EQ(cit1 <=> cit0, std::strong_ordering::greater);
+
+  // Mixed iterator / const_iterator comparisons in both orders.
+  EXPECT_TRUE(it0 == cit0);
+  EXPECT_TRUE(cit0 == it0);
+  EXPECT_TRUE(it0 != cit1);
+  EXPECT_TRUE(cit1 != it0);
+  EXPECT_TRUE(it0 < cit1);
+  EXPECT_TRUE(cit0 < it1);
+  EXPECT_TRUE(it0 <= cit0);
+  EXPECT_TRUE(cit0 <= it0);
+  EXPECT_TRUE(it1 > cit0);
+  EXPECT_TRUE(cit1 > it0);
+  EXPECT_TRUE(it1 >= cit1);
+  EXPECT_TRUE(cit1 >= it1);
+  EXPECT_EQ(it0 <=> cit1, std::strong_ordering::less);
+  EXPECT_EQ(cit1 <=> it0, std::strong_ordering::greater);
+  EXPECT_EQ(it0 <=> cit0, std::strong_ordering::equal);
+  EXPECT_EQ(cit0 <=> it0, std::strong_ordering::equal);
 }
 
 TEST(CompactVectorVectorTest, ResetFromFlatMapping) {
@@ -1199,7 +1243,7 @@ TEST(FindMostDiverseSubsetTest, Random) {
     std::vector<int> subset;
     const int limit = 1 << n;
     for (unsigned int mask = 0; mask < limit; ++mask) {
-      if (absl::popcount(mask) != k) continue;
+      if (std::popcount(mask) != k) continue;
       subset.clear();
       for (int i = 0; i < n; ++i) {
         if ((mask >> i) & 1) subset.push_back(i);
@@ -1244,7 +1288,7 @@ TEST(FindMostDiverseSubsetTest, RandomButAlwaysPickZero) {
   std::vector<int> subset;
   const int limit = 1 << n;
   for (unsigned int mask = 1; mask < limit; mask += 2) {  // bit 1 always set.
-    if (absl::popcount(mask) != k) continue;
+    if (std::popcount(mask) != k) continue;
     subset.clear();
     for (int i = 0; i < n; ++i) {
       if ((mask >> i) & 1) subset.push_back(i);

@@ -42,6 +42,12 @@ void LoadVariables(const CpModelProto& model_proto,
 // Automatically detect optional variables.
 void DetectOptionalVariables(const CpModelProto& model_proto, Model* m);
 
+// Detects integer variables that behave like discretized continuous variables
+// (large dense domain, appearing only in linear constraints with small
+// coefficient relative to each row's activity span) and records them in
+// ContinuousVariables.
+void DetectContinuousVariables(const CpModelProto& model_proto, Model* m);
+
 // Experimental. Loads the symmetry from the proto symmetry field, as long as
 // they only involve Booleans.
 //

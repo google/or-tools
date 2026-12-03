@@ -15,7 +15,10 @@
 #define ORTOOLS_SAT_FEASIBILITY_PUMP_H_
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -84,6 +87,10 @@ class FeasibilityPump {
   // Returns false if the model is proven to be infeasible.
   bool Solve();
 
+  // Returns true once Solve() has reached a fixed point or stopped making
+  // progress across repeated calls with unchanged bounds.
+  bool IsDone() const { return is_done_; }
+
  private:
   // Solve the LP, returns false if something went wrong in the LP solver.
   bool SolveLp();
@@ -133,8 +140,9 @@ class FeasibilityPump {
   void L1DistanceMinimize();
 
   // Stores the solutions in the shared repository. Stores LP solution if it is
-  // integer and stores the integer solution if it is feasible.
-  void MaybePushToRepo();
+  // integer and stores the integer solution if it is feasible. Returns true if
+  // a new feasible or incomplete solution was reported.
+  bool MaybePushToRepo();
 
   void PrintStats();
 
@@ -210,10 +218,12 @@ class FeasibilityPump {
   Trail* trail_;
   IntegerEncoder* integer_encoder_;
   SharedIncompleteSolutionManager* incomplete_solutions_;
+  SharedResponseManager* shared_response_manager_;
   SatSolver* sat_solver_;
   IntegerDomains* domains_;
   const CpModelMapping* mapping_;
   BinaryImplicationGraph* binary_implication_graph_;
+  const ContinuousVariables* continuous_vars_;
 
   // Last OPTIMAL/Feasible solution found by a call to the underlying LP solver.
   bool lp_solution_is_set_ = false;
@@ -240,6 +250,12 @@ class FeasibilityPump {
 
   // TODO(user): Tune default value. Expose as parameter.
   int max_fp_iterations_ = 20;
+
+  bool is_done_ = false;
+  int num_stalled_calls_ = 0;
+  int num_pushed_incomplete_solutions_ = 0;
+  double best_fractionality_ = std::numeric_limits<double>::infinity();
+  std::optional<size_t> last_incomplete_solution_hash_;
 
   std::vector<double> tmp_solution_;
 };

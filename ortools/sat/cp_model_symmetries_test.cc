@@ -14,6 +14,8 @@
 #include "ortools/sat/cp_model_symmetries.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1127,6 +1129,62 @@ TEST(DetectAndExploitSymmetriesInPresolveTest,
   EXPECT_THAT(working_model.constraints(5).linear().coeffs(),
               testing::ElementsAre(1, -1));
   EXPECT_EQ(working_model.constraints(5).linear().domain(0), 0);
+}
+
+TEST(DetectAndExploitSymmetriesInPresolveTest,
+     AvoidsOverflowWhenOrderingLargeDomainOrbitopes) {
+  // Single-row and multi-row orbitopes with symmetric domains [-2^60, 2^60]
+  // (and [0, kint64max / 2]) at symmetry_level = 4 must never emit an
+  // ordering inequality that violates PossibleIntegerOverflow().
+  constexpr int64_t kSymBound = int64_t{1} << 60;
+  CpModelProto working_model;
+  auto add_var = [&](int64_t lb, int64_t ub) {
+    IntegerVariableProto* v = working_model.add_variables();
+    v->add_domain(lb);
+    v->add_domain(ub);
+  };
+  for (int i = 0; i < 6; ++i) {
+    add_var(-kSymBound, kSymBound);
+  }
+  // Third row with [0, kint64max / 2] bounds (valid per ValidateCpModel, yet
+  // exceeding kint64max / 8 in BuildInequalityCoeffsForOrbitope).
+  for (int i = 0; i < 3; ++i) {
+    add_var(0, std::numeric_limits<int64_t>::max() / 2);
+  }
+  for (int j = 0; j < 3; ++j) {
+    add_var(0, 1);
+  }
+  auto* clause = working_model.add_constraints()->mutable_bool_or();
+  for (int j = 0; j < 3; ++j) clause->add_literals(9 + j);
+  for (int j = 0; j < 3; ++j) {
+    for (int row = 0; row < 3; ++row) {
+      ConstraintProto* ct = working_model.add_constraints();
+      ct->add_enforcement_literal(9 + j);
+      ct->mutable_linear()->add_vars(row * 3 + j);
+      ct->mutable_linear()->add_coeffs(1);
+      ct->mutable_linear()->add_domain(0);
+      ct->mutable_linear()->add_domain(kSymBound);
+    }
+  }
+
+  const int initial_num_constraints = working_model.constraints_size();
+
+  CpModelProto mapping_model;
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_symmetry_level(4);
+  PresolveContext context(&model, &working_model, &mapping_model);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+
+  ASSERT_EQ(DetectAndExploitSymmetriesInPresolve(&context), kOk);
+  EXPECT_GT(working_model.constraints_size(), initial_num_constraints);
+  for (int c = initial_num_constraints; c < working_model.constraints_size();
+       ++c) {
+    const ConstraintProto& ct = working_model.constraints(c);
+    if (ct.constraint_case() != ConstraintProto::kLinear) continue;
+    EXPECT_FALSE(context.PossibleIntegerOverflow(ct.linear().vars(),
+                                                 ct.linear().coeffs()));
+  }
 }
 
 }  // namespace

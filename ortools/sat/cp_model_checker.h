@@ -57,6 +57,10 @@ struct LinearOverflowChecker {
   // linear equation does not satisfy our overflow preconditions.
   bool AddTerm(int64_t coeff, int64_t min_domain, int64_t max_domain);
 
+  // Returns true if adding `offset` to the accumulated term sums stays in
+  // [-kint64max / 2, kint64max / 2].
+  bool CheckOffset(int64_t offset) const;
+
   // Returns the contributions of coeff * X for X in [min_domain, max_domain]
   // to sum_min and sum_max, or std::nullopt if the term alone does not satisfy
   // our overflow preconditions. The contributions are respectively

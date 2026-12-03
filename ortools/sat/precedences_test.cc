@@ -1035,6 +1035,14 @@ TEST(TransitivePrecedencesEvaluatorTest, ComputeFullPrecedencesIfCycle) {
   EXPECT_TRUE(precedences.empty());
 }
 
+TEST(TransitivePrecedencesEvaluatorTest, NoVariables) {
+  Model model;
+  std::vector<FullIntegerPrecedence> precedences;
+  model.GetOrCreate<TransitivePrecedencesEvaluator>()->ComputeFullPrecedences(
+      {}, &precedences);
+  EXPECT_TRUE(precedences.empty());
+}
+
 TEST(TransitivePrecedencesEvaluatorTest, BasicTest1) {
   Model model;
   std::vector<IntegerVariable> vars(10);

@@ -634,6 +634,10 @@ bool Inprocessing::SubsumeAndStrenghtenRound(bool log_info) {
 
   // Literals which can be removed, and the reason why.
   std::vector<std::pair<Literal, int>> candidates_for_removal;
+
+  // A full round can take many seconds on large clause databases, so we need
+  // to periodically check the time limit to stop promptly.
+  TimeLimitCheckEveryNCalls time_limit_check(100, time_limit_);
   for (int clause_index = 0; clause_index < clauses.size(); ++clause_index) {
     SatClause* const clause = clauses[clause_index];
     DCHECK(!SomeLiteralAreAssigned(trail_->Assignment(), clause->AsSpan()));
@@ -642,7 +646,8 @@ bool Inprocessing::SubsumeAndStrenghtenRound(bool log_info) {
     // never look at really long clauses. Note that for an easier
     // incrementality, it is better to reach some kind of completion so we know
     // what new stuff need to be done.
-    if (num_inspected_literals + num_inspected_signatures > 1e9) {
+    if (num_inspected_literals + num_inspected_signatures > 1e9 ||
+        time_limit_check.LimitReached()) {
       break;
     }
 

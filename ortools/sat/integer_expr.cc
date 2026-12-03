@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -66,9 +67,9 @@ LinearConstraintPropagator<use_int128>::LinearConstraintPropagator(
       shared_(
           model->GetOrCreate<LinearConstraintPropagator<use_int128>::Shared>()),
       size_(vars.size()),
-      vars_(new IntegerVariable[size_]),
-      coeffs_(new IntegerValue[size_]),
-      max_variations_(new IntegerValue[size_]) {
+      vars_(std::make_unique_for_overwrite<IntegerVariable[]>(size_)),
+      coeffs_(std::make_unique_for_overwrite<IntegerValue[]>(size_)),
+      max_variations_(std::make_unique_for_overwrite<IntegerValue[]>(size_)) {
   // TODO(user): deal with this corner case.
   CHECK(!vars.empty());
   DCHECK(!HasDuplicateVariables(vars));
@@ -108,7 +109,7 @@ LinearConstraintPropagator<use_int128>::LinearConstraintPropagator(
       size_(ct.num_terms),
       vars_(std::move(ct.vars)),
       coeffs_(std::move(ct.coeffs)),
-      max_variations_(new IntegerValue[size_]) {
+      max_variations_(std::make_unique_for_overwrite<IntegerValue[]>(size_)) {
   // TODO(user): deal with this corner case.
   CHECK_GT(size_, 0);
   DCHECK(!HasDuplicateVariables(absl::MakeSpan(vars_.get(), size_)));

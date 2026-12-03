@@ -31,6 +31,7 @@
 #include "absl/cleanup/cleanup.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/flags/flag.h"
+#include "absl/hash/hash.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
@@ -58,6 +59,7 @@
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/cuts.h"
 #include "ortools/sat/debug_solution.h"
+#include "ortools/sat/flow_path_cuts.h"
 #include "ortools/sat/implied_bounds.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
@@ -74,6 +76,7 @@
 #include "ortools/sat/zero_half_cuts.h"
 #include "ortools/util/bitset.h"
 #include "ortools/util/deterministic_time.h"
+#include "ortools/util/fp_utils.h"
 #include "ortools/util/rev.h"
 #include "ortools/util/strong_integers.h"
 #include "ortools/util/time_limit.h"
@@ -384,7 +387,8 @@ LinearProgrammingConstraint::LinearProgrammingConstraint(
       dispatcher_(model->GetOrCreate<LinearProgrammingDispatcher>()),
       mirror_lp_variable_(*model->GetOrCreate<ModelLpVariableMapping>()),
       expanded_lp_solution_(*model->GetOrCreate<ModelLpValues>()),
-      expanded_reduced_costs_(*model->GetOrCreate<ModelReducedCosts>()) {
+      expanded_reduced_costs_(*model->GetOrCreate<ModelReducedCosts>()),
+      incomplete_solutions_(model->Mutable<SharedIncompleteSolutionManager>()) {
   // Tweak the default parameters to make the solve incremental.
   simplex_params_.set_use_dual_simplex(true);
   simplex_params_.set_primal_feasibility_tolerance(
@@ -611,6 +615,17 @@ void LinearProgrammingConstraint::RegisterWith(Model* model) {
   if (!parameters_.add_lp_constraints_lazily() &&
       constraint_manager_.num_constraints() < 1e6) {
     constraint_manager_.AddAllConstraintsToLp();
+  }
+  is_continuous_col_.assign(extended_integer_variables_.size(), false);
+  num_continuous_cols_ = 0;
+  if (const auto* continuous = model->Get<ContinuousVariables>();
+      continuous != nullptr && continuous->num_continuous > 0) {
+    for (int i = 0; i < extended_integer_variables_.size(); ++i) {
+      if (continuous->IsContinuous(extended_integer_variables_[i])) {
+        is_continuous_col_[i] = true;
+        ++num_continuous_cols_;
+      }
+    }
   }
   if (!CreateLpFromConstraintManager()) {
     model->GetOrCreate<SatSolver>()->NotifyThatModelIsUnsat();
@@ -1415,16 +1430,25 @@ bool LinearProgrammingConstraint::SolveLp() {
     // columns, so we need to fill their values from their representative.
     FillLpValuesOfSubstitutedVariables();
 
-    // Compute integrality.
+    // Compute integrality. When continuous-like variables are present alongside
+    // discrete ones, consider the LP solution integer as soon as all discrete
+    // variables are integer so we still try basic rounding and completion.
     lp_solution_is_integer_ = true;
+    bool all_vars_integer = true;
+    const bool has_discrete_cols = num_continuous_cols_ < lp_solution_.size();
     {
       int num_checked = 0;
       DeterministicTimer<{.scale = 2.6e-09}> timer(time_limit_);
-      for (const double value : lp_solution_) {
+      for (int i = 0; i < lp_solution_.size(); ++i) {
         ++num_checked;
+        const double value = lp_solution_[i];
         if (std::abs(value - std::round(value)) > kCpEpsilon) {
-          lp_solution_is_integer_ = false;
-          break;
+          all_vars_integer = false;
+          if (!has_discrete_cols || i >= is_continuous_col_.size() ||
+              !is_continuous_col_[i]) {
+            lp_solution_is_integer_ = false;
+            break;
+          }
         }
       }
       timer.Advance(num_checked);
@@ -1436,10 +1460,12 @@ bool LinearProgrammingConstraint::SolveLp() {
     //
     // And also sometimes, we don't even do the branching! like in
     // lb_tree_search or even probing.
+    const bool check_integer_solution =
+        integer_solution_are_likely_feasible_ &&
+        (all_vars_integer || num_infeasible_continuous_rounding_ < 100);
     if (parameters_.exploit_integer_lp_solution() &&
         !parameters_.enumerate_all_solutions() && lp_solution_is_integer_ &&
-        integer_solution_are_likely_feasible_ &&
-        cp_model_mapping_->ModelProto() != nullptr) {
+        check_integer_solution && cp_model_mapping_->ModelProto() != nullptr) {
       const int num_proto_vars = cp_model_mapping_->NumProtoVariables();
       absl::Span<const IntegerVariable> proto_vars =
           cp_model_mapping_->GetVariableMapping();
@@ -1447,7 +1473,14 @@ bool LinearProgrammingConstraint::SolveLp() {
       for (int i = 0; i < num_proto_vars; ++i) {
         const IntegerVariable var = proto_vars[i];
         CHECK_NE(var, kNoIntegerVariable);
-        solution[i] = std::round(expanded_lp_solution_[var]);
+        if (integer_trail_->IsFixed(var)) {
+          solution[i] = integer_trail_->LowerBound(var).value();
+        } else {
+          solution[i] = std::clamp<int64_t>(
+              SafeDoubleToInt64(std::round(expanded_lp_solution_[var])),
+              integer_trail_->LowerBound(var).value(),
+              integer_trail_->UpperBound(var).value());
+        }
       }
       if (SolutionIsFeasible(*cp_model_mapping_->ModelProto(), solution)) {
         // TODO(user): Shall we report all such solution? hopefully there
@@ -1455,8 +1488,35 @@ bool LinearProgrammingConstraint::SolveLp() {
         //
         // TODO(user): This should be the best reachable solution in that
         // subtree, so we should likely backtrack right away.
+        if (!all_vars_integer) num_infeasible_continuous_rounding_ = 0;
         shared_response_manager_->NewSolution(
             solution, absl::StrCat(model_->Name(), " (lp)"), model_);
+      } else if (!all_vars_integer) {
+        // When discrete variables are integer but basic rounding of continuous
+        // variables is not immediately feasible, hand the discrete values to
+        // RINS/RENS before a feasible solution exists so LNS can try to
+        // complete the continuous variables without starving rins_lp later.
+        if (incomplete_solutions_ != nullptr &&
+            !shared_response_manager_->HasFeasibleSolution() &&
+            num_pushed_incomplete_solutions_ < 100) {
+          const auto* continuous = model_->Get<ContinuousVariables>();
+          std::vector<double> incomplete(
+              num_proto_vars, std::numeric_limits<double>::infinity());
+          for (int i = 0; i < num_proto_vars; ++i) {
+            const IntegerVariable var = proto_vars[i];
+            if (continuous != nullptr && continuous->IsContinuous(var)) {
+              continue;
+            }
+            incomplete[i] = static_cast<double>(solution[i]);
+          }
+          const size_t hash = absl::HashOf(incomplete);
+          if (hash != last_incomplete_solution_hash_) {
+            last_incomplete_solution_hash_ = hash;
+            ++num_pushed_incomplete_solutions_;
+            incomplete_solutions_->AddSolution(incomplete);
+          }
+        }
+        ++num_infeasible_continuous_rounding_;
       } else {
         // We disable this if our integer solutions do not seem to be feasible.
         // TODO(user): find better heuristic?
@@ -2756,6 +2816,56 @@ void LinearProgrammingConstraint::AddZeroHalfCuts() {
   }
 }
 
+void LinearProgrammingConstraint::AddFlowPathCuts() {
+  if (!objective_is_defined_) return;
+  if (time_limit_->LimitReached()) return;
+
+  bool has_non_binary = false;
+  for (const IntegerVariable var : integer_variables_) {
+    if (integer_trail_->LevelZeroLowerBound(var) + 1 <
+        integer_trail_->LevelZeroUpperBound(var)) {
+      has_non_binary = true;
+      break;
+    }
+  }
+  if (!has_non_binary) return;
+
+  tmp_lp_values_.clear();
+  tmp_var_lbs_.clear();
+  tmp_var_ubs_.clear();
+  for (const IntegerVariable var : integer_variables_) {
+    tmp_lp_values_.push_back(expanded_lp_solution_[var]);
+    tmp_var_lbs_.push_back(integer_trail_->LevelZeroLowerBound(var));
+    tmp_var_ubs_.push_back(integer_trail_->LevelZeroUpperBound(var));
+  }
+
+  if (!flow_path_cut_helper_.ProcessVariables(tmp_lp_values_, tmp_var_lbs_,
+                                              tmp_var_ubs_)) {
+    return;
+  }
+  const auto& all_constraints = constraint_manager_.AllConstraints();
+  const auto& lp_constraints = constraint_manager_.LpConstraints();
+  for (glop::RowIndex row(0); row < integer_lp_.size(); ++row) {
+    if (all_constraints[lp_constraints[row.value()]].is_deletable) continue;
+    if (simplex_.GetConstraintStatus(row) == glop::ConstraintStatus::FREE) {
+      continue;
+    }
+    flow_path_cut_helper_.AddOneConstraint(
+        row, IntegerLpRowCols(row), IntegerLpRowCoeffs(row),
+        integer_lp_[row].lb, integer_lp_[row].ub,
+        integer_lp_[row].lb_is_trivial, integer_lp_[row].ub_is_trivial);
+  }
+  constexpr int kMaxAddedCutsPerRound = 50;
+  int num_added = 0;
+  for (const absl::Span<const std::pair<RowIndex, IntegerValue>> multipliers :
+       flow_path_cut_helper_.InterestingCandidates(random_)) {
+    if (time_limit_->LimitReached()) break;
+    if (AddCutFromConstraints("FLOW_PATH", multipliers)) {
+      if (++num_added >= kMaxAddedCutsPerRound) break;
+    }
+  }
+}
+
 void LinearProgrammingConstraint::UpdateSimplexIterationLimit(
     const int64_t min_iter, const int64_t max_iter) {
   if (parameters_.linearization_level() < 2) return;
@@ -2913,6 +3023,7 @@ bool LinearProgrammingConstraint::Propagate() {
         problem_proven_infeasible_by_cuts_ = false;
         if (parameters_.add_objective_cut()) AddObjectiveCut();
         if (parameters_.add_mir_cuts()) AddMirCuts();
+        if (parameters_.add_flow_path_cuts()) AddFlowPathCuts();
         if (parameters_.add_cg_cuts()) AddCGCuts();
         if (parameters_.add_zero_half_cuts()) AddZeroHalfCuts();
         if (problem_proven_infeasible_by_cuts_) {
@@ -3988,6 +4099,9 @@ IntegerLiteral LinearProgrammingConstraint::LPReducedCostAverageDecision() {
     const int index = positions_by_decreasing_rc_score_[i].second;
     const IntegerVariable var = integer_variables_[index];
     if (integer_trail_->IsFixed(var)) continue;
+    if (index < is_continuous_col_.size() && is_continuous_col_[index]) {
+      continue;
+    }
     selected_index = index;
     rev_rc_start_ = i;
     break;

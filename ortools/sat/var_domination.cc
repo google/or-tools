@@ -44,7 +44,6 @@
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/presolve_context.h"
-#include "ortools/sat/presolve_util.h"
 #include "ortools/sat/sat_status.h"
 #include "ortools/sat/solution_crush.h"
 #include "ortools/sat/util.h"
@@ -707,15 +706,22 @@ void DualBoundStrengthening::ProcessLinearConstraint(
   DeterministicTimer<{.scale = 1.8e-08, .offset = 8.7e-08}> timer(
       context.time_limit(), num_terms);
   for (int i = 0; i < num_terms; ++i) {
-    int ref = linear.vars(i);
+    const int proto_var = linear.vars(i);
     int64_t coeff = linear.coeffs(i);
-    if (coeff < 0) {
-      ref = NegatedRef(ref);
+    const int ref = coeff >= 0 ? proto_var : NegatedRef(proto_var);
+    int64_t ref_min;
+    int64_t ref_max;
+    if (coeff >= 0) {
+      ref_min = context.MinOf(proto_var);
+      ref_max = context.MaxOf(proto_var);
+    } else {
       coeff = -coeff;
+      ref_min = -context.MaxOf(proto_var);
+      ref_max = -context.MinOf(proto_var);
     }
 
-    const int64_t min_term = coeff * context.MinOf(ref);
-    const int64_t max_term = coeff * context.MaxOf(ref);
+    const int64_t min_term = coeff * ref_min;
+    const int64_t max_term = coeff * ref_max;
     const int64_t term_diff = max_term - min_term;
     const IntegerVariable var = RefToIntegerVariable(ref);
 
@@ -729,9 +735,8 @@ void DualBoundStrengthening::ProcessLinearConstraint(
         const IntegerValue slack(lb_limit - min_activity);
         const IntegerValue var_diff =
             CeilRatio(IntegerValue(slack), IntegerValue(coeff));
-        can_freely_decrease_until_[var] =
-            std::max(can_freely_decrease_until_[var],
-                     IntegerValue(context.MinOf(ref)) + var_diff);
+        can_freely_decrease_until_[var] = std::max(
+            can_freely_decrease_until_[var], IntegerValue(ref_min) + var_diff);
       }
     }
 
@@ -755,7 +760,7 @@ void DualBoundStrengthening::ProcessLinearConstraint(
             CeilRatio(IntegerValue(slack), IntegerValue(coeff));
         can_freely_decrease_until_[NegationOf(var)] =
             std::max(can_freely_decrease_until_[NegationOf(var)],
-                     -IntegerValue(context.MaxOf(ref)) + var_diff);
+                     -IntegerValue(ref_max) + var_diff);
       }
     }
   }
@@ -1214,7 +1219,8 @@ FeasibilityStatus DualBoundStrengthening::Strengthen(PresolveContext* context) {
                 if (ref == NegatedRef(other_ref)) {
                   context->UpdateRuleStats(
                       "dual: detected l => ct and not(l) => ct with unused l!");
-                  if (context->IntersectDomainWith(ref, Domain(0)).unsat()) {
+                  if (context->IntersectDomainWith(PositiveRef(ref), Domain(0))
+                          .unsat()) {
                     return kUnsat;
                   }
                   CannotMove({ref});
@@ -1793,6 +1799,23 @@ Domain DomainOfRef(const PresolveContext& context, int ref) {
                             : context.DomainOf(PositiveRef(ref)).Negation();
 }
 
+int64_t MinOfRef(const PresolveContext& context, int ref) {
+  return RefIsPositive(ref) ? context.MinOf(ref)
+                            : -context.MaxOf(PositiveRef(ref));
+}
+
+int64_t MaxOfRef(const PresolveContext& context, int ref) {
+  return RefIsPositive(ref) ? context.MaxOf(ref)
+                            : -context.MinOf(PositiveRef(ref));
+}
+
+FeasibilityStatus IntersectDomainOfRefWith(PresolveContext* context, int ref,
+                                           const Domain& domain) {
+  return RefIsPositive(ref) ? context->IntersectDomainWith(ref, domain)
+                            : context->IntersectDomainWith(PositiveRef(ref),
+                                                           domain.Negation());
+}
+
 // Decrements the solution hint of `ref` by the minimum amount necessary to be
 // in `domain`, and increments the solution hint of one or more
 // `dominating_variables` by the same total amount (or less if it is not
@@ -2020,14 +2043,13 @@ FeasibilityStatus ExploitDominanceRelations(const VarDomination& var_domination,
       const int num_terms = ct.linear().vars_size();
       work2 += num_terms;
       for (int i = 0; i < num_terms; ++i) {
-        int ref = ct.linear().vars(i);
-        int64_t coeff = ct.linear().coeffs(i);
-        if (coeff < 0) {
-          ref = NegatedRef(ref);
-          coeff = -coeff;
-        }
-        const int64_t min_term = coeff * context->MinOf(ref);
-        const int64_t max_term = coeff * context->MaxOf(ref);
+        const int var = ct.linear().vars(i);
+        const int64_t coeff = ct.linear().coeffs(i);
+        const int ref = coeff >= 0 ? var : NegatedRef(var);
+        const int64_t min_term = coeff >= 0 ? coeff * context->MinOf(var)
+                                            : coeff * context->MaxOf(var);
+        const int64_t max_term = coeff >= 0 ? coeff * context->MaxOf(var)
+                                            : coeff * context->MinOf(var);
         min_activity += min_term;
         max_activity += max_term;
         const IntegerVariable ivar = VarDomination::RefToIntegerVariable(ref);
@@ -2066,10 +2088,10 @@ FeasibilityStatus ExploitDominanceRelations(const VarDomination& var_domination,
 
       // Look for dominated var.
       for (int i = 0; i < num_terms; ++i) {
-        const int ref = ct.linear().vars(i);
+        const int var = ct.linear().vars(i);
         const int64_t coeff = ct.linear().coeffs(i);
         const int64_t coeff_magnitude = std::abs(coeff);
-        if (context->IsFixed(ref)) continue;
+        if (context->IsFixed(var)) continue;
 
         // For strengthening using domination, just consider >= constraints.
         const bool domain_is_simple = ct.linear().domain_size() == 2;
@@ -2078,7 +2100,7 @@ FeasibilityStatus ExploitDominanceRelations(const VarDomination& var_domination,
         if (only_lb || only_ub) {
           // Always transform to coeff_magnitude * current_ref + ... >=
           const int current_ref =
-              (coeff > 0) == only_lb ? ref : NegatedRef(ref);
+              (coeff > 0) == only_lb ? var : NegatedRef(var);
           const int64_t shifted_rhs =
               only_lb ? rhs_lb - min_activity : max_activity - rhs_ub;
           const IntegerVariable current_ivar =
@@ -2091,7 +2113,7 @@ FeasibilityStatus ExploitDominanceRelations(const VarDomination& var_domination,
             // When all dominated vars are at their upper bound, we miss 'slack'
             // to make the constraint trivially satisfiable.
             const int64_t slack = shifted_rhs - delta;
-            const int64_t current_lb = context->MinOf(current_ref);
+            const int64_t current_lb = MinOfRef(*context, current_ref);
 
             // Any increase such that coeff * delta >= slack makes the
             // constraint trivial.
@@ -2110,12 +2132,12 @@ FeasibilityStatus ExploitDominanceRelations(const VarDomination& var_domination,
           }
         }
 
-        for (const int current_ref : {ref, NegatedRef(ref)}) {
+        for (const int current_ref : {var, NegatedRef(var)}) {
           const absl::Span<const IntegerVariable> dominated_by =
               var_domination.DominatingVariables(current_ref);
           if (dominated_by.empty()) continue;
 
-          const bool ub_side = (coeff > 0) == (current_ref == ref);
+          const bool ub_side = (coeff > 0) == (current_ref == var);
           if (ub_side) {
             if (max_activity <= rhs_ub) continue;
           } else {
@@ -2127,13 +2149,13 @@ FeasibilityStatus ExploitDominanceRelations(const VarDomination& var_domination,
           // Compute the delta in min-activity if all dominating var moves to
           // their other bounds.
           const int64_t delta = get_delta(ub_side, dominated_by);
-          const int64_t lb = context->MinOf(current_ref);
+          const int64_t lb = MinOfRef(*context, current_ref);
           if (delta + coeff_magnitude > slack) {
             context->UpdateRuleStats("domination: fixed to lb.");
             const Domain reduced_domain = Domain(lb);
             MaybeUpdateRefHintFromDominance(*context, current_ref,
                                             reduced_domain, dominated_by);
-            if (context->IntersectDomainWith(current_ref, reduced_domain)
+            if (IntersectDomainOfRefWith(context, current_ref, reduced_domain)
                     .unsat()) {
               return kUnsat;
             }
@@ -2157,18 +2179,18 @@ FeasibilityStatus ExploitDominanceRelations(const VarDomination& var_domination,
           const IntegerValue diff = FloorRatio(IntegerValue(slack - delta),
                                                IntegerValue(coeff_magnitude));
           int64_t new_ub = lb + diff.value();
-          if (new_ub < context->MaxOf(current_ref)) {
+          if (new_ub < MaxOfRef(*context, current_ref)) {
             // Tricky: If there are holes, we can't just reduce the domain to
             // new_ub if it is not a valid value, so we need to compute the
             // Min() of the intersection.
             new_ub = DomainOfRef(*context, current_ref).ValueAtOrAfter(new_ub);
           }
-          if (new_ub < context->MaxOf(current_ref)) {
+          if (new_ub < MaxOfRef(*context, current_ref)) {
             context->UpdateRuleStats("domination: reduced ub.");
             const Domain reduced_domain = Domain(lb, new_ub);
             MaybeUpdateRefHintFromDominance(*context, current_ref,
                                             reduced_domain, dominated_by);
-            if (context->IntersectDomainWith(current_ref, reduced_domain)
+            if (IntersectDomainOfRefWith(context, current_ref, reduced_domain)
                     .unsat()) {
               return kUnsat;
             }
@@ -2253,9 +2275,10 @@ FeasibilityStatus ExploitDominanceRelations(const VarDomination& var_domination,
             context->VarToConstraints(positive_ref).size()) {
           // We need to account for domains with holes, hence the
           // ValueAtOrAfter().
-          int64_t lb = can_freely_decrease_until[var];
-          lb = DomainOfRef(*context, ref).ValueAtOrAfter(lb);
-          if (lb < context->MaxOf(ref)) {
+          const Domain domain = DomainOfRef(*context, ref);
+          const int64_t lb =
+              domain.ValueAtOrAfter(can_freely_decrease_until[var]);
+          if (lb < domain.Max()) {
             // We have a candidate, however, we need to make sure the dominating
             // variable upper bound didn't change.
             //
@@ -2285,10 +2308,11 @@ FeasibilityStatus ExploitDominanceRelations(const VarDomination& var_domination,
               increase_is_forbidden[var] = true;
               context->UpdateRuleStats(
                   "domination: dual strengthening using dominance");
-              const Domain reduced_domain = Domain(context->MinOf(ref), lb);
+              const Domain reduced_domain = Domain(domain.Min(), lb);
               MaybeUpdateRefHintFromDominance(*context, ref, reduced_domain,
                                               dominating_vars);
-              if (context->IntersectDomainWith(ref, reduced_domain).unsat()) {
+              if (IntersectDomainOfRefWith(context, ref, reduced_domain)
+                      .unsat()) {
                 return kUnsat;
               }
 

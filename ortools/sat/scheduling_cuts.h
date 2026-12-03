@@ -220,6 +220,13 @@ CompletionTimeExplorationStatus ComputeMinSumOfWeightedEndMins(
     IntegerValue& min_sum_of_weighted_ends, bool& cut_use_precedences,
     int& exploration_credit);
 
+// Returns a copy of the event with the start time increased to time.
+// Energy (min and decomposed) are updated accordingly.
+void CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
+    const CompletionTimeEvent* old_event, IntegerValue time,
+    const VariablesAssignment& assignment,
+    std::vector<CompletionTimeEvent>& events);
+
 // Splits the list of events into connected components. Two intervals are
 // connected if they overlap. It expects the events to have the start_min and
 // end_max fields. Note that events are semi-open intervals [start_min,

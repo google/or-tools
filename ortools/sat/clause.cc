@@ -638,7 +638,7 @@ bool ClauseManager::InprocessingRewriteClause(
     for (const Literal l : {clause->FirstLiteral(), clause->SecondLiteral()}) {
       needs_cleaning_.Clear(l);
       work += watchers_on_false_[l].size();
-      OpenSourceEraseIf(watchers_on_false_[l], [](const Watcher& watcher) {
+      std::erase_if(watchers_on_false_[l], [](const Watcher& watcher) {
         return watcher.clause->IsRemoved();
       });
     }
@@ -739,7 +739,7 @@ void ClauseManager::CleanUpWatchers() {
   for (const LiteralIndex index : to_clean) {
     if (!needs_cleaning_[index]) continue;
     work += watchers_on_false_[index].size();
-    OpenSourceEraseIf(watchers_on_false_[index], [](const Watcher& watcher) {
+    std::erase_if(watchers_on_false_[index], [](const Watcher& watcher) {
       return watcher.clause->IsRemoved();
     });
     needs_cleaning_.Clear(index);

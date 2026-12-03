@@ -358,6 +358,50 @@ TEST(MPModelProtoWrapperTest,
   EXPECT_EQ(relaxed.tolerance(), ExactSumLb(1.5e308, -1e308));
 }
 
+TEST(MPModelProtoWrapperTest, RemoveConstraintsAndClearObjectiveOffset) {
+  MPModelProtoWrapper wrapper =
+      MPModelProtoWrapper::FromMipModelProto(ParseTestProto(R"pb(
+        variables { lower_bound: 0 upper_bound: 10 }
+        constraints {
+          vars: [ 0 ]
+          coeffs: [ 1 ]
+          upper_bound: 1
+        }
+        constraints {
+          vars: [ 0 ]
+          coeffs: [ 2 ]
+          upper_bound: 2
+        }
+        constraints {
+          vars: [ 0 ]
+          coeffs: [ 3 ]
+          upper_bound: 3
+        }
+        constraints {
+          vars: [ 0 ]
+          coeffs: [ 4 ]
+          upper_bound: 4
+        }
+        objective_offset: 7.5
+      )pb"));
+  wrapper.RemoveConstraints({0, 2});
+  wrapper.clear_objective_offset();
+
+  EXPECT_THAT(wrapper.proto(), EqualsProto(R"pb(
+                variables { lower_bound: 0 upper_bound: 10 }
+                constraints {
+                  vars: [ 0 ]
+                  coeffs: [ 2 ]
+                  upper_bound: 2
+                }
+                constraints {
+                  vars: [ 0 ]
+                  coeffs: [ 4 ]
+                  upper_bound: 4
+                }
+              )pb"));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

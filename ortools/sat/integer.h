@@ -17,6 +17,7 @@
 #include <stdlib.h>
 
 #include <algorithm>
+#include <compare>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -512,6 +513,8 @@ class LazyReasonInterface {
 struct GlobalTrailIndex {
   constexpr static int kNoIntegerIndex = kint32max;
 
+  // Field declaration order dictates the lexicographic order of the defaulted
+  // operator<=> below; do not reorder.
   int level;
   int bool_index;
   int integer_index = kNoIntegerIndex;
@@ -521,24 +524,10 @@ struct GlobalTrailIndex {
 
   // By convention, for all indices sharing the same bool_index, we need all
   // IsInteger() indices to be before the unique IsBoolean() one.
-  bool operator<(const GlobalTrailIndex& o) const {
-    if (level != o.level) return level < o.level;
-    if (bool_index != o.bool_index) return bool_index < o.bool_index;
-    return integer_index < o.integer_index;
-  }
-
-  bool operator==(const GlobalTrailIndex& o) const {
-    return level == o.level && bool_index == o.bool_index &&
-           integer_index == o.integer_index;
-  }
-
-  bool operator<=(const GlobalTrailIndex& o) const {
-    return *this == o || *this < o;
-  }
-
-  bool operator>=(const GlobalTrailIndex& o) const { return !(*this < o); }
-
-  bool operator>(const GlobalTrailIndex& o) const { return !(*this <= o); }
+  friend bool operator==(const GlobalTrailIndex&,
+                         const GlobalTrailIndex&) = default;
+  friend auto operator<=>(const GlobalTrailIndex&,
+                          const GlobalTrailIndex&) = default;
 };
 
 // Index used to store reasons.

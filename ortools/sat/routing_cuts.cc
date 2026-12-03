@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -37,7 +38,6 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
-#include "absl/numeric/bits.h"
 #include "absl/numeric/int128.h"
 #include "absl/random/distributions.h"
 #include "absl/strings/str_cat.h"
@@ -960,7 +960,7 @@ bool MinOutgoingFlowHelper::SubsetMightBeServedWithKRoutes(
     states.pop_back();
 
     // The number of routes is the hamming weight of from_state.last_nodes_set.
-    const int num_routes = absl::popcount(from_state.last_nodes_set);
+    const int num_routes = std::popcount(from_state.last_nodes_set);
 
     // We start by choosing the first k starts (in increasing order).
     // For that we only add after the maximum position already chosen.

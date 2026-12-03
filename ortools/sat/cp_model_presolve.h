@@ -80,6 +80,7 @@ class CpModelPresolver {
 
   // Visible for testing.
   FeasibilityStatus DetectDuplicateColumns();
+  FeasibilityStatus DetectDuplicateConstraints();
 
   // Detects variables that must take different values.
   FeasibilityStatus DetectDifferentVariables();
@@ -116,9 +117,6 @@ class CpModelPresolver {
       const ConstraintProto& at_most_or_exactly_one, int64_t* num_unique_terms,
       int64_t* num_multiple_terms);
 
-  // Remove duplicate constraints. This also merges domains of linear
-  // constraints with duplicate linear expressions.
-  FeasibilityStatus DetectDuplicateConstraints();
   FeasibilityStatus DetectComplementaryLinMaxConstraints();
   FeasibilityStatus DetectDuplicateConstraintsWithDifferentEnforcements(
       const CpModelMapping* mapping = nullptr,

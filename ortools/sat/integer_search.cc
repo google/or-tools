@@ -64,6 +64,7 @@
 #include "ortools/sat/synchronization.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/deterministic_time.h"
+#include "ortools/util/fp_utils.h"
 #include "ortools/util/strong_integers.h"
 #include "ortools/util/time_limit.h"
 
@@ -148,8 +149,24 @@ IntegerLiteral SplitAroundLpValue(IntegerVariable var, Model* model) {
   // LP value, which is potentially a bad thing.
   //
   // TODO(user): Why is the reduced cost doing things differently?
-  const IntegerValue value = IntegerValue(
-      static_cast<int64_t>(std::round(lp->GetSolutionValue(positive_var))));
+  const double lp_value = lp->GetSolutionValue(positive_var);
+  const IntegerValue value =
+      IntegerValue(SafeDoubleToInt64(std::round(lp_value)));
+
+  auto* integer_trail = model->GetOrCreate<IntegerTrail>();
+  const IntegerValue lb = integer_trail->LowerBound(positive_var);
+  const IntegerValue ub = integer_trail->UpperBound(positive_var);
+  if (value > lb && value < ub) {
+    // When the LP value is fractional, keep it inside the chosen branch first
+    // so we narrow directly toward `value` instead of stepping away from a
+    // bound one unit at a time on large domains.
+    if (lp_value < static_cast<double>(value.value())) {
+      return IntegerLiteral::LowerOrEqual(positive_var, value);
+    }
+    if (lp_value > static_cast<double>(value.value())) {
+      return IntegerLiteral::GreaterOrEqual(positive_var, value);
+    }
+  }
 
   // Because our lp solution might be from higher up in the tree, it
   // is possible that value is now outside the domain of positive_var.
@@ -206,11 +223,13 @@ std::function<BooleanOrIntegerLiteral()> FirstUnassignedVarAtItsMinHeuristic(
 std::function<BooleanOrIntegerLiteral()> MostFractionalHeuristic(Model* model) {
   auto* lp_values = model->GetOrCreate<ModelLpValues>();
   auto* integer_trail = model->GetOrCreate<IntegerTrail>();
-  return [lp_values, integer_trail, model]() {
+  const auto* continuous = model->GetOrCreate<ContinuousVariables>();
+  return [lp_values, integer_trail, continuous, model]() {
     double best_fractionality = 0.0;
     BooleanOrIntegerLiteral decision;
     for (IntegerVariable var(0); var < lp_values->size(); var += 2) {
       if (integer_trail->IsFixed(var)) continue;
+      if (continuous->IsContinuous(var)) continue;
       const double lp_value = (*lp_values)[var];
       const double fractionality = std::abs(lp_value - std::round(lp_value));
       if (fractionality > best_fractionality) {
@@ -259,10 +278,12 @@ std::function<BooleanOrIntegerLiteral()> BoolPseudoCostHeuristic(Model* model) {
 std::function<BooleanOrIntegerLiteral()> LpPseudoCostHeuristic(Model* model) {
   auto* lp_values = model->GetOrCreate<ModelLpValues>();
   auto* pseudo_costs = model->GetOrCreate<PseudoCosts>();
-  return [lp_values, pseudo_costs]() {
+  const auto* continuous = model->GetOrCreate<ContinuousVariables>();
+  return [lp_values, pseudo_costs, continuous]() {
     double best_score = 0.0;
     BooleanOrIntegerLiteral decision;
     for (IntegerVariable var(0); var < lp_values->size(); var += 2) {
+      if (continuous->IsContinuous(var)) continue;
       const PseudoCosts::BranchingInfo info =
           pseudo_costs->EvaluateVar(var, *lp_values);
       if (info.is_fixed) continue;

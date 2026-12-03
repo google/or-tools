@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -65,13 +66,20 @@ SchedulingConstraintHelper::SchedulingConstraintHelper(
       sizes_(std::move(sizes)),
       reason_for_presence_(std::move(reason_for_presence)),
       capacity_(starts_.size()),
-      cached_size_min_(new IntegerValue[capacity_]),
-      cached_start_min_(new IntegerValue[capacity_]),
-      cached_end_min_(new IntegerValue[capacity_]),
-      cached_negated_start_max_(new IntegerValue[capacity_]),
-      cached_negated_end_max_(new IntegerValue[capacity_]),
-      cached_shifted_start_min_(new IntegerValue[capacity_]),
-      cached_negated_shifted_end_max_(new IntegerValue[capacity_]) {
+      cached_size_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_start_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_end_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_negated_start_max_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_negated_end_max_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_shifted_start_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_negated_shifted_end_max_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)) {
   DCHECK_EQ(starts_.size(), ends_.size());
   DCHECK_EQ(starts_.size(), sizes_.size());
   DCHECK_EQ(starts_.size(), reason_for_presence_.size());
@@ -106,13 +114,20 @@ SchedulingConstraintHelper::SchedulingConstraintHelper(int num_tasks,
       fixed_search_(model->GetOrCreate<SatParameters>()->search_branching() ==
                     SatParameters::FIXED_SEARCH),
       capacity_(num_tasks),
-      cached_size_min_(new IntegerValue[capacity_]),
-      cached_start_min_(new IntegerValue[capacity_]),
-      cached_end_min_(new IntegerValue[capacity_]),
-      cached_negated_start_max_(new IntegerValue[capacity_]),
-      cached_negated_end_max_(new IntegerValue[capacity_]),
-      cached_shifted_start_min_(new IntegerValue[capacity_]),
-      cached_negated_shifted_end_max_(new IntegerValue[capacity_]) {
+      cached_size_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_start_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_end_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_negated_start_max_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_negated_end_max_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_shifted_start_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_negated_shifted_end_max_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)) {
   starts_.resize(num_tasks);
   CHECK_EQ(NumTasks(), num_tasks);
 }

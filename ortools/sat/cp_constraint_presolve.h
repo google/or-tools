@@ -255,7 +255,8 @@ class CpConstraintPresolver {
   // Used by RunPropagatorsForConstraint().
   CpModelProto tmp_model_;
 
-  // Used by TryToReduceCoefficientsOfLinearConstraint().
+  // Used by LowerThanCoeffStrengthening() and
+  // TryToReduceCoefficientsOfLinearConstraint().
   std::vector<int64_t> rd_magnitudes_;
   std::vector<int64_t> rd_lbs_;
   std::vector<int64_t> rd_ubs_;

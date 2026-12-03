@@ -16,6 +16,7 @@
 #ifndef ORTOOLS_SAT_GATE_UTILS_H_
 #define ORTOOLS_SAT_GATE_UTILS_H_
 
+#include <bit>
 #include <bitset>
 #include <cstdint>
 #include <functional>
@@ -24,7 +25,6 @@
 #include <vector>
 
 #include "absl/log/check.h"
-#include "absl/numeric/bits.h"
 #include "absl/random/bit_gen_ref.h"
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
@@ -308,7 +308,7 @@ struct BinaryGate {
   void Canonicalize() {
     if (a > b) {
       std::swap(a, b);
-      if (absl::popcount(type & 0b0110) == 1) {
+      if (std::popcount(type & 0b0110) == 1) {
         type ^= 0b0110;  // swap position 10 and 01.
       }
     }

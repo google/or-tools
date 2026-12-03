@@ -14,6 +14,7 @@
 #ifndef ORTOOLS_SAT_LINEAR_PROGRAMMING_CONSTRAINT_H_
 #define ORTOOLS_SAT_LINEAR_PROGRAMMING_CONSTRAINT_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -37,6 +38,7 @@
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_mapping.h"
 #include "ortools/sat/cuts.h"
+#include "ortools/sat/flow_path_cuts.h"
 #include "ortools/sat/implied_bounds.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
@@ -359,6 +361,7 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   void AddCGCuts();
   void AddMirCuts();
   void AddZeroHalfCuts();
+  void AddFlowPathCuts();
 
   // Updates the bounds of the LP variables from the CP bounds.
   void UpdateBoundsOfLpVariables();
@@ -633,6 +636,7 @@ class LinearProgrammingConstraint : public PropagatorInterface,
 
   // Cut helpers.
   ZeroHalfCutHelper zero_half_cut_helper_;
+  FlowPathCutHelper flow_path_cut_helper_;
   CoverCutHelper cover_cut_helper_;
   IntegerRoundingCutHelper integer_rounding_cut_helper_;
   BoolRLTCutHelper rlt_cut_helper_;
@@ -754,6 +758,15 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   // Rewrites integer_objective_ using the current substitution of the
   // constraint manager, so that substituted columns have a zero cost.
   void SubstituteEquivalentVariablesInObjective();
+
+  // Used by heuristic to decide if an LP solution seems like a fully feasible
+  // solution of the whole problem.
+  std::vector<bool> is_continuous_col_;
+  int num_continuous_cols_ = 0;
+  SharedIncompleteSolutionManager* incomplete_solutions_ = nullptr;
+  int num_pushed_incomplete_solutions_ = 0;
+  int num_infeasible_continuous_rounding_ = 0;
+  std::optional<size_t> last_incomplete_solution_hash_;
 
   int dump_index_ = 0;
 };

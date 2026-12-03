@@ -14,6 +14,7 @@
 #include "ortools/sat/util.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -26,7 +27,6 @@
 #include "absl/algorithm/container.h"
 #include "absl/container/btree_set.h"
 #include "absl/log/check.h"
-#include "absl/numeric/bits.h"
 #include "absl/numeric/int128.h"
 #include "absl/random/bit_gen_ref.h"
 #include "absl/random/distributions.h"
@@ -1018,7 +1018,7 @@ std::vector<int> FindMostDiverseSubset(int k, int n,
   int best_mask;
   int best_value = -1;
   for (unsigned int mask = 1; mask < limit; ++mask) {
-    const int hamming_weight = absl::popcount(mask);
+    const int hamming_weight = std::popcount(mask);
 
     // TODO(user): Increase mask by more than one ? but counting to 1k is fast
     // anyway.

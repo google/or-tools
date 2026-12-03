@@ -97,7 +97,6 @@ class Literal {
   }
 
   bool operator==(Literal other) const { return index_ == other.index_; }
-  bool operator!=(Literal other) const { return index_ != other.index_; }
   bool operator<(const Literal& other) const { return index_ < other.index_; }
   bool operator<=(const Literal& other) const { return index_ <= other.index_; }
 

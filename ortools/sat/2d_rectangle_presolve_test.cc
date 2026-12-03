@@ -342,11 +342,7 @@ struct ContourPoint {
   int next_box_index;
   EdgePosition next_direction;
 
-  bool operator!=(const ContourPoint& other) const {
-    return x != other.x || y != other.y ||
-           next_box_index != other.next_box_index ||
-           next_direction != other.next_direction;
-  }
+  bool operator==(const ContourPoint& other) const = default;
 };
 
 // This function runs in O(log N).

@@ -14,6 +14,7 @@
 #include "ortools/sat/presolve_context.h"
 
 #include <cstdint>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -48,7 +49,6 @@ TEST(PresolveContextTest, GetOrCreateEncodingOnIntVar) {
   EXPECT_EQ(1, context.GetOrCreateVarValueEncoding(0, 2));
   EXPECT_EQ(2, context.GetOrCreateVarValueEncoding(0, 4));
   EXPECT_EQ(1, context.GetOrCreateVarValueEncoding(0, 2));
-  EXPECT_EQ(1, context.GetOrCreateVarValueEncoding(-1, -2));
 }
 
 TEST(PresolveContextTest, GetOrCreateEncodingOnBoolVar) {
@@ -90,7 +90,6 @@ TEST(PresolveContextTest, InsertVarValueEncodingOnIntVar) {
 
   EXPECT_EQ(context.InsertVarValueEncoding(1, 0, 2), kOk);
   EXPECT_EQ(1, context.GetOrCreateVarValueEncoding(0, 2));
-  EXPECT_EQ(1, context.GetOrCreateVarValueEncoding(-1, -2));
 }
 
 TEST(PresolveContextTest, InsertVarValueEncodingOnSize2Var) {
@@ -1337,13 +1336,6 @@ TEST(ExpressionIsALiteralTest, BasicApi) {
         vars: 1 coeffs: -1 offset: 2
       )pb");
   EXPECT_FALSE(context.ExpressionIsALiteral(expr4));
-
-  const LinearExpressionProto expr5 =
-      ParseTestProto(R"pb(
-        vars: -2 coeffs: 1 offset: 1
-      )pb");
-  EXPECT_TRUE(context.ExpressionIsALiteral(expr5, &ref));
-  EXPECT_EQ(-2, ref);
 }
 
 TEST(PresolveContextTest, CanonicalizeAffineVariable) {
@@ -3899,6 +3891,61 @@ TEST(PresolveContextTest, AddEnforcedConstraintMapsLiteralsToRepresentatives) {
   });
   EXPECT_THAT(context.Constraint(c).enforcement_literal(),
               testing::ElementsAre(NegatedRef(0)));
+}
+
+TEST(PresolveContextTest,
+     CanonicalizingAfterDomainReductionPreservesOverflowPrecondition) {
+  constexpr int64_t kHalfMax = std::numeric_limits<int64_t>::max() / 2;
+  Model model;
+  // x (var 0) in [0, kHalfMax / 2], y (var 1) in [0, kHalfMax / 2].
+  // Store x = y (var 0 becomes representative, var 1 becomes non-rep).
+  // Even if var 1's domain in `domains_` were shrunk without using its
+  // representative, building constraints on active representatives (var 0 and
+  // z = var 2) guarantees `CanonicalizeConstraintsLazily()` preserves
+  // `!PossibleIntegerOverflow`.
+  CpModelProto working_model;
+  FillDomainInProto(Domain(0, kHalfMax / 2), working_model.add_variables());
+  FillDomainInProto(Domain(0, kHalfMax / 2), working_model.add_variables());
+  FillDomainInProto(Domain(0, kHalfMax / 2), working_model.add_variables());
+
+  PresolveContext context(&model, &working_model, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.StoreAffineRelation(1, 0, 1, 0), kOk);
+  ASSERT_TRUE(context.VariableIsUnfixedRepresentative(0));
+  ASSERT_FALSE(context.VariableIsUnfixedRepresentative(1));
+  ASSERT_EQ(context.IntersectDomainWith(0, Domain(0, 10)), kOk);
+
+  context.AddConstraint([](ConstraintProto* new_ct) {
+    new_ct->mutable_linear()->add_vars(0);
+    new_ct->mutable_linear()->add_coeffs(1);
+    new_ct->mutable_linear()->add_vars(2);
+    new_ct->mutable_linear()->add_coeffs(1);
+    FillDomainInProto(Domain(0, 100), new_ct->mutable_linear());
+  });
+
+#ifndef NDEBUG
+  // Adding or modifying a constraint to introduce non-representative variable 1
+  // fails immediately at the AddConstraint / ModifyConstraint choke point.
+  EXPECT_DEATH(context.AddConstraint([](ConstraintProto* new_ct) {
+    new_ct->mutable_linear()->add_vars(1);
+    new_ct->mutable_linear()->add_coeffs(1);
+    FillDomainInProto(Domain(0, 10), new_ct->mutable_linear());
+  }),
+               "Non-representative variable 1");
+  EXPECT_DEATH(
+      context.ModifyConstraint(0,
+                               [](ConstraintProto* bad_ct) {
+                                 bad_ct->mutable_linear()->add_vars(1);
+                                 bad_ct->mutable_linear()->add_coeffs(1);
+                               }),
+      "Non-representative variable 1");
+#endif
+
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+  context.WriteVariableDomainsToProto();
+  const auto& lin = context.Constraint(0).linear();
+  EXPECT_FALSE(
+      PossibleIntegerOverflow(working_model, lin.vars(), lin.coeffs()));
 }
 }  // namespace
 }  // namespace sat

@@ -491,6 +491,11 @@ class SharedResponseManager {
   int AddBestBoundCallback(std::function<void(double)> callback);
   void UnregisterBestBoundCallback(int callback_id);
 
+  // Invokes all registered best-bound callbacks with `bound`. Used when
+  // reporting an implied objective bound directly without initializing an inner
+  // objective (e.g. on an early timeout before presolve finalizes).
+  void NotifyBestBound(double bound);
+
   // Registers a postprocessor that converts an outer integer objective lower
   // bound (from PostsolveInnerObjectiveValue()) into the objective bound passed
   // to callbacks and the final response.

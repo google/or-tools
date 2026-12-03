@@ -1626,10 +1626,13 @@ namespace {
   return true;
 }
 
+}  // namespace
+
 // Returns a copy of the event with the start time increased to time.
 // Energy (min and decomposed) are updated accordingly.
 void CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
     const CompletionTimeEvent* old_event, IntegerValue time,
+    const VariablesAssignment& assignment,
     std::vector<CompletionTimeEvent>& events) {
   CHECK_GT(time, old_event->start_min);
   CHECK_GT(old_event->start_min + old_event->size_min, time);
@@ -1644,15 +1647,19 @@ void CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
   if (!event.decomposed_energy.empty()) {
     // Trim fixed sizes and recompute the decomposed energy min.
     IntegerValue propagated_energy_min = kMaxIntegerValue;
-    for (auto& [literal, fixed_size, fixed_demand] : event.decomposed_energy) {
-      CHECK_GT(fixed_size, shift);
+    int new_size = 0;
+    for (auto [literal, fixed_size, fixed_demand] : event.decomposed_energy) {
+      if (assignment.LiteralIsFalse(literal)) continue;
       fixed_size -= shift;
+      if (fixed_size <= 0) return;
       propagated_energy_min =
           std::min(propagated_energy_min, fixed_demand * fixed_size);
+      event.decomposed_energy[new_size++] = {literal, fixed_size, fixed_demand};
     }
+    event.decomposed_energy.resize(new_size);
 
-    DCHECK_GT(propagated_energy_min, 0);
-    if (propagated_energy_min > event.energy_min) {
+    if (propagated_energy_min < kMaxIntegerValue &&
+        propagated_energy_min > event.energy_min) {
       event.use_decomposed_energy_min = true;
       event.energy_min = propagated_energy_min;
     } else {
@@ -1664,6 +1671,8 @@ void CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
     events.push_back(std::move(event));
   }
 }
+
+namespace {
 
 // Collects all possible demand values for the event, and adds them to the
 // subset sum of the reachable capacity of the cumulative constraint.
@@ -1761,7 +1770,7 @@ void GenerateCompletionTimeCutsWithEnergy(
   // First loop: we loop on potential start times.
   MaxBoundedSubsetSum dp;
   std::vector<CompletionTimeEvent*> residual_tasks;
-  for (int start = 0; start + 1 < events.size(); ++start) {
+  for (int start = 0; start < events.size(); ++start) {
     // Skip to the next start_min value.
     if (start > 0 && events[start]->start_min == events[start - 1]->start_min) {
       continue;
@@ -1783,7 +1792,8 @@ void GenerateCompletionTimeCutsWithEnergy(
       if (events[before]->start_min + events[before]->size_min >
           sequence_start_min) {
         CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
-            events[before].get(), sequence_start_min, residual_event_storage);
+            events[before].get(), sequence_start_min, assignment,
+            residual_event_storage);
       }
     }
     for (int i = 0; i < residual_event_storage.size(); ++i) {

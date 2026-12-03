@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <string>
@@ -29,6 +30,9 @@
 #include "gtest/gtest.h"
 #include "ortools/lp_data/lp_types.h"
 #include "ortools/sat/clause.h"
+#include "ortools/sat/cp_model.pb.h"
+#include "ortools/sat/cp_model_loader.h"
+#include "ortools/sat/cp_model_mapping.h"
 #include "ortools/sat/cp_model_solver.h"
 #include "ortools/sat/implied_bounds.h"
 #include "ortools/sat/integer.h"
@@ -39,6 +43,7 @@
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
+#include "ortools/sat/synchronization.h"
 #include "ortools/util/strong_integers.h"
 
 namespace operations_research {
@@ -988,6 +993,142 @@ TEST(LinearProgrammingConstraintTest,
   EXPECT_EQ(with_cuts.lower_bound, IntegerValue(200));
   EXPECT_EQ(with_cuts.num_cut_overflows, 0);
 }
+
+TEST(LinearProgrammingConstraintTest,
+     ContinuousVariableAllowsRoundedSolutionExploitation) {
+  CpModelProto proto;
+  auto* y_proto = proto.add_variables();
+  y_proto->add_domain(0);
+  y_proto->add_domain(1);
+  auto* x_proto = proto.add_variables();
+  x_proto->add_domain(0);
+  x_proto->add_domain(10000);
+  auto* lin = proto.add_constraints()->mutable_linear();
+  lin->add_vars(0);
+  lin->add_coeffs(1);
+  lin->add_vars(1);
+  lin->add_coeffs(2);
+  lin->add_domain(4);
+  lin->add_domain(7);
+  proto.mutable_objective()->add_vars(1);
+  proto.mutable_objective()->add_coeffs(2);
+
+  Model m;
+  auto* params = m.GetOrCreate<SatParameters>();
+  params->set_linearization_level(2);
+  params->set_add_lp_constraints_lazily(false);
+  params->set_cut_level(0);
+  auto* response_manager = m.GetOrCreate<SharedResponseManager>();
+  response_manager->InitializeObjective(proto);
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &m);
+  const auto* mapping = m.Get<CpModelMapping>();
+  const IntegerVariable y = mapping->Integer(0);
+  const IntegerVariable x_cont = mapping->Integer(1);
+  const IntegerVariable obj = m.Add(NewIntegerVariable(0, 20000));
+  m.GetOrCreate<ContinuousVariables>()->MarkContinuous(x_cont);
+
+  std::vector<IntegerVariable> lp_vars = {y, x_cont};
+  std::sort(lp_vars.begin(), lp_vars.end());
+  LinearProgrammingConstraint* lp =
+      new LinearProgrammingConstraint(&m, lp_vars);
+  m.TakeOwnership(lp);
+  LinearConstraintBuilder ct(IntegerValue(4), IntegerValue(7));
+  ct.AddTerm(y, IntegerValue(1));
+  ct.AddTerm(x_cont, IntegerValue(2));
+  lp->AddLinearConstraint(ct.Build());
+  lp->SetObjectiveCoefficient(x_cont, IntegerValue(2));
+  lp->SetMainObjectiveVariable(obj);
+  lp->RegisterWith(&m);
+
+  ASSERT_TRUE(lp->Propagate());
+  EXPECT_TRUE(lp->HasSolution());
+  EXPECT_NEAR(lp->GetSolutionValue(y), 1.0, 1e-6);
+  EXPECT_NEAR(lp->GetSolutionValue(x_cont), 1.5, 1e-6);
+  EXPECT_TRUE(lp->SolutionIsInteger());
+  EXPECT_TRUE(response_manager->HasFeasibleSolution());
+}
+
+TEST(LinearProgrammingConstraintTest,
+     ContinuousVariableInfeasibleRoundingPushesIncompleteSolution) {
+  CpModelProto proto;
+  auto* y_proto = proto.add_variables();
+  y_proto->add_domain(0);
+  y_proto->add_domain(1);
+  auto* x1_proto = proto.add_variables();
+  x1_proto->add_domain(0);
+  x1_proto->add_domain(10000);
+  auto* x2_proto = proto.add_variables();
+  x2_proto->add_domain(0);
+  x2_proto->add_domain(10000);
+  auto* lin = proto.add_constraints()->mutable_linear();
+  lin->add_vars(0);
+  lin->add_coeffs(2);
+  lin->add_vars(1);
+  lin->add_coeffs(2);
+  lin->add_vars(2);
+  lin->add_coeffs(-1);
+  lin->add_domain(5);
+  lin->add_domain(5);
+  proto.mutable_objective()->add_vars(1);
+  proto.mutable_objective()->add_coeffs(2);
+  proto.mutable_objective()->add_vars(2);
+  proto.mutable_objective()->add_coeffs(10);
+
+  Model m;
+  auto* params = m.GetOrCreate<SatParameters>();
+  params->set_linearization_level(2);
+  params->set_add_lp_constraints_lazily(false);
+  params->set_cut_level(0);
+  auto* response_manager = m.GetOrCreate<SharedResponseManager>();
+  response_manager->InitializeObjective(proto);
+  auto* incomplete_solutions = m.GetOrCreate<SharedIncompleteSolutionManager>();
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &m);
+  const auto* mapping = m.Get<CpModelMapping>();
+  const IntegerVariable y = mapping->Integer(0);
+  const IntegerVariable x1_cont = mapping->Integer(1);
+  const IntegerVariable x2_cont = mapping->Integer(2);
+  const IntegerVariable obj = m.Add(NewIntegerVariable(0, 1000000));
+  auto* continuous = m.GetOrCreate<ContinuousVariables>();
+  continuous->MarkContinuous(x1_cont);
+  continuous->MarkContinuous(x2_cont);
+
+  std::vector<IntegerVariable> lp_vars = {y, x1_cont, x2_cont};
+  std::sort(lp_vars.begin(), lp_vars.end());
+  LinearProgrammingConstraint* lp =
+      new LinearProgrammingConstraint(&m, lp_vars);
+  m.TakeOwnership(lp);
+  LinearConstraintBuilder ct(IntegerValue(5), IntegerValue(5));
+  ct.AddTerm(y, IntegerValue(2));
+  ct.AddTerm(x1_cont, IntegerValue(2));
+  ct.AddTerm(x2_cont, IntegerValue(-1));
+  lp->AddLinearConstraint(ct.Build());
+  lp->SetObjectiveCoefficient(x1_cont, IntegerValue(2));
+  lp->SetObjectiveCoefficient(x2_cont, IntegerValue(10));
+  lp->SetMainObjectiveVariable(obj);
+  lp->RegisterWith(&m);
+
+  ASSERT_TRUE(lp->Propagate());
+  EXPECT_TRUE(lp->HasSolution());
+  EXPECT_NEAR(lp->GetSolutionValue(y), 1.0, 1e-6);
+  EXPECT_NEAR(lp->GetSolutionValue(x1_cont), 1.5, 1e-6);
+  EXPECT_NEAR(lp->GetSolutionValue(x2_cont), 0.0, 1e-6);
+  EXPECT_TRUE(lp->SolutionIsInteger());
+  EXPECT_FALSE(response_manager->HasFeasibleSolution());
+  ASSERT_TRUE(incomplete_solutions->HasSolution());
+  const std::vector<double> incomplete = incomplete_solutions->PopLast();
+  ASSERT_EQ(incomplete.size(), 3);
+  EXPECT_DOUBLE_EQ(incomplete[0], 1.0);
+  EXPECT_TRUE(std::isinf(incomplete[1]));
+  EXPECT_TRUE(std::isinf(incomplete[2]));
+
+  // Once a feasible solution already exists, discrete-only incomplete solutions
+  // should no longer be pushed into SharedIncompleteSolutionManager.
+  response_manager->NewSolution({1, 2, 1}, "init", /*model=*/nullptr);
+  ASSERT_TRUE(response_manager->HasFeasibleSolution());
+  ASSERT_TRUE(lp->Propagate());
+  EXPECT_FALSE(incomplete_solutions->HasSolution());
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

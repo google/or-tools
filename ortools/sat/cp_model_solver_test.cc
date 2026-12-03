@@ -7509,8 +7509,35 @@ TEST(LoadCpModelTest, FloatingPointObjectiveWithExpiredLimit) {
   // Already expired before initial copy: stops in CopyInputProto().
   SatParameters params;
   params.set_max_time_in_seconds(0.0);
-  EXPECT_EQ(SolveWithParameters(cp_model, params).status(),
-            CpSolverStatus::UNKNOWN);
+  {
+    Model model;
+    model.Add(NewSatParameters(params));
+    std::vector<double> callback_bounds;
+    model.Add(NewBestBoundCallback(
+        [&](const double bound) { callback_bounds.push_back(bound); }));
+    const CpSolverResponse expired_before_copy = SolveCpModel(cp_model, &model);
+    EXPECT_EQ(expired_before_copy.status(), CpSolverStatus::UNKNOWN);
+    EXPECT_EQ(expired_before_copy.best_objective_bound(), 3.0);
+    EXPECT_EQ(expired_before_copy.objective_value(), 15.0);
+    EXPECT_THAT(callback_bounds, testing::ElementsAre(3.0));
+  }
+
+  // Same for maximization floating-point objective.
+  obj->set_maximize(true);
+  {
+    Model model;
+    model.Add(NewSatParameters(params));
+    std::vector<double> callback_bounds;
+    model.Add(NewBestBoundCallback(
+        [&](const double bound) { callback_bounds.push_back(bound); }));
+    const CpSolverResponse max_expired_before_copy =
+        SolveCpModel(cp_model, &model);
+    EXPECT_EQ(max_expired_before_copy.status(), CpSolverStatus::UNKNOWN);
+    EXPECT_EQ(max_expired_before_copy.best_objective_bound(), 15.0);
+    EXPECT_EQ(max_expired_before_copy.objective_value(), 3.0);
+    EXPECT_THAT(callback_bounds, testing::ElementsAre(15.0));
+  }
+  obj->set_maximize(false);
 
   // Expires during initial copy: enters Presolve(), scales the floating-point
   // objective, then aborts before objective canonicalization.
@@ -7518,8 +7545,323 @@ TEST(LoadCpModelTest, FloatingPointObjectiveWithExpiredLimit) {
   params.set_max_deterministic_time(1e-9);
   const CpSolverResponse response = SolveWithParameters(cp_model, params);
   EXPECT_EQ(response.status(), CpSolverStatus::UNKNOWN);
-  EXPECT_EQ(response.best_objective_bound(),
-            -std::numeric_limits<double>::infinity());
+  EXPECT_EQ(response.best_objective_bound(), 3.0);
+  EXPECT_EQ(response.objective_value(), 15.0);
+
+  // Verify outward rounding when the exact real sum is not representable in
+  // IEEE-754 double (`1.0 - 2^-60 * x` with `x in [1, 2]`).
+  CpModelProto rounding_model;
+  IntegerVariableProto* rvar = rounding_model.add_variables();
+  rvar->add_domain(1);
+  rvar->add_domain(2);
+  FloatObjectiveProto* robj = rounding_model.mutable_floating_point_objective();
+  robj->add_vars(0);
+  robj->add_coeffs(-std::ldexp(1.0, -60));
+  robj->set_offset(1.0);
+  params.clear_max_deterministic_time();
+  params.set_max_time_in_seconds(0.0);
+  const CpSolverResponse min_rounded =
+      SolveWithParameters(rounding_model, params);
+  EXPECT_EQ(min_rounded.status(), CpSolverStatus::UNKNOWN);
+  EXPECT_EQ(min_rounded.best_objective_bound(),
+            std::nextafter(1.0, -std::numeric_limits<double>::infinity()));
+  EXPECT_EQ(min_rounded.objective_value(), 1.0);
+
+  robj->set_maximize(true);
+  const CpSolverResponse max_rounded =
+      SolveWithParameters(rounding_model, params);
+  EXPECT_EQ(max_rounded.status(), CpSolverStatus::UNKNOWN);
+  EXPECT_EQ(max_rounded.best_objective_bound(), 1.0);
+  EXPECT_EQ(max_rounded.objective_value(),
+            std::nextafter(1.0, -std::numeric_limits<double>::infinity()));
+}
+
+TEST(LoadCpModelTest, IntegerObjectiveExpiredBeforeCopyHasImpliedBounds) {
+  CpModelProto cp_model;
+  IntegerVariableProto* var = cp_model.add_variables();
+  var->add_domain(-10);
+  var->add_domain(10);
+  CpObjectiveProto* obj = cp_model.mutable_objective();
+  obj->add_vars(0);
+  obj->add_coeffs(1);
+
+  SatParameters params;
+  params.set_max_time_in_seconds(0.0);
+  {
+    Model model;
+    model.Add(NewSatParameters(params));
+    std::vector<double> callback_bounds;
+    model.Add(NewBestBoundCallback(
+        [&](const double bound) { callback_bounds.push_back(bound); }));
+    const CpSolverResponse min_response = SolveCpModel(cp_model, &model);
+    EXPECT_EQ(min_response.status(), CpSolverStatus::UNKNOWN);
+    EXPECT_EQ(min_response.best_objective_bound(), -10.0);
+    EXPECT_EQ(min_response.objective_value(), 10.0);
+    EXPECT_EQ(min_response.inner_objective_lower_bound(), -10);
+    EXPECT_THAT(callback_bounds, testing::ElementsAre(-10.0));
+  }
+
+  obj->set_scaling_factor(-1.0);
+  const CpSolverResponse max_response = SolveWithParameters(cp_model, params);
+  EXPECT_EQ(max_response.status(), CpSolverStatus::UNKNOWN);
+  EXPECT_EQ(max_response.best_objective_bound(), 10.0);
+  EXPECT_EQ(max_response.objective_value(), -10.0);
+  EXPECT_EQ(max_response.inner_objective_lower_bound(), -10);
+
+  // When the input integer objective specifies a domain, intersect the implied
+  // activity with it (with offset and scaling, ignoring internal `integer_*`
+  // fields).
+  obj->add_domain(3);
+  obj->add_domain(7);
+  obj->set_offset(2.0);
+  obj->set_scaling_factor(5.0);
+  obj->set_integer_before_offset(999);
+  obj->set_integer_after_offset(888);
+  obj->set_integer_scaling_factor(777);
+  const CpSolverResponse bounded_min = SolveWithParameters(cp_model, params);
+  EXPECT_EQ(bounded_min.status(), CpSolverStatus::UNKNOWN);
+  EXPECT_EQ(bounded_min.best_objective_bound(), 25.0);
+  EXPECT_EQ(bounded_min.objective_value(), 45.0);
+  EXPECT_EQ(bounded_min.inner_objective_lower_bound(), 3);
+
+  obj->set_scaling_factor(-5.0);
+  const CpSolverResponse bounded_max = SolveWithParameters(cp_model, params);
+  EXPECT_EQ(bounded_max.status(), CpSolverStatus::UNKNOWN);
+  EXPECT_EQ(bounded_max.best_objective_bound(), -25.0);
+  EXPECT_EQ(bounded_max.objective_value(), -45.0);
+  EXPECT_EQ(bounded_max.inner_objective_lower_bound(), 3);
+
+  // Tighter variable domain `[5, 10]` narrows the declared domain `[3, 7]` to
+  // `[5, 7]`.
+  var->set_domain(0, 5);
+  obj->set_scaling_factor(5.0);
+  const CpSolverResponse tightened_min = SolveWithParameters(cp_model, params);
+  EXPECT_EQ(tightened_min.status(), CpSolverStatus::UNKNOWN);
+  EXPECT_EQ(tightened_min.best_objective_bound(), 35.0);
+  EXPECT_EQ(tightened_min.objective_value(), 45.0);
+  EXPECT_EQ(tightened_min.inner_objective_lower_bound(), 5);
+}
+
+TEST(LoadCpModelTest,
+     IntegerObjectiveTimeoutDuringPresolveReturnsValidFiniteBounds) {
+  // Minimize `2 * x + 3 * y + 10` (scaled by `1.0`, true optimum `10.0` at
+  // `x = 0, y = 0`) with 400 constraints so a small deterministic time limit
+  // expires mid-presolve after `PropagateObjective()` writes the finite
+  // objective domain `[0, 3'002'000]` to `presolved_model_proto_`.
+  CpModelProto cp_model;
+  IntegerVariableProto* x = cp_model.add_variables();
+  x->add_domain(0);
+  x->add_domain(1000);
+  IntegerVariableProto* y = cp_model.add_variables();
+  y->add_domain(0);
+  y->add_domain(1'000'000);
+  for (int i = 0; i < 400; ++i) {
+    IntegerVariableProto* z = cp_model.add_variables();
+    z->add_domain(0);
+    z->add_domain(10);
+    LinearConstraintProto* ct = cp_model.add_constraints()->mutable_linear();
+    ct->add_vars(0);
+    ct->add_coeffs(1);
+    ct->add_vars(1);
+    ct->add_coeffs(1);
+    ct->add_vars(i + 2);
+    ct->add_coeffs(1);
+    ct->add_domain(0);
+    ct->add_domain(2'000'000);
+  }
+  CpObjectiveProto* obj = cp_model.mutable_objective();
+  obj->add_vars(0);
+  obj->add_coeffs(2);
+  obj->add_vars(1);
+  obj->add_coeffs(3);
+  obj->set_offset(10.0);
+
+  bool hit_finite_presolve_timeout = false;
+  for (double dtime = 1e-9; dtime <= 1.0; dtime *= 2.0) {
+    SatParameters params;
+    params.set_num_workers(1);
+    params.set_max_deterministic_time(dtime);
+
+    Model model;
+    model.Add(NewSatParameters(params));
+    bool presolve_ended_empty = false;
+    model.GetOrCreate<SharedResponseManager>()->AddStatusChangeCallback(
+        [&](const SolverStatusChangeInfo& info) {
+          if (info.presolve_ended && info.num_variables == 0 &&
+              info.num_constraints == 0) {
+            presolve_ended_empty = true;
+          }
+        });
+    model.Add(NewBestBoundCallback([dtime](const double bound) {
+      EXPECT_LE(bound, 10.0) << "Invalid callback bound at dtime=" << dtime;
+    }));
+    const CpSolverResponse response = SolveCpModel(cp_model, &model);
+    if (presolve_ended_empty && response.status() == CpSolverStatus::UNKNOWN) {
+      hit_finite_presolve_timeout = true;
+      EXPECT_EQ(response.best_objective_bound(), 10.0);
+      EXPECT_EQ(response.objective_value(), 3'002'010.0);
+      EXPECT_EQ(response.inner_objective_lower_bound(), 0);
+    }
+    EXPECT_LE(response.best_objective_bound(), 10.0)
+        << "Invalid response bound at dtime=" << dtime;
+  }
+  EXPECT_TRUE(hit_finite_presolve_timeout);
+
+  // Maximization (`scaling_factor = -2.0`, true optimum `-20.0`).
+  obj->set_scaling_factor(-2.0);
+  bool hit_finite_max_presolve_timeout = false;
+  for (double dtime = 1e-9; dtime <= 1.0; dtime *= 2.0) {
+    SatParameters params;
+    params.set_num_workers(1);
+    params.set_max_deterministic_time(dtime);
+
+    Model model;
+    model.Add(NewSatParameters(params));
+    bool presolve_ended_empty = false;
+    model.GetOrCreate<SharedResponseManager>()->AddStatusChangeCallback(
+        [&](const SolverStatusChangeInfo& info) {
+          if (info.presolve_ended && info.num_variables == 0 &&
+              info.num_constraints == 0) {
+            presolve_ended_empty = true;
+          }
+        });
+    model.Add(NewBestBoundCallback([dtime](const double bound) {
+      EXPECT_GE(bound, -20.0)
+          << "Invalid max callback bound at dtime=" << dtime;
+    }));
+    const CpSolverResponse response = SolveCpModel(cp_model, &model);
+    if (presolve_ended_empty && response.status() == CpSolverStatus::UNKNOWN) {
+      hit_finite_max_presolve_timeout = true;
+      EXPECT_EQ(response.best_objective_bound(), -20.0);
+      EXPECT_EQ(response.objective_value(), -6'004'020.0);
+      EXPECT_EQ(response.inner_objective_lower_bound(), 0);
+    }
+    EXPECT_GE(response.best_objective_bound(), -20.0)
+        << "Invalid max response bound at dtime=" << dtime;
+  }
+  EXPECT_TRUE(hit_finite_max_presolve_timeout);
+}
+
+TEST(LoadCpModelTest,
+     FloatingPointObjectiveTimeoutDuringPresolveReturnsValidBound) {
+  // Minimize `-0.4 * x + 1.0 * y + 400.0` with `x in [0, 1000]` and
+  // `y in [0, 1'000'000]`. The true optimum is `0.0` at `x = 1000, y = 0`.
+  // With `mip_max_activity_exponent = 20`, scaling rounds `-0.4` to `0` and
+  // keeps `1 * y + 400.0`, whose uncorrected integer objective lower bound is
+  // `400.0 > 0.0`.
+  CpModelProto cp_model;
+  IntegerVariableProto* x = cp_model.add_variables();
+  x->add_domain(0);
+  x->add_domain(1000);
+  IntegerVariableProto* y = cp_model.add_variables();
+  y->add_domain(0);
+  y->add_domain(1'000'000);
+  // Add constraints so the main presolve loop runs after `PropagateObjective()`
+  // writes the scaled objective domain to `presolved_model_proto_`, allowing a
+  // small deterministic time limit to expire mid-presolve.
+  for (int i = 0; i < 400; ++i) {
+    IntegerVariableProto* z = cp_model.add_variables();
+    z->add_domain(0);
+    z->add_domain(10);
+    LinearConstraintProto* ct = cp_model.add_constraints()->mutable_linear();
+    ct->add_vars(0);
+    ct->add_coeffs(1);
+    ct->add_vars(1);
+    ct->add_coeffs(1);
+    ct->add_vars(i + 2);
+    ct->add_coeffs(1);
+    ct->add_domain(0);
+    ct->add_domain(2'000'000);
+  }
+  FloatObjectiveProto* obj = cp_model.mutable_floating_point_objective();
+  obj->add_vars(0);
+  obj->add_coeffs(-0.4);
+  obj->add_vars(1);
+  obj->add_coeffs(1.0);
+  obj->set_offset(400.0);
+
+  bool hit_presolve_timeout = false;
+  for (double dtime = 1e-9; dtime <= 1.0; dtime *= 2.0) {
+    SatParameters params;
+    params.set_mip_compute_true_objective_bound(true);
+    params.set_mip_max_activity_exponent(20);
+    params.set_num_workers(1);
+    params.set_max_deterministic_time(dtime);
+
+    Model model;
+    model.Add(NewSatParameters(params));
+    bool presolve_ended_empty = false;
+    model.GetOrCreate<SharedResponseManager>()->AddStatusChangeCallback(
+        [&](const SolverStatusChangeInfo& info) {
+          if (info.presolve_ended && info.num_variables == 0 &&
+              info.num_constraints == 0) {
+            presolve_ended_empty = true;
+          }
+        });
+    model.Add(NewBestBoundCallback([dtime](const double bound) {
+      EXPECT_LE(bound, 0.0) << "Invalid callback bound at dtime=" << dtime;
+    }));
+    const CpSolverResponse response = SolveCpModel(cp_model, &model);
+    if (presolve_ended_empty && response.status() == CpSolverStatus::UNKNOWN) {
+      hit_presolve_timeout = true;
+      EXPECT_TRUE(std::isfinite(response.best_objective_bound()))
+          << "Expected finite implied bound on presolve timeout at dtime="
+          << dtime;
+      EXPECT_LE(response.best_objective_bound(), 0.0);
+      EXPECT_GT(response.best_objective_bound(), -1e-9);
+      EXPECT_EQ(response.objective_value(), 1'000'400.0)
+          << "Expected finite implied objective on presolve timeout at dtime="
+          << dtime;
+    }
+    EXPECT_THAT(response.status(), testing::AnyOf(CpSolverStatus::UNKNOWN,
+                                                  CpSolverStatus::FEASIBLE,
+                                                  CpSolverStatus::OPTIMAL));
+    EXPECT_LE(response.best_objective_bound(), 0.0)
+        << "Invalid response bound at dtime=" << dtime
+        << ", presolve_ended_empty=" << presolve_ended_empty;
+  }
+  EXPECT_TRUE(hit_presolve_timeout);
+
+  // Also check maximization (`0.4 * x - 1.0 * y - 400.0`, true optimum `0.0`,
+  // uncorrected scaled upper bound `-400.0 < 0.0`).
+  obj->set_coeffs(0, 0.4);
+  obj->set_coeffs(1, -1.0);
+  obj->set_offset(-400.0);
+  obj->set_maximize(true);
+  bool hit_max_presolve_timeout = false;
+  for (double dtime = 1e-9; dtime <= 1.0; dtime *= 2.0) {
+    SatParameters params;
+    params.set_mip_compute_true_objective_bound(true);
+    params.set_mip_max_activity_exponent(20);
+    params.set_num_workers(1);
+    params.set_max_deterministic_time(dtime);
+
+    Model model;
+    model.Add(NewSatParameters(params));
+    bool presolve_ended_empty = false;
+    model.GetOrCreate<SharedResponseManager>()->AddStatusChangeCallback(
+        [&](const SolverStatusChangeInfo& info) {
+          if (info.presolve_ended && info.num_variables == 0 &&
+              info.num_constraints == 0) {
+            presolve_ended_empty = true;
+          }
+        });
+    model.Add(NewBestBoundCallback([dtime](const double bound) {
+      EXPECT_GE(bound, 0.0) << "Invalid max callback bound at dtime=" << dtime;
+    }));
+    const CpSolverResponse response = SolveCpModel(cp_model, &model);
+    if (presolve_ended_empty && response.status() == CpSolverStatus::UNKNOWN) {
+      hit_max_presolve_timeout = true;
+      EXPECT_TRUE(std::isfinite(response.best_objective_bound()));
+      EXPECT_GE(response.best_objective_bound(), 0.0);
+      EXPECT_LT(response.best_objective_bound(), 1e-9);
+      EXPECT_EQ(response.objective_value(), -1'000'400.0);
+    }
+    EXPECT_GE(response.best_objective_bound(), 0.0)
+        << "Invalid max response bound at dtime=" << dtime
+        << ", presolve_ended_empty=" << presolve_ended_empty;
+  }
+  EXPECT_TRUE(hit_max_presolve_timeout);
 }
 
 TEST(LoadCpModelTest, PresolveSkipsFinalizationOnExpiredLimit) {
@@ -7537,8 +7879,8 @@ TEST(LoadCpModelTest, PresolveSkipsFinalizationOnExpiredLimit) {
   params.set_max_deterministic_time(1e-9);
   const CpSolverResponse response = SolveWithParameters(cp_model, params);
   EXPECT_EQ(response.status(), CpSolverStatus::UNKNOWN);
-  EXPECT_EQ(response.best_objective_bound(),
-            -std::numeric_limits<double>::infinity());
+  EXPECT_EQ(response.best_objective_bound(), 6.0);
+  EXPECT_EQ(response.objective_value(), 30.0);
 
   params.set_fill_tightened_domains_in_response(true);
   const CpSolverResponse response_with_domains =

@@ -2772,12 +2772,8 @@ LinearRelaxation ComputeLinearRelaxation(const CpModelProto& model_proto,
 
   // Remove size one LP constraints from the main algorithms, they are not
   // useful.
-  relaxation.linear_constraints.erase(
-      std::remove_if(
-          relaxation.linear_constraints.begin(),
-          relaxation.linear_constraints.end(),
-          [](const LinearConstraint& lc) { return lc.num_terms <= 1; }),
-      relaxation.linear_constraints.end());
+  std::erase_if(relaxation.linear_constraints,
+                [](const LinearConstraint& lc) { return lc.num_terms <= 1; });
 
   if (!relaxation.linear_constraints.empty() ||
       !relaxation.cut_generators.empty()) {

@@ -693,6 +693,13 @@ void SharedResponseManager::UnregisterBestBoundCallback(int callback_id) {
   LOG(DFATAL) << "Callback id " << callback_id << " not registered.";
 }
 
+void SharedResponseManager::NotifyBestBound(double bound) {
+  absl::MutexLock mutex_lock(mutex_);
+  for (const auto& callback_entry : best_bound_callbacks_) {
+    callback_entry.second(bound);
+  }
+}
+
 void SharedResponseManager::SetBestBoundPostprocessor(
     std::function<double(int64_t)> postprocessor) {
   absl::MutexLock mutex_lock(mutex_);

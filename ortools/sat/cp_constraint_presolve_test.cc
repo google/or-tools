@@ -1495,6 +1495,7 @@ TEST(PresolveCpModelTest, DecoupleOpposingBigMSkipsNewlyFixedVar) {
     variables { domain: [ 0, 5 ] }
     variables { domain: [ 0, 1 ] }
     variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
     constraints {
       linear {
         vars: [ 0, 1, 2, 3, 4 ]
@@ -1504,16 +1505,16 @@ TEST(PresolveCpModelTest, DecoupleOpposingBigMSkipsNewlyFixedVar) {
     }
     constraints {
       linear {
-        vars: [ 2 ]
-        coeffs: [ 1 ]
-        domain: [ 5, 5 ]
+        vars: [ 2, 5 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 6, 6 ]
       }
     }
     constraints {
       linear {
         vars: [ 0, 1, 3, 4 ]
         coeffs: [ 1, 1, 1, 1 ]
-        domain: [ 0, 4 ]
+        domain: [ 0, 3 ]
       }
     }
   )pb");
@@ -2127,15 +2128,16 @@ TEST(PresolveCpModelTest, LowerThanCoeffStrengtheningPartialAmoGcd) {
 TEST(PresolveCpModelTest,
      LowerThanCoeffStrengtheningPartialAmoGcdUpdatesCanonical) {
   // Enforced constraint: (x3 && x4) => 2*x0 + 6*x1 + 11*x2 <= 9
-  // with x0 in [0, 1], x1 in [0, 2], x2 in [0, 1].
+  // with x0 in [0, 4], x1 in [0, 2], x2 in [0, 1].
   // 1. LowerThanCoeffStrengthening ("linear with partial amo: gcd" with gcd=2)
   //    rewrites the constraint to x0 + 3*x1 + 5*x2 <= 4 and updates
-  //    `canonical` in place.
+  //    `canonical` in place. (With x0 in [0, 4], (4, 0) is feasible, so
+  //    x0 + 3*x1 <= 4 is already tilt-minimal.)
   // 2. TryToReduceCoefficientsOfLinearConstraint then uses the updated
   //    `canonical` to decouple the forced big-M term 5*x2 into x2 == 0 and
   //    x0 + 3*x1 <= 4.
   const CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 4 ] }
     variables { domain: [ 0, 2 ] }
     variables { domain: [ 0, 1 ] }
     variables { domain: [ 0, 1 ] }
@@ -2206,15 +2208,15 @@ TEST(PresolveCpModelTest, LowerThanCoeffStrengtheningPhaseBUpperAndLowerBound) {
     constraints {
       linear {
         vars: [ 0, 1, 2, 3, 4, 5 ]
-        coeffs: [ 2, 3, 3, 3, 9, 10 ]
-        domain: [ -100, 30 ]
+        coeffs: [ 3, 4, 5, 6, 8, 9 ]
+        domain: [ -100, 28 ]
       }
     }
     constraints {
       linear {
         vars: [ 0, 1, 2, 3, 4, 5 ]
-        coeffs: [ 2, 3, 3, 3, -9, 10 ]
-        domain: [ -5, 100 ]
+        coeffs: [ 3, 4, 5, 6, -8, 9 ]
+        domain: [ 5, 100 ]
       }
     }
   )pb");
@@ -2223,16 +2225,16 @@ TEST(PresolveCpModelTest, LowerThanCoeffStrengtheningPhaseBUpperAndLowerBound) {
   ASSERT_EQ(presolved_ub.constraints_size(), 2);
   EXPECT_THAT(presolved_ub.constraints(0).linear(), EqualsProto(R"pb(
                 vars: [ 0, 1, 2, 3, 4, 5 ]
-                coeffs: [ 2, 3, 3, 3, 10, 10 ]
-                domain: [ 22, 32 ]
+                coeffs: [ 3, 4, 5, 6, 9, 9 ]
+                domain: [ 21, 30 ]
               )pb"));
 
   const CpModelProto presolved_lb = PresolveOneConstraint(initial_model, 1);
   ASSERT_EQ(presolved_lb.constraints_size(), 2);
   EXPECT_THAT(presolved_lb.constraints(1).linear(), EqualsProto(R"pb(
                 vars: [ 0, 1, 2, 3, 4, 5 ]
-                coeffs: [ 2, 3, 3, 3, -10, 10 ]
-                domain: [ -7, 3 ]
+                coeffs: [ 3, 4, 5, 6, -9, 9 ]
+                domain: [ 3, 12 ]
               )pb"));
 }
 
@@ -2463,6 +2465,196 @@ TEST(PresolveCpModelTest,
   EXPECT_EQ(context.InitializeNewDomains(), kOk);
 
   EXPECT_EQ(presolver.PresolveOneConstraint(0), kUnsat);
+}
+
+TEST(PresolveCpModelTest, LowerThanCoeffStrengtheningPartialAmoEmptyPrefix) {
+  // Enforced constraint: (x4 && x5) => 4*x0 + 5*x1 + 6*x2 + 10*x3 <= 7.
+  // Here rhs = 7, min_magnitude = 4, so second_threshold = 3 and num_left = 0.
+  // Case 0 rewrites the constraint to x0 + x1 + x2 + 2*x3 <= 1 and updates
+  // `*view` in place, allowing TryToReduceCoefficientsOfLinearConstraint to
+  // immediately decouple x3 == 0 and x0 + x1 + x2 <= 1 in the same pass.
+  {
+    const CpModelProto initial_model = ParseTextProtoOrDie(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        enforcement_literal: [ 4, 5 ]
+        linear {
+          vars: [ 0, 1, 2, 3 ]
+          coeffs: [ 4, 5, 6, 10 ]
+          domain: [ 0, 7 ]
+        }
+      }
+    )pb");
+
+    const CpModelProto presolved = PresolveOneConstraint(initial_model, 0);
+    ASSERT_EQ(presolved.constraints_size(), 2);
+    EXPECT_THAT(presolved.constraints(0).linear(), EqualsProto(R"pb(
+                  vars: [ 3 ]
+                  coeffs: [ 1 ]
+                  domain: [ 0, 0 ]
+                )pb"));
+    EXPECT_THAT(presolved.constraints(1).linear(), EqualsProto(R"pb(
+                  vars: [ 0, 1, 2 ]
+                  coeffs: [ 1, 1, 1 ]
+                  domain: [ 0, 1 ]
+                )pb"));
+  }
+
+  // Case 0 fallthrough when min_magnitude == 1 and rhs == 1:
+  // (x4 && x5) => x0 + x1 + 2*x2 + 5*x3 <= 1 strengthens 5 -> 2 so both
+  // oversized terms merge into magnitude 2 and decouple together as
+  // x2 + x3 == 0 and x0 + x1 <= 1.
+  {
+    const CpModelProto initial_model = ParseTextProtoOrDie(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        enforcement_literal: [ 4, 5 ]
+        linear {
+          vars: [ 0, 1, 2, 3 ]
+          coeffs: [ 1, 1, 2, 5 ]
+          domain: [ 0, 1 ]
+        }
+      }
+    )pb");
+
+    const CpModelProto presolved = PresolveOneConstraint(initial_model, 0);
+    ASSERT_EQ(presolved.constraints_size(), 2);
+    EXPECT_THAT(presolved.constraints(0).linear(), EqualsProto(R"pb(
+                  vars: [ 2, 3 ]
+                  coeffs: [ 1, 1 ]
+                  domain: [ 0, 0 ]
+                )pb"));
+    EXPECT_THAT(presolved.constraints(1).linear(), EqualsProto(R"pb(
+                  vars: [ 0, 1 ]
+                  coeffs: [ 1, 1 ]
+                  domain: [ 0, 1 ]
+                )pb"));
+  }
+}
+
+TEST(PresolveCpModelTest, LowerThanCoeffStrengtheningPartialAmoSimpleSum) {
+  {
+    const CpModelProto initial_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        linear {
+          vars: [ 0, 1, 2, 3 ]
+          coeffs: [ 2, 2, 3, 5 ]
+          domain: [ 0, 5 ]
+        }
+      }
+    )pb");
+
+    const CpModelProto presolved = PresolveOneConstraint(initial_model, 0);
+    ASSERT_EQ(presolved.constraints_size(), 1);
+    EXPECT_THAT(presolved.constraints(0).linear(), EqualsProto(R"pb(
+                  vars: [ 0, 1, 2, 3 ]
+                  coeffs: [ 1, 1, 1, 2 ]
+                  domain: [ 0, 2 ]
+                )pb"));
+  }
+
+  // Works even when min_magnitude == 1.
+  {
+    const CpModelProto initial_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        linear {
+          vars: [ 0, 1, 2, 3 ]
+          coeffs: [ 1, 1, 2, 3 ]
+          domain: [ 0, 3 ]
+        }
+      }
+    )pb");
+
+    const CpModelProto presolved = PresolveOneConstraint(initial_model, 0);
+    ASSERT_EQ(presolved.constraints_size(), 1);
+    EXPECT_THAT(presolved.constraints(0).linear(), EqualsProto(R"pb(
+                  vars: [ 0, 1, 2, 3 ]
+                  coeffs: [ 1, 1, 1, 2 ]
+                  domain: [ 0, 2 ]
+                )pb"));
+  }
+}
+
+TEST(PresolveCpModelTest, LowerThanCoeffStrengtheningPartialAmoTwoTermTilting) {
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      enforcement_literal: [ 4, 5 ]
+      linear {
+        vars: [ 0, 1, 2, 3 ]
+        coeffs: [ 7, 7, 19, 25 ]
+        domain: [ 0, 25 ]
+      }
+    }
+  )pb");
+
+  const CpModelProto presolved = PresolveOneConstraint(initial_model, 0);
+  ASSERT_EQ(presolved.constraints_size(), 1);
+  EXPECT_THAT(presolved.constraints(0).linear(), EqualsProto(R"pb(
+                vars: [ 0, 1, 2, 3 ]
+                coeffs: [ 1, 1, 2, 2 ]
+                domain: [ 0, 2 ]
+              )pb"));
+}
+
+TEST(PresolveCpModelTest, LowerThanCoeffStrengtheningPartialAmoMultiTermGcd) {
+  CpModelProto working_model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2, 3, 4 ]
+        coeffs: [ 2, 4, 6, 8, 11 ]
+        domain: [ 0, 11 ]
+      }
+    }
+  )pb");
+  CpModelProto mapping_model;
+  Model model;
+  model.GetOrCreate<SatParameters>()
+      ->set_keep_all_feasible_solutions_in_presolve(true);
+  PresolveContext context(&model, &working_model, &mapping_model);
+  CpConstraintPresolver presolver(&context);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+
+  EXPECT_EQ(presolver.PresolveOneConstraint(0), kOk);
+  EXPECT_TRUE(context.NeedsCanonicalization());
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+  EXPECT_TRUE(context.ModelProtoIsCanonical());
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+  ASSERT_EQ(working_model.constraints_size(), 1);
+  EXPECT_THAT(working_model.constraints(0).linear(), EqualsProto(R"pb(
+                vars: [ 0, 1, 2, 3, 4 ]
+                coeffs: [ 1, 2, 3, 4, 5 ]
+                domain: [ 0, 5 ]
+              )pb"));
 }
 
 TEST(PresolveCpModelTest, FixVariablesExceedingRhsEnablesSimpleSumAndTwoSided) {
@@ -2949,6 +3141,152 @@ TEST(PresolveCpModelTest,
                 vars: [ 0, 2, 3 ]
                 coeffs: [ 1, 2, 3 ]
                 domain: [ 10, 10 ]
+              )pb"));
+}
+
+TEST(PresolveCpModelTest,
+     PropagateDomainsInLinearCanonicalizesOtherConstraintsBeforeSubstitution) {
+  // v0 is implied free in c0 (v0 + v1 + v2 == 10 with v0 in [0, 10] and v1, v2
+  // in [0, 5]). c1 (v0 + v4 <= 8) references v4, which is demoted to v3 before
+  // PresolveOneConstraint(0) runs. PropagateDomainsInLinear must canonicalize
+  // c1 before substituting v0 so ReplaceConstraint only sees active
+  // representatives.
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 1, 1 ]
+        domain: [ 10, 10 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 4 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 0, 8 ]
+      }
+    }
+  )pb");
+  CpModelProto mapping_model;
+  Model model;
+  PresolveContext context(&model, &working_model, &mapping_model);
+  CpConstraintPresolver presolver(&context);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+  ASSERT_EQ(context.StoreAffineRelation(4, 3, 1, 0), kOk);
+  ASSERT_FALSE(context.VariableIsUnfixedRepresentative(4));
+
+  EXPECT_EQ(presolver.PresolveOneConstraint(0), kOk);
+  EXPECT_TRUE(context.VariableWasRemoved(0));
+  EXPECT_EQ(working_model.constraints(0).constraint_case(),
+            ConstraintProto::CONSTRAINT_NOT_SET);
+  EXPECT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+  EXPECT_TRUE(context.ModelProtoIsCanonical());
+  EXPECT_THAT(working_model.constraints(1).linear(), EqualsProto(R"pb(
+                vars: [ 1, 2, 3 ]
+                coeffs: [ 1, 1, -1 ]
+                domain: [ 2, 10 ]
+              )pb"));
+
+  // Doubleton-free case where `other_c` is an uncanonicalized size-1 linear
+  // constraint on `v0` (v0 in [1, 4]): intersecting `DomainOf(0)` with [1, 4]
+  // makes `other_c` trivially true during `CanonicalizeConstraint(other_c)`, so
+  // `v0` must NOT be eliminated without `other_c` remaining to constrain
+  // `6 - v1 - v2 - v3`.
+  CpModelProto doubleton_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 6 ] }
+    variables { domain: [ 0, 6 ] }
+    variables { domain: [ 0, 6 ] }
+    variables { domain: [ 0, 6 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2, 3 ]
+        coeffs: [ 1, 1, 1, 1 ]
+        domain: [ 6, 6 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0 ]
+        coeffs: [ 1 ]
+        domain: [ 1, 4 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 1, 2, 3 ]
+        coeffs: [ 1, 1, 1 ]
+        domain: [ 0, 5 ]
+      }
+    }
+  )pb");
+  CpModelProto doubleton_mapping;
+  Model model2;
+  PresolveContext context2(&model2, &doubleton_model, &doubleton_mapping);
+  CpConstraintPresolver presolver2(&context2);
+  ASSERT_EQ(context2.InitializeNewDomains(), kOk);
+  EXPECT_EQ(presolver2.PresolveOneConstraint(0), kOk);
+  // PropagateDomainsInLinear aborts eliminating `v0` so `c0` is not dropped;
+  // RemoveSingletonInLinear then projects `v0 in [1, 4]` onto `c0` as
+  // `v1 + v2 + v3 in [2, 5]`.
+  EXPECT_THAT(doubleton_model.constraints(0).linear(), EqualsProto(R"pb(
+                vars: [ 1, 2, 3 ]
+                coeffs: [ 1, 1, 1 ]
+                domain: [ 2, 5 ]
+              )pb"));
+
+  // Implied-free case where canonicalizing `other_c` cancels `v4 - v5` (after
+  // `v5 == v4`) and absorbs `v0 in [1, 4]` into `DomainOf(0)`: `v0` is no
+  // longer implied free by `c0` alone (`new_domain` is [0, 6]) and must not be
+  // eliminated.
+  CpModelProto implied_free_shrunk_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 6 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2, 3 ]
+        coeffs: [ 1, 1, 1, 1 ]
+        domain: [ 6, 6 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 4, 5 ]
+        coeffs: [ 1, 1, -1 ]
+        domain: [ 1, 4 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 1, 2, 3 ]
+        coeffs: [ 1, 1, 1 ]
+        domain: [ 0, 5 ]
+      }
+    }
+  )pb");
+  CpModelProto shrunk_mapping;
+  Model model3;
+  PresolveContext context3(&model3, &implied_free_shrunk_model,
+                           &shrunk_mapping);
+  CpConstraintPresolver presolver3(&context3);
+  ASSERT_EQ(context3.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context3.CanonicalizeConstraintsLazily(), kOk);
+  ASSERT_EQ(context3.StoreAffineRelation(5, 4, 1, 0), kOk);
+  EXPECT_EQ(presolver3.PresolveOneConstraint(0), kOk);
+  EXPECT_THAT(implied_free_shrunk_model.constraints(0).linear(),
+              EqualsProto(R"pb(
+                vars: [ 1, 2, 3 ]
+                coeffs: [ 1, 1, 1 ]
+                domain: [ 2, 5 ]
               )pb"));
 }
 }  // namespace
