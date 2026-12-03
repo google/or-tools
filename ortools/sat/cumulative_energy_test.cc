@@ -562,6 +562,72 @@ TEST(IsAfterCumulativeTest, BasicCase2) {
                                     /*expected_end_min=*/6));
 }
 
+// Runs CumulativeIsAfterSubsetConstraint alone (all tasks present, fixed
+// demands, var >= end of every task). Returns the lower bound of var, or -1
+// on a conflict.
+struct IsAfterSubsetTask {
+  int64_t min_start;
+  int64_t max_end;
+  int64_t size;
+  int64_t demand;
+};
+
+int64_t PropagatedIsAfterSubsetBound(
+    const std::vector<IsAfterSubsetTask>& tasks, int64_t capacity,
+    int64_t var_max) {
+  Model model;
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  std::vector<IntervalVariable> intervals;
+  std::vector<AffineExpression> demands;
+  std::vector<int> subtasks;
+  for (int i = 0; i < tasks.size(); ++i) {
+    intervals.push_back(model.Add(
+        NewInterval(tasks[i].min_start, tasks[i].max_end, tasks[i].size)));
+    demands.push_back(AffineExpression(IntegerValue(tasks[i].demand)));
+    subtasks.push_back(i);
+  }
+  SchedulingConstraintHelper* helper =
+      model.GetOrCreate<IntervalsRepository>()->GetOrCreateHelper({}, intervals);
+  auto* demands_helper = new SchedulingDemandHelper(demands, helper, &model);
+  model.TakeOwnership(demands_helper);
+  const IntegerVariable var = integer_trail->AddIntegerVariable(
+      IntegerValue(0), IntegerValue(var_max));
+  auto* propagator = new CumulativeIsAfterSubsetConstraint(
+      var, AffineExpression(IntegerValue(capacity)), subtasks,
+      std::vector<IntegerValue>(tasks.size(), IntegerValue(0)), helper,
+      demands_helper, &model);
+  propagator->RegisterWith(model.GetOrCreate<GenericLiteralWatcher>());
+  model.TakeOwnership(propagator);
+  if (!model.GetOrCreate<SatSolver>()->Propagate()) return -1;
+  return integer_trail->LowerBound(var).value();
+}
+
+TEST(IsAfterCumulativeTest, SmallNumbersEnergyBound) {
+  // 3 + 3 > 4: the two tasks cannot overlap, so var >= 2 * 4 = 8.
+  EXPECT_EQ(PropagatedIsAfterSubsetBound({{0, 12, 4, 3}, {0, 12, 4, 3}}, 4, 40),
+            8);
+}
+
+TEST(IsAfterCumulativeTest, EnergyAboveInt64) {
+  // Same instance with every number multiplied by 1e9. The suffix energy
+  // 2 * 4e9 * 3e9 = 2.4e19 does not fit in int64.
+  const int64_t size = 4'000'000'000;
+  const int64_t demand = 3'000'000'000;
+  EXPECT_EQ(PropagatedIsAfterSubsetBound(
+                {{0, 3 * size, size, demand}, {0, 3 * size, size, demand}},
+                /*capacity=*/4'000'000'000, 10 * size),
+            2 * size);
+}
+
+TEST(IsAfterCumulativeTest, EveryDemandAboveCapacity) {
+  // No task fits (5 > 4). The state is infeasible, but the propagator must
+  // not crash: with no suffix task fitting the capacity, no energy bound is
+  // pushed and var keeps its lower bound of 0.
+  EXPECT_EQ(PropagatedIsAfterSubsetBound({{0, 10, 2, 5}, {0, 10, 2, 5}},
+                                         /*capacity=*/4, 1000),
+            0);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

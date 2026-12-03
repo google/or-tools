@@ -25,6 +25,7 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
+#include "absl/numeric/int128.h"
 #include "absl/types/span.h"
 #include "ortools/base/iterator_adaptors.h"
 #include "ortools/sat/2d_orthogonal_packing.h"
@@ -281,8 +282,10 @@ bool CumulativeIsAfterSubsetConstraint::Propagate() {
   IntegerValue best_bound = kMinIntegerValue;
 
   IntegerValue previous_time = kMaxIntegerValue;
-  IntegerValue energy_after_time(0);
-  IntegerValue profile_height(0);
+  // 128-bit accumulators: the energy (and the sum of demands) can exceed
+  // int64 on valid models, and the bound below must stay exact.
+  absl::int128 energy_after_time = 0;
+  absl::int128 profile_height = 0;
 
   // If the capacity_max is low enough, we compute the exact possible subset
   // of reachable "sum of demands" of all tasks used in the energy. We will use
@@ -306,7 +309,8 @@ bool CumulativeIsAfterSubsetConstraint::Propagate() {
 
     const IntegerValue time = profile[i].time;
     if (profile_height > 0) {
-      energy_after_time += profile_height * (previous_time - time);
+      energy_after_time +=
+          profile_height * absl::int128((previous_time - time).value());
     }
     previous_time = time;
 
@@ -323,9 +327,9 @@ bool CumulativeIsAfterSubsetConstraint::Propagate() {
       min_offset = std::min(min_offset, task_offsets_[t]);
       const IntegerValue demand_min = demands_->DemandMin(t);
       if (profile[i].is_first) {
-        profile_height -= demand_min;
+        profile_height -= demand_min.value();
       } else {
-        profile_height += demand_min;
+        profile_height += demand_min.value();
         if (demands_->Demands()[t].IsConstant()) {
           dp_.Add(demand_min.value());
         } else {
@@ -342,10 +346,19 @@ bool CumulativeIsAfterSubsetConstraint::Propagate() {
     // of any of the tasks considered here. TODO(user): Actually, we will push
     // using the last task, and the reason will be non-optimal, fix.
     if (energy_after_time == 0) continue;
-    DCHECK_GT(saved_capa_max, 0);
+    // No task of this suffix fits in the capacity (only possible in an
+    // infeasible state): no energy bound here, other propagators fail.
+    if (saved_capa_max <= 0) continue;
     DCHECK_LT(saved_min_offset, kMaxIntegerValue);
+    const absl::int128 capa(saved_capa_max.value());
+    const absl::int128 exact_bound = absl::int128(time.value()) +
+                                     (energy_after_time + capa - 1) / capa +
+                                     absl::int128(saved_min_offset.value());
+    // A bound above kMaxIntegerValue is still valid: the push then fails.
     const IntegerValue end_min_with_offset =
-        time + CeilRatio(energy_after_time, saved_capa_max) + saved_min_offset;
+        exact_bound >= absl::int128(kMaxIntegerValue.value())
+            ? kMaxIntegerValue
+            : IntegerValue(static_cast<int64_t>(exact_bound));
     if (end_min_with_offset > best_bound) {
       best_time = time;
       best_bound = end_min_with_offset;
