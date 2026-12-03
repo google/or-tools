@@ -282,8 +282,6 @@ testing::Matcher<ObjectiveBounds> ObjectiveBoundsNear(
     const ObjectiveBounds& expected,
     double tolerance = kMatcherDefaultTolerance);
 
-testing::Matcher<ProblemStatus> ProblemStatusIs(const ProblemStatus& expected);
-
 ////////////////////////////////////////////////////////////////////////////////
 // Matchers for a SolveResult
 ////////////////////////////////////////////////////////////////////////////////

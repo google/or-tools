@@ -709,21 +709,11 @@ Matcher<Termination> ReasonIsOptimal() {
   return ReasonIs(TerminationReason::kOptimal);
 }
 
-Matcher<ProblemStatus> ProblemStatusIs(const ProblemStatus& expected) {
-  return AllOf(
-      Field("primal_status", &ProblemStatus::primal_status,
-            expected.primal_status),
-      Field("dual_status", &ProblemStatus::dual_status, expected.dual_status),
-      Field("primal_or_dual_infeasible",
-            &ProblemStatus::primal_or_dual_infeasible,
-            expected.primal_or_dual_infeasible));
-}
-
 Matcher<Termination> TerminationIsOptimal() {
   return AllOf(
       Field("reason", &Termination::reason, TerminationReason::kOptimal),
       Field("problem_status", &Termination::problem_status,
-            ProblemStatusIs({.primal_status = FeasibilityStatus::kFeasible,
+            Eq(ProblemStatus{.primal_status = FeasibilityStatus::kFeasible,
                              .dual_status = FeasibilityStatus::kFeasible,
                              .primal_or_dual_infeasible = false})));
 }

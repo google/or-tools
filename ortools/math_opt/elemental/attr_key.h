@@ -15,6 +15,7 @@
 #define ORTOOLS_MATH_OPT_ELEMENTAL_ATTR_KEY_H_
 
 #include <array>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <ostream>
@@ -105,10 +106,6 @@ class AttrKey {
   }
 
   // `AttrKey` is comparable (ordering is lexicographic) and hashable.
-  //
-  // TODO(b/365998156): post C++ 20, replace by spaceship operator (with all
-  // comparison operators below). Do NOT use the default generated operator (see
-  // below).
   friend constexpr bool operator==(const AttrKey& l, const AttrKey& r) {
     // This is much faster than using the default generated `operator==`.
     for (int i = 0; i < n; ++i) {
@@ -119,38 +116,17 @@ class AttrKey {
     return true;
   }
 
-  friend constexpr bool operator<(const AttrKey& l, const AttrKey& r) {
-    // This is much faster than using the default generated `operator<`.
+  friend constexpr std::strong_ordering operator<=>(const AttrKey& l,
+                                                    const AttrKey& r) {
+    // This is much faster than using the default generated `operator<=>`.
     for (int i = 0; i < n; ++i) {
-      if (l.element_ids_[i] < r.element_ids_[i]) {
-        return true;
-      }
-      if (l.element_ids_[i] > r.element_ids_[i]) {
-        return false;
+      if (const std::strong_ordering cmp =
+              l.element_ids_[i] <=> r.element_ids_[i];
+          cmp != 0) {
+        return cmp;
       }
     }
-    return false;
-  }
-
-  friend constexpr bool operator<=(const AttrKey& l, const AttrKey& r) {
-    // This is much faster than using the default generated `operator<`.
-    for (int i = 0; i < n; ++i) {
-      if (l.element_ids_[i] < r.element_ids_[i]) {
-        return true;
-      }
-      if (l.element_ids_[i] > r.element_ids_[i]) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  friend constexpr bool operator>(const AttrKey& l, const AttrKey& r) {
-    return r < l;
-  }
-
-  friend constexpr bool operator>=(const AttrKey& l, const AttrKey& r) {
-    return r <= l;
+    return std::strong_ordering::equal;
   }
 
   template <typename H>
@@ -268,12 +244,8 @@ class AttrKey0RawSet {
     }
 
     // Equality.
-    friend bool operator==(const IteratorImpl& l, const IteratorImpl& r) {
-      return l.value_ == r.value_;
-    }
-    friend bool operator!=(const IteratorImpl& l, const IteratorImpl& r) {
-      return !(l == r);
-    }
+    friend bool operator==(const IteratorImpl& l,
+                           const IteratorImpl& r) = default;
 
    private:
     friend class AttrKey0RawSet;

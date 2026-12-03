@@ -24,7 +24,6 @@
 #include "absl/container/flat_hash_set.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
-#include "ortools/base/stl_util.h"
 
 namespace operations_research::math_opt {
 
@@ -252,11 +251,11 @@ bool ThreadSafeIdMap<V>::Erase(const int64_t key) {
 template <typename V>
 void ThreadSafeIdMap<V>::ApplyPendingModifications() {
   if (!pending_deletes_.empty()) {
-    gtl::STLEraseAllFromSequenceIf(
-        &elements_, [this](const std::pair<int64_t, std::unique_ptr<V>>& entry)
-                        ABSL_SHARED_LOCKS_REQUIRED(mutex_) {
-                          return pending_deletes_.contains(entry.first);
-                        });
+    std::erase_if(elements_,
+                  [this](const std::pair<int64_t, std::unique_ptr<V>>& entry)
+                      ABSL_SHARED_LOCKS_REQUIRED(mutex_) {
+                        return pending_deletes_.contains(entry.first);
+                      });
     pending_deletes_.clear();
   }
   for (auto& kv : pending_inserts_) {

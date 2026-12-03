@@ -62,8 +62,6 @@ class Sos1Constraint final : public ModelStorageItem {
 
   friend inline bool operator==(const Sos1Constraint& lhs,
                                 const Sos1Constraint& rhs);
-  friend inline bool operator!=(const Sos1Constraint& lhs,
-                                const Sos1Constraint& rhs);
   template <typename H>
   friend H AbslHashValue(H h, const Sos1Constraint& constraint);
   friend std::ostream& operator<<(std::ostream& ostr,
@@ -111,10 +109,6 @@ std::vector<Variable> Sos1Constraint::NonzeroVariables() const {
 
 bool operator==(const Sos1Constraint& lhs, const Sos1Constraint& rhs) {
   return lhs.id_ == rhs.id_ && lhs.storage() == rhs.storage();
-}
-
-bool operator!=(const Sos1Constraint& lhs, const Sos1Constraint& rhs) {
-  return !(lhs == rhs);
 }
 
 template <typename H>

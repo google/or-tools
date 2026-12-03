@@ -86,6 +86,7 @@ or_cc_test(
     name = "elemental_test",
     srcs = ["elemental_test.cc"],
     deps = [
+        ":arrays",
         ":attr_key",
         ":attributes",
         ":derived_data",
@@ -553,7 +554,6 @@ or_cc_library(
     name = "thread_safe_id_map",
     hdrs = ["thread_safe_id_map.h"],
     deps = [
-        "//ortools/base:stl_util",
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/synchronization",

@@ -217,8 +217,7 @@ absl::Status CheckStringArray(const py::array& strings) {
 template <typename InRange>
 absl::Status CheckForDuplicates(const InRange& values) {
   // `py::array_t<T>` has no `value_type`.
-  using T = std::remove_cv_t<
-      std::remove_reference_t<decltype(std::declval<InRange>()[0])>>;
+  using T = std::remove_cvref_t<decltype(std::declval<InRange>()[0])>;
   absl::flat_hash_set<T> seen;
   seen.reserve(values.size());
   for (int i = 0; i < values.size(); ++i) {
