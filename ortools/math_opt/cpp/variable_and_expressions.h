@@ -635,7 +635,6 @@ inline std::ostream& operator<<(std::ostream& ostr,
                                 const QuadraticTermKey& key);
 
 inline bool operator==(QuadraticTermKey lhs, QuadraticTermKey rhs);
-inline bool operator!=(QuadraticTermKey lhs, QuadraticTermKey rhs);
 
 // Represents a quadratic term in a sum: coefficient * variable_1 * variable_2.
 // Invariant:
@@ -1978,10 +1977,6 @@ std::ostream& operator<<(std::ostream& ostr, const QuadraticTermKey& key) {
 
 bool operator==(const QuadraticTermKey lhs, const QuadraticTermKey rhs) {
   return lhs.storage() == rhs.storage() && lhs.typed_id() == rhs.typed_id();
-}
-
-bool operator!=(const QuadraticTermKey lhs, const QuadraticTermKey rhs) {
-  return !(lhs == rhs);
 }
 
 ////////////////////////////////////////////////////////////////////////////////

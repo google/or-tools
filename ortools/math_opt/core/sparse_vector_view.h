@@ -101,7 +101,6 @@ class SparseVectorView {
     inline internal::ArrowOperatorProxy<reference> operator->() const;
     const_iterator& operator++();
     bool operator==(const const_iterator& other) const;
-    bool operator!=(const const_iterator& other) const;
 
    private:
     friend class SparseVectorView;
@@ -214,12 +213,6 @@ bool SparseVectorView<T>::const_iterator::operator==(
     const const_iterator& other) const {
   DCHECK_EQ(view_, other.view_);
   return index_ == other.index_;
-}
-
-template <typename T>
-bool SparseVectorView<T>::const_iterator::operator!=(
-    const const_iterator& other) const {
-  return !(*this == other);
 }
 
 template <typename T>

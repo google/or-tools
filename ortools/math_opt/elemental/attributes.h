@@ -312,7 +312,7 @@ template <typename AttrT>
 static constexpr int GetIndexIfAttr() {
   using Tuple = AllAttrTypeDescriptors;
   return ApplyOnIndexRange<std::tuple_size_v<Tuple>>([]<int... i>() {
-    return ((std::is_same_v<std::remove_cv_t<std::remove_reference_t<AttrT>>,
+    return ((std::is_same_v<std::remove_cvref_t<AttrT>,
                             typename std::tuple_element_t<i, Tuple>::AttrType>
                  ? (i + 1)
                  : 0) +

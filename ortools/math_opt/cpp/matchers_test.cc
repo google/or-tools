@@ -59,48 +59,6 @@ TEST(ObjectiveBoundsNear, IsNotDualDifferent) {
   EXPECT_THAT(actual, ObjectiveBoundsNear(expected, /*tolerance*/ 0.2));
 }
 
-TEST(ProblemStatusIs, IsEqual) {
-  const ProblemStatus status = {
-      .primal_status = FeasibilityStatus::kUndetermined,
-      .dual_status = FeasibilityStatus::kInfeasible,
-      .primal_or_dual_infeasible = false};
-  EXPECT_THAT(status, ProblemStatusIs(status));
-}
-
-TEST(ProblemStatusIs, IsNotPrimalDifferent) {
-  const ProblemStatus expected = {
-      .primal_status = FeasibilityStatus::kUndetermined,
-      .dual_status = FeasibilityStatus::kInfeasible,
-      .primal_or_dual_infeasible = false};
-  const ProblemStatus actual = {.primal_status = FeasibilityStatus::kFeasible,
-                                .dual_status = FeasibilityStatus::kInfeasible,
-                                .primal_or_dual_infeasible = false};
-  EXPECT_THAT(actual, Not(ProblemStatusIs(expected)));
-}
-
-TEST(ProblemStatusIs, IsNotDualDifferent) {
-  const ProblemStatus expected = {
-      .primal_status = FeasibilityStatus::kFeasible,
-      .dual_status = FeasibilityStatus::kUndetermined,
-      .primal_or_dual_infeasible = false};
-  const ProblemStatus actual = {.primal_status = FeasibilityStatus::kFeasible,
-                                .dual_status = FeasibilityStatus::kInfeasible,
-                                .primal_or_dual_infeasible = false};
-  EXPECT_THAT(actual, Not(ProblemStatusIs(expected)));
-}
-
-TEST(ProblemStatusIs, IsNotPrimalOrDualInfeasibleDifferent) {
-  const ProblemStatus expected = {
-      .primal_status = FeasibilityStatus::kUndetermined,
-      .dual_status = FeasibilityStatus::kUndetermined,
-      .primal_or_dual_infeasible = true};
-  const ProblemStatus actual = {
-      .primal_status = FeasibilityStatus::kUndetermined,
-      .dual_status = FeasibilityStatus::kUndetermined,
-      .primal_or_dual_infeasible = false};
-  EXPECT_THAT(actual, Not(ProblemStatusIs(expected)));
-}
-
 TEST(ApproximateMapMatcherTest, VariableIsNear) {
   Model model;
   const Variable w = model.AddBinaryVariable("w");

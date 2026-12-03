@@ -247,9 +247,8 @@ struct AsMapTestKey {
     return H::combine(std::move(h), k.storage, k.id);
   }
 
-  friend bool operator==(const AsMapTestKey& lhs, const AsMapTestKey& rhs) {
-    return lhs.storage == rhs.storage && lhs.id == rhs.id;
-  }
+  friend bool operator==(const AsMapTestKey& lhs,
+                         const AsMapTestKey& rhs) = default;
 
   friend std::ostream& operator<<(std::ostream& out, const AsMapTestKey& k) {
     out << "{ storage: " << k.storage << ", id: " << k.id << " }";

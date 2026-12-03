@@ -161,8 +161,10 @@ class ModelStorageV2 {
   // Returns true if this id has been created and not yet deleted.
   inline bool has_variable(VariableId id) const;
 
-  ABSL_DEPRECATED("Use Variables() instead")
-  std::vector<VariableId> variables() const { return Variables(); }
+  [[deprecated("Use Variables() instead")]]
+  std::vector<VariableId> variables() const {
+    return Variables();
+  }
 
   // The VariableIds in use (not deleted), order not defined.
   std::vector<VariableId> Variables() const;
@@ -317,7 +319,7 @@ class ModelStorageV2 {
   inline void clear_objective(ObjectiveId id);
 
   // The variables with nonzero linear objective coefficients.
-  ABSL_DEPRECATED("Use LinearObjectiveNonzeros instead")
+  [[deprecated("Use LinearObjectiveNonzeros instead")]]
   inline const absl::flat_hash_map<VariableId, double>& linear_objective(
       ObjectiveId id) const;
 
@@ -414,10 +416,9 @@ class ModelStorageV2 {
 
   // Accesses the data object that fully represents a single atomic constraint.
   template <typename IdType>
-  ABSL_DEPRECATED("Prefer GetConstraintData")
-  inline const
-      typename AtomicConstraintTraits<IdType>::ConstraintData& constraint_data(
-          IdType id) const;
+  [[deprecated("Prefer GetConstraintData")]]
+  inline const typename AtomicConstraintTraits<IdType>::ConstraintData&
+  constraint_data(IdType id) const;
 
   template <typename IdType>
   inline typename AtomicConstraintTraits<IdType>::ConstraintData
@@ -462,13 +463,13 @@ class ModelStorageV2 {
   // structurally (i.e., has a coefficient, possibly zero). Order is not
   // defined.
   template <typename IdType>
-  ABSL_DEPRECATED("Will be deleted when Elemental turns on")
+  [[deprecated("Will be deleted when Elemental turns on")]]
   inline std::vector<IdType> ConstraintsWithVariable(
       VariableId variable_id) const;
 
   // Returns the variables appearing in the constraint. Order is not defined.
   template <typename IdType>
-  ABSL_DEPRECATED("Will be deleted when Elemental turns on")
+  [[deprecated("Will be deleted when Elemental turns on")]]
   inline std::vector<VariableId> VariablesInConstraint(IdType id) const;
 
   //////////////////////////////////////////////////////////////////////////////
@@ -483,7 +484,7 @@ class ModelStorageV2 {
   // See FromModelProto() to build a ModelStorage from a proto.
   absl::StatusOr<ModelProto> ExportModelV2(bool remove_names = false) const;
 
-  ABSL_DEPRECATED("Use ExportModelV2 instead")
+  [[deprecated("Use ExportModelV2 instead")]]
   ModelProto ExportModel(const bool remove_names = false) const {
     auto result = ExportModelV2(remove_names);
     CHECK_OK(result);
@@ -532,7 +533,7 @@ class ModelStorageV2 {
   absl::StatusOr<std::optional<ModelUpdateProto>> ExportModelUpdateV2(
       UpdateTrackerId update_tracker, bool remove_names = false) const;
 
-  ABSL_DEPRECATED("Use ExportUpdateModelV2 instead")
+  [[deprecated("Use ExportUpdateModelV2 instead")]]
   std::optional<ModelUpdateProto> ExportModelUpdate(
       const UpdateTrackerId update_tracker,
       const bool remove_names = false) const {

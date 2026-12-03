@@ -13,6 +13,7 @@
 
 #include "ortools/math_opt/elemental/attr_key.h"
 
+#include <compare>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -149,20 +150,26 @@ TEST(AttrKeyTest, ComparisonOperators) {
         EXPECT_FALSE(a[i] < a[j]);
         EXPECT_TRUE(a[i] <= a[j]);
         EXPECT_TRUE(a[i] == a[j]);
+        EXPECT_FALSE(a[i] != a[j]);
         EXPECT_TRUE(a[i] >= a[j]);
         EXPECT_FALSE(a[i] > a[j]);
+        EXPECT_EQ(a[i] <=> a[j], std::strong_ordering::equal);
       } else if (i < j) {
         EXPECT_TRUE(a[i] < a[j]);
         EXPECT_TRUE(a[i] <= a[j]);
         EXPECT_FALSE(a[i] == a[j]);
+        EXPECT_TRUE(a[i] != a[j]);
         EXPECT_FALSE(a[i] >= a[j]);
         EXPECT_FALSE(a[i] > a[j]);
+        EXPECT_EQ(a[i] <=> a[j], std::strong_ordering::less);
       } else {
         EXPECT_FALSE(a[i] < a[j]);
         EXPECT_FALSE(a[i] <= a[j]);
         EXPECT_FALSE(a[i] == a[j]);
+        EXPECT_TRUE(a[i] != a[j]);
         EXPECT_TRUE(a[i] >= a[j]);
         EXPECT_TRUE(a[i] > a[j]);
+        EXPECT_EQ(a[i] <=> a[j], std::strong_ordering::greater);
       }
     }
   }

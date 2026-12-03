@@ -15,13 +15,12 @@
 
 #include <cstdint>
 #include <limits>
-#include <tuple>
-#include <utility>
 
 #include "absl/log/check.h"
 #include "absl/status/status.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
+#include "ortools/math_opt/elemental/arrays.h"
 #include "ortools/math_opt/elemental/attr_key.h"
 #include "ortools/math_opt/elemental/attributes.h"
 #include "ortools/math_opt/elemental/derived_data.h"
@@ -86,29 +85,14 @@ class ElementTest : public testing::Test {
   constexpr static ElementType kElementType = Proxy::kType;
 };
 
-// Returns a `std::tuple<ElementTypeProxy<kElements[0]>, ...,
-// ElementTypeProxy<kElements[kElements.size() - 1]>>`
-template <int... I>
-constexpr auto MakeProxyTuple(std::integer_sequence<int, I...>) {
-  return std::make_tuple(ElementTypeProxy<kElements[I]>{}...);
-}
-
-// After C++20, this can be replaced by a lambda. C++17 does not allow lambdas
-// in unevaluated contexts.
-struct AllElementTypesCpp17Helper {
-  template <typename... Args>
-  auto operator()(Args...) const {
-    return ::testing::Types<Args...>{};
-  }
-};
-
 // A ::testing::Types<ElementTypeProxy<ElementType::kVariable>,
 //                    ElementTypeProxy<ElementType::kLinearConstraint>,
 //                    ...>;
 // with a value for each ElementType in kElements.
-using AllElementTypes = decltype(std::apply(
-    AllElementTypesCpp17Helper{},
-    MakeProxyTuple(std::make_integer_sequence<int, kElements.size()>())));
+using AllElementTypes =
+    decltype(ApplyOnIndexRange<kElements.size()>([]<int... I>() {
+      return ::testing::Types<ElementTypeProxy<kElements[I]>...>{};
+    }));
 
 TYPED_TEST_SUITE(ElementTest, AllElementTypes);
 
