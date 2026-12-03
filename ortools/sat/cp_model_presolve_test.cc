@@ -2792,6 +2792,41 @@ TEST(PresolveCpModelTest, IntProdWithXEqualTwoX) {
   EXPECT_THAT(expected_mapping_model, testing::EqualsProto(mapping_model));
 }
 
+TEST(PresolveCpModelTest, IntProdSquareWithConstantFactor) {
+  // Regression test for https://github.com/google/or-tools/issues/5700.
+  // Presolving x == 3 * x * x for x in [0, 3] used to abort in
+  // GetLiteralRepresentative(): after dividing out the constant factor 3,
+  // x is rewritten as an affine function of a new variable and then fixed
+  // to 0 by the square rule, but the "all boolean" rewrite still treated
+  // it as a literal. The same abort happened for the other variants below.
+  const auto solve = [](int64_t lb, int64_t ub, int64_t constant) {
+    CpModelProto model;
+    IntegerVariableProto* var = model.add_variables();
+    var->add_domain(lb);
+    var->add_domain(ub);
+    ConstraintProto* ct = model.add_constraints();
+    LinearArgumentProto* prod = ct->mutable_int_prod();
+    prod->mutable_target()->add_vars(0);
+    prod->mutable_target()->add_coeffs(1);
+    prod->add_exprs()->set_offset(constant);
+    LinearExpressionProto* e1 = prod->add_exprs();
+    e1->add_vars(0);
+    e1->add_coeffs(1);
+    LinearExpressionProto* e2 = prod->add_exprs();
+    e2->add_vars(0);
+    e2->add_coeffs(1);
+    Model m;
+    const CpSolverResponse response = SolveCpModel(model, &m);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    ASSERT_EQ(response.solution_size(), 1);
+    EXPECT_EQ(response.solution(0), 0);
+  };
+  solve(0, 3, 3);
+  solve(-3, 0, -3);
+  solve(-2, 0, -2);
+  solve(-4, 0, -4);
+}
+
 TEST(PresolveCpModelTest, IntProdWithConstantProduct) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 2000 ] }

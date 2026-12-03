@@ -1769,6 +1769,23 @@ FeasibilityStatus CpConstraintPresolver::PresolveIntProd(int c) {
     literals.push_back(lit);
   }
 
+  // Do not rewrite to bool_and/bool_or when the target or an expression
+  // has just been fixed: it may have been rewritten above as an affine
+  // function of another variable, e.g. when dividing out the constant
+  // factor, in which case it is not a usable literal and canonicalizing
+  // the new constraints would abort. The constraint will be presolved
+  // again later, once the fixed values have been propagated.
+  if (context_->IsFixed(target_expr)) {
+    update_if_needed();
+    return kOk;
+  }
+  for (const LinearExpressionProto& expr : new_prod.exprs()) {
+    if (context_->IsFixed(expr)) {
+      update_if_needed();
+      return kOk;
+    }
+  }
+
   // This is a Boolean constraint!
   context_->UpdateRuleStats("int_prod: all boolean");
   context_->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
