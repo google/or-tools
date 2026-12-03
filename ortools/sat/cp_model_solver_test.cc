@@ -316,6 +316,83 @@ TEST(SolveCpModelTest, NoOverlapWithEnforcementLiteral) {
   EXPECT_EQ(count, 2 + 3 * 4);
 }
 
+TEST(SolveCpModelTest, NoOverlapStrongPropagationWithFixedSearch) {
+  // Regression test for https://github.com/google/or-tools/issues/5701.
+  // With use_strong_propagation_in_disjunctive and FIXED_SEARCH, the
+  // no_overlap was not enforced at all when the pairwise precedence literals
+  // were not created (enforced constraint, or too many intervals), and the
+  // solver returned an infeasible solution.
+  {
+    // Enforced no_overlap: b = 1 would overlap [0, 2) and [1, 2).
+    CpModelProto model_proto;
+    const int b = AddVariable(0, 1, &model_proto);
+    const int i0 = AddInterval(0, 2, 2, &model_proto);
+    const int i1 = AddInterval(2, 1, 3, &model_proto);
+    const int i2 = AddInterval(1, 1, 2, &model_proto);
+
+    ConstraintProto* no_overlap = model_proto.add_constraints();
+    no_overlap->add_enforcement_literal(b);
+    no_overlap->mutable_no_overlap()->add_intervals(i0);
+    no_overlap->mutable_no_overlap()->add_intervals(i1);
+    no_overlap->mutable_no_overlap()->add_intervals(i2);
+
+    model_proto.mutable_objective()->add_vars(b);
+    model_proto.mutable_objective()->add_coeffs(1);
+
+    Model model;
+    SatParameters params;
+    params.set_num_workers(1);
+    params.set_cp_model_presolve(false);
+    params.set_search_branching(SatParameters::FIXED_SEARCH);
+    params.set_use_strong_propagation_in_disjunctive(true);
+    model.Add(NewSatParameters(params));
+
+    const CpSolverResponse response = SolveCpModel(model_proto, &model);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.solution(b), 0);
+  }
+  {
+    // No enforcement literal and no precedence literals created
+    // (max_size_to_create_precedence_literals_in_disjunctive = 0): the
+    // model is infeasible since [x + 1, x + 2) overlaps another interval
+    // for both values of x.
+    CpModelProto model_proto;
+    const int x = AddVariable(0, 1, &model_proto);
+    const int i0 = AddInterval(0, 2, 2, &model_proto);
+    const int i1 = AddInterval(2, 1, 3, &model_proto);
+    const int i2 = model_proto.constraints_size();
+    IntervalConstraintProto* interval =
+        model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(x);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_start()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+    interval->mutable_end()->add_vars(x);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(2);
+
+    ConstraintProto* no_overlap = model_proto.add_constraints();
+    no_overlap->mutable_no_overlap()->add_intervals(i0);
+    no_overlap->mutable_no_overlap()->add_intervals(i1);
+    no_overlap->mutable_no_overlap()->add_intervals(i2);
+
+    model_proto.mutable_objective()->add_vars(x);
+    model_proto.mutable_objective()->add_coeffs(-1);
+
+    Model model;
+    SatParameters params;
+    params.set_num_workers(1);
+    params.set_cp_model_presolve(false);
+    params.set_search_branching(SatParameters::FIXED_SEARCH);
+    params.set_use_strong_propagation_in_disjunctive(true);
+    params.set_max_size_to_create_precedence_literals_in_disjunctive(0);
+    model.Add(NewSatParameters(params));
+
+    const CpSolverResponse response = SolveCpModel(model_proto, &model);
+    EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
+  }
+}
+
 TEST(SolveCpModelTest, NoOverlap2DWithEnforcementLiteral) {
   CpModelProto model_proto;
   const int enforcement = AddVariable(0, 1, &model_proto);
