@@ -843,7 +843,7 @@ class CpModel(cmh.CpBaseModel):
         if min_level > 0:
             raise ValueError("Reservoir constraint must have a min_level <= 0")
 
-        if not times:
+        if len(times) == 0:
             raise ValueError("Reservoir constraint must have a non-empty times array")
 
         return self._add_reservoir(
