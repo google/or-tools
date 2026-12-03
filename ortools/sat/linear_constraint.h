@@ -101,16 +101,16 @@ struct LinearConstraint {
   // re-allocate if the size is different to always be tight in memory.
   void resize(int size) {
     if (size == num_terms) return;
-    IntegerVariable* tmp_vars = new IntegerVariable[size];
-    IntegerValue* tmp_coeffs = new IntegerValue[size];
+    auto tmp_vars = std::make_unique_for_overwrite<IntegerVariable[]>(size);
+    auto tmp_coeffs = std::make_unique_for_overwrite<IntegerValue[]>(size);
     const int to_copy = std::min(size, num_terms);
     if (to_copy > 0) {
-      memcpy(tmp_vars, vars.get(), sizeof(IntegerVariable) * to_copy);
-      memcpy(tmp_coeffs, coeffs.get(), sizeof(IntegerValue) * to_copy);
+      memcpy(tmp_vars.get(), vars.get(), sizeof(IntegerVariable) * to_copy);
+      memcpy(tmp_coeffs.get(), coeffs.get(), sizeof(IntegerValue) * to_copy);
     }
     num_terms = size;
-    vars.reset(tmp_vars);
-    coeffs.reset(tmp_coeffs);
+    vars = std::move(tmp_vars);
+    coeffs = std::move(tmp_coeffs);
   }
 
   std::string DebugString() const {

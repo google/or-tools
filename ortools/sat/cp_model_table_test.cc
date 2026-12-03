@@ -287,6 +287,37 @@ TEST(FullyCompressTuplesTest, ConvertAnyValueRepresentation2) {
   EXPECT_EQ(result, expected);
 }
 
+TEST(CompressTuplesTest, PreserveFirstColumn) {
+  const std::vector<int64_t> domain_sizes = {2, 2};
+  std::vector<std::vector<int64_t>> tuples = {
+      {0, 0},
+      {0, 1},
+      {1, 0},
+      {1, 1},
+  };
+  CompressTuples(domain_sizes, &tuples, /*compress_first_column=*/false);
+  const std::vector<std::vector<int64_t>> expected_tuples = {
+      {0, kTableAnyValue},
+      {1, kTableAnyValue},
+  };
+  EXPECT_EQ(tuples, expected_tuples);
+}
+
+TEST(FullyCompressTuplesTest, PreserveFirstColumn) {
+  const std::vector<int64_t> domain_sizes = {4, 4, 4, 4};
+  std::vector<std::vector<int64_t>> tuples = {
+      {0, 0, 0, 0}, {0, 1, 0, 0}, {1, 0, 0, 0}, {1, 1, 0, 0},
+      {0, 0, 2, 0}, {0, 1, 2, 0}, {1, 0, 2, 0}, {1, 1, 2, 0},
+  };
+  const auto result = FullyCompressTuples(domain_sizes, &tuples,
+                                          /*compress_first_column=*/false);
+  const std::vector<std::vector<absl::InlinedVector<int64_t, 2>>> expected = {
+      {{0}, {0, 1}, {0, 2}, {0}},
+      {{1}, {0, 1}, {0, 2}, {0}},
+  };
+  EXPECT_EQ(result, expected);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

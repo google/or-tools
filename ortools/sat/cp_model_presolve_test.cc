@@ -3841,7 +3841,7 @@ TEST(PresolveCpModelTest, ExpandMaximizeObjective) {
         domain: [ 3, 3 ]
       }
     }
-    objective { vars: -3 coeffs: 2 scaling_factor: -1 offset: 1 }
+    objective { vars: 2 coeffs: -2 scaling_factor: -1 offset: 1 }
   )pb");
   SatParameters params;
   params.set_keep_all_feasible_solutions_in_presolve(true);
@@ -3880,7 +3880,7 @@ TEST(PresolveCpModelTest, ExpandMaximizeObjectiveWithOppositeCoeff) {
         domain: [ 3, 3 ]
       }
     }
-    objective { vars: -3 coeffs: 2 scaling_factor: -1 offset: 1 }
+    objective { vars: 2 coeffs: -2 scaling_factor: -1 offset: 1 }
   )pb");
 
   SatParameters params;
@@ -4534,9 +4534,9 @@ TEST(PresolveCpModelTest, ObjectiveWithLargeCoefficient) {
     variables { domain: [ 0, 1 ] }
     variables { domain: [ 0, 1 ] }
     objective: {
-      vars: [ -1, -2, -3 ]
+      vars: [ 0, 1, 2 ]
       scaling_factor: -1.0
-      coeffs: [ 194833170077, 3656800, 19394221124 ]
+      coeffs: [ -194833170077, -3656800, -19394221124 ]
     }
   )pb");
   SatParameters params;
@@ -11175,6 +11175,223 @@ TEST(PresolveCpModelTest, ExpandTableAfterEarlierExpansionDemotesTableVar) {
   const CpSolverResponse response = Solve(model_proto);
   ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
   EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+}
+
+TEST(PresolveCpModelTest,
+     DegreeTwoAndDuplicatePresolveCanonicalizeBeforeCopyingVariables) {
+  // Exercises degree-2 AMO resolution and duplicate-constraint target equality
+  // creation when an earlier equality in the same pass demotes a variable.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
+    constraints {
+      linear {
+        vars: [ 1, 2 ]
+        coeffs: [ 1, -1 ]
+        domain: [ 0, 0 ]
+      }
+    }
+    constraints { exactly_one { literals: [ 0, 1 ] } }
+    constraints { exactly_one { literals: [ -1, 3 ] } }
+    constraints {
+      lin_max {
+        target { vars: 4 coeffs: 1 }
+        exprs { vars: 6 coeffs: 1 }
+        exprs { vars: 7 coeffs: 1 }
+      }
+    }
+    constraints {
+      lin_max {
+        target { vars: 5 coeffs: 1 }
+        exprs { vars: 6 coeffs: 1 }
+        exprs { vars: 7 coeffs: 1 }
+      }
+    }
+    constraints {
+      lin_max {
+        target { vars: 5 coeffs: 1 }
+        exprs { vars: 4 coeffs: 1 }
+        exprs { offset: 2 }
+      }
+    }
+    constraints {
+      lin_max {
+        target { vars: 6 coeffs: 1 }
+        exprs { vars: 4 coeffs: 1 }
+        exprs { offset: 2 }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+  const CpSolverResponse response = Solve(initial_model);
+  ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(initial_model, response.solution()));
+}
+
+TEST(PresolveCpModelTest,
+     DetectDuplicateConstraintsPreservesTighterDuplicateWhenRepBecomesTrivial) {
+  // Mirrors 2024_aircraft-disassembly_B737NG-600-04-Anon_no_presolve: c0, c1,
+  // and c2 share (vars: [0, 1], coeffs: [1, -1]) with different linear domains.
+  // After tightening v0 to {43, 46} and v1 to [47, 48], v0 - v1 is in [-5, -1],
+  // so c1 ([-104, -4]) is still constraining while c0 ([-104, 0]) is redundant;
+  // merging their RHS domains into c0 must preserve [-104, -4].
+  CpModelProto cp_model = ParseTestProto(R"pb(
+    variables { domain: [ 17, 121 ] }
+    variables { domain: [ 17, 121 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+        domain: [ -104, 0 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+        domain: [ -104, -4 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+        domain: [ -104, 3 ]
+      }
+    }
+  )pb");
+  Model model;
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &cp_model, &mapping_model);
+  std::vector<int> mapping;
+  CpModelPresolver presolver(&context, &mapping);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+
+  ASSERT_TRUE(
+      !context.IntersectDomainWith(0, Domain::FromValues({43, 46})).unsat());
+  ASSERT_TRUE(!context.IntersectDomainWith(1, Domain(47, 48)).unsat());
+  ASSERT_EQ(presolver.DetectDuplicateConstraints(), kOk);
+  context.WriteVariableDomainsToProto();
+
+  const CpSolverResponse response = Solve(cp_model);
+  ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.solution(0), 43);
+  EXPECT_LE(response.solution(0) - response.solution(1), -4);
+}
+
+TEST(PresolveCpModelTest,
+     DetectDuplicateConstraintsHandlesFalsifiedRepresentativeGroup) {
+  // c0, c1, and c2 share enforcement literals [0, 1] and linear expression v2
+  // (in [0, 2]) with domains [0, 0], [1, 1], and [0, 1]. Merging c0 and c1
+  // yields an empty domain, so MarkConstraintAsFalse rewrites c0 into 0 => ~1
+  // (kBoolAnd), and c2 must still be removed as part of the same duplicate
+  // group.
+  CpModelProto cp_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 2 ] }
+    constraints {
+      enforcement_literal: [ 0, 1 ]
+      linear {
+        vars: [ 2 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 0 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 0, 1 ]
+      linear {
+        vars: [ 2 ]
+        coeffs: [ 1 ]
+        domain: [ 1, 1 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 0, 1 ]
+      linear {
+        vars: [ 2 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 1 ]
+      }
+    }
+  )pb");
+  Model model;
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &cp_model, &mapping_model);
+  std::vector<int> mapping;
+  CpModelPresolver presolver(&context, &mapping);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+  ASSERT_EQ(cp_model.constraints(2).constraint_case(),
+            ConstraintProto::kLinear);
+
+  ASSERT_EQ(presolver.DetectDuplicateConstraints(), kOk);
+  EXPECT_EQ(cp_model.constraints(0).constraint_case(),
+            ConstraintProto::kBoolAnd);
+  EXPECT_EQ(cp_model.constraints(2).constraint_case(),
+            ConstraintProto::CONSTRAINT_NOT_SET);
+}
+
+TEST(PresolveCpModelTest,
+     ExtractEncodingFromLinearUsesLiteralRepresentativesAfterEarlierDemotion) {
+  // v0 is already an encoding literal for (v4 == 1). During
+  // ExtractEncodingFromLinear(), processing the first linear equality
+  // (v4 = 1*v1 + 2*v2 + 3*v3) with exactly_one(v1, v2, v3) calls
+  // InsertVarValueEncoding(v1, v4, 1), demoting v1 -> v0. Processing the second
+  // linear equality (v5 = 1*v1 + 1*v2 + 3*v3) in the same pass must use
+  // GetLiteralRepresentative(v1) when emitting implications and bool_or.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
+    constraints {
+      enforcement_literal: [ 0 ]
+      linear {
+        vars: [ 4 ]
+        coeffs: [ 1 ]
+        domain: [ 1, 1 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ -1 ]
+      linear {
+        vars: [ 4 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 0, 2, 5 ]
+      }
+    }
+    constraints { exactly_one { literals: [ 1, 2, 3 ] } }
+    constraints {
+      linear {
+        vars: [ 4, 1, 2, 3 ]
+        coeffs: [ 1, -1, -2, -3 ]
+        domain: [ 0, 0 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 5, 1, 2, 3 ]
+        coeffs: [ 1, -1, -1, -3 ]
+        domain: [ 0, 0 ]
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+  const CpSolverResponse response = Solve(initial_model);
+  ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(initial_model, response.solution()));
 }
 
 }  // namespace

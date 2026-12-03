@@ -49,6 +49,7 @@
 #include "absl/strings/string_view.h"
 #include "absl/strings/strip.h"
 #include "absl/synchronization/mutex.h"
+#include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "google/protobuf/arena.h"
 #include "google/protobuf/text_format.h"
@@ -102,6 +103,7 @@
 #include "ortools/sat/violation_ls.h"
 #include "ortools/sat/work_assignment.h"
 #include "ortools/util/deterministic_time.h"
+#include "ortools/util/full_precision_inequalities.h"
 #include "ortools/util/logging.h"
 #include "ortools/util/random_engine.h"
 #include "ortools/util/sigint.h"
@@ -1347,12 +1349,16 @@ class FeasibilityPumpSolver : public SubSolver {
     shared_->stat_tables->AddTimingStat(*this);
   }
 
-  bool IsDone() override { return shared_->SearchIsDone(); }
+  bool IsDone() override {
+    if (shared_->SearchIsDone()) return true;
+    absl::MutexLock mutex_lock(mutex_);
+    return is_done_ && dtime_since_last_sync_ == 0.0;
+  }
 
   bool TaskIsAvailable() override {
     if (shared_->SearchIsDone()) return false;
     absl::MutexLock mutex_lock(mutex_);
-    return previous_task_is_completed_;
+    return !is_done_ && previous_task_is_completed_;
   }
 
   std::function<void()> GenerateTask(int64_t /*task_id*/) override {
@@ -1372,7 +1378,10 @@ class FeasibilityPumpSolver : public SubSolver {
               0.0, time_limit->GetElapsedDeterministicTime() - init_dtime);
           // No new task will be scheduled for this worker if there is no
           // linear relaxation.
-          if (local_model_->Get<FeasibilityPump>() == nullptr) return;
+          if (local_model_->Get<FeasibilityPump>() == nullptr) {
+            is_done_ = true;
+            return;
+          }
           solving_first_chunk_ = false;
           // Abort first chunk and allow to schedule the next.
           previous_task_is_completed_ = true;
@@ -1386,11 +1395,16 @@ class FeasibilityPumpSolver : public SubSolver {
       if (!feasibility_pump->Solve()) {
         shared_->response->NotifyThatImprovingProblemIsInfeasible(name());
       }
+      const bool fp_is_done = feasibility_pump->IsDone();
 
       {
         absl::MutexLock mutex_lock(mutex_);
         dtime_since_last_sync_ +=
             time_limit->GetElapsedDeterministicTime() - saved_dtime;
+        if (fp_is_done) {
+          is_done_ = true;
+          return;
+        }
       }
 
       // Abort if the problem is solved.
@@ -1422,6 +1436,7 @@ class FeasibilityPumpSolver : public SubSolver {
 
   double dtime_since_last_sync_ ABSL_GUARDED_BY(mutex_) = 0.0;
   bool previous_task_is_completed_ ABSL_GUARDED_BY(mutex_) = true;
+  bool is_done_ ABSL_GUARDED_BY(mutex_) = false;
 };
 
 // A Subsolver that generates LNS solves from a given neighborhood.
@@ -2906,6 +2921,7 @@ class CpModelSolver {
   void AddSigintHandler();
   bool ValidateInputProto();
   bool CopyInputProto();
+  void AppendTimeoutResponseWithImpliedBounds();
 
   // Presolve.
   virtual bool Presolve();
@@ -3005,7 +3021,8 @@ void CpModelSolver::AddSetTimingInResponsePostprocessor() {
   shared_response_manager_->AddResponsePostprocessor(
       [&, wall_timer, user_timer](CpSolverResponse* response) {
         response->set_wall_time(wall_timer->Get());
-        response->set_user_time(user_timer->Get());
+        response->set_user_time(
+            absl::ToDoubleSeconds(user_timer->GetDuration()));
         response->set_deterministic_time(
             shared_time_limit_->GetElapsedDeterministicTime());
       });
@@ -3078,10 +3095,92 @@ bool CpModelSolver::ValidateInputProto() {
   return true;
 }
 
+void CpModelSolver::AppendTimeoutResponseWithImpliedBounds() {
+  CpSolverResponse status_response;
+  if (!absl::GetFlag(FLAGS_cp_model_ignore_objective)) {
+    if (model_proto_.has_objective()) {
+      const CpObjectiveProto& obj = model_proto_.objective();
+      DCHECK_EQ(obj.vars_size(), obj.coeffs_size());
+      // Overflow-free: ValidateObjective() checks PossibleIntegerOverflow().
+      int64_t min_activity = 0;
+      int64_t max_activity = 0;
+      for (int i = 0; i < obj.vars_size(); ++i) {
+        const int var = obj.vars(i);
+        const int64_t coeff = obj.coeffs(i);
+        if (coeff == 0) continue;
+        const auto& var_domain = model_proto_.variables(var).domain();
+        DCHECK(!var_domain.empty());
+        const int64_t lb = var_domain[0];
+        const int64_t ub = var_domain[var_domain.size() - 1];
+        if (coeff > 0) {
+          min_activity += coeff * lb;
+          max_activity += coeff * ub;
+        } else {
+          min_activity += coeff * ub;
+          max_activity += coeff * lb;
+        }
+      }
+      Domain domain(min_activity, max_activity);
+      if (!obj.domain().empty()) {
+        const Domain intersected =
+            domain.IntersectionWith(ReadDomainFromProto(obj));
+        if (!intersected.IsEmpty()) {
+          domain = intersected;
+        }
+      }
+      const int64_t inner_lb = domain.Min();
+      const int64_t inner_ub = domain.Max();
+      const double best_bound = ScaleObjectiveValue(obj, inner_lb);
+      status_response.set_best_objective_bound(best_bound);
+      status_response.set_objective_value(ScaleObjectiveValue(obj, inner_ub));
+      status_response.set_inner_objective_lower_bound(inner_lb);
+      if (std::isfinite(best_bound)) {
+        shared_response_manager_->NotifyBestBound(best_bound);
+      }
+    } else if (model_proto_.has_floating_point_objective()) {
+      const FloatObjectiveProto& obj = model_proto_.floating_point_objective();
+      DCHECK_EQ(obj.vars_size(), obj.coeffs_size());
+      TightSum min_sum;
+      TightSum max_sum;
+      min_sum.Add(obj.offset());
+      max_sum.Add(obj.offset());
+      for (int i = 0; i < obj.vars_size(); ++i) {
+        const int var = obj.vars(i);
+        const double coeff = obj.coeffs(i);
+        if (coeff == 0.0) continue;
+        const auto& var_domain = model_proto_.variables(var).domain();
+        DCHECK(!var_domain.empty());
+        const int64_t lb = var_domain[0];
+        const int64_t ub = var_domain[var_domain.size() - 1];
+        if (coeff > 0.0) {
+          min_sum.AddProd(coeff, lb);
+          max_sum.AddProd(coeff, ub);
+        } else {
+          min_sum.AddProd(coeff, ub);
+          max_sum.AddProd(coeff, lb);
+        }
+      }
+      const double implied_min = min_sum.TightLowerBound();
+      const double implied_max = max_sum.TightUpperBound();
+      const double best_bound = obj.maximize() ? implied_max : implied_min;
+      const double worst_value = obj.maximize() ? implied_min : implied_max;
+      status_response.set_best_objective_bound(best_bound);
+      status_response.set_objective_value(worst_value);
+      status_response.set_inner_objective_lower_bound(kint64min);
+      if (std::isfinite(best_bound)) {
+        shared_response_manager_->NotifyBestBound(best_bound);
+      }
+    }
+  }
+  shared_response_manager_->FillSolveStatsInResponse(model_, &status_response);
+  shared_response_manager_->AppendResponseToBeMerged(status_response);
+}
+
 bool CpModelSolver::CopyInputProto() {
   if (!options_.copy_input_proto) return true;
   if (shared_time_limit_->LimitReached()) {
     SOLVER_LOG(logger_, "Stopped before initial copy.");
+    AppendTimeoutResponseWithImpliedBounds();
     return false;
   }
 
@@ -3204,21 +3303,14 @@ bool CpModelSolver::Presolve() {
 
   // If presolve timed out and skipped finalization, stop immediately to avoid
   // post-presolve symmetry detection and SharedClasses setup on an unfinalized
-  // model.
+  // model. Compute implied objective bounds directly from `model_proto_` rather
+  // than calling `InitializeObjective(*presolved_model_proto_)`, since
+  // `mapping_proto_->variables()` is not finalized and
+  // `AddFloatingPointObjectiveResponsePostprocessor()` has not been registered.
   if (presolve_status == CpSolverStatus::UNKNOWN &&
       shared_time_limit_->LimitReached()) {
     SOLVER_LOG(logger_, "Stopped after presolve.");
-    if (presolved_model_proto_->has_objective()) {
-      if (presolved_model_proto_->objective().domain().empty()) {
-        FillDomainInProto(Domain(kint64min, kint64max),
-                          presolved_model_proto_->mutable_objective());
-      }
-      shared_response_manager_->InitializeObjective(*presolved_model_proto_);
-    }
-    CpSolverResponse status_response;
-    shared_response_manager_->FillSolveStatsInResponse(model_,
-                                                       &status_response);
-    shared_response_manager_->AppendResponseToBeMerged(status_response);
+    AppendTimeoutResponseWithImpliedBounds();
     shared_response_manager_->NotifyPresolveEnd(CpModelProto());
     return false;
   }

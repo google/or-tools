@@ -517,7 +517,6 @@ EncodingScanStatus ProcessEncodingConstraints(
         ct.linear().vars().size() != 1 || ct.linear().vars(0) != var) {
       return EncodingScanStatus::kAbort;
     }
-    DCHECK(RefIsPositive(ct.linear().vars(0)));
     if (ct.enforcement_literal().size() != 1) {
       context->UpdateRuleStats(
           "TODO variables: linear1 with multiple enforcement literals");

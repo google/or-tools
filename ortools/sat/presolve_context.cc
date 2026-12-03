@@ -17,7 +17,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include <limits>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -79,7 +78,7 @@ int SavedLiteral::Get(PresolveContext* context) const {
   return context->GetLiteralRepresentative(ref_);
 }
 
-int SavedVariable::Get() const { return ref_; }
+int SavedVariable::Get() const { return var_; }
 
 void LazyConstraintVariableGraph::UpdateLinear1Usage(const ConstraintProto& ct,
                                                      int c) {
@@ -90,7 +89,7 @@ void LazyConstraintVariableGraph::UpdateLinear1Usage(const ConstraintProto& ct,
   }
   if (ct.constraint_case() == ConstraintProto::ConstraintCase::kLinear &&
       ct.linear().vars().size() == 1) {
-    const int var = PositiveRef(ct.linear().vars(0));
+    const int var = ct.linear().vars(0);
     constraint_to_linear1_var_[c] = var;
     var_to_num_linear1_[var]++;
   } else {
@@ -218,9 +217,9 @@ bool PresolveContext::ConstraintVariableUsageIsConsistent() const {
     }
     if (ct.constraint_case() == ConstraintProto::kLinear &&
         ct.linear().vars().size() == 1) {
-      linear1_count[PositiveRef(ct.linear().vars(0))]++;
-      if (graph_.ConstraintToLinear1Var(c) !=
-          PositiveRef(ct.linear().vars(0))) {
+      const int var = ct.linear().vars(0);
+      linear1_count[var]++;
+      if (graph_.ConstraintToLinear1Var(c) != var) {
         LOG(INFO) << "Wrong variables for linear1: \n"
                   << ProtobufDebugString(ct)
                   << " saved_var: " << graph_.ConstraintToLinear1Var(c);
@@ -269,6 +268,25 @@ int PresolveContext::NewIntVar(const Domain& domain) {
 int PresolveContext::NewIntVarWithDefinition(
     const Domain& domain, absl::Span<const std::pair<int, int64_t>> definition,
     bool append_constraint_to_mapping_model) {
+  LinearConstraintProto new_linear;
+  for (const auto [var, coeff] : definition) {
+    new_linear.add_vars(var);
+    new_linear.add_coeffs(coeff);
+  }
+  const std::optional<std::pair<int64_t, int64_t>> bounds =
+      ComputeMinMaxActivityIfOverflowSafe(new_linear.vars(),
+                                          new_linear.coeffs());
+  if (domain.IsEmpty() || !bounds.has_value()) {
+    UpdateRuleStats("TODO new_var_definition : possible overflow.");
+    return -1;
+  }
+  LinearOverflowChecker checker;
+  checker.sum_min = bounds->first;
+  checker.sum_max = bounds->second;
+  if (!checker.AddTerm(-1, domain.Min(), domain.Max())) {
+    UpdateRuleStats("TODO new_var_definition : possible overflow.");
+    return -1;
+  }
   if (domain.Size() == 1) {
     UpdateRuleStats("TODO new_var_definition : use boolean equation");
   }
@@ -276,21 +294,11 @@ int PresolveContext::NewIntVarWithDefinition(
   const int new_var = NewIntVar(domain);
 
   // Create new linear constraint new_var = definition.
-  // TODO(user): When we encounter overflow (rare), we still create a variable.
-  LinearConstraintProto new_linear;
-  for (const auto [var, coeff] : definition) {
-    new_linear.add_vars(var);
-    new_linear.add_coeffs(coeff);
-  }
   new_linear.add_vars(new_var);
   new_linear.add_coeffs(-1);
   new_linear.add_domain(0);
   new_linear.add_domain(0);
-  if (PossibleIntegerOverflow(*working_model_, new_linear.vars(),
-                              new_linear.coeffs())) {
-    UpdateRuleStats("TODO new_var_definition : possible overflow.");
-    return -1;
-  }
+  DCHECK(!PossibleIntegerOverflow(new_linear.vars(), new_linear.coeffs()));
   if (append_constraint_to_mapping_model) {
     *NewMappingConstraint(__FILE__, __LINE__)->mutable_linear() =
         std::move(new_linear);
@@ -403,15 +411,17 @@ void PresolveContext::AddImplyInDomain(int b, const LinearExpressionProto& expr,
   CanonicalizeLinearConstraint(MutableConstraintInternal(new_c));
 }
 
-bool PresolveContext::DomainIsEmpty(int ref) const {
-  DCHECK_LT(PositiveRef(ref), domains_.size());
-  return domains_[PositiveRef(ref)].IsEmpty();
+bool PresolveContext::DomainIsEmpty(int var) const {
+  DCHECK_GE(var, 0);
+  DCHECK_LT(var, domains_.size());
+  return domains_[var].IsEmpty();
 }
 
 bool PresolveContext::IsFixed(int ref) const {
-  DCHECK_LT(PositiveRef(ref), domains_.size());
-  DCHECK(!DomainIsEmpty(ref));
-  return domains_[PositiveRef(ref)].IsFixed();
+  const int var = PositiveRef(ref);
+  DCHECK_LT(var, domains_.size());
+  DCHECK(!DomainIsEmpty(var));
+  return domains_[var].IsFixed();
 }
 
 bool PresolveContext::CanBeUsedAsLiteral(int ref) const {
@@ -438,23 +448,20 @@ bool PresolveContext::LiteralIsFalse(int lit) const {
   }
 }
 
-int64_t PresolveContext::MinOf(int ref) const {
-  DCHECK(!DomainIsEmpty(ref));
-  return RefIsPositive(ref) ? domains_[PositiveRef(ref)].Min()
-                            : -domains_[PositiveRef(ref)].Max();
+int64_t PresolveContext::MinOf(int var) const {
+  DCHECK(!DomainIsEmpty(var));
+  return domains_[var].Min();
 }
 
-int64_t PresolveContext::MaxOf(int ref) const {
-  DCHECK(!DomainIsEmpty(ref));
-  return RefIsPositive(ref) ? domains_[PositiveRef(ref)].Max()
-                            : -domains_[PositiveRef(ref)].Min();
+int64_t PresolveContext::MaxOf(int var) const {
+  DCHECK(!DomainIsEmpty(var));
+  return domains_[var].Max();
 }
 
-int64_t PresolveContext::FixedValue(int ref) const {
-  DCHECK(!DomainIsEmpty(ref));
-  CHECK(IsFixed(ref));
-  return RefIsPositive(ref) ? domains_[PositiveRef(ref)].Min()
-                            : -domains_[PositiveRef(ref)].Min();
+int64_t PresolveContext::FixedValue(int var) const {
+  DCHECK(!DomainIsEmpty(var));
+  CHECK(IsFixed(var));
+  return domains_[var].Min();
 }
 
 int64_t PresolveContext::MinOf(const LinearExpressionProto& expr) const {
@@ -519,27 +526,22 @@ bool PresolveContext::ExpressionIsAffineBoolean(
 
 int PresolveContext::LiteralForExpressionMax(
     const LinearExpressionProto& expr) const {
-  const int ref = expr.vars(0);
-  return RefIsPositive(ref) == (expr.coeffs(0) > 0) ? ref : NegatedRef(ref);
+  const int var = expr.vars(0);
+  return expr.coeffs(0) > 0 ? var : NegatedRef(var);
 }
 
 bool PresolveContext::ExpressionIsALiteral(const LinearExpressionProto& expr,
                                            int* literal) const {
   if (expr.vars_size() != 1) return false;
-  const int ref = expr.vars(0);
-  const int var = PositiveRef(ref);
+  const int var = expr.vars(0);
   if (MinOf(var) < 0 || MaxOf(var) > 1) return false;
 
-  if (expr.offset() == 0 && expr.coeffs(0) == 1 && RefIsPositive(ref)) {
-    if (literal != nullptr) *literal = ref;
+  if (expr.offset() == 0 && expr.coeffs(0) == 1) {
+    if (literal != nullptr) *literal = var;
     return true;
   }
-  if (expr.offset() == 1 && expr.coeffs(0) == -1 && RefIsPositive(ref)) {
-    if (literal != nullptr) *literal = NegatedRef(ref);
-    return true;
-  }
-  if (expr.offset() == 1 && expr.coeffs(0) == 1 && !RefIsPositive(ref)) {
-    if (literal != nullptr) *literal = ref;
+  if (expr.offset() == 1 && expr.coeffs(0) == -1) {
+    if (literal != nullptr) *literal = NegatedRef(var);
     return true;
   }
   return false;
@@ -654,13 +656,13 @@ bool PresolveContext::VariableIsNotUsedAnymore(int ref) const {
 }
 
 void PresolveContext::MarkVariableAsRemoved(int var) {
-  DCHECK(RefIsPositive(var));
+  DCHECK_GE(var, 0);
   graph_.MarkVariableAsRemoved(var);
 }
 
 bool PresolveContext::VariableIsOnlyUsedInEncodingAndMaybeInObjective(
     int var) const {
-  CHECK(RefIsPositive(var));
+  CHECK_GE(var, 0);
   if (graph_.VarToNumLinear1(var) == 0) return false;
   return graph_.VarToNumLinear1(var) == graph_.VarToConstraints(var).size() ||
          (graph_.VarToConstraints(var).contains(kObjectiveConstraint) &&
@@ -671,23 +673,24 @@ bool PresolveContext::VariableIsOnlyUsedInEncodingAndMaybeInObjective(
 bool PresolveContext::VariableIsOnlyUsedInLinear1AndOneExtraConstraint(
     int var) const {
   if (graph_.VarToNumLinear1(var) == 0) return false;
-  CHECK(RefIsPositive(var));
+  CHECK_GE(var, 0);
   return graph_.VarToNumLinear1(var) + 1 == graph_.VarToConstraints(var).size();
 }
 
 const Domain& PresolveContext::DomainOf(int var) const {
-  DCHECK(RefIsPositive(var));
+  DCHECK_GE(var, 0);
   DCHECK_LT(var, domains_.size());
   return domains_[var];
 }
 
-int64_t PresolveContext::DomainSize(int ref) const {
-  DCHECK_LT(PositiveRef(ref), domains_.size());
-  return domains_[PositiveRef(ref)].Size();
+int64_t PresolveContext::DomainSize(int var) const {
+  DCHECK_GE(var, 0);
+  DCHECK_LT(var, domains_.size());
+  return domains_[var].Size();
 }
 
 bool PresolveContext::VarCanTakeValue(int var, int64_t value) const {
-  DCHECK(RefIsPositive(var));
+  DCHECK_GE(var, 0);
   if (!CanonicalizeEncoding(&var, &value)) return false;
   DCHECK_LT(var, domains_.size());
   return domains_[var].Contains(value);
@@ -709,25 +712,16 @@ bool PresolveContext::DomainContains(const LinearExpressionProto& expr,
       .Contains((value - expr.offset()) / expr.coeffs(0));
 }
 
-FeasibilityStatus PresolveContext::IntersectDomainWith(int ref,
+FeasibilityStatus PresolveContext::IntersectDomainWith(int var,
                                                        const Domain& domain,
                                                        bool* domain_modified) {
-  DCHECK(!DomainIsEmpty(ref));
-  const int var = PositiveRef(ref);
+  DCHECK(!DomainIsEmpty(var));
   const bool was_fixed = domains_[var].IsFixed();
 
-  if (RefIsPositive(ref)) {
-    if (domains_[var].IsIncludedIn(domain)) {
-      return kOk;
-    }
-    domains_[var] = domains_[var].IntersectionWith(domain);
-  } else {
-    const Domain temp = domain.Negation();
-    if (domains_[var].IsIncludedIn(temp)) {
-      return kOk;
-    }
-    domains_[var] = domains_[var].IntersectionWith(temp);
+  if (domains_[var].IsIncludedIn(domain)) {
+    return kOk;
   }
+  domains_[var] = domains_[var].IntersectionWith(domain);
 
   if (domain_modified != nullptr) {
     *domain_modified = true;
@@ -735,7 +729,7 @@ FeasibilityStatus PresolveContext::IntersectDomainWith(int ref,
   modified_domains_.Set(var);
   if (domains_[var].IsEmpty()) {
     return NotifyUnsat(
-        absl::StrCat("var #", ref, " has empty domain after intersecting with ",
+        absl::StrCat("var #", var, " has empty domain after intersecting with ",
                      domain.ToString()));
   }
   if (!was_fixed && domains_[var].IsFixed()) {
@@ -828,6 +822,70 @@ FeasibilityStatus PresolveContext::MarkConstraintAsFalse(
   return FeasibilityStatus(CanonicalizeConstraint(ct));
 }
 
+bool PresolveContext::VariableIsActiveRepresentative(int ref) const {
+  const int v = ref >= 0 ? ref : -ref - 1;
+  DCHECK_LT(v, domains_.size());
+  if (domains_[v].IsFixed()) return true;
+  if (VariableWasRemoved(v) || !affine_relations_.IsRepresentative(v)) {
+    LOG(ERROR) << "Non-representative variable " << v << " ("
+               << AffineRelationDebugString(v) << ")";
+    return false;
+  }
+  return true;
+}
+
+bool PresolveContext::ConstraintVariablesAreActiveRepresentatives(
+    const ConstraintProto& ct) const {
+  if (domains_.empty()) return true;
+  const auto check_refs = [this](absl::Span<const int> refs) {
+    for (const int ref : refs) {
+      const int v = ref >= 0 ? ref : -ref - 1;
+      DCHECK_LT(v, domains_.size());
+      if (!domains_[v].IsFixed() &&
+          (VariableWasRemoved(v) || !affine_relations_.IsRepresentative(v))) {
+        LOG(ERROR) << "Non-representative variable " << v << " ("
+                   << AffineRelationDebugString(v) << ")";
+        return false;
+      }
+    }
+    return true;
+  };
+  if (!check_refs(ct.enforcement_literal())) return false;
+  switch (ct.constraint_case()) {
+    case ConstraintProto::CONSTRAINT_NOT_SET:
+      return true;
+    case ConstraintProto::kBoolOr:
+      return check_refs(ct.bool_or().literals());
+    case ConstraintProto::kBoolAnd:
+      return check_refs(ct.bool_and().literals());
+    case ConstraintProto::kAtMostOne:
+      return check_refs(ct.at_most_one().literals());
+    case ConstraintProto::kExactlyOne:
+      return check_refs(ct.exactly_one().literals());
+    case ConstraintProto::kLinear:
+      return check_refs(ct.linear().vars());
+    default:
+      break;
+  }
+  GetReferencesUsedByConstraint(ct, &debug_tmp_vars_, &debug_tmp_lits_);
+  for (const int ref : debug_tmp_vars_) {
+    if (!VariableIsActiveRepresentative(ref)) return false;
+  }
+  for (const int lit : debug_tmp_lits_) {
+    if (!VariableIsActiveRepresentative(lit)) return false;
+  }
+  if (ct.constraint_case() == ConstraintProto::kRoutes &&
+      !ct.routes().dimensions().empty()) {
+    for (const RoutesConstraintProto::NodeExpressions& node_exprs :
+         ct.routes().dimensions()) {
+      for (const LinearExpressionProto& expr : node_exprs.exprs()) {
+        if (!check_refs(expr.vars())) return false;
+      }
+    }
+  }
+  return true;
+}
+
 void PresolveContext::ModifyConstraint(
     int c, absl::FunctionRef<void(ConstraintProto*)> callback) {
   DCHECK_GE(c, 0);
@@ -839,6 +897,7 @@ void PresolveContext::ModifyConstraint(
   callback(working_model_->mutable_constraints(c));
   canonicalization_.active_modified_constraint_index = -1;
 
+  DCHECK(ConstraintVariablesAreActiveRepresentatives(Constraint(c)));
   MarkConstraintForCanonicalization(c);
 }
 
@@ -1026,8 +1085,8 @@ bool PresolveContext::AddRelation(int x, int y, int64_t c, int64_t o,
     return record_invalidated_representatives(repo->TryAdd(x, y, c, o));
   }
 
-  CHECK(!graph_.VariableWasRemoved(PositiveRef(x)));
-  CHECK(!graph_.VariableWasRemoved(PositiveRef(y)));
+  CHECK(!graph_.VariableWasRemoved(x));
+  CHECK(!graph_.VariableWasRemoved(y));
 
   // To avoid integer overflow, we always want to use the representative with
   // the smallest domain magnitude. Otherwise we might express a variable in say
@@ -1062,7 +1121,7 @@ bool PresolveContext::AddRelation(int x, int y, int64_t c, int64_t o,
 }
 
 FeasibilityStatus PresolveContext::PropagateAffineRelation(int var) {
-  DCHECK(RefIsPositive(var));
+  DCHECK_GE(var, 0);
   const AffineRelation::Relation r = GetAffineRelation(var);
   if (r.representative == var) return kOk;
   return PropagateAffineRelation(var, r.representative, r.coeff, r.offset);
@@ -1071,8 +1130,8 @@ FeasibilityStatus PresolveContext::PropagateAffineRelation(int var) {
 FeasibilityStatus PresolveContext::PropagateAffineRelation(int var, int rep,
                                                            int64_t coeff,
                                                            int64_t offset) {
-  DCHECK(RefIsPositive(var));
-  DCHECK(RefIsPositive(rep));
+  DCHECK_GE(var, 0);
+  DCHECK_GE(rep, 0);
   DCHECK(!DomainIsEmpty(var));
   DCHECK(!DomainIsEmpty(rep));
 
@@ -1100,7 +1159,7 @@ void PresolveContext::RemoveAllVariablesFromAffineRelationConstraint() {
 
 void PresolveContext::AddAffineRelationConstraint(
     int var, const AffineRelation::Relation& r) {
-  DCHECK(RefIsPositive(var));
+  DCHECK_GE(var, 0);
   DCHECK_NE(var, r.representative);
   // Flush any pending newly added constraints and
   // `vars_invalidating_canonicality_` before appending below and resizing
@@ -1172,7 +1231,7 @@ void PresolveContext::RemoveNonRepresentativeAffineVariableIfUnused(int var) {
 void PresolveContext::RemoveVariableFromAffineRelation(int var) {
   const int rep = GetAffineRelation(var).representative;
 
-  CHECK(RefIsPositive(var));
+  CHECK_GE(var, 0);
   CHECK_NE(var, rep);
   CHECK_EQ(graph_.VarToConstraints(var).size(), 1);
   CHECK(graph_.VarToConstraints(var).contains(kAffineRelationConstraint));
@@ -1195,14 +1254,15 @@ void PresolveContext::RemoveVariableFromAffineRelation(int var) {
   }
 }
 
-void PresolveContext::CanonicalizeVariable(int ref) {
-  const int var = GetAffineRelation(ref).representative;
-  const int64_t min = MinOf(var);
-  if (min == 0 || IsFixed(var)) return;  // Nothing to do.
+void PresolveContext::CanonicalizeVariable(int var) {
+  DCHECK_GE(var, 0);
+  const int rep = GetAffineRelation(var).representative;
+  const int64_t min = MinOf(rep);
+  if (min == 0 || IsFixed(rep)) return;  // Nothing to do.
 
-  const int new_var = NewIntVar(DomainOf(var).AdditionWith(Domain(-min)));
+  const int new_var = NewIntVar(DomainOf(rep).AdditionWith(Domain(-min)));
   CHECK_EQ(
-      StoreAffineRelation(var, new_var, 1, min, /*debug_no_recursion=*/true),
+      StoreAffineRelation(rep, new_var, 1, min, /*debug_no_recursion=*/true),
       kOk);
   UpdateRuleStats("variables: canonicalize domain");
 }
@@ -1214,7 +1274,7 @@ bool ScaleFloatingPointObjective(const SatParameters& params,
   const auto& objective = proto->floating_point_objective();
   std::vector<std::pair<int, double>> terms;
   for (int i = 0; i < objective.vars_size(); ++i) {
-    DCHECK(RefIsPositive(objective.vars(i)));
+    DCHECK_GE(objective.vars(i), 0);
     terms.push_back({objective.vars(i), objective.coeffs(i)});
   }
   const double offset = objective.offset();
@@ -1261,10 +1321,11 @@ bool PresolveContext::ScaleFloatingPointObjective() {
   return true;
 }
 
-FeasibilityStatus PresolveContext::CanonicalizeAffineVariable(int ref,
+FeasibilityStatus PresolveContext::CanonicalizeAffineVariable(int var,
                                                               int64_t coeff,
                                                               int64_t mod,
                                                               int64_t rhs) {
+  DCHECK_GE(var, 0);
   CHECK_NE(mod, 0);
   CHECK_NE(coeff, 0);
 
@@ -1281,13 +1342,6 @@ FeasibilityStatus PresolveContext::CanonicalizeAffineVariable(int ref,
 
   // We just abort in this case as there is no point introducing a new variable.
   if (std::abs(mod) == 1) return kOk;
-
-  int var = ref;
-  if (!RefIsPositive(var)) {
-    var = NegatedRef(ref);
-    coeff = -coeff;
-    rhs = -rhs;
-  }
 
   // From var * coeff % mod = rhs
   // We have var = mod * X + offset.
@@ -1329,8 +1383,8 @@ FeasibilityStatus PresolveContext::CanonicalizeAffineVariable(int ref,
 FeasibilityStatus PresolveContext::StoreAffineRelation(
     int var_x, int var_y, int64_t coeff, int64_t offset,
     bool debug_no_recursion) {
-  DCHECK(RefIsPositive(var_x));
-  DCHECK(RefIsPositive(var_y));
+  DCHECK_GE(var_x, 0);
+  DCHECK_GE(var_y, 0);
   DCHECK_NE(coeff, 0);
 
   // Sets var_y's value to the solution of
@@ -1453,8 +1507,8 @@ FeasibilityStatus PresolveContext::StoreAffineRelation(
     c = -c;
     o = -o;
   }
-  CHECK(RefIsPositive(x));
-  CHECK(RefIsPositive(y));
+  CHECK_GE(x, 0);
+  CHECK_GE(y, 0);
 
   // Let's propagate domains first.
   if (IntersectDomainWith(
@@ -1576,29 +1630,24 @@ int PresolveContext::GetLiteralRepresentative(int ref) const {
 }
 
 bool PresolveContext::VariableIsAffineRepresentative(int var) const {
-  return GetAffineRelation(var).representative == var;
+  return RefIsPositive(var) && affine_relations_.IsRepresentative(var);
 }
 
 // This makes sure that the affine relation only uses one of the
 // representative from the var_equiv_relations_.
-AffineRelation::Relation PresolveContext::GetAffineRelation(int ref) const {
-  AffineRelation::Relation r = affine_relations_.Get(PositiveRef(ref));
-  if (!RefIsPositive(ref)) {
-    r.coeff *= -1;
-    r.offset *= -1;
-  }
-  return r;
+AffineRelation::Relation PresolveContext::GetAffineRelation(int var) const {
+  DCHECK_GE(var, 0);
+  return affine_relations_.Get(var);
 }
 
-std::string PresolveContext::RefDebugString(int ref) const {
-  return absl::StrCat(RefIsPositive(ref) ? "X" : "-X", PositiveRef(ref),
-                      DomainOf(ref).ToString());
+std::string PresolveContext::VarDebugString(int var) const {
+  return absl::StrCat("X", var, DomainOf(var).ToString());
 }
 
-std::string PresolveContext::AffineRelationDebugString(int ref) const {
-  const AffineRelation::Relation r = GetAffineRelation(ref);
-  return absl::StrCat(RefDebugString(ref), " = ", r.coeff, " * ",
-                      RefDebugString(r.representative), " + ", r.offset);
+std::string PresolveContext::AffineRelationDebugString(int var) const {
+  const AffineRelation::Relation r = GetAffineRelation(var);
+  return absl::StrCat(VarDebugString(var), " = ", r.coeff, " * ",
+                      VarDebugString(r.representative), " + ", r.offset);
 }
 
 void PresolveContext::ResetAfterCopy() {
@@ -1661,7 +1710,7 @@ void PresolveContext::LoadAndClampSolutionHint() {
                                                    hint_proto.vars().size());
       for (int i = 0; i < hint_proto.vars().size(); ++i) {
         const int var = hint_proto.vars(i);
-        if (!RefIsPositive(var)) break;  // Abort. Shouldn't happen.
+        if (var < 0) break;  // Abort. Shouldn't happen.
         const int64_t hint_value = hint_proto.values(i);
         const int64_t clamped_hint_value =
             DomainOf(var).ClosestValue(hint_value);
@@ -1709,7 +1758,7 @@ void PresolveContext::WriteHintToProto() {
 }
 
 FeasibilityStatus PresolveContext::CanonicalizeDomainOfSizeTwo(int var) {
-  CHECK(RefIsPositive(var));
+  CHECK_GE(var, 0);
   CHECK_EQ(DomainOf(var).Size(), 2);
   const int64_t var_min = MinOf(var);
   const int64_t var_max = MaxOf(var);
@@ -1798,7 +1847,7 @@ FeasibilityStatus PresolveContext::CanonicalizeDomainOfSizeTwo(int var) {
 
 FeasibilityStatus PresolveContext::InsertVarValueEncodingInternal(
     int literal, int var, int64_t value, bool add_constraints) {
-  DCHECK(RefIsPositive(var));
+  DCHECK_GE(var, 0);
   DCHECK(!graph_.VariableWasRemoved(PositiveRef(literal)));
   DCHECK(!graph_.VariableWasRemoved(var));
   absl::flat_hash_map<int64_t, SavedLiteral>& var_map = encoding_[var];
@@ -1880,7 +1929,7 @@ FeasibilityStatus PresolveContext::InsertVarValueEncodingInternal(
 ChangeStatus PresolveContext::InsertHalfVarValueEncoding(int literal, int var,
                                                          int64_t value,
                                                          bool imply_eq) {
-  DCHECK(RefIsPositive(var));
+  DCHECK_GE(var, 0);
 
   // Creates the linking sets on demand.
   // Insert the enforcement literal in the half encoding map.
@@ -1954,10 +2003,11 @@ ChangeStatus PresolveContext::InsertHalfVarValueEncoding(int literal, int var,
   return kModified;
 }
 
-bool PresolveContext::CanonicalizeEncoding(int* ref, int64_t* value) const {
-  const AffineRelation::Relation r = GetAffineRelation(*ref);
+bool PresolveContext::CanonicalizeEncoding(int* var, int64_t* value) const {
+  DCHECK_GE(*var, 0);
+  const AffineRelation::Relation r = GetAffineRelation(*var);
   if ((*value - r.offset) % r.coeff != 0) return false;
-  *ref = r.representative;
+  *var = r.representative;
   *value = (*value - r.offset) / r.coeff;
   return true;
 }
@@ -1981,7 +2031,8 @@ FeasibilityStatus PresolveContext::InsertVarValueEncoding(int literal, int var,
 ChangeStatus PresolveContext::StoreLiteralImpliesVarEqValue(int literal,
                                                             int var,
                                                             int64_t value) {
-  const int original_var = PositiveRef(var);
+  DCHECK_GE(var, 0);
+  const int original_var = var;
   if (!CanonicalizeEncoding(&var, &value) || !DomainOf(var).Contains(value)) {
     // The literal cannot be true.
     if (SetLiteralToFalse(literal).unsat()) return kUnsat;
@@ -2003,7 +2054,8 @@ ChangeStatus PresolveContext::StoreLiteralImpliesVarEqValue(int literal,
 ChangeStatus PresolveContext::StoreLiteralImpliesVarNeValue(int literal,
                                                             int var,
                                                             int64_t value) {
-  const int original_var = PositiveRef(var);
+  DCHECK_GE(var, 0);
+  const int original_var = var;
   if (!CanonicalizeEncoding(&var, &value) || !DomainOf(var).Contains(value)) {
     // The constraint is trivial.
     return kUnchanged;
@@ -2021,7 +2073,7 @@ ChangeStatus PresolveContext::StoreLiteralImpliesVarNeValue(int literal,
 }
 
 void PresolveContext::AddDeduction(int literal, int var, const Domain& domain) {
-  DCHECK(RefIsPositive(var));
+  DCHECK_GE(var, 0);
   DCHECK(!VariableWasRemoved(var));
   DCHECK(!VariableWasRemoved(PositiveRef(literal)));
   DCHECK_EQ(literal, GetLiteralRepresentative(literal));
@@ -2031,7 +2083,7 @@ void PresolveContext::AddDeduction(int literal, int var, const Domain& domain) {
 }
 
 Domain PresolveContext::ImpliedDomain(int literal, int var) const {
-  DCHECK(RefIsPositive(var));
+  DCHECK_GE(var, 0);
   DCHECK(!VariableWasRemoved(var));
   DCHECK(!VariableWasRemoved(PositiveRef(literal)));
   DCHECK_EQ(literal, GetLiteralRepresentative(literal));
@@ -2047,22 +2099,22 @@ std::vector<std::pair<int, Domain>> PresolveContext::ProcessClauseDeductions(
   return deductions_.ProcessClause(clause);
 }
 
-bool PresolveContext::HasVarValueEncoding(int ref, int64_t value,
+bool PresolveContext::HasVarValueEncoding(int var, int64_t value,
                                           int* literal) {
-  CHECK(!VariableWasRemoved(PositiveRef(ref)));
-  // TODO(user): do instead a DCHECK(VariableIsAffineRepresentative(ref))
-  if (!CanonicalizeEncoding(&ref, &value)) return false;
-  DCHECK(RefIsPositive(ref));
-  DCHECK(DomainOf(ref).Contains(value));
+  DCHECK_GE(var, 0);
+  CHECK(!VariableWasRemoved(var));
+  // TODO(user): do instead a DCHECK(VariableIsAffineRepresentative(var))
+  if (!CanonicalizeEncoding(&var, &value)) return false;
+  DCHECK(DomainOf(var).Contains(value));
 
-  if (CanBeUsedAsLiteral(ref)) {
+  if (CanBeUsedAsLiteral(var)) {
     if (literal != nullptr) {
-      *literal = value == 1 ? ref : NegatedRef(ref);
+      *literal = value == 1 ? var : NegatedRef(var);
     }
     return true;
   }
 
-  const auto first_it = encoding_.find(ref);
+  const auto first_it = encoding_.find(var);
   if (first_it == encoding_.end()) return false;
   const auto it = first_it->second.find(value);
   if (it == first_it->second.end()) return false;
@@ -2083,12 +2135,13 @@ bool PresolveContext::HasAffineValueEncoding(const LinearExpressionProto& expr,
   return HasVarValueEncoding(expr.vars(0), var_value, literal);
 }
 
-bool PresolveContext::IsFullyEncoded(int ref) const {
-  const int var = GetAffineRelation(PositiveRef(ref)).representative;
-  DCHECK_LT(var, domains_.size());
-  const int64_t size = domains_[var].Size();
+bool PresolveContext::IsFullyEncoded(int var) const {
+  DCHECK_GE(var, 0);
+  const int rep = GetAffineRelation(var).representative;
+  DCHECK_LT(rep, domains_.size());
+  const int64_t size = domains_[rep].Size();
   if (size <= 2) return true;
-  const auto& it = encoding_.find(var);
+  const auto& it = encoding_.find(rep);
   return it == encoding_.end() ? false : size <= it->second.size();
 }
 
@@ -2098,27 +2151,27 @@ bool PresolveContext::IsFullyEncoded(const LinearExpressionProto& expr) const {
   return IsFullyEncoded(expr.vars(0));
 }
 
-bool PresolveContext::IsMostlyFullyEncoded(int ref) const {
-  const int var = GetAffineRelation(PositiveRef(ref)).representative;
-  DCHECK_LT(var, domains_.size());
-  const int64_t size = domains_[var].Size();
+bool PresolveContext::IsMostlyFullyEncoded(int var) const {
+  DCHECK_GE(var, 0);
+  const int rep = GetAffineRelation(var).representative;
+  DCHECK_LT(rep, domains_.size());
+  const int64_t size = domains_[rep].Size();
   if (size <= 2) return true;
-  const auto& it = encoding_.find(var);
+  const auto& it = encoding_.find(rep);
   return it == encoding_.end() ? false : size <= 2 * it->second.size();
 }
 
-int64_t PresolveContext::GetValueEncodingSize(int ref) const {
-  const int var = GetAffineRelation(PositiveRef(ref)).representative;
-  const auto& it = encoding_.find(var);
+int64_t PresolveContext::GetValueEncodingSize(int var) const {
+  DCHECK_GE(var, 0);
+  const int rep = GetAffineRelation(var).representative;
+  const auto& it = encoding_.find(rep);
   return it == encoding_.end() ? 0 : it->second.size();
 }
 
-int PresolveContext::GetOrCreateVarValueEncoding(int ref, int64_t value) {
-  CHECK(!VariableWasRemoved(PositiveRef(ref)));
-  if (!CanonicalizeEncoding(&ref, &value)) return GetFalseLiteral();
-
-  // Positive after CanonicalizeEncoding().
-  const int var = ref;
+int PresolveContext::GetOrCreateVarValueEncoding(int var, int64_t value) {
+  DCHECK_GE(var, 0);
+  CHECK(!VariableWasRemoved(var));
+  if (!CanonicalizeEncoding(&var, &value)) return GetFalseLiteral();
 
   // Returns the false literal if the value is not in the domain.
   if (!domains_[var].Contains(value)) {
@@ -2126,8 +2179,8 @@ int PresolveContext::GetOrCreateVarValueEncoding(int ref, int64_t value) {
   }
 
   // Return the literal itself if this was called or canonicalized to a Boolean.
-  if (CanBeUsedAsLiteral(ref)) {
-    return value == 1 ? ref : NegatedRef(ref);
+  if (CanBeUsedAsLiteral(var)) {
+    return value == 1 ? var : NegatedRef(var);
   }
 
   // Returns the associated literal if already present.
@@ -2244,7 +2297,7 @@ bool PresolveContext::ComputeObjectiveOverflowSums(
   *sum_max = objective_overflow_sum_max_;
   for (int i = 0; i < deltas->size();) {
     const int var = (*deltas)[i].first;
-    DCHECK(RefIsPositive(var));
+    DCHECK_GE(var, 0);
     int64_t delta = 0;
     for (; i < deltas->size() && (*deltas)[i].first == var; ++i) {
       if (AddIntoOverflow((*deltas)[i].second, &delta)) return false;
@@ -2308,14 +2361,9 @@ void PresolveContext::ReadObjectiveFromProto() {
   objective_map_.clear();
   uint64_t work_done = 0;
   for (int i = 0; i < obj.vars_size(); ++i) {
-    int var = obj.vars(i);
-    int64_t coeff = obj.coeffs(i);
-
-    // TODO(user): There should be no negative reference here !
-    if (!RefIsPositive(var)) {
-      var = NegatedRef(var);
-      coeff = -coeff;
-    }
+    const int var = obj.vars(i);
+    const int64_t coeff = obj.coeffs(i);
+    DCHECK_GE(var, 0);
 
     // We remove fixed terms as we read the objective. This can help a lot on
     // LNS problems with a large proportion of fixed terms.
@@ -2325,7 +2373,7 @@ void PresolveContext::ReadObjectiveFromProto() {
     }
     ++work_done;
 
-    objective_map_[var] += RefIsPositive(var) ? coeff : -coeff;
+    objective_map_[var] += coeff;
     if (objective_map_[var] == 0) {
       RemoveVariableFromObjective(var);
     } else {
@@ -2561,15 +2609,18 @@ FeasibilityStatus PresolveContext::RecomputeSingletonObjectiveDomain() {
   return kOk;
 }
 
-void PresolveContext::RemoveVariableFromObjective(int ref) {
+void PresolveContext::RemoveVariableFromObjective(int var) {
+  DCHECK_GE(var, 0);
   objective_proto_is_up_to_date_ = false;
-  const int var = PositiveRef(ref);
   objective_map_.erase(var);
   graph_.RemoveFromObjective(var);
 }
 
 void PresolveContext::AddToObjective(int var, int64_t value) {
-  CHECK(RefIsPositive(var));
+  CHECK_GE(var, 0);
+  if (!domains_.empty()) {
+    DCHECK(VariableIsActiveRepresentative(var));
+  }
   objective_proto_is_up_to_date_ = false;
   int64_t& map_ref = objective_map_[var];
   const int64_t old_coeff = map_ref;
@@ -2611,7 +2662,7 @@ ChangeStatus PresolveContext::SubstituteVariableInObjective(
     const ConstraintProto& equality,
     bool substitution_does_not_change_objective_domain) {
   CHECK(equality.enforcement_literal().empty());
-  CHECK(RefIsPositive(var_in_equality));
+  CHECK_GE(var_in_equality, 0);
 
   // We can only "easily" substitute if the objective coefficient is a multiple
   // of the one in the constraint.
@@ -2628,14 +2679,13 @@ ChangeStatus PresolveContext::SubstituteVariableInObjective(
   tmp_objective_deltas_.push_back({var_in_equality, -coeff_in_objective});
   for (int i = 0; i < equality.linear().vars().size(); ++i) {
     const int var = equality.linear().vars(i);
-    if (PositiveRef(var) == var_in_equality) continue;
+    if (var == var_in_equality) continue;
     const int64_t coeff = equality.linear().coeffs(i);
     int64_t delta;
     if (operations_research::MulIntoOverflow(coeff, multiplier, &delta)) {
       return kUnchanged;
     }
-    tmp_objective_deltas_.push_back(
-        {PositiveRef(var), RefIsPositive(var) ? -delta : delta});
+    tmp_objective_deltas_.push_back({var, -delta});
   }
   int64_t new_sum_min;
   int64_t new_sum_max;
@@ -2660,13 +2710,10 @@ ChangeStatus PresolveContext::SubstituteVariableInObjective(
 
   // Perform the substitution.
   for (int i = 0; i < equality.linear().vars().size(); ++i) {
-    int var = equality.linear().vars(i);
-    int64_t coeff = equality.linear().coeffs(i);
-    if (!RefIsPositive(var)) {
-      var = NegatedRef(var);
-      coeff = -coeff;
-    }
+    const int var = equality.linear().vars(i);
+    const int64_t coeff = equality.linear().coeffs(i);
     if (var == var_in_equality) continue;
+    DCHECK(VariableIsActiveRepresentative(var));
 
     int64_t& map_ref = objective_map_[var];
     map_ref -= coeff * multiplier;
@@ -2895,8 +2942,7 @@ int PresolveContext::GetOrCreateReifiedPrecedenceLiteral(
                                                    active_i, active_j);
 
   if (!IsFixed(time_i) && !IsFixed(time_j)) {
-    DCHECK(!PossibleIntegerOverflow(*working_model_,
-                                    {time_i.vars(0), time_j.vars(0)},
+    DCHECK(!PossibleIntegerOverflow({time_i.vars(0), time_j.vars(0)},
                                     {-time_i.coeffs(0), time_j.coeffs(0)}));
   }
 
@@ -3002,6 +3048,34 @@ PresolveContext::GetReifiedPrecedenceKey(const LinearExpressionProto& time_i,
 
 void PresolveContext::ClearPrecedenceCache() {
   reified_precedences_cache_.clear();
+}
+
+std::optional<std::pair<int64_t, int64_t>>
+PresolveContext::ComputeMinMaxActivityIfOverflowSafe(
+    absl::Span<const int> vars, absl::Span<const int64_t> coeffs) const {
+  DCHECK_EQ(vars.size(), coeffs.size());
+  LinearOverflowChecker checker;
+  for (int i = 0; i < vars.size(); ++i) {
+    const int var = vars[i];
+    CHECK(RefIsPositive(var));
+    if (domains_[var].IsEmpty()) return std::nullopt;
+    if (!checker.AddTerm(coeffs[i], MinOf(var), MaxOf(var))) {
+      return std::nullopt;
+    }
+  }
+  return std::make_pair(checker.sum_min, checker.sum_max);
+}
+
+bool PresolveContext::PossibleIntegerOverflow(absl::Span<const int> vars,
+                                              absl::Span<const int64_t> coeffs,
+                                              int64_t offset) const {
+  const std::optional<std::pair<int64_t, int64_t>> activity =
+      ComputeMinMaxActivityIfOverflowSafe(vars, coeffs);
+  if (!activity.has_value()) return true;
+  LinearOverflowChecker checker;
+  checker.sum_min = activity->first;
+  checker.sum_max = activity->second;
+  return !checker.CheckOffset(offset);
 }
 
 void PresolveContext::LogInfo() {
@@ -3167,11 +3241,9 @@ ModificationStatus CanonicalizeLinearExpressionInternal(
     int new_var;
     int64_t new_coeff;
     {
-      const int ref = proto->vars(i);
-      DCHECK(RefIsPositive(ref));
-      const int var = PositiveRef(ref);
-      const int64_t coeff =
-          RefIsPositive(ref) ? proto->coeffs(i) : -proto->coeffs(i);
+      const int var = proto->vars(i);
+      DCHECK_GE(var, 0);
+      const int64_t coeff = proto->coeffs(i);
       if (coeff == 0) continue;
 
       if (context->IsFixed(var)) {
@@ -3226,7 +3298,7 @@ ModificationStatus CanonicalizeLinearExpressionInternal(
   int current_var = 0;
   int64_t current_coeff = 0;
   for (const auto& entry : *tmp_terms) {
-    CHECK(RefIsPositive(entry.first));
+    CHECK_GE(entry.first, 0);
     if (entry.first == current_var) {
       current_coeff += entry.second;
     } else {
@@ -3511,7 +3583,7 @@ PresolveContext::ConstraintCanonicalizer::CanonicalizeLinear() {
 FeasibilityStatus
 PresolveContext::ConstraintCanonicalizer::CanonicalizeLinearOfSizeOne() {
   CHECK_EQ(ct_->linear().vars().size(), 1);
-  CHECK(RefIsPositive(ct_->linear().vars(0)));
+  CHECK_GE(ct_->linear().vars(0), 0);
   DCHECK(context_->VariableIsAffineRepresentative(ct_->linear().vars(0)));
   DeterministicTimer<{.scale = 0.0e+00, .offset = 7.0e-07}> timer(
       context_->time_limit());
@@ -4348,6 +4420,12 @@ PresolveContext::ConstraintCanonicalizer::CanonicalizeReservoir() {
   return kOk;
 }
 
+ChangeStatus PresolveContext::CanonicalizeDetachedConstraint(
+    ConstraintProto* ct) {
+  DCHECK(ConstraintVariablesAreActiveRepresentatives(*ct));
+  return CanonicalizeConstraint(ct);
+}
+
 ChangeStatus PresolveContext::CanonicalizeConstraint(ConstraintProto* ct) {
   DCHECK_EQ(canonicalization_.active_modified_constraint_index, -1);
   return ConstraintCanonicalizer(this, ct).Canonicalize();
@@ -4575,14 +4653,19 @@ void PresolveContext::InitializeMappingModelVariables(
   // TODO(user): Maybe we should have a real "postsolve" proto so we can
   // interleave postsolve "constraint" and remapping phase. This would allow to
   // do that in the middle of the presolve. But maybe this is not as impactful.
-  auto mapping_function = [fixed_postsolve_mapping](int* ref) {
-    const int image = (*fixed_postsolve_mapping)[PositiveRef(*ref)];
+  auto var_mapping_function = [fixed_postsolve_mapping](int* var) {
+    const int image = (*fixed_postsolve_mapping)[*var];
     CHECK_GE(image, 0);
-    *ref = RefIsPositive(*ref) ? image : NegatedRef(image);
+    *var = image;
+  };
+  auto lit_mapping_function = [fixed_postsolve_mapping](int* lit) {
+    const int image = (*fixed_postsolve_mapping)[PositiveRef(*lit)];
+    CHECK_GE(image, 0);
+    *lit = RefIsPositive(*lit) ? image : NegatedRef(image);
   };
   for (ConstraintProto& ct_ref : *mapping_model_->mutable_constraints()) {
-    ApplyToAllVariableIndices(mapping_function, &ct_ref);
-    ApplyToAllLiteralIndices(mapping_function, &ct_ref);
+    ApplyToAllVariableIndices(var_mapping_function, &ct_ref);
+    ApplyToAllLiteralIndices(lit_mapping_function, &ct_ref);
   }
 }
 
@@ -4652,25 +4735,30 @@ void ApplyVariableMappingImpl(absl::Span<int> mapping, CpModelProto* cp_model,
                               SolutionCrush& solution_crush,
                               TimeLimit* time_limit) {
   uint64_t work_done = 0;
-  const auto mapping_function = [&mapping, &reverse_mapping,
-                                 &work_done](int* ref) {
+  const auto map_var = [&mapping, &reverse_mapping, &work_done](int var) {
     ++work_done;
-    const int var = PositiveRef(*ref);
     int image = mapping[var];
     if (image < 0) {
       // We extend the mapping if this variable is still used.
       image = mapping[var] = reverse_mapping->size();
       reverse_mapping->push_back(var);
     }
-    *ref = RefIsPositive(*ref) ? image : NegatedRef(image);
+    return image;
+  };
+  const auto var_mapping_function = [&map_var](int* var) {
+    *var = map_var(*var);
+  };
+  const auto lit_mapping_function = [&map_var](int* lit) {
+    const int image = map_var(PositiveRef(*lit));
+    *lit = RefIsPositive(*lit) ? image : NegatedRef(image);
   };
   {
     DeterministicTimer2<{
         .scale1 = 2.0e-08, .scale2 = 7.6e-09, .offset = 8.0e-08}>
         timer(time_limit);
     for (ConstraintProto& ct_ref : *cp_model->mutable_constraints()) {
-      ApplyToAllVariableIndices(mapping_function, &ct_ref);
-      ApplyToAllLiteralIndices(mapping_function, &ct_ref);
+      ApplyToAllVariableIndices(var_mapping_function, &ct_ref);
+      ApplyToAllLiteralIndices(lit_mapping_function, &ct_ref);
       if (ct_ref.constraint_case() == ConstraintProto::kRoutes) {
         for (RoutesConstraintProto::NodeExpressions& node_exprs :
              *ct_ref.mutable_routes()->mutable_dimensions()) {
@@ -4678,7 +4766,7 @@ void ApplyVariableMappingImpl(absl::Span<int> mapping, CpModelProto* cp_model,
           for (LinearExpressionProto& expr : *node_exprs.mutable_exprs()) {
             if (expr.vars().empty()) continue;
             CHECK_EQ(expr.vars().size(), 1);
-            CHECK(RefIsPositive(expr.vars(0)));
+            CHECK_GE(expr.vars(0), 0);
             const int var = expr.vars(0);
             const IntegerVariableProto& definition = cp_model->variables(var);
             const int64_t min = definition.domain(0);
@@ -4708,14 +4796,14 @@ void ApplyVariableMappingImpl(absl::Span<int> mapping, CpModelProto* cp_model,
 
   // Remap the objective variables.
   if (cp_model->has_objective()) {
-    for (int& mutable_ref : *cp_model->mutable_objective()->mutable_vars()) {
-      mapping_function(&mutable_ref);
+    for (int& mutable_var : *cp_model->mutable_objective()->mutable_vars()) {
+      var_mapping_function(&mutable_var);
     }
   }
 
   // Remap the assumptions.
-  for (int& mutable_ref : *cp_model->mutable_assumptions()) {
-    mapping_function(&mutable_ref);
+  for (int& mutable_lit : *cp_model->mutable_assumptions()) {
+    lit_mapping_function(&mutable_lit);
   }
 
   // Remap the symmetries. Note that we should have properly dealt with fixed
@@ -4724,7 +4812,7 @@ void ApplyVariableMappingImpl(absl::Span<int> mapping, CpModelProto* cp_model,
     for (SparsePermutationProto& generator :
          *cp_model->mutable_symmetry()->mutable_permutations()) {
       for (int& var : *generator.mutable_support()) {
-        mapping_function(&var);
+        var_mapping_function(&var);
       }
     }
 
@@ -4942,21 +5030,25 @@ void CreateValidModelWithSingleConstraint(const ConstraintProto& ct,
     (*variable_mapping)[v] = k;
   }
 
-  const auto mapping_function = [&inverse_variable_map](int* i) {
-    const bool is_positive = RefIsPositive(*i);
-    const int positive_ref = is_positive ? *i : NegatedRef(*i);
-
-    const auto it = inverse_variable_map.find(positive_ref);
+  const auto var_mapping_function = [&inverse_variable_map](int* var) {
+    const auto it = inverse_variable_map.find(*var);
     DCHECK(it != inverse_variable_map.end());
-    *i = is_positive ? it->second : NegatedRef(it->second);
+    *var = it->second;
+  };
+  const auto lit_mapping_function = [&inverse_variable_map](int* lit) {
+    const bool is_positive = RefIsPositive(*lit);
+    const int var = is_positive ? *lit : NegatedRef(*lit);
+    const auto it = inverse_variable_map.find(var);
+    DCHECK(it != inverse_variable_map.end());
+    *lit = is_positive ? it->second : NegatedRef(it->second);
   };
   const auto interval_mapping_function = [&inverse_interval_map](int* i) {
     const auto it = inverse_interval_map.find(*i);
     *i = it == inverse_interval_map.end() ? -1 : it->second;
   };
   for (ConstraintProto& ct : *mini_model->mutable_constraints()) {
-    ApplyToAllVariableIndices(mapping_function, &ct);
-    ApplyToAllLiteralIndices(mapping_function, &ct);
+    ApplyToAllVariableIndices(var_mapping_function, &ct);
+    ApplyToAllLiteralIndices(lit_mapping_function, &ct);
     ApplyToAllIntervalIndices(interval_mapping_function, &ct, /*filter=*/true);
     if (ct.constraint_case() == ConstraintProto::kRoutes) {
       for (RoutesConstraintProto::NodeExpressions& node_exprs :
@@ -4964,15 +5056,14 @@ void CreateValidModelWithSingleConstraint(const ConstraintProto& ct,
         for (LinearExpressionProto& expr : *node_exprs.mutable_exprs()) {
           if (expr.vars().empty()) continue;
           DCHECK_EQ(expr.vars().size(), 1);
-          const int ref = expr.vars(0);
-          const auto it = inverse_variable_map.find(PositiveRef(ref));
+          const int var = expr.vars(0);
+          const auto it = inverse_variable_map.find(var);
           if (it == inverse_variable_map.end()) {
             expr.clear_vars();
             expr.clear_coeffs();
             continue;
           }
-          const int image = it->second;
-          expr.set_vars(0, RefIsPositive(ref) ? image : NegatedRef(image));
+          expr.set_vars(0, it->second);
         }
       }
     }

@@ -17,6 +17,8 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <utility>
+#include <vector>
 
 #include "absl/algorithm/container.h"
 #include "absl/log/check.h"
@@ -139,6 +141,25 @@ class MPModelProtoWrapper {
     model_.mutable_constraints()->RemoveLast();
   }
 
+  // Removes the constraints with indices in `rows_to_remove`,
+  // preserving the relative order of the remaining constraints.
+  void RemoveConstraints(absl::Span<const int> rows_to_remove) {
+    if (rows_to_remove.empty()) return;
+    const int num_cts = model_.constraints_size();
+    std::vector<bool> to_remove(num_cts, false);
+    for (int c : rows_to_remove) {
+      to_remove[c] = true;
+    }
+    int new_num_cts = 0;
+    for (int c = 0; c < num_cts; ++c) {
+      if (!to_remove[c]) {
+        *model_.mutable_constraints(new_num_cts++) =
+            std::move(*model_.mutable_constraints(c));
+      }
+    }
+    model_.mutable_constraints()->resize(new_num_cts);
+  }
+
   // Returns whether the underlying model has a non-constant objective. The
   // possibly non-zero objective_offset() is not taken into account.
   bool has_non_constant_objective() const {
@@ -159,6 +180,7 @@ class MPModelProtoWrapper {
   void set_objective_offset(double value) {
     model_.set_objective_offset(value);
   }
+  void clear_objective_offset() { model_.clear_objective_offset(); }
   double objective_scaling() const { return model_.objective_scaling(); }
 
   // Upper bound on the absolute objective error incurred so far by the

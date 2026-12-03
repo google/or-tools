@@ -2395,6 +2395,163 @@ TEST(ExpandTableTest, UnsatNegatedTable) {
   EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
 }
 
+TEST(ExpandTableTest, TableWithUniqueCostVariable) {
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    variables {
+      name: "x0"
+      domain: [ 0, 2 ]
+    }
+    variables {
+      name: "x1"
+      domain: [ 0, 2 ]
+    }
+    variables {
+      name: "u0"
+      domain: [ 0, 100 ]
+    }
+    variables {
+      name: "c01"
+      domain: [ 0, 100 ]
+    }
+    constraints {
+      # Unary cost table: u0 = cost(x0)
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        values: [ 0, 10, 1, 5, 2, 20 ]
+      }
+    }
+    constraints {
+      # Pairwise cost table: c01 = cost(x0, x1)
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 3 coeffs: 1 }
+        values: [
+          0,  0, 30, 0,  1, 15, 0,  2, 40, 1,  0, 25, 1, 1,
+          50, 1, 2,  10, 2, 0,  12, 2, 1,  18, 2, 2,  35
+        ]
+      }
+    }
+    objective {
+      vars: [ 2, 3 ]
+      coeffs: [ 1, 1 ]
+    }
+  )pb");
+
+  const CpSolverResponse response = Solve(model_proto);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 15);
+  EXPECT_EQ(response.solution(0), 1);   // x0
+  EXPECT_EQ(response.solution(1), 2);   // x1
+  EXPECT_EQ(response.solution(2), 5);   // u0
+  EXPECT_EQ(response.solution(3), 10);  // c01
+}
+
+TEST(ExpandTableTest,
+     TableWithUniqueCostVariableAndConstrainingObjectiveDomain) {
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    variables {
+      name: "x"
+      domain: [ 0, 2 ]
+    }
+    variables {
+      name: "y"
+      domain: [ 0, 2 ]
+    }
+    variables {
+      name: "c1"
+      domain: [ 10, 20 ]
+    }
+    variables {
+      name: "c2"
+      domain: [ 10, 20 ]
+    }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        values: [ 0, 10, 0, 20, 2, 10, 2, 15 ]
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 3 coeffs: 1 }
+        values: [ 0, 10, 0, 15, 2, 10, 2, 12 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 2, 2 ]
+      }
+    }
+    objective {
+      vars: [ 2, 3 ]
+      coeffs: [ 1, 1 ]
+      domain: [ 30, 35 ]
+    }
+  )pb");
+
+  const CpSolverResponse response = Solve(model_proto);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 30);
+}
+
+TEST(ExpandTableTest, FixedCol0WithCostTableAnyCompression) {
+  // x0 is fixed to 0, while x1..x3 vary in [0, 2] with a cost variable c.
+  // Tuples (0, *, 1, 2, 10), (0, 2, *, 1, 10), (0, 1, 2, *, 10) forbid
+  // (0, 0, 0, 0), so objective 0 must NOT be accepted.
+  CpModelProto model_proto;
+  model_proto.add_variables()->add_domain(0);
+  model_proto.mutable_variables(0)->add_domain(0);
+  for (int i = 0; i < 3; ++i) {
+    auto* v = model_proto.add_variables();
+    v->add_domain(0);
+    v->add_domain(2);
+  }
+  auto* cost_var = model_proto.add_variables();
+  cost_var->add_domain(0);
+  cost_var->add_domain(100);
+
+  auto* table = model_proto.add_constraints()->mutable_table();
+  for (int i = 0; i < 5; ++i) {
+    auto* expr = table->add_exprs();
+    expr->add_vars(i);
+    expr->add_coeffs(1);
+  }
+  for (int a = 0; a <= 2; ++a) {
+    for (int t : {1, 2}) {
+      // (0, a, 1, 2, 10)
+      table->add_values(0);
+      table->add_values(a);
+      table->add_values(1);
+      table->add_values(2);
+      table->add_values(t * 10);
+    }
+    // (0, 2, a, 1, 10)
+    table->add_values(0);
+    table->add_values(2);
+    table->add_values(a);
+    table->add_values(1);
+    table->add_values(10);
+    // (0, 1, 2, a, 10)
+    table->add_values(0);
+    table->add_values(1);
+    table->add_values(2);
+    table->add_values(a);
+    table->add_values(10);
+  }
+  model_proto.mutable_objective()->add_vars(4);
+  model_proto.mutable_objective()->add_coeffs(1);
+
+  const CpSolverResponse response = Solve(model_proto);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 10);
+}
+
 TEST(ExpandAllDiffTest, Permutation) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 2 ] }
@@ -3532,6 +3689,139 @@ TEST(FinalExpansionForLinearConstraintTest,
   EXPECT_THAT(context.solution_crush().GetVarValues(),
               ::testing::ElementsAre(1, 5, 1, 0, 0, 1, 1));
   EXPECT_TRUE(context.DebugTestHintFeasibility());
+}
+
+TEST(ExpandCpModelOverflowTest, SkipsLinMaxExpansionWhenDifferenceOverflows) {
+  // target in [0, 3e18], exprs in [0, 3e18]: each expression is valid, but
+  // target - expr has range 6e18 > kint64max / 2.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3000000000000000000 ] }
+    variables { domain: [ 0, 3000000000000000000 ] }
+    variables { domain: [ 0, 3000000000000000000 ] }
+    constraints {
+      lin_max {
+        target { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(initial_model), "");
+  SatParameters params;
+  params.set_max_lin_max_size_for_expansion(2);
+  const CpSolverResponse response = SolveWithParameters(initial_model, params);
+  ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(initial_model, response.solution()));
+}
+
+TEST(ExpandCpModelOverflowTest,
+     SkipsReservoirCircuitAndCumulativeReservoirOnOverflow) {
+  const CpModelProto reservoir_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 2000000000000000000 ] }
+    variables { domain: [ -2000000000000000000, 0 ] }
+    constraints {
+      reservoir {
+        min_level: -2000000000000000000
+        max_level: 2000000000000000000
+        time_exprs { vars: 0 coeffs: 1 }
+        time_exprs { vars: 1 coeffs: 1 }
+        level_changes { vars: 2 coeffs: 1 }
+        level_changes { vars: 3 coeffs: 1 }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(reservoir_model), "");
+  SatParameters params;
+  params.set_expand_reservoir_using_circuit(true);
+  const CpSolverResponse r1 = SolveWithParameters(reservoir_model, params);
+  ASSERT_EQ(r1.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(reservoir_model, r1.solution()));
+
+  const CpModelProto cumulative_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1500000000000000000 ] }
+    variables { domain: [ 0, 1500000000000000000 ] }
+    constraints {
+      interval {
+        start { vars: 0 coeffs: 1 offset: 1000000000000000000 }
+        size { offset: 1 }
+        end { vars: 0 coeffs: 1 offset: 1000000000000000001 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 1 coeffs: 1 offset: 1000000000000000000 }
+        size { offset: 1 }
+        end { vars: 1 coeffs: 1 offset: 1000000000000000001 }
+      }
+    }
+    constraints {
+      cumulative {
+        intervals: [ 0, 1 ]
+        demands { offset: 1 }
+        demands { offset: 1 }
+        capacity { offset: 1 }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(cumulative_model), "");
+  SatParameters cum_params;
+  cum_params.set_encode_cumulative_as_reservoir(true);
+  const CpSolverResponse r2 = SolveWithParameters(cumulative_model, cum_params);
+  ASSERT_EQ(r2.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(cumulative_model, r2.solution()));
+}
+
+TEST(ExpandCpModelOverflowTest,
+     ComplexLinearSlackAndUnusedElementIndexFallbackOnOverflow) {
+  // Complex linear constraint whose sum + slack range exceeds kint64max / 2
+  // falls back to Boolean encoding instead of integer slack.
+  const CpModelProto complex_lin_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 2000000000000000000 ] }
+    variables { domain: [ 0, 2000000000000000000 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 0, 10, 1000000000000000000, 3000000000000000000 ]
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(complex_lin_model), "");
+  SatParameters slack_params;
+  slack_params.set_encode_complex_linear_constraint_with_integer(true);
+  const CpSolverResponse r1 =
+      SolveWithParameters(complex_lin_model, slack_params);
+  ASSERT_EQ(r1.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(complex_lin_model, r1.solution()));
+
+  // Variable element with an unused index shifted near kint64max / 2 via offset
+  // (so mapping_ct would exceed kint64max / 2) falls back to the standard
+  // element expansion.
+  const CpModelProto element_model = ParseTestProto(R"pb(
+    variables { domain: [ 4611686018427387901, 4611686018427387903 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 3, 5 ] }
+    variables { domain: [ 6, 8 ] }
+    variables { domain: [ 9, 10 ] }
+    constraints {
+      element {
+        linear_index { vars: 0 coeffs: 1 offset: -4611686018427387901 }
+        linear_target { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        exprs { vars: 3 coeffs: 1 }
+        exprs { vars: 4 coeffs: 1 }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(element_model), "");
+  SatParameters expand_only_params;
+  expand_only_params.set_cp_model_presolve(false);
+  const CpSolverResponse r2 =
+      SolveWithParameters(element_model, expand_only_params);
+  ASSERT_EQ(r2.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(element_model, r2.solution()));
 }
 
 }  // namespace

@@ -764,8 +764,7 @@ ChangeStatus DetectEncodedComplexDomain(
             new_ct->mutable_linear()->add_coeffs(1);
             FillDomainInProto(domain_new_var, new_ct->mutable_linear());
           }));
-      local_model.bools_only_used_inside_the_local_model.insert(
-          PositiveRef(new_var));
+      local_model.bools_only_used_inside_the_local_model.insert(new_var);
       local_model.linear1_constraints.push_back(
           context->AddConstraint([&](ConstraintProto* new_ct) {
             new_ct->add_enforcement_literal(NegatedRef(new_var));

@@ -208,13 +208,7 @@ struct NoisyInteger {
   int64_t value;
   double noise;
 
-  bool operator<=(const NoisyInteger& other) const {
-    return value < other.value ||
-           (value == other.value && noise <= other.noise);
-  }
-  bool operator>(const NoisyInteger& other) const {
-    return value > other.value || (value == other.value && noise > other.noise);
-  }
+  friend auto operator<=>(const NoisyInteger&, const NoisyInteger&) = default;
 };
 
 }  // namespace
@@ -415,6 +409,13 @@ ConstructIntegerCompletionSearchStrategy(
     } else {
       decisions.push_back(var);
     }
+  }
+  if (const auto* continuous = model->Get<ContinuousVariables>();
+      continuous != nullptr && continuous->num_continuous > 0) {
+    std::stable_partition(decisions.begin(), decisions.end(),
+                          [continuous](IntegerVariable var) {
+                            return !continuous->IsContinuous(var);
+                          });
   }
   return FirstUnassignedVarAtItsMinHeuristic(decisions, model);
 }

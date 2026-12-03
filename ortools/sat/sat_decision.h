@@ -63,6 +63,11 @@ class SatDecisionPolicy {
   // DESIGN AUTOMATION CONFERENCE 2001.
   void BumpVariableActivities(absl::Span<const Literal> literals);
 
+  // Experimental. Same as BumpVariableActivities() but multiply the increment
+  // by the given factor.
+  void BumpVariableActivities(absl::Span<const Literal> literals,
+                              double factor);
+
   // Updates the increment used for activity bumps. This is basically the same
   // as decaying all the variable activities, but it is a lot more efficient.
   void UpdateVariableActivityIncrement();

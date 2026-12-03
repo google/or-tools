@@ -71,7 +71,6 @@ class ProtoLiteral {
   bool operator==(const ProtoLiteral& other) const {
     return proto_var_ == other.proto_var_ && lb_ == other.lb_;
   }
-  bool operator!=(const ProtoLiteral& other) const { return !(*this == other); }
   template <typename H>
   friend H AbslHashValue(H h, const ProtoLiteral& literal) {
     return H::combine(std::move(h), literal.proto_var_, literal.lb_);

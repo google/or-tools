@@ -37,6 +37,7 @@
 #include "ortools/sat/linear_constraint_manager.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_literal.h"
+#include "ortools/sat/sat_solver.h"
 #include "ortools/sat/scheduling_helpers.h"
 #include "ortools/util/strong_integers.h"
 
@@ -1223,6 +1224,102 @@ TEST(CumulativeCompletionTimeCutGeneratorTest,
       "CumulativeCompletionTimeExhaustive_energy_weighted"));
 }
 
+TEST(CumulativeCompletionTimeCutGeneratorTest,
+     TrimmedDecomposedEnergySkipsFalseLiterals) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+
+  const IntegerVariable s0 = model.Add(NewIntegerVariable(0, 50));
+  const IntegerVariable sz0 = model.Add(NewIntegerVariable(8, 10));
+  const IntegerVariable e0 = model.Add(NewIntegerVariable(8, 60));
+  const IntegerVariable d0 = model.Add(NewIntegerVariable(2, 4));
+  const IntervalVariable i0 = model.Add(NewInterval(s0, e0, sz0));
+
+  const BooleanVariable false_var = model.Add(NewBooleanVariable());
+  const BooleanVariable alt1 = model.Add(NewBooleanVariable());
+  const BooleanVariable alt2 = model.Add(NewBooleanVariable());
+  ASSERT_TRUE(sat_solver->AddUnitClause(Literal(false_var, false)));
+
+  SchedulingConstraintHelper* helper = intervals_repository->GetOrCreateHelper(
+      /*enforcement_literals=*/{}, {i0});
+  SchedulingDemandHelper* demands_helper =
+      new SchedulingDemandHelper({d0}, helper, &model);
+  model.TakeOwnership(demands_helper);
+  ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+
+  CompletionTimeEvent event(0, helper, demands_helper);
+  event.decomposed_energy = {
+      {Literal(false_var, true), IntegerValue(2), IntegerValue(10)},
+      {Literal(alt1, true), IntegerValue(8), IntegerValue(4)},
+      {Literal(alt2, true), IntegerValue(10), IntegerValue(2)},
+  };
+
+  // Trimming past time = 5 (shift = 5 > false_var's fixed_size = 2) must skip
+  // false_var and keep the two live branches with trimmed sizes 3 and 5.
+  std::vector<CompletionTimeEvent> trimmed;
+  CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
+      &event, IntegerValue(5), sat_solver->Assignment(), trimmed);
+  ASSERT_EQ(trimmed.size(), 1);
+  EXPECT_TRUE(trimmed[0].lifted);
+  EXPECT_EQ(trimmed[0].start_min, IntegerValue(5));
+  EXPECT_EQ(trimmed[0].size_min, IntegerValue(3));
+  // Remaining branches: (3, 4) -> 12 and (5, 2) -> 10 > size_min*demand_min=6.
+  EXPECT_EQ(trimmed[0].energy_min, IntegerValue(10));
+  EXPECT_TRUE(trimmed[0].use_decomposed_energy_min);
+  EXPECT_EQ(trimmed[0].decomposed_energy.size(), 2);
+
+  // If a non-false branch has fixed_size <= shift, trimming drops the event.
+  event.decomposed_energy.push_back(
+      {Literal(alt1, false), IntegerValue(5), IntegerValue(4)});
+  std::vector<CompletionTimeEvent> dropped;
+  CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
+      &event, IntegerValue(5), sat_solver->Assignment(), dropped);
+  EXPECT_TRUE(dropped.empty());
+}
+
+TEST(NoOverlapCompletionTimeCutGeneratorTest,
+     LastStartMinBucketWithLiftedTasks) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+  const IntegerValue one(1);
+
+  std::vector<IntervalVariable> intervals;
+  std::vector<IntegerVariable> starts;
+  // Tasks 0..5 have start_min = 0, size = 10; task 6 is the sole task in the
+  // last start_min bucket (start_min = 5, size = 10).
+  for (int i = 0; i < 6; ++i) {
+    const IntegerVariable s = model.Add(NewIntegerVariable(0, 100));
+    starts.push_back(s);
+    intervals.push_back(intervals_repository->CreateInterval(
+        s, AffineExpression(s, one, IntegerValue(10)), IntegerValue(10),
+        kNoLiteralIndex, /*add_linear_relation=*/false));
+  }
+  const IntegerVariable s6 = model.Add(NewIntegerVariable(5, 100));
+  starts.push_back(s6);
+  intervals.push_back(intervals_repository->CreateInterval(
+      s6, AffineExpression(s6, one, IntegerValue(10)), IntegerValue(10),
+      kNoLiteralIndex, /*add_linear_relation=*/false));
+
+  SchedulingConstraintHelper* helper = intervals_repository->GetOrCreateHelper(
+      /*enforcement_literals=*/{}, intervals);
+  CutGenerator ct_cuts =
+      CreateNoOverlapCompletionTimeCutGenerator(helper, &model);
+  LinearConstraintManager* manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  for (int i = 0; i < 6; ++i) {
+    lp_values[starts[i]] = 0.0;
+  }
+  lp_values[s6] = 5.0;
+
+  EXPECT_TRUE(ct_cuts.generate_cuts(manager));
+  EXPECT_TRUE(manager->type_to_num_cuts().contains(
+      "NoOverlapCompletionTimeQueyrane_lifted"));
+}
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

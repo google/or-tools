@@ -176,6 +176,10 @@ std::string ValidateParameters(const SatParameters& params) {
   TEST_NON_NEGATIVE(symmetry_detection_deterministic_time_limit);
   TEST_POSITIVE(share_glue_clauses_dtime);
 
+  // LbTreeSearch.
+  TEST_NON_NEGATIVE(lb_tree_search_num_initial_restarts);
+  TEST_POSITIVE(lb_tree_search_num_dives);
+
   if (params.enumerate_all_solutions() &&
       (!params.subsolvers().empty() || !params.extra_subsolvers().empty() ||
        !params.ignore_subsolvers().empty())) {

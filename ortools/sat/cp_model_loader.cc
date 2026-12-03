@@ -36,6 +36,7 @@
 #include "ortools/algorithms/sparse_permutation.h"
 #include "ortools/base/stl_util.h"
 #include "ortools/base/strong_vector.h"
+#include "ortools/base/types.h"
 #include "ortools/sat/all_different.h"
 #include "ortools/sat/circuit.h"
 #include "ortools/sat/clause.h"
@@ -1056,6 +1057,129 @@ void DetectOptionalVariables(const CpModelProto& model_proto, Model* m) {
     SOLVER_LOG(m->GetOrCreate<SolverLogger>(), "Auto-detected ", num_optionals,
                " optional variables. Note that for now we DO NOT do anything "
                "with this information.");
+  }
+}
+
+void DetectContinuousVariables(const CpModelProto& model_proto, Model* m) {
+  const SatParameters& parameters = *(m->GetOrCreate<SatParameters>());
+  if (parameters.enumerate_all_solutions()) return;
+
+  const int num_proto_vars = model_proto.variables_size();
+  if (num_proto_vars == 0) return;
+  const auto* mapping = m->Get<CpModelMapping>();
+  const auto* integer_trail = m->Get<IntegerTrail>();
+  const auto* trail = m->Get<Trail>();
+  if (mapping == nullptr || integer_trail == nullptr || trail == nullptr) {
+    return;
+  }
+
+  std::vector<bool> only_in_linear(num_proto_vars, true);
+  std::vector<bool> in_any_linear(num_proto_vars, false);
+  for (const ConstraintProto& ct : model_proto.constraints()) {
+    for (const int lit : ct.enforcement_literal()) {
+      only_in_linear[PositiveRef(lit)] = false;
+    }
+    if (ct.constraint_case() != ConstraintProto::kLinear) {
+      for (const int var : UsedVariables(ct)) {
+        only_in_linear[PositiveRef(var)] = false;
+      }
+    } else {
+      for (const int ref : ct.linear().vars()) {
+        in_any_linear[PositiveRef(ref)] = true;
+      }
+    }
+  }
+
+  constexpr double kMinContinuousSpan = 1000.0;
+  constexpr double kMaxRelativeRowStep = 1e-3;
+  std::vector<double> var_lb(num_proto_vars, 0.0);
+  std::vector<double> var_ub(num_proto_vars, 0.0);
+  std::vector<double> var_span(num_proto_vars, 0.0);
+  std::vector<bool> is_candidate(num_proto_vars, false);
+  int num_candidates = 0;
+  for (int v = 0; v < num_proto_vars; ++v) {
+    if (mapping->IsInteger(v)) {
+      const IntegerVariable var = mapping->Integer(v);
+      var_lb[v] = ToDouble(integer_trail->LevelZeroLowerBound(var));
+      var_ub[v] = ToDouble(integer_trail->LevelZeroUpperBound(var));
+      var_span[v] = var_ub[v] - var_lb[v];
+    } else if (mapping->IsBoolean(v)) {
+      const Literal lit = mapping->Literal(v);
+      if (trail->Assignment().VariableIsAssigned(lit.Variable())) {
+        const double val = trail->Assignment().LiteralIsTrue(lit) ? 1.0 : 0.0;
+        var_lb[v] = val;
+        var_ub[v] = val;
+        var_span[v] = 0.0;
+      } else {
+        var_lb[v] = 0.0;
+        var_ub[v] = 1.0;
+        var_span[v] = 1.0;
+      }
+      continue;
+    } else {
+      continue;
+    }
+    if (!only_in_linear[v] || !in_any_linear[v]) continue;
+    if (var_span[v] < kMinContinuousSpan) continue;
+    const Domain domain = ReadDomainFromProto(model_proto.variables(v));
+    if (static_cast<double>(domain.Size()) < kMinContinuousSpan ||
+        static_cast<double>(domain.Size()) < 0.01 * var_span[v]) {
+      continue;
+    }
+    is_candidate[v] = true;
+    ++num_candidates;
+  }
+  if (num_candidates == 0) return;
+
+  for (const ConstraintProto& ct : model_proto.constraints()) {
+    if (ct.constraint_case() != ConstraintProto::kLinear) continue;
+    const LinearConstraintProto& lin = ct.linear();
+    // Skip unary enforced indicator bounds (e.g., not(y) => x == 0).
+    if (lin.vars_size() <= 1 && !ct.enforcement_literal().empty()) continue;
+    double min_activity = 0.0;
+    double max_activity = 0.0;
+    for (int i = 0; i < lin.vars_size(); ++i) {
+      const int v = PositiveRef(lin.vars(i));
+      const double coeff = static_cast<double>(lin.coeffs(i));
+      const double t1 = coeff * var_lb[v];
+      const double t2 = coeff * var_ub[v];
+      min_activity += std::min(t1, t2);
+      max_activity += std::max(t1, t2);
+    }
+    double row_scale = max_activity - min_activity;
+    if (row_scale <= 0.0) continue;
+    if (lin.domain_size() >= 2) {
+      const int64_t ct_lb = lin.domain(0);
+      const int64_t ct_ub = lin.domain(lin.domain_size() - 1);
+      if (ct_lb > kint64min && static_cast<double>(ct_lb) > min_activity) {
+        const double lb = static_cast<double>(ct_lb);
+        row_scale =
+            std::min(row_scale, std::max(std::abs(lb), lb - min_activity));
+      }
+      if (ct_ub < kint64max && static_cast<double>(ct_ub) < max_activity) {
+        const double ub = static_cast<double>(ct_ub);
+        row_scale =
+            std::min(row_scale, std::max(std::abs(ub), max_activity - ub));
+      }
+    }
+    for (int i = 0; i < lin.vars_size(); ++i) {
+      const int v = PositiveRef(lin.vars(i));
+      if (is_candidate[v] && std::abs(static_cast<double>(lin.coeffs(i))) >
+                                 kMaxRelativeRowStep * row_scale) {
+        is_candidate[v] = false;
+      }
+    }
+  }
+
+  auto* continuous_vars = m->GetOrCreate<ContinuousVariables>();
+  for (int v = 0; v < num_proto_vars; ++v) {
+    if (is_candidate[v]) {
+      continuous_vars->MarkContinuous(mapping->Integer(v));
+    }
+  }
+  if (continuous_vars->num_continuous > 0) {
+    VLOG(1) << "Detected " << continuous_vars->num_continuous << " / "
+            << num_proto_vars << " continuous-like variables.";
   }
 }
 

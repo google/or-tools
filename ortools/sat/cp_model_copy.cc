@@ -169,7 +169,7 @@ bool ModelCopyHelper::InputFixedLiteralIsTrue(int ref) const {
 
 int64_t ModelCopyHelper::InputFixedValue(int var) const {
   DCHECK(InputIsFixed(var));
-  DCHECK(RefIsPositive(var));
+  DCHECK_GE(var, 0);
   return input_variable_fixed_values_[var];
 }
 
@@ -991,12 +991,12 @@ int64_t ModelCopy::FillNonFixedTermsAndReturnOffset(
       time_limit_, proto_with_vars_and_coeffs.vars_size());
   non_fixed_terms_.clear();
   for (int i = 0; i < proto_with_vars_and_coeffs.vars_size(); ++i) {
-    int ref = proto_with_vars_and_coeffs.vars(i);
+    int var = proto_with_vars_and_coeffs.vars(i);
     int64_t coeff = proto_with_vars_and_coeffs.coeffs(i);
-    MapTerm(ref, coeff, offset);
+    MapTerm(var, coeff, offset);
     if (coeff == 0) continue;
-    DCHECK(RefIsPositive(ref));
-    non_fixed_terms_.push_back({ref, coeff});
+    DCHECK_GE(var, 0);
+    non_fixed_terms_.push_back({var, coeff});
   }
   return offset;
 }
@@ -1138,7 +1138,7 @@ void ModelCopy::ConvertSingleVarFormatToExpr(int var,
   if (helper_.InputIsFixed(var)) {
     expr->set_offset(helper_.InputFixedValue(var));
   } else {
-    DCHECK(RefIsPositive(var));
+    DCHECK_GE(var, 0);
     expr->mutable_vars()->Reserve(1);
     expr->mutable_coeffs()->Reserve(1);
     expr->add_coeffs(1);
@@ -1147,7 +1147,7 @@ void ModelCopy::ConvertSingleVarFormatToExpr(int var,
       // And in this case, we just have positive maps.
       var = variable_mapping_[var];
       DCHECK_NE(var, kNoVariableMapping);
-      DCHECK(RefIsPositive(var));
+      DCHECK_GE(var, 0);
     }
     expr->add_vars(var);
   }
@@ -1829,12 +1829,12 @@ void ModelCopy::CopyFloatingPointObjective(
   std::vector<std::pair<int, double>> non_fixed_terms;
   double offset = 0;
   for (int i = 0; i < objective.vars_size(); ++i) {
-    int ref = objective.vars(i);
+    int var = objective.vars(i);
     double coeff = objective.coeffs(i);
-    MapTerm(ref, coeff, offset);
+    MapTerm(var, coeff, offset);
     if (coeff == 0) continue;
-    DCHECK(RefIsPositive(ref));
-    non_fixed_terms.push_back({ref, coeff});
+    DCHECK_GE(var, 0);
+    non_fixed_terms.push_back({var, coeff});
   }
   CanonicalizeLinearExpression(/*enforcement_literals=*/nullptr,
                                non_fixed_terms, offset);
@@ -1844,8 +1844,8 @@ void ModelCopy::CopyFloatingPointObjective(
   new_objective = objective;
   new_objective.clear_vars();
   new_objective.clear_coeffs();
-  for (const auto [ref, coeff] : non_fixed_terms) {
-    new_objective.add_vars(ref);
+  for (const auto [var, coeff] : non_fixed_terms) {
+    new_objective.add_vars(var);
     new_objective.add_coeffs(coeff);
   }
   new_objective.set_offset(new_objective.offset() + offset);
@@ -2052,7 +2052,7 @@ void ModelCopy::MaybeExpandNonAffineExpressions(
 
 template <typename T>
 void ModelCopy::MapTerm(int& var, T& coeff, T& offset) const {
-  DCHECK(RefIsPositive(var));
+  DCHECK_GE(var, 0);
   if (helper_.InputIsFixed(var)) {
     offset += coeff * helper_.InputFixedValue(var);
     coeff = 0;

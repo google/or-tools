@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <numeric>
 #include <string>
 #include <utility>
@@ -913,11 +914,7 @@ int64_t ComputeInnerObjective(const CpObjectiveProto& objective,
                               absl::Span<const int64_t> solution) {
   int64_t objective_value = 0;
   for (int i = 0; i < objective.vars_size(); ++i) {
-    int64_t coeff = objective.coeffs(i);
-    const int ref = objective.vars(i);
-    const int var = PositiveRef(ref);
-    if (!RefIsPositive(ref)) coeff = -coeff;
-    objective_value += coeff * solution[var];
+    objective_value += objective.coeffs(i) * solution[objective.vars(i)];
   }
   return objective_value;
 }
@@ -985,21 +982,48 @@ void LiteralsToLinear(absl::Span<const int> literals, int64_t lb, int64_t ub,
   linear->add_domain(ub);
 }
 
+bool SafeAddDomains(const Domain& lhs, const Domain& rhs, Domain* out) {
+  if (lhs.IsEmpty() || rhs.IsEmpty() || AtMinOrMaxInt64(rhs.Min()) ||
+      AtMinOrMaxInt64(rhs.Max())) {
+    return false;
+  }
+  constexpr int64_t kMinInt64 = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kMaxInt64 = std::numeric_limits<int64_t>::max();
+  for (const ClosedInterval& interval : lhs) {
+    if (interval.start != kMinInt64 &&
+        (AtMinOrMaxInt64(CapAdd(interval.start, rhs.Min())) ||
+         AtMinOrMaxInt64(CapAdd(interval.start, rhs.Max())))) {
+      return false;
+    }
+    if (interval.end != kMaxInt64 &&
+        (AtMinOrMaxInt64(CapAdd(interval.end, rhs.Min())) ||
+         AtMinOrMaxInt64(CapAdd(interval.end, rhs.Max())))) {
+      return false;
+    }
+  }
+  Domain added = lhs.AdditionWith(rhs);
+  if (added.IsEmpty()) return false;
+  if (out != nullptr) *out = std::move(added);
+  return true;
+}
+
 bool SafeAddLinearExpressionToLinearConstraint(
     const LinearExpressionProto& expr, int64_t coefficient,
     LinearConstraintProto* linear) {
   for (int i = 0; i < expr.vars_size(); ++i) {
-    linear->add_vars(expr.vars(i));
     const int64_t prod = CapProd(expr.coeffs(i), coefficient);
     if (AtMinOrMaxInt64(prod)) return false;
+    linear->add_vars(expr.vars(i));
     linear->add_coeffs(prod);
   }
   DCHECK(!linear->domain().empty());
 
   const int64_t shift = CapProd(coefficient, expr.offset());
   if (AtMinOrMaxInt64(shift)) return false;
-  Domain d = ReadDomainFromProto(*linear).AdditionWith(Domain(-shift));
-  if (AtMinOrMaxInt64(d.Min()) || AtMinOrMaxInt64(d.Max())) return false;
+  Domain d;
+  if (!SafeAddDomains(ReadDomainFromProto(*linear), Domain(-shift), &d)) {
+    return false;
+  }
   FillDomainInProto(d, linear);
   return true;
 }
@@ -1433,8 +1457,7 @@ bool ConvertCpModelProtoToWCnf(const CpModelProto& cp_model, std::string* out) {
   // the real objective (it misses an offset and possibly a negation).
   for (int i = 0; i < obj.vars().size(); ++i) {
     const int64_t opp_coeff = -obj.coeffs(i);
-    const Literal lit = Literal(BooleanVariable(PositiveRef(obj.vars(i))),
-                                RefIsPositive(obj.vars(i)));
+    const Literal lit(BooleanVariable(obj.vars(i)), true);
     if (opp_coeff > 0) {
       absl::StrAppend(out, opp_coeff, " ", lit.SignedValue(), " 0\n");
     } else if (opp_coeff < 0) {
@@ -1461,18 +1484,10 @@ bool IsAffineIntAbs(const ConstraintProto& ct) {
 
   const LinearArgumentProto& lin_max = ct.lin_max();
   if (lin_max.exprs(0).offset() != -lin_max.exprs(1).offset()) return false;
-  if (PositiveRef(lin_max.exprs(0).vars(0)) !=
-      PositiveRef(lin_max.exprs(1).vars(0))) {
+  if (lin_max.exprs(0).vars(0) != lin_max.exprs(1).vars(0)) {
     return false;
   }
-
-  const int64_t left_coeff = RefIsPositive(lin_max.exprs(0).vars(0))
-                                 ? lin_max.exprs(0).coeffs(0)
-                                 : -lin_max.exprs(0).coeffs(0);
-  const int64_t right_coeff = RefIsPositive(lin_max.exprs(1).vars(0))
-                                  ? lin_max.exprs(1).coeffs(0)
-                                  : -lin_max.exprs(1).coeffs(0);
-  return left_coeff == -right_coeff;
+  return lin_max.exprs(0).coeffs(0) == -lin_max.exprs(1).coeffs(0);
 }
 
 AffineExpr GetAffineExpr(const LinearExpressionProto& expr) {

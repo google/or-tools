@@ -510,6 +510,18 @@ TEST(LinearOverflowCheckerTest, SumsAreValid) {
   EXPECT_FALSE(LinearOverflowChecker::SumsAreValid(-1, kHalfMax));
 }
 
+TEST(LinearOverflowCheckerTest, CheckOffset) {
+  const int64_t kHalfMax = kint64max / 2;
+  LinearOverflowChecker checker;
+  ASSERT_TRUE(checker.AddTerm(1, -10, 20));
+  EXPECT_TRUE(checker.CheckOffset(kHalfMax - 20));
+  EXPECT_FALSE(checker.CheckOffset(kHalfMax - 19));
+  EXPECT_TRUE(checker.CheckOffset(-kHalfMax + 10));
+  EXPECT_FALSE(checker.CheckOffset(-kHalfMax + 9));
+  EXPECT_FALSE(checker.CheckOffset(kint64max));
+  EXPECT_FALSE(checker.CheckOffset(kint64min));
+}
+
 TEST(ValidateCpModelTest, ObjectiveOverflow) {
   CHECK_EQ(kint64max / 4, int64_t{2305843009213693951});
   const CpModelProto model = ParseTestProto(R"pb(
@@ -1106,6 +1118,60 @@ TEST(ValidateCpModelTest, ReservoirTimeExprsOverflow) {
   )pb");
   EXPECT_THAT(ValidateCpModel(model_overflow),
               HasSubstr("Potential integer overflow on time_expr"));
+}
+
+TEST(ValidateCpModelTest, VariableModuloIntModOverflow) {
+  // Constant modulo with large dividend is valid (handled by fixed-mod
+  // propagator without decomposition).
+  const CpModelProto const_mod_ok = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3000000000000000000 ] }
+    variables { domain: [ 0, 10 ] }
+    constraints {
+      int_mod {
+        target { vars: 1 coeffs: 1 }
+        exprs { vars: 0 coeffs: 1 }
+        exprs { offset: 7 }
+      }
+    }
+  )pb");
+  EXPECT_EQ(ValidateCpModel(const_mod_ok), "");
+
+  // Non-fixed modulo where `expr - prod - target` exceeds kint64max / 2 is
+  // rejected upfront.
+  const CpModelProto var_mod_overflow = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3000000000000000000 ] }
+    variables { domain: [ 1, 3000000000000000000 ] }
+    variables { domain: [ 0, 3000000000000000000 ] }
+    constraints {
+      int_mod {
+        target { vars: 2 coeffs: 1 }
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+      }
+    }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(var_mod_overflow),
+              HasSubstr("Possible integer overflow in int_mod"));
+
+  // Enforced non-fixed modulo does not narrow target_expr's live domain in
+  // ExpandIntMod(), so ValidateCpModel() must use the un-narrowed target domain
+  // when checking overflow.
+  const CpModelProto enforced_var_mod_overflow = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1000000000000000000 ] }
+    variables { domain: [ 1, 10 ] }
+    variables { domain: [ -1000000000000000000, 1000000000000000000 ] }
+    constraints {
+      enforcement_literal: [ 0 ]
+      int_mod {
+        target { vars: 3 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+      }
+    }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(enforced_var_mod_overflow),
+              HasSubstr("Possible integer overflow in int_mod"));
 }
 
 }  // namespace

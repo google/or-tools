@@ -127,6 +127,7 @@ class PseudoCosts {
   IntegerEncoder* encoder_;
   ModelLpValues* lp_values_;
   LinearProgrammingConstraintCollection* lps_;
+  const ContinuousVariables* continuous_vars_;
   IntegerVariable objective_var_ = kNoIntegerVariable;
 
   // Info saved by BeforeTakingDecision().

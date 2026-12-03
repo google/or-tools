@@ -275,6 +275,33 @@ std::string ValidateLinearExpression(const CpModelProto& model,
   return "";
 }
 
+bool AppendToOverflowValidator(const LinearExpressionProto& input,
+                               LinearExpressionProto* output,
+                               int64_t prod = 1) {
+  output->mutable_vars()->Add(input.vars().begin(), input.vars().end());
+  for (const int64_t coeff : input.coeffs()) {
+    int64_t scaled_coeff;
+    if (operations_research::MulIntoOverflow(coeff, prod, &scaled_coeff)) {
+      return false;
+    }
+    output->add_coeffs(scaled_coeff);
+  }
+
+  // We add the offsets with their sign. Since the offset of each validated
+  // input is in [-kint64max / 2, kint64max / 2], the sum of two offsets cannot
+  // overflow, and an overflow on a third offset implies that the final offset
+  // cannot be in [-kint64max / 2, kint64max / 2] anyway.
+  int64_t scaled_offset;
+  int64_t new_offset = output->offset();
+  if (operations_research::MulIntoOverflow(prod, input.offset(),
+                                           &scaled_offset) ||
+      AddIntoOverflow(scaled_offset, &new_offset)) {
+    return false;
+  }
+  output->set_offset(new_offset);
+  return true;
+}
+
 std::string ValidateLinearConstraint(const CpModelProto& model,
                                      const ConstraintProto& ct,
                                      bool after_presolve) {
@@ -332,15 +359,58 @@ std::string ValidateIntModConstraint(const CpModelProto& model,
                         ProtobufShortDebugString(ct));
   }
 
-  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, ct.int_mod().exprs(0)));
-  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, ct.int_mod().exprs(1)));
-  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, ct.int_mod().target()));
+  const LinearExpressionProto& expr = ct.int_mod().exprs(0);
+  const LinearExpressionProto& mod_expr = ct.int_mod().exprs(1);
+  const LinearExpressionProto& target_expr = ct.int_mod().target();
+  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, expr));
+  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, mod_expr));
+  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, target_expr));
 
-  const LinearExpressionProto mod_expr = ct.int_mod().exprs(1);
   if (MinOfExpression(model, mod_expr) <= 0) {
     return absl::StrCat(
         "An int_mod must have a strictly positive modulo argument: ",
         ProtobufShortDebugString(ct));
+  }
+
+  // When the modulo argument is non-constant, ExpandIntMod() decomposes
+  // `target = expr % mod` into `div = expr / mod`, `prod = div * mod`, and
+  // `expr - prod - target == 0`. Validate that `prod` has a valid variable
+  // domain and `expr - prod - target` satisfies PossibleIntegerOverflow().
+  // Note: this extra validation could be removed if we add a new propagator
+  // for non-fixed modulo constraints.
+  if (!mod_expr.vars().empty()) {
+    const Domain expr_domain(MinOfExpression(model, expr),
+                             MaxOfExpression(model, expr));
+    const Domain mod_domain(MinOfExpression(model, mod_expr),
+                            MaxOfExpression(model, mod_expr));
+    Domain target_domain(MinOfExpression(model, target_expr),
+                         MaxOfExpression(model, target_expr));
+    if (ct.enforcement_literal().empty()) {
+      target_domain = target_domain.IntersectionWith(
+          expr_domain.PositiveModuloBySuperset(mod_domain));
+    }
+    const Domain div_domain = expr_domain.DivisionBySuperset(mod_domain);
+    const Domain prod_domain = div_domain.ContinuousMultiplicationBy(mod_domain)
+                                   .IntersectionWith(expr_domain.AdditionWith(
+                                       target_domain.Negation()));
+    if (!prod_domain.IsEmpty()) {
+      LinearExpressionProto overflow_detection = expr;
+      std::pair<int64_t, int64_t> bounds;
+      LinearOverflowChecker checker;
+      if (!AppendToOverflowValidator(target_expr, &overflow_detection, -1) ||
+          PossibleIntegerOverflow(model, overflow_detection.vars(),
+                                  overflow_detection.coeffs(), 0, &bounds)) {
+        return absl::StrCat("Possible integer overflow in int_mod: ",
+                            ProtobufShortDebugString(ct));
+      }
+      checker.sum_min = bounds.first;
+      checker.sum_max = bounds.second;
+      if (!checker.AddTerm(-1, prod_domain.Min(), prod_domain.Max()) ||
+          !checker.CheckOffset(overflow_detection.offset())) {
+        return absl::StrCat("Possible integer overflow in int_mod: ",
+                            ProtobufShortDebugString(ct));
+      }
+    }
   }
 
   return "";
@@ -464,33 +534,6 @@ std::string ValidateIntDivConstraint(const CpModelProto& model,
                         ProtobufShortDebugString(ct));
   }
   return "";
-}
-
-bool AppendToOverflowValidator(const LinearExpressionProto& input,
-                               LinearExpressionProto* output,
-                               int64_t prod = 1) {
-  output->mutable_vars()->Add(input.vars().begin(), input.vars().end());
-  for (const int64_t coeff : input.coeffs()) {
-    int64_t scaled_coeff;
-    if (operations_research::MulIntoOverflow(coeff, prod, &scaled_coeff)) {
-      return false;
-    }
-    output->add_coeffs(scaled_coeff);
-  }
-
-  // We add the offsets with their sign. Since the offset of each validated
-  // input is in [-kint64max / 2, kint64max / 2], the sum of two offsets cannot
-  // overflow, and an overflow on a third offset implies that the final offset
-  // cannot be in [-kint64max / 2, kint64max / 2] anyway.
-  int64_t scaled_offset;
-  int64_t new_offset = output->offset();
-  if (operations_research::MulIntoOverflow(prod, input.offset(),
-                                           &scaled_offset) ||
-      AddIntoOverflow(scaled_offset, &new_offset)) {
-    return false;
-  }
-  output->set_offset(new_offset);
-  return true;
 }
 
 std::string ValidateElementConstraint(const CpModelProto& model,
@@ -1181,6 +1224,17 @@ bool LinearOverflowChecker::AddTerm(int64_t coeff, int64_t min_domain,
   return SumsAreValid(sum_min, sum_max);
 }
 
+bool LinearOverflowChecker::CheckOffset(int64_t offset) const {
+  int64_t min_with_offset = sum_min;
+  int64_t max_with_offset = sum_max;
+  if (offset > 0) {
+    return !AddIntoOverflow(offset, &max_with_offset) &&
+           max_with_offset <= kint64max / 2;
+  }
+  return !AddIntoOverflow(offset, &min_with_offset) &&
+         min_with_offset >= -kint64max / 2;
+}
+
 bool PossibleIntegerOverflow(const CpModelProto& model,
                              absl::Span<const int> vars,
                              absl::Span<const int64_t> coeffs, int64_t offset,
@@ -1206,20 +1260,12 @@ bool PossibleIntegerOverflow(const CpModelProto& model,
     if (!checker.AddTerm(coeffs[i], min_domain, max_domain)) return true;
   }
 
-  int64_t sum_min = checker.sum_min;
-  int64_t sum_max = checker.sum_max;
-  if (offset > 0) {
-    if (AddIntoOverflow(offset, &sum_max) || sum_max > kint64max / 2) {
-      return true;
-    }
-  } else {
-    if (AddIntoOverflow(offset, &sum_min) || sum_min < -kint64max / 2) {
-      return true;
-    }
-  }
-
-  if (implied_domain) {
-    *implied_domain = {sum_min, sum_max};
+  if (!checker.CheckOffset(offset)) return true;
+  if (implied_domain != nullptr) {
+    *implied_domain = {
+        checker.sum_min + std::min<int64_t>(0, offset),
+        checker.sum_max + std::max<int64_t>(0, offset),
+    };
   }
   return false;
 }

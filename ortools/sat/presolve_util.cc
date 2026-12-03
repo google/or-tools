@@ -141,7 +141,7 @@ bool SortAndMergeTerms(std::vector<std::pair<int, int64_t>>* terms) {
   int current_var = 0;
   int64_t current_coeff = 0;
   for (const auto& entry : *terms) {
-    DCHECK(RefIsPositive(entry.first));
+    DCHECK_GE(entry.first, 0);
     if (entry.first == current_var) {
       current_coeff = CapAdd(current_coeff, entry.second);
       if (AtMinOrMaxInt64(current_coeff)) return false;
@@ -175,7 +175,6 @@ bool AddLinearConstraintMultiple(int64_t factor, const ConstraintProto& to_add,
   for (int i = 0; i < initial_size; ++i) {
     const int var = out->vars(i);
     const int64_t coeff = out->coeffs(i);
-    if (!RefIsPositive(var)) return false;
     terms.push_back({var, coeff});
   }
 
@@ -184,7 +183,6 @@ bool AddLinearConstraintMultiple(int64_t factor, const ConstraintProto& to_add,
   for (int i = 0; i < to_add_size; ++i) {
     const int var = to_add.linear().vars(i);
     const int64_t coeff = to_add.linear().coeffs(i);
-    if (!RefIsPositive(var)) return false;
     terms.push_back({var, CapProd(coeff, factor)});
     if (AtMinOrMaxInt64(terms.back().second)) return false;
   }
@@ -192,42 +190,44 @@ bool AddLinearConstraintMultiple(int64_t factor, const ConstraintProto& to_add,
   // Merge terms, return false if we get an overflow here.
   if (!SortAndMergeTerms(&terms)) return false;
 
-  // Copy terms.
+  // Compute and validate new rhs before mutating *out.
+  CHECK_EQ(to_add.linear().domain_size(), 2);
+  CHECK_EQ(to_add.linear().domain(0), to_add.linear().domain(1));
+  const int64_t rhs_offset = CapProd(to_add.linear().domain(0), factor);
+  Domain new_rhs;
+  if (AtMinOrMaxInt64(rhs_offset) ||
+      !SafeAddDomains(ReadDomainFromProto(*out), Domain(rhs_offset),
+                      &new_rhs)) {
+    return false;
+  }
+
+  // Copy terms and rhs.
   out->clear_vars();
   out->clear_coeffs();
   for (const auto [var, coeff] : terms) {
     out->add_vars(var);
     out->add_coeffs(coeff);
   }
-
-  // Write new rhs. We want to be exact during the multiplication. Note that in
-  // practice this domain is fixed, so this will always be the case.
-  bool exact = false;
-  Domain offset = ReadDomainFromProto(to_add.linear());
-  offset = offset.MultiplicationBy(factor, &exact);
-  CHECK(exact);
-
-  const Domain rhs = ReadDomainFromProto(*out);
-  FillDomainInProto(rhs.AdditionWith(offset), out);
+  FillDomainInProto(new_rhs, out);
   return true;
 }
 
 bool SubstituteVariable(int var, int64_t var_coeff_in_definition,
                         const ConstraintProto& definition,
                         ConstraintProto* ct) {
-  CHECK(RefIsPositive(var));
+  CHECK_GE(var, 0);
 
   // Get the coefficient of var in the constraint.
-  // We assume positive reference here (it should always be the case now).
   // If we don't find var, we abort.
   int64_t var_coeff = 0;
   const int initial_ct_size = ct->linear().vars().size();
   for (int i = 0; i < initial_ct_size; ++i) {
-    const int ref = ct->linear().vars(i);
-    if (!RefIsPositive(ref)) return false;
-    if (ref == var) {
+    if (ct->linear().vars(i) == var) {
       // If var appears multiple times, we add all its coefficients.
-      var_coeff += ct->linear().coeffs(i);
+      if (AddIntoOverflow(ct->linear().coeffs(i), &var_coeff) ||
+          AtMinOrMaxInt64(var_coeff)) {
+        return false;
+      }
     }
   }
   if (var_coeff == 0) return false;

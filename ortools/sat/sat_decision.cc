@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <random>
 #include <utility>
@@ -372,6 +373,69 @@ void SatDecisionPolicy::BumpVariableActivities(
     pq_need_update_for_var_at_trail_index_.Set(trail_.Info(var).trail_index);
     if (activities_[var] > max_activity_value) {
       RescaleVariableActivities(1.0 / max_activity_value);
+    }
+  }
+}
+
+// We duplicate the code because this is experimental, and we don't want
+// to add a multiplication by 1.0 in the SAT solver hot path.
+void SatDecisionPolicy::BumpVariableActivities(
+    absl::Span<const Literal> literals, double factor) {
+  if (!std::isfinite(factor) || factor <= 0.0) return;
+  if (parameters_.use_erwa_heuristic()) {
+    return BumpVariableActivities(literals);  // Factor not used.
+  }
+
+  const double max_activity_value =
+      std::min(parameters_.max_variable_activity_value(),
+               0.5 * std::numeric_limits<double>::max());
+  if (!std::isfinite(max_activity_value) || max_activity_value <= 0.0) return;
+
+  const auto rescale_activity = [this, max_activity_value](double value) {
+    if (max_activity_value >= 2.0 &&
+        value / max_activity_value <= 0.5 * max_activity_value) {
+      RescaleVariableActivities(1.0 / max_activity_value);
+    } else {
+      const double scaling_factor = (0.5 * max_activity_value) / value;
+      RescaleVariableActivities(
+          scaling_factor > 0.0 && std::isfinite(scaling_factor) ? scaling_factor
+                                                                : 0.0);
+    }
+  };
+
+  for (const Literal literal : literals) {
+    const BooleanVariable var = literal.Variable();
+    const int level = trail_.Info(var).level;
+    if (level == 0) continue;
+
+    // Rescale before multiplying so variable_activity_increment_ * factor
+    // cannot overflow or exceed 0.5 * max_activity_value.
+    if (variable_activity_increment_ > (0.5 * max_activity_value) / factor) {
+      if (max_activity_value >= 2.0 &&
+          variable_activity_increment_ / max_activity_value <=
+              (0.5 * max_activity_value) / factor) {
+        RescaleVariableActivities(1.0 / max_activity_value);
+      } else {
+        const double max_inc = (0.25 * max_activity_value) / factor;
+        if (max_inc == 0.0) return;
+        const double scaling_factor = max_inc / variable_activity_increment_;
+        if (scaling_factor > 0.0 && std::isfinite(scaling_factor)) {
+          RescaleVariableActivities(scaling_factor);
+        } else {
+          RescaleVariableActivities(0.0);
+          variable_activity_increment_ = max_inc;
+        }
+      }
+    }
+
+    if (activities_[var] > max_activity_value) {
+      rescale_activity(activities_[var]);
+    }
+
+    activities_[var] += variable_activity_increment_ * factor;
+    pq_need_update_for_var_at_trail_index_.Set(trail_.Info(var).trail_index);
+    if (activities_[var] > max_activity_value) {
+      rescale_activity(activities_[var]);
     }
   }
 }

@@ -129,10 +129,8 @@ void FillRinsNeighborhood(absl::Span<const int64_t> solution,
   }
   std::sort(var_lp_gap_pairs.begin(), var_lp_gap_pairs.end());
 
-  const int target_size = std::min(
-      static_cast<int>(std::round(
-          static_cast<double>(relaxation_values.size()) * (1.0 - difficulty))),
-      static_cast<int>(var_lp_gap_pairs.size()));
+  const int target_size = static_cast<int>(std::round(
+      static_cast<double>(var_lp_gap_pairs.size()) * (1.0 - difficulty)));
   for (int i = 0; i < target_size; ++i) {
     const int model_var = var_lp_gap_pairs[i].model_var;
     reduced_domains.fixed_vars.push_back({model_var, solution[model_var]});
@@ -153,8 +151,9 @@ void FillRensNeighborhood(absl::Span<const double> relaxation_values,
                         pertubation});
   }
   std::sort(var_fractionality_pairs.begin(), var_fractionality_pairs.end());
-  const int target_size = static_cast<int>(std::round(
-      static_cast<double>(relaxation_values.size()) * (1.0 - difficulty)));
+  const int target_size = static_cast<int>(
+      std::round(static_cast<double>(var_fractionality_pairs.size()) *
+                 (1.0 - difficulty)));
   for (int i = 0; i < var_fractionality_pairs.size(); ++i) {
     const int model_var = var_fractionality_pairs[i].model_var;
     const double relaxation_value = relaxation_values[model_var];

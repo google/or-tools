@@ -933,6 +933,7 @@ void SolutionCrush::SetTableExpandedVars(
     step->mutable_existing_row_lits()->Add(existing_row_lits.begin(),
                                            existing_row_lits.end());
     for (const auto& row_lit : new_row_lits) {
+      DCHECK_EQ(row_lit.var_values.size(), column_vars.size());
       auto* new_row_lit = step->add_new_row_lits();
       new_row_lit->set_lit(row_lit.lit);
       for (int i = 0; i < row_lit.var_values.size(); ++i) {
@@ -951,6 +952,7 @@ void SolutionCrush::SetTableExpandedVars(
   }
   const int num_vars = column_vars.size();
   for (const auto& [lit, var_values] : new_row_lits) {
+    DCHECK_EQ(var_values.size(), num_vars);
     if (row_lit_values_sum >= 1) {
       SetLiteralValue(lit, false);
       continue;

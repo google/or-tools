@@ -49,7 +49,8 @@ bool TableNeedsNormalization(const ConstraintProto& ct,
 // This method is exposed for testing purposes.
 constexpr int64_t kTableAnyValue = kint64min;
 void CompressTuples(absl::Span<const int64_t> domain_sizes,
-                    std::vector<std::vector<int64_t>>* tuples);
+                    std::vector<std::vector<int64_t>>* tuples,
+                    bool compress_first_column = true);
 
 // Similar to CompressTuples() but produces a final table where each cell is
 // a set of values. This should result in a table that can still be encoded
@@ -70,7 +71,8 @@ void CompressTuples(absl::Span<const int64_t> domain_sizes,
 // first.
 std::vector<std::vector<absl::InlinedVector<int64_t, 2>>> FullyCompressTuples(
     absl::Span<const int64_t> domain_sizes,
-    std::vector<std::vector<int64_t>>* tuples);
+    std::vector<std::vector<int64_t>>* tuples,
+    bool compress_first_column = true);
 
 // Fills and propagates the set of reachable states/labels.
 void PropagateAutomaton(const AutomatonConstraintProto& proto,

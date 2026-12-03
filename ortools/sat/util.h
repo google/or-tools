@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -49,14 +50,6 @@
 
 namespace operations_research {
 namespace sat {
-
-// Removes all elements for which `pred` returns true.
-// This implementation provides std::erase_if for C++17.
-template <class Container, class Pred>
-void OpenSourceEraseIf(Container& c, Pred pred) {
-  auto it = std::remove_if(c.begin(), c.end(), pred);
-  c.erase(it, c.end());
-}
 
 // A simple class with always IdentityMap[t] == t.
 // This is to avoid allocating a vector with std::iota() in some APIs.
@@ -333,33 +326,15 @@ class CompactVectorVector {
     }
 
     template <bool C>
-    bool operator!=(const IteratorImpl<C>& other) const {
-      return index_ != other.index_;
-    }
-
-    template <bool C>
+      requires(is_const || !C)
     bool operator==(const IteratorImpl<C>& other) const {
       return index_ == other.index_;
     }
 
     template <bool C>
-    bool operator<(const IteratorImpl<C>& other) const {
-      return index_ < other.index_;
-    }
-
-    template <bool C>
-    bool operator>(const IteratorImpl<C>& other) const {
-      return index_ > other.index_;
-    }
-
-    template <bool C>
-    bool operator<=(const IteratorImpl<C>& other) const {
-      return index_ <= other.index_;
-    }
-
-    template <bool C>
-    bool operator>=(const IteratorImpl<C>& other) const {
-      return index_ >= other.index_;
+      requires(is_const || !C)
+    std::strong_ordering operator<=>(const IteratorImpl<C>& other) const {
+      return index_ <=> other.index_;
     }
 
     SpanType operator[](difference_type n) const { return *(*this + n); }
@@ -513,14 +488,14 @@ class FixedCapacityVector {
   explicit FixedCapacityVector(absl::Span<const T> span) {
     size_ = span.size();
     if (size_ > 0) {
-      data_.reset(new T[size_]);
+      data_ = std::make_unique_for_overwrite<T[]>(size_);
       std::copy(span.begin(), span.end(), data_.get());
     }
   }
 
   void ClearAndReserve(size_t size) {
     size_ = 0;
-    data_.reset(size > 0 ? new T[size] : nullptr);
+    data_ = size > 0 ? std::make_unique_for_overwrite<T[]>(size) : nullptr;
   }
 
   T* data() const { return data_.get(); }
@@ -826,7 +801,8 @@ template <int n>
 class FirstFewValues {
  public:
   FirstFewValues()
-      : reachable_(new int64_t[n]), new_reachable_(new int64_t[n]) {
+      : reachable_(std::make_unique_for_overwrite<int64_t[]>(n)),
+        new_reachable_(std::make_unique_for_overwrite<int64_t[]>(n)) {
     Reset();
   }
 
@@ -1555,10 +1531,6 @@ class DagTopologicalSortIterator {
 
     friend bool operator==(const Iterator& a, const Iterator& b) {
       return &a.graph_ == &b.graph_ && a.ordering_index_ == b.ordering_index_;
-    }
-
-    friend bool operator!=(const Iterator& a, const Iterator& b) {
-      return !(a == b);
     }
 
     reference operator*() const { return permutation_; }

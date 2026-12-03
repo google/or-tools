@@ -56,7 +56,9 @@ OR_DLL ABSL_DECLARE_FLAG(bool, cp_model_dump_submodels);
 namespace operations_research {
 namespace sat {
 
-// Small utility functions to deal with negative variable/literal references.
+// Small utility functions to deal with negative literal references in
+// CpModelProto. This should not be used for variables since all our variable
+// references should just be positive.
 inline int NegatedRef(int ref) { return -ref - 1; }
 inline int PositiveRef(int ref) { return std::max(ref, NegatedRef(ref)); }
 inline bool RefIsPositive(int ref) { return ref >= 0; }
@@ -141,7 +143,6 @@ struct AffineExpr {
   bool operator==(const AffineExpr& o) const {
     return var == o.var && coeff == o.coeff && offset == o.offset;
   }
-  bool operator!=(const AffineExpr& o) const { return !(*this == o); }
   template <typename H>
   friend H AbslHashValue(H h, const AffineExpr& expr) {
     return H::combine(std::move(h), expr.var, expr.coeff, expr.offset);
@@ -417,6 +418,15 @@ void AddWeightedLiteralToLinearConstraint(int lit, int64_t coeff,
 void LiteralsToLinear(absl::Span<const int> literals, int64_t lb, int64_t ub,
                       LinearConstraintProto* linear);
 
+// Computes `*out = lhs.AdditionWith(rhs)` when:
+// - `lhs` and `rhs` are non-empty,
+// - `rhs` has finite bounds strictly inside `(kint64min, kint64max)`,
+// - shifting every finite endpoint of `lhs` by `[rhs.Min(), rhs.Max()]` does
+//   not saturate to `kint64min` or `kint64max`,
+// - the sum is non-empty.
+// Returns false without modifying `*out` (which may be nullptr) otherwise.
+bool SafeAddDomains(const Domain& lhs, const Domain& rhs, Domain* out);
+
 // Same method, but returns if the addition was possible without overflowing.
 bool SafeAddLinearExpressionToLinearConstraint(
     const LinearExpressionProto& expr, int64_t coefficient,
@@ -446,7 +456,7 @@ bool ExpressionsContainsOnlyOneVar(const ExpressionList& exprs) {
   int unique_var = -1;
   for (const LinearExpressionProto& expr : exprs) {
     for (const int var : expr.vars()) {
-      CHECK(RefIsPositive(var));
+      CHECK_GE(var, 0);
       if (unique_var == -1) {
         unique_var = var;
       } else if (var != unique_var) {

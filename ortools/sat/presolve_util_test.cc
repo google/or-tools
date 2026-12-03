@@ -42,6 +42,7 @@ namespace {
 
 using ::google::protobuf::contrib::parse_proto::ParseTestProto;
 using ::testing::ElementsAre;
+using ::testing::EqualsProto;
 
 TEST(DomainDeductionsTest, BasicTest) {
   DomainDeductions deductions;
@@ -631,6 +632,49 @@ TEST(ComputeCliqueShiftsAndSizesTest, RandomizedSoundnessAndExactRecovery) {
       EXPECT_EQ(sizes, p);
     }
   }
+}
+
+ConstraintProto MakeLinearConstraint(absl::Span<const int> vars,
+                                     absl::Span<const int64_t> coeffs,
+                                     int64_t lb, int64_t ub) {
+  ConstraintProto ct;
+  LinearConstraintProto* lin = ct.mutable_linear();
+  for (const int var : vars) lin->add_vars(var);
+  for (const int64_t coeff : coeffs) lin->add_coeffs(coeff);
+  lin->add_domain(lb);
+  lin->add_domain(ub);
+  return ct;
+}
+
+TEST(AddLinearConstraintMultiple, RejectsRhsOverflowWithoutMutatingTarget) {
+  ConstraintProto to_modify = MakeLinearConstraint({0, 1}, {1, 2}, 0, 100);
+  const ConstraintProto original = to_modify;
+  constexpr int64_t kLarge = std::numeric_limits<int64_t>::max() / 2;
+  const ConstraintProto to_add = MakeLinearConstraint({0}, {1}, kLarge, kLarge);
+
+  // factor * kLarge overflows MultiplicationBy(exact), leaving to_modify
+  // intact.
+  EXPECT_FALSE(AddLinearConstraintMultiple(3, to_add, &to_modify));
+  EXPECT_THAT(to_modify, EqualsProto(original));
+
+  // Unbounded upper endpoint stays unbounded while finite lower endpoint
+  // shifts.
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  ConstraintProto one_sided = MakeLinearConstraint({0}, {1}, 0, kMax);
+  EXPECT_TRUE(AddLinearConstraintMultiple(1, to_add, &one_sided));
+  EXPECT_EQ(one_sided.linear().domain(0), kLarge);
+  EXPECT_EQ(one_sided.linear().domain(1), kMax);
+}
+
+TEST(SubstituteVariableTest, RejectsDuplicateCoefficientOverflow) {
+  constexpr int64_t kLarge = std::numeric_limits<int64_t>::max() / 2 + 10;
+  ConstraintProto constraint =
+      MakeLinearConstraint({0, 0}, {kLarge, kLarge}, 0, 10);
+  const ConstraintProto original = constraint;
+  const ConstraintProto definition =
+      MakeLinearConstraint({0, 1}, {1, -1}, 0, 0);
+  EXPECT_FALSE(SubstituteVariable(0, 1, definition, &constraint));
+  EXPECT_THAT(constraint, EqualsProto(original));
 }
 
 }  // namespace

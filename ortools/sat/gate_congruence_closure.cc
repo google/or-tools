@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <bitset>
 #include <cstdint>
 #include <optional>
@@ -29,7 +30,6 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
-#include "absl/numeric/bits.h"
 #include "absl/types/span.h"
 #include "ortools/base/log_severity.h"
 #include "ortools/base/stl_util.h"
@@ -509,7 +509,7 @@ int GateCongruenceClosure::CanonicalizeShortGate(GateId id) {
         gates_inputs_[id][0] = gates_target_[id];
         gates_inputs_.Shrink(id, 1);
         return 1;
-      } else if (absl::popcount(truth_table) == 2) {
+      } else if (std::popcount(truth_table) == 2) {
         // This is the same code as for ids2_ handling.
         if (truth_table == 0b1100) {
           VLOG(2) << "fix b to 1";
@@ -552,7 +552,7 @@ int GateCongruenceClosure::CanonicalizeShortGate(GateId id) {
         } else {
           LOG(FATAL) << "all cases covered above";
         }
-      } else if (absl::popcount(truth_table) == 3) {
+      } else if (std::popcount(truth_table) == 3) {
         // This is just a clause on (a, b).
         // TODO(user): Handle this case in a canonical way. One way is to use a
         // fixed variable for the target.
@@ -560,7 +560,7 @@ int GateCongruenceClosure::CanonicalizeShortGate(GateId id) {
                 << " truth_table " << std::bitset<4>(truth_table);
       } else {
         // TODO(user): Handle these cases.
-        CHECK_LE(absl::popcount(truth_table), 1);
+        CHECK_LE(std::popcount(truth_table), 1);
         VLOG(2) << "All fixed or UNSAT." << GateDebugString(id)
                 << " truth_table " << std::bitset<4>(truth_table);
       }

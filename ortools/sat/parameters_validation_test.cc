@@ -166,6 +166,40 @@ TEST(ValidateParameters, MipTightPrecisionAtMostWantedPrecision) {
   }
 }
 
+TEST(ValidateParameters, LbTreeSearchParameters) {
+  {
+    SatParameters params;
+    params.set_lb_tree_search_num_dives(0);
+    EXPECT_THAT(
+        ValidateParameters(params),
+        AllOf(HasSubstr("lb_tree_search_num_dives"), HasSubstr("positive")));
+  }
+  {
+    SatParameters params;
+    params.set_lb_tree_search_num_dives(-1);
+    EXPECT_THAT(
+        ValidateParameters(params),
+        AllOf(HasSubstr("lb_tree_search_num_dives"), HasSubstr("positive")));
+  }
+  {
+    SatParameters params;
+    params.set_lb_tree_search_num_dives(1);
+    EXPECT_THAT(ValidateParameters(params), IsEmpty());
+  }
+  {
+    SatParameters params;
+    params.set_lb_tree_search_num_initial_restarts(-1);
+    EXPECT_THAT(ValidateParameters(params),
+                AllOf(HasSubstr("lb_tree_search_num_initial_restarts"),
+                      HasSubstr("non-negative")));
+  }
+  {
+    SatParameters params;
+    params.set_lb_tree_search_num_initial_restarts(0);
+    EXPECT_THAT(ValidateParameters(params), IsEmpty());
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

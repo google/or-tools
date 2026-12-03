@@ -185,7 +185,8 @@ class DisjunctiveOverloadChecker : public PropagatorInterface {
   explicit DisjunctiveOverloadChecker(SchedulingConstraintHelper* helper,
                                       Model* model = nullptr)
       : helper_(helper),
-        task_to_event_(new int[helper->NumTasks()]),
+        task_to_event_(
+            std::make_unique_for_overwrite<int[]>(helper->NumTasks())),
         stats_("DisjunctiveOverloadChecker", model) {
     // This is just needed to prevent use of uninitialized values.
     std::fill(task_to_event_.get(), task_to_event_.get() + helper->NumTasks(),

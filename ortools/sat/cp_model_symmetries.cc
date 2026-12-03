@@ -210,10 +210,8 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
   // with the smallest cost?
   std::vector<int64_t> objective_by_var(num_variables, 0);
   for (int i = 0; i < problem.objective().vars_size(); ++i) {
-    const int ref = problem.objective().vars(i);
-    const int var = PositiveRef(ref);
-    const int64_t coeff = problem.objective().coeffs(i);
-    objective_by_var[var] = RefIsPositive(ref) ? coeff : -coeff;
+    const int var = problem.objective().vars(i);
+    objective_by_var[var] = problem.objective().coeffs(i);
   }
 
   // Create one node for each variable. Note that the code relies on the fact
@@ -237,7 +235,7 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
       [&new_node_from_id, &tmp_color, &coefficient_nodes, &color_id_generator,
        &all_arcs, color_id_for_coeff_minus_one](int var, int64_t coeff) {
         const int var_node = var;
-        DCHECK(RefIsPositive(var));
+        DCHECK_GE(var, 0);
 
         // For a coefficient of one, which is the most common, we can optimize
         // the size of the graph by omitting the coefficient node altogether and
@@ -318,11 +316,8 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
     const int local_node = new_node(local_color);
 
     for (int i = 0; i < expr.vars().size(); ++i) {
-      const int ref = expr.vars(i);
-      const int var_node = PositiveRef(ref);
-      const int64_t coeff =
-          RefIsPositive(ref) ? expr.coeffs(i) : -expr.coeffs(i);
-      all_arcs.emplace_back(get_coefficient_node(var_node, coeff), local_node);
+      all_arcs.emplace_back(get_coefficient_node(expr.vars(i), expr.coeffs(i)),
+                            local_node);
     }
     return local_node;
   };
@@ -1157,6 +1152,22 @@ std::vector<int64_t> BuildInequalityCoeffsForOrbitope(
     return true;
   };
 
+  if (!compute_approximate_coeffs(0.0, &out)) {
+    int64_t max_size = 0;
+    for (int i = 0; i < maximum_values.size(); ++i) {
+      const int64_t next_size = CapAdd(max_size, maximum_values[i]);
+      if (next_size > max_linear_size) {
+        out[i] = 0;
+      } else {
+        out[i] = 1;
+        max_size = next_size;
+      }
+    }
+    return out;
+  }
+  if (compute_approximate_coeffs(1.0, &out)) {
+    return out;
+  }
   const double scaling = BinarySearch<double>(
       0.0, 1.0, [&compute_approximate_coeffs, &out](double scaling_factor) {
         return compute_approximate_coeffs(scaling_factor, &out);
@@ -1778,6 +1789,10 @@ FeasibilityStatus DetectAndExploitSymmetriesInPresolve(
         continue;
       }
 
+      const int vars[2] = {orbitope[0][i], orbitope[0][i + 1]};
+      const int64_t coeffs[2] = {1, -1};
+      if (context->PossibleIntegerOverflow(vars, coeffs)) continue;
+
       const int new_c = context->AddConstraint([&](ConstraintProto* new_ct) {
         new_ct->mutable_linear()->add_coeffs(1);
         new_ct->mutable_linear()->add_vars(orbitope[0][i]);
@@ -1797,15 +1812,18 @@ FeasibilityStatus DetectAndExploitSymmetriesInPresolve(
                                    std::abs(context->MinOf(var)));
       max_values[i] = max;
     }
-    constexpr int kMaxBits = 60;
     bool is_approximated;
     const std::vector<int64_t> coeffs = BuildInequalityCoeffsForOrbitope(
-        max_values, (int64_t{1} << kMaxBits), &is_approximated);
+        max_values, kint64max / 8, &is_approximated);
+    if (absl::c_all_of(coeffs, [](int64_t c) { return c == 0; })) {
+      return kOk;
+    }
     for (int i = 0; i + 1 < orbitope[0].size(); ++i) {
       const int new_c = context->AddConstraint([&](ConstraintProto* new_ct) {
         auto* arg = new_ct->mutable_linear();
         for (int j = 0; j < orbitope.size(); ++j) {
           const int64_t coeff = coeffs[j];
+          if (coeff == 0) continue;
           arg->add_vars(orbitope[j][i + 1]);
           arg->add_coeffs(coeff);
           arg->add_vars(orbitope[j][i]);
@@ -1820,8 +1838,7 @@ FeasibilityStatus DetectAndExploitSymmetriesInPresolve(
       });
       if (context->CanonicalizeConstraint(new_c).unsat()) return kUnsat;
       const LinearConstraintProto& arg = context->Constraint(new_c).linear();
-      DCHECK(!PossibleIntegerOverflow(context->WorkingModel(), arg.vars(),
-                                      arg.coeffs()));
+      DCHECK(!context->PossibleIntegerOverflow(arg.vars(), arg.coeffs()));
     }
     context->UpdateRuleStats(
         absl::StrCat("symmetry: added linear ",
@@ -1886,7 +1903,7 @@ void FilterOrbitOnUnusedOrFixedVariables(SymmetryProto* symmetry,
       int num_fixed = 0;
       int num_unused = 0;
       for (const int var : cycles[i]) {
-        CHECK(RefIsPositive(var));
+        CHECK_GE(var, 0);
         if (context->DomainOf(var) != reference_domain) {
           context->UpdateRuleStats(
               "TODO symmetry: different domain in symmetric variables");

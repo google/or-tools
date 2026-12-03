@@ -98,7 +98,7 @@ bool CanonicalizationChecker::LinearExpressionIsCanonical(
   if (!check_sorted) tmp_seen_vars_.clear();
   for (int i = 0; i < expr.vars_size(); ++i) {
     const int var = expr.vars(i);
-    if (!RefIsPositive(var) || expr.coeffs(i) == 0 ||
+    if (var < 0 || expr.coeffs(i) == 0 ||
         (check_sorted ? var <= prev_var : !tmp_seen_vars_.insert(var).second) ||
         IsFixed(var) || !IsRepresentative(var)) {
       return false;
@@ -186,7 +186,7 @@ bool CanonicalizationChecker::ConstraintIsCanonical(const ConstraintProto& ct,
       int64_t gcd = 0;
       for (int i = 0; i < lin.vars_size(); ++i) {
         const int var = lin.vars(i);
-        if (!RefIsPositive(var) ||
+        if (var < 0 ||
             (check_sorted ? var <= prev_var
                           : !tmp_seen_vars_.insert(var).second) ||
             lin.coeffs(i) == 0 || IsFixed(var) || !IsRepresentative(var)) {

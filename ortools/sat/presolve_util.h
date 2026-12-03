@@ -93,8 +93,9 @@ class DomainDeductions {
   absl::flat_hash_map<std::pair<Index, int>, Domain> deductions_;
 };
 
-// Does "to_modify += factor * to_add". Both constraints must be linear.
-// Returns false and does not change anything in case of overflow.
+// Does "to_modify += factor * to_add". Both constraints must be linear, and
+// `to_add` must be an equality. Returns false and does not change anything in
+// case of overflow.
 //
 // Note that the enforcement literals (if any) are ignored and left untouched.
 bool AddLinearConstraintMultiple(int64_t factor, const ConstraintProto& to_add,

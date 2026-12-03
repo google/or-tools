@@ -691,8 +691,7 @@ bool SatPresolver::ProcessClauseToSimplifyOthersUsingLiteral(
         // Remove ci from the occurrence list. Note that opposite_literal
         // cannot be literal or literal.Negated().
         extra_work += literal_to_clauses_[opposite_literal].size();
-        gtl::STLEraseAllFromSequence(&literal_to_clauses_[opposite_literal],
-                                     ci);
+        std::erase(literal_to_clauses_[opposite_literal], ci);
         --literal_to_clause_sizes_[opposite_literal];
         UpdatePriorityQueue(Literal(opposite_literal).Variable());
 

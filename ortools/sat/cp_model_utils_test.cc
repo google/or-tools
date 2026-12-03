@@ -30,6 +30,7 @@
 #include "ortools/base/stl_util.h"
 #include "ortools/port/proto_utils.h"
 #include "ortools/sat/cp_model.pb.h"
+#include "ortools/util/sorted_interval_list.h"
 
 namespace operations_research {
 namespace sat {
@@ -690,6 +691,65 @@ TEST(AffineExprSolutionHelpersTest, ValueAt) {
   EXPECT_EQ((AffineExpr{2, -3, 5}).ValueAt(sol), 17);
 }
 
+TEST(SafeAddDomainsTest, ValidatesFiniteShiftsAndRejectsOverflow) {
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  const Domain sentinel(42, 42);
+  Domain out = sentinel;
+
+  EXPECT_TRUE(SafeAddDomains(Domain(1, 5), Domain(10, 20), &out));
+  EXPECT_EQ(out, Domain(11, 25));
+  EXPECT_TRUE(SafeAddDomains(Domain(1, 5), Domain(10, 20), nullptr));
+
+  // Unbounded lhs endpoints remain unbounded while finite endpoints shift.
+  EXPECT_TRUE(SafeAddDomains(Domain(0, kMax), Domain(7, 7), &out));
+  EXPECT_EQ(out, Domain(7, kMax));
+  EXPECT_TRUE(SafeAddDomains(Domain(kMin, 10), Domain(-3, -3), &out));
+  EXPECT_EQ(out, Domain(kMin, 7));
+
+  // Rejection cases leave *out untouched.
+  out = sentinel;
+  EXPECT_FALSE(SafeAddDomains(Domain(), Domain(1, 2), &out));
+  EXPECT_FALSE(SafeAddDomains(Domain(1, 2), Domain(), &out));
+  EXPECT_FALSE(SafeAddDomains(Domain(1, 2), Domain(0, kMax), &out));
+  EXPECT_FALSE(SafeAddDomains(Domain(1, 2), Domain(kMin, 0), &out));
+  EXPECT_FALSE(SafeAddDomains(Domain(0, kMax - 5), Domain(10, 10), &out));
+  EXPECT_FALSE(SafeAddDomains(Domain(-kMax + 5, 0), Domain(-10, -10), &out));
+  // One-sided lhs with multi-interval rhs spanning negative and positive values
+  // must reject when the finite endpoint would saturate with the opposite rhs
+  // bound.
+  EXPECT_FALSE(SafeAddDomains(Domain(kMax - 5, kMax),
+                              Domain::FromIntervals({{-10, -5}, {10, 20}}),
+                              &out));
+  EXPECT_FALSE(SafeAddDomains(Domain(kMin, kMin + 5),
+                              Domain::FromIntervals({{-20, -10}, {5, 10}}),
+                              &out));
+  EXPECT_EQ(out, sentinel);
+}
+
+TEST(SafeAddLinearExpressionToLinearConstraintTest,
+     HandlesOverflowingShiftAndOneSidedBounds) {
+  // Shifting [5e18, 5e18] by +5e18 makes AdditionWith() return an empty domain
+  // instead of saturating; SafeAddLinearExpressionToLinearConstraint must
+  // return false without crashing.
+  LinearConstraintProto eq;
+  FillDomainInProto(int64_t{5000000000000000000}, &eq);
+  LinearExpressionProto large_offset;
+  large_offset.set_offset(-int64_t{5000000000000000000});
+  EXPECT_FALSE(SafeAddLinearExpressionToLinearConstraint(large_offset, 1, &eq));
+
+  // One-sided [0, max_int64] stays valid when shifted by a finite offset.
+  constexpr int64_t kMaxInt64 = std::numeric_limits<int64_t>::max();
+  LinearConstraintProto ge;
+  FillDomainInProto(0, kMaxInt64, &ge);
+  LinearExpressionProto expr;
+  expr.add_vars(0);
+  expr.add_coeffs(2);
+  expr.set_offset(-5);
+  EXPECT_TRUE(SafeAddLinearExpressionToLinearConstraint(expr, 1, &ge));
+  EXPECT_EQ(ge.domain(0), 5);
+  EXPECT_EQ(ge.domain(1), kMaxInt64);
+}
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

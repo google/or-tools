@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -90,11 +91,11 @@ class SavedLiteral {
 class SavedVariable {
  public:
   SavedVariable() = default;
-  explicit SavedVariable(int ref) : ref_(ref) {}
+  explicit SavedVariable(int var) : var_(var) {}
   int Get() const;
 
  private:
-  int ref_ = 0;
+  int var_ = 0;
 };
 
 // Scales `proto->floating_point_objective()` using the current variable domains
@@ -265,12 +266,12 @@ class LazyConstraintVariableGraph {
   // var_to_constraints_[var] is empty after LazyUpdate(), however we don't want
   // to call LazyUpdate() to check that.
   void MarkVariableAsRemoved(int var) {
-    DCHECK(RefIsPositive(var));
+    DCHECK_GE(var, 0);
     var_was_removed_[var] = true;
   }
 
   bool VariableWasRemoved(int var) const {
-    DCHECK(RefIsPositive(var));
+    DCHECK_GE(var, 0);
     return var_was_removed_[var];
   }
 
@@ -459,22 +460,22 @@ class PresolveContext {
                         const Domain& domain);
 
   // Helpers to query the current domain of a variable.
-  bool DomainIsEmpty(int ref) const;
+  bool DomainIsEmpty(int var) const;
   bool IsFixed(int ref) const;
   bool CanBeUsedAsLiteral(int ref) const;
   bool LiteralIsTrue(int lit) const;
   bool LiteralIsFalse(int lit) const;
-  int64_t MinOf(int ref) const;
-  int64_t MaxOf(int ref) const;
-  int64_t FixedValue(int ref) const;
+  int64_t MinOf(int var) const;
+  int64_t MaxOf(int var) const;
+  int64_t FixedValue(int var) const;
 
   // Check if the domain contains the given value. Note that this is stronger
-  // than DomainOf(ref).Contains(value) since here we will use the affine
+  // than DomainOf(var).Contains(value) since here we will use the affine
   // representative if any.
   bool VarCanTakeValue(int var, int64_t value) const;
 
   const Domain& DomainOf(int var) const;
-  int64_t DomainSize(int ref) const;
+  int64_t DomainSize(int var) const;
   absl::Span<const Domain> AllDomains() const { return domains_; }
 
   // Helper to query the state of an interval.
@@ -494,6 +495,20 @@ class PresolveContext {
   int64_t MaxOf(const LinearExpressionProto& expr) const;
   bool IsFixed(const LinearExpressionProto& expr) const;
   int64_t FixedValue(const LinearExpressionProto& expr) const;
+
+  // Computes a [sum_min, sum_max] superset of the activity of `vars * coeffs`
+  // using the live variable domains in `domains_`, or returns std::nullopt if
+  // the linear terms do not satisfy our overflow preconditions.
+  std::optional<std::pair<int64_t, int64_t>>
+  ComputeMinMaxActivityIfOverflowSafe(absl::Span<const int> vars,
+                                      absl::Span<const int64_t> coeffs) const;
+
+  // Same as sat::PossibleIntegerOverflow(), but uses the live variable domains
+  // in `domains_` rather than the potentially stale domains in
+  // `working_model_`.
+  bool PossibleIntegerOverflow(absl::Span<const int> vars,
+                               absl::Span<const int64_t> coeffs,
+                               int64_t offset = 0) const;
 
   struct LinearStats {
     int64_t min_activity = 0;
@@ -589,9 +604,7 @@ class PresolveContext {
   // Canonicalizes `ct`, which must not be a constraint of `working_model_`
   // (e.g. a constraint being built before being added to the model). Note that,
   // like CanonicalizeConstraint(int c), this can change the variable domains.
-  ChangeStatus CanonicalizeDetachedConstraint(ConstraintProto* ct) {
-    return CanonicalizeConstraint(ct);
-  }
+  ChangeStatus CanonicalizeDetachedConstraint(ConstraintProto* ct);
 
   // Canonicalizes constraint `c` after an in-place modification and marks it
   // for lazy variable-graph update.
@@ -645,9 +658,8 @@ class PresolveContext {
   bool ExpressionIsALiteral(const LinearExpressionProto& expr,
                             int* literal = nullptr) const;
 
-  // This function takes a positive variable reference.
   bool DomainOfVarIsIncludedIn(int var, const Domain& domain) {
-    DCHECK(RefIsPositive(var));
+    DCHECK_GE(var, 0);
     DCHECK_LT(var, domains_.size());
     return domains_[var].IsIncludedIn(domain);
   }
@@ -688,7 +700,7 @@ class PresolveContext {
 
   // Returns `kUnsat` if the new domain is empty. Sets 'domain_modified' (if
   // provided) to true iff the domain is modified, otherwise does not change it.
-  FeasibilityStatus IntersectDomainWith(int ref, const Domain& domain,
+  FeasibilityStatus IntersectDomainWith(int var, const Domain& domain,
                                         bool* domain_modified = nullptr);
 
   // Returns `kUnsat` if 'lit' doesn't have the desired value in the domain.
@@ -732,11 +744,11 @@ class PresolveContext {
     return modified_domains_.PositionsSetAtLeastOnce();
   }
   bool DomainWasModified(int var) const {
-    DCHECK(RefIsPositive(var));
+    DCHECK_GE(var, 0);
     return modified_domains_[var];
   }
   void ClearModifiedDomain(int var) {
-    DCHECK(RefIsPositive(var));
+    DCHECK_GE(var, 0);
     modified_domains_.Clear(var);
   }
   void ResetModifiedDomains() { modified_domains_.ResetAllToFalse(); }
@@ -749,11 +761,11 @@ class PresolveContext {
     return graph_.VarsWithReducedSmallDegree();
   }
   void MarkVarWithReducedSmallDegree(int var) {
-    DCHECK(RefIsPositive(var));
+    DCHECK_GE(var, 0);
     graph_.MarkVarWithReducedSmallDegree(var);
   }
   void ClearVarWithReducedSmallDegree(int var) {
-    DCHECK(RefIsPositive(var));
+    DCHECK_GE(var, 0);
     graph_.ClearVarWithReducedSmallDegree(var);
   }
   void ResetVarsWithReducedSmallDegree() {
@@ -778,7 +790,7 @@ class PresolveContext {
   // TODO(user): When we can always get rid of affine relations, it might be
   // good to do a final pass to canonicalize all domains in a model after
   // presolve.
-  void CanonicalizeVariable(int ref);
+  void CanonicalizeVariable(int var);
 
   // Given the relation (X * coeff % mod = rhs % mod), this creates a new
   // variable so that X = mod * Y + cte.
@@ -788,7 +800,7 @@ class PresolveContext {
   // Note that the new variable will have a canonical domain (i.e. min == 0).
   // We also do not create anything if this fixes the given variable or the
   // relation simplifies. Returns `kUnsat` if the model is infeasible.
-  FeasibilityStatus CanonicalizeAffineVariable(int ref, int64_t coeff,
+  FeasibilityStatus CanonicalizeAffineVariable(int var, int64_t coeff,
                                                int64_t mod, int64_t rhs);
 
   // Adds the relation (var_x = coeff * var_y + offset) to the repository.
@@ -835,12 +847,12 @@ class PresolveContext {
   // Used for statistics.
   int NumAffineRelations() const { return affine_relations_.NumRelations(); }
 
-  // Returns the representative of ref under the affine relations.
-  AffineRelation::Relation GetAffineRelation(int ref) const;
+  // Returns the representative of var under the affine relations.
+  AffineRelation::Relation GetAffineRelation(int var) const;
 
   // To facilitate debugging.
-  std::string RefDebugString(int ref) const;
-  std::string AffineRelationDebugString(int ref) const;
+  std::string VarDebugString(int var) const;
+  std::string AffineRelationDebugString(int var) const;
 
   // Makes sure the domain of ref and of its representative (ref = coeff * rep +
   // offset) are in sync. Returns `kUnsat` on unsat.
@@ -877,7 +889,7 @@ class PresolveContext {
 
   // Gets the associated literal if it is already created. Otherwise
   // create it, add the corresponding constraints and return it.
-  int GetOrCreateVarValueEncoding(int ref, int64_t value);
+  int GetOrCreateVarValueEncoding(int var, int64_t value);
 
   // Gets the associated literal if it is already created. Otherwise
   // create it, add the corresponding constraints and return it.
@@ -891,10 +903,10 @@ class PresolveContext {
   // Note that this might create a new Boolean variable.
   FeasibilityStatus CanonicalizeDomainOfSizeTwo(int var);
 
-  // Returns true if a literal attached to ref == value exists.
+  // Returns true if a literal attached to var == value exists.
   // It assigns the corresponding literal to `literal` if non null.
-  // This function will check that the value is in the domain of ref.
-  bool HasVarValueEncoding(int ref, int64_t value, int* literal = nullptr);
+  // This function will check that the value is in the domain of var.
+  bool HasVarValueEncoding(int var, int64_t value, int* literal = nullptr);
 
   // Returns true if a literal attached to expr == value exists.
   // It assigns the corresponding literal to `literal`. This method checks that
@@ -909,7 +921,7 @@ class PresolveContext {
   // TODO(user): If the domain was shrunk, we can have a false positive.
   // Still it means that the number of values removed is greater than the number
   // of values not encoded.
-  bool IsFullyEncoded(int ref) const;
+  bool IsFullyEncoded(int var) const;
 
   // This method only works for affine expressions (checked).
   // It returns true iff the expression is constant or its one variable is fully
@@ -919,10 +931,10 @@ class PresolveContext {
   // TODO(user): If the domain was shrunk, we can have a false positive.
   // Still it means that the number of values removed is greater than the number
   // of values not encoded.
-  bool IsMostlyFullyEncoded(int ref) const;
+  bool IsMostlyFullyEncoded(int var) const;
 
-  // Returns the number of values encoded for the given reference.
-  int64_t GetValueEncodingSize(int ref) const;
+  // Returns the number of values encoded for the given variable.
+  int64_t GetValueEncodingSize(int var) const;
 
   // Stores the fact that literal implies var == value. Marks `var` in
   // `ModifiedDomains()` and returns `kModified` if that information is new,
@@ -1004,7 +1016,7 @@ class PresolveContext {
   bool ShiftCostInExactlyOne(absl::Span<const int> exactly_one, int64_t shift);
 
   // Allows manipulating the objective coefficients.
-  void RemoveVariableFromObjective(int ref);
+  void RemoveVariableFromObjective(int var);
   void AddToObjective(int var, int64_t value);
   void AddLiteralToObjective(int ref, int64_t value);
 
@@ -1341,6 +1353,10 @@ class PresolveContext {
   // the deterministic work performed.
   int64_t PropagateDirtyStateToConstraints();
 
+  bool VariableIsActiveRepresentative(int ref) const;
+  bool ConstraintVariablesAreActiveRepresentatives(
+      const ConstraintProto& ct) const;
+
   // Updates *sum_min and *sum_max, which must be objective overflow sums (see
   // objective_overflow_sum_min_), for a change of the objective coefficient of
   // var from old_coeff to new_coeff. Returns false if the result is not exact,
@@ -1372,9 +1388,9 @@ class PresolveContext {
 
   // Makes sure we only insert encoding about the current representative.
   //
-  // Returns false if ref cannot take the given value (it might not have been
+  // Returns false if var cannot take the given value (it might not have been
   // propagated yet).
-  bool CanonicalizeEncoding(int* ref, int64_t* value) const;
+  bool CanonicalizeEncoding(int* var, int64_t* value) const;
 
   // Inserts a half reified var value encoding (literal => var ==/!= value).
   // Returns `kModified` if the new state is different from the old state,
@@ -1482,6 +1498,9 @@ class PresolveContext {
   absl::flat_hash_map<std::tuple<int, int64_t, int, int64_t, int64_t, int, int>,
                       SavedLiteral>
       reified_precedences_cache_;
+
+  mutable std::vector<int> debug_tmp_vars_;
+  mutable std::vector<int> debug_tmp_lits_;
 
   // Canonical (a, b) pairs for implications added via
   // AddNeverSeenBeforeImplication(), cleared in ResetAfterCopy().

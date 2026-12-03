@@ -22,6 +22,8 @@
 #include "ortools/base/parse_test_proto.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_loader.h"
+#include "ortools/sat/cp_model_mapping.h"
+#include "ortools/sat/integer_base.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/util/random_engine.h"
@@ -172,6 +174,122 @@ TEST(GetRinsRensNeighborhoodTest, GetRinsRensNeighborhoodLP) {
   EXPECT_EQ(rins_neighborhood.fixed_vars.size(), 1);
   EXPECT_EQ(rins_neighborhood.fixed_vars[0].first, 1);
   EXPECT_EQ(rins_neighborhood.fixed_vars[0].second, 5);
+}
+
+TEST(DetectContinuousVariablesTest, ClassifiesLinearOnlyLargeDomainVars) {
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables {
+      name: 'y_bin'
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: 'x_cont'
+      domain: [ 0, 10000 ]
+    }
+    variables {
+      name: 'z_small'
+      domain: [ 0, 50 ]
+    }
+    variables {
+      name: 'w_sparse'
+      domain: [ 0, 0, 10000, 10000 ]
+    }
+    variables {
+      name: 'u_nonlin'
+      domain: [ 0, 10000 ]
+    }
+    variables {
+      name: 'v_nonlin2'
+      domain: [ 0, 10000 ]
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2, 3 ]
+        coeffs: [ 10000, -1, 1, 1 ]
+        domain: [ 0, 100000 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 0 ]
+      linear {
+        vars: [ 1 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 0 ]
+      }
+    }
+    constraints {
+      all_diff {
+        exprs { vars: 4 coeffs: 1 }
+        exprs { vars: 5 coeffs: 1 }
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 4, 5 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 0, 20000 ]
+      }
+    }
+  )pb");
+
+  Model model;
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &model);
+  DetectContinuousVariables(proto, &model);
+
+  const auto* mapping = model.Get<CpModelMapping>();
+  const auto* continuous = model.Get<ContinuousVariables>();
+  ASSERT_NE(continuous, nullptr);
+  EXPECT_EQ(continuous->num_continuous, 1);
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(0)));
+  EXPECT_TRUE(continuous->IsContinuous(mapping->Integer(1)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(2)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(3)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(4)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(5)));
+}
+
+TEST(DetectContinuousVariablesTest,
+     RejectsLargeDomainIntegerInTightCoveringConstraint) {
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables {
+      name: 'x_cover'
+      domain: [ 0, 1000000 ]
+    }
+    variables {
+      name: 'y_cover'
+      domain: [ 0, 1000000 ]
+    }
+    variables {
+      name: 'z_moderate'
+      domain: [ 0, 500 ]
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ -12, -12 ]
+        domain: [ -1000000000, -210 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 2 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 500 ]
+      }
+    }
+  )pb");
+
+  Model model;
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &model);
+  DetectContinuousVariables(proto, &model);
+
+  const auto* mapping = model.Get<CpModelMapping>();
+  const auto* continuous = model.Get<ContinuousVariables>();
+  ASSERT_NE(continuous, nullptr);
+  EXPECT_EQ(continuous->num_continuous, 0);
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(0)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(1)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(2)));
 }
 
 }  // namespace

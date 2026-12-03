@@ -14,6 +14,8 @@
 #include "ortools/sat/sat_decision.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -163,6 +165,108 @@ TEST(SatDecisionPolicyTest, TestFollowBestPartialAssignment) {
     const Literal literal = decision->NextBranch();
     EXPECT_EQ(literal, Literal(BooleanVariable(i), i % 2));
     trail->EnqueueSearchDecision(literal);
+  }
+}
+
+TEST(SatDecisionPolicyTest, BumpVariableActivitiesWithFactorGuardsAndScaling) {
+  // Invalid or non-positive factors are ignored without corrupting activities.
+  {
+    Model model;
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    auto* decision = model.GetOrCreate<SatDecisionPolicy>();
+    sat_solver->SetNumVariables(4);
+
+    const Literal l0(BooleanVariable(0), true);
+    const Literal l1(BooleanVariable(1), true);
+    sat_solver->EnqueueDecisionIfNotConflicting(l0);
+    sat_solver->EnqueueDecisionIfNotConflicting(l1);
+
+    decision->BumpVariableActivities({l0}, 2.0);
+    decision->BumpVariableActivities({l1}, 5.0);
+    const double a0 = decision->Activity(l0);
+    const double a1 = decision->Activity(l1);
+    EXPECT_GT(a1, a0);
+
+    for (const double bad_factor :
+         {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
+          std::numeric_limits<double>::infinity(),
+          -std::numeric_limits<double>::infinity()}) {
+      decision->BumpVariableActivities({l0, l1}, bad_factor);
+      EXPECT_EQ(decision->Activity(l0), a0);
+      EXPECT_EQ(decision->Activity(l1), a1);
+    }
+
+    sat_solver->Backtrack(0);
+    EXPECT_EQ(decision->NextBranch().Variable(), l1.Variable());
+  }
+
+  // Huge max_variable_activity_value + huge factor does not overflow to +inf.
+  {
+    Model model;
+    auto* params = model.GetOrCreate<SatParameters>();
+    params->set_max_variable_activity_value(1e300);
+    params->set_initial_variables_activity(1e295);
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    auto* decision = model.GetOrCreate<SatDecisionPolicy>();
+    sat_solver->SetNumVariables(4);
+
+    const Literal l0(BooleanVariable(0), true);
+    const Literal l1(BooleanVariable(1), true);
+    sat_solver->EnqueueDecisionIfNotConflicting(l0);
+    sat_solver->EnqueueDecisionIfNotConflicting(l1);
+
+    decision->BumpVariableActivities({l0, l1}, 1e18);
+    EXPECT_TRUE(std::isfinite(decision->Activity(l0)));
+    EXPECT_TRUE(std::isfinite(decision->Activity(l1)));
+    EXPECT_LE(decision->Activity(l0), 1e300);
+    EXPECT_LE(decision->Activity(l1), 1e300);
+
+    sat_solver->Backtrack(0);
+    EXPECT_NO_FATAL_FAILURE(decision->NextBranch());
+  }
+
+  // Small max_variable_activity_value + large factor rescales cleanly.
+  for (const double max_val : {10.0, 0.5}) {
+    Model model;
+    auto* params = model.GetOrCreate<SatParameters>();
+    params->set_max_variable_activity_value(max_val);
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    auto* decision = model.GetOrCreate<SatDecisionPolicy>();
+    sat_solver->SetNumVariables(6);
+
+    std::vector<Literal> lits;
+    for (int i = 0; i < 6; ++i) {
+      lits.push_back(Literal(BooleanVariable(i), true));
+      sat_solver->EnqueueDecisionIfNotConflicting(lits.back());
+    }
+
+    decision->BumpVariableActivities(lits, 1e18);
+    for (const Literal lit : lits) {
+      EXPECT_TRUE(std::isfinite(decision->Activity(lit)));
+      EXPECT_LE(decision->Activity(lit), max_val);
+      EXPECT_GT(decision->Activity(lit), 0.0);
+    }
+
+    sat_solver->Backtrack(0);
+    EXPECT_NO_FATAL_FAILURE(decision->NextBranch());
+  }
+
+  // ERWA heuristic delegates to the unweighted overload.
+  {
+    Model model;
+    auto* params = model.GetOrCreate<SatParameters>();
+    params->set_use_erwa_heuristic(true);
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    auto* decision = model.GetOrCreate<SatDecisionPolicy>();
+    sat_solver->SetNumVariables(4);
+    decision->ResetDecisionHeuristic();
+
+    const Literal l2(BooleanVariable(2), true);
+    sat_solver->EnqueueDecisionIfNotConflicting(l2);
+    decision->BumpVariableActivities({l2}, 10.0);
+    decision->BeforeConflict(model.GetOrCreate<Trail>()->Index());
+    sat_solver->Backtrack(0);
+    EXPECT_EQ(decision->NextBranch(), l2);
   }
 }
 }  // namespace

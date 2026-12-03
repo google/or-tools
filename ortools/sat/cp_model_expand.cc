@@ -102,21 +102,22 @@ class EnforcedDomains {
     return expr.vars().empty() || DomainOf(expr.vars(0)).IsFixed();
   }
 
-  Domain DomainOf(int ref) const {
-    auto it = domains_.find(PositiveRef(ref));
+  Domain DomainOf(int var) const {
+    DCHECK_GE(var, 0);
+    auto it = domains_.find(var);
     if (it != domains_.end()) {
-      return RefIsPositive(ref) ? it->second : it->second.Negation();
+      return it->second;
     }
-    return context_->DomainOf(ref);
+    return context_->DomainOf(var);
   }
 
-  bool DomainContains(int ref, int64_t value) const {
-    auto it = domains_.find(PositiveRef(ref));
+  bool DomainContains(int var, int64_t value) const {
+    DCHECK_GE(var, 0);
+    auto it = domains_.find(var);
     if (it != domains_.end()) {
-      return RefIsPositive(ref) ? it->second.Contains(value)
-                                : it->second.Contains(-value);
+      return it->second.Contains(value);
     }
-    return context_->DomainOf(ref).Contains(value);
+    return context_->DomainOf(var).Contains(value);
   }
 
   bool DomainContains(const LinearExpressionProto& expr, int64_t value) const {
@@ -143,14 +144,15 @@ class EnforcedDomains {
   // Returns `EnforcedStatus::Ok()` if the new domain is non-empty,
   // `kAlwaysFalse` when empty and enforced, and `kUnsat` when empty and
   // unenforced.
-  EnforcedStatus IntersectDomainWith(int ref, const Domain& domain,
+  EnforcedStatus IntersectDomainWith(int var, const Domain& domain,
                                      absl::string_view message = "",
                                      bool* domain_modified = nullptr) {
+    DCHECK_GE(var, 0);
     if (context_->Constraint(c_).enforcement_literal().empty() &&
-        context_->IntersectDomainWith(ref, domain, domain_modified).unsat()) {
+        context_->IntersectDomainWith(var, domain, domain_modified).unsat()) {
       return context_->NotifyUnsat(message);
     }
-    const Domain current_domain = DomainOf(ref);
+    const Domain current_domain = DomainOf(var);
     if (current_domain.IsIncludedIn(domain)) return EnforcedStatus::Ok();
     if (domain_modified != nullptr) {
       *domain_modified = true;
@@ -159,7 +161,7 @@ class EnforcedDomains {
     if (new_domain.IsEmpty()) {
       return EnforcedStatus(ExpandAlwaysFalseConstraint(c_, context_, message));
     }
-    domains_[PositiveRef(ref)] = new_domain;
+    domains_[var] = new_domain;
     return EnforcedStatus::Ok();
   }
 
@@ -263,6 +265,61 @@ FeasibilityStatus ExpandReservoirUsingCircuit(int64_t sum_of_positive_demand,
   if (var_min > var_max) {
     return ExpandAlwaysFalseConstraint(
         c, context, "Empty level domain in reservoir constraint.");
+  }
+
+  // Ensure `level_vars` have valid domains and none of the linear constraints
+  // built below can overflow. If so, leave the reservoir unexpanded for
+  // LoadReservoirConstraint().
+  {
+    LinearOverflowChecker base_checker;
+    if (!base_checker.AddTerm(1, var_min, var_max)) {
+      context->UpdateRuleStats(
+          "reservoir: circuit expansion skipped due to overflow.");
+      return kOk;
+    }
+    if (num_events >= 2 && !base_checker.AddTerm(-1, var_min, var_max)) {
+      context->UpdateRuleStats(
+          "reservoir: circuit expansion skipped due to overflow.");
+      return kOk;
+    }
+    for (int i = 0; i < num_events; ++i) {
+      const LinearExpressionProto& change = reservoir.level_changes(i);
+      if (AtMinOrMaxInt64(CapProd(-1, change.offset()))) {
+        context->UpdateRuleStats(
+            "reservoir: circuit expansion skipped due to overflow.");
+        return kOk;
+      }
+      LinearOverflowChecker demand_checker = base_checker;
+      for (int k = 0; k < change.vars_size(); ++k) {
+        const int var = change.vars(k);
+        const int64_t coeff = CapProd(-1, change.coeffs(k));
+        if (AtMinOrMaxInt64(coeff) ||
+            !demand_checker.AddTerm(coeff, context->MinOf(var),
+                                    context->MaxOf(var))) {
+          context->UpdateRuleStats(
+              "reservoir: circuit expansion skipped due to overflow.");
+          return kOk;
+        }
+      }
+    }
+    LinearConstraintProto time_diff;
+    for (int i = 0; i < num_events; ++i) {
+      for (int j = 0; j < num_events; ++j) {
+        if (i == j) continue;
+        time_diff.Clear();
+        FillDomainInProto(0, kint64max, &time_diff);
+        if (!SafeAddLinearExpressionToLinearConstraint(reservoir.time_exprs(j),
+                                                       1, &time_diff) ||
+            !SafeAddLinearExpressionToLinearConstraint(reservoir.time_exprs(i),
+                                                       -1, &time_diff) ||
+            context->PossibleIntegerOverflow(time_diff.vars(),
+                                             time_diff.coeffs())) {
+          context->UpdateRuleStats(
+              "reservoir: circuit expansion skipped due to overflow.");
+          return kOk;
+        }
+      }
+    }
   }
 
   // The encoding will create a circuit constraint, and one integer variable per
@@ -684,16 +741,56 @@ FeasibilityStatus EncodeCumulativeAsReservoir(int c, PresolveContext* context) {
     }
   }
 
+  const int64_t capacity = context->FixedValue(ct.cumulative().capacity());
+  if (capacity < 0) return kOk;
+
+  // Verify that the synthesized reservoir satisfies
+  // ValidateReservoirConstraint() before replacing the cumulative constraint.
+  int64_t sum_abs_demands = 0;
+  const int num_intervals = ct.cumulative().intervals().size();
+  for (int i = 0; i < num_intervals; ++i) {
+    const auto& interval =
+        context->Constraint(ct.cumulative().intervals(i)).interval();
+    for (const LinearExpressionProto* time_expr :
+         {&interval.start(), &interval.end()}) {
+      const std::optional<std::pair<int64_t, int64_t>> terms_bounds =
+          context->ComputeMinMaxActivityIfOverflowSafe(time_expr->vars(),
+                                                       time_expr->coeffs());
+      if (context->MinOf(*time_expr) <= -kint64max / 4 ||
+          context->MaxOf(*time_expr) >= kint64max / 4 ||
+          !terms_bounds.has_value() ||
+          terms_bounds->second - terms_bounds->first >= kint64max / 4) {
+        context->UpdateRuleStats(
+            "cumulative -> reservoir: skipped due to time overflow.");
+        return kOk;
+      }
+    }
+    const LinearExpressionProto& demand = ct.cumulative().demands(i);
+    if (AtMinOrMaxInt64(CapProd(-1, demand.offset()))) {
+      context->UpdateRuleStats(
+          "cumulative -> reservoir: skipped due to demand overflow.");
+      return kOk;
+    }
+    const int64_t max_abs_demand = std::max(CapAbs(context->MinOf(demand)),
+                                            CapAbs(context->MaxOf(demand)));
+    sum_abs_demands =
+        CapAdd(sum_abs_demands, CapAdd(max_abs_demand, max_abs_demand));
+    if (sum_abs_demands > kint64max / 2) {
+      context->UpdateRuleStats(
+          "cumulative -> reservoir: skipped due to demand overflow.");
+      return kOk;
+    }
+  }
+
   // Note that we know that the min_level can never go below zero, so we can
   // just ignore this part of the constraint here.
   ConstraintProto reservoir_ct;
   *reservoir_ct.mutable_enforcement_literal() = ct.enforcement_literal();
   auto* reservoir = reservoir_ct.mutable_reservoir();
   reservoir->set_min_level(kint64min);
-  reservoir->set_max_level(context->FixedValue(ct.cumulative().capacity()));
+  reservoir->set_max_level(capacity);
 
   const int true_literal = context->GetTrueLiteral();
-  const int num_intervals = ct.cumulative().intervals().size();
   for (int i = 0; i < num_intervals; ++i) {
     const auto& interval_ct = context->Constraint(ct.cumulative().intervals(i));
     const auto& interval = interval_ct.interval();
@@ -736,9 +833,13 @@ FeasibilityStatus ExpandIntMod(int c, PresolveContext* context) {
   EnforcedDomains enforced_domains(c, context);
 
   // We reduce the domain of target_expr to avoid later overflow.
-  const EnforcedStatus status = enforced_domains.IntersectDomainWith(
-      target_expr, context->DomainSuperSetOf(expr).PositiveModuloBySuperset(
-                       context->DomainSuperSetOf(mod_expr)));
+  const Domain reduced_target_domain =
+      context->DomainSuperSetOf(target_expr)
+          .IntersectionWith(
+              context->DomainSuperSetOf(expr).PositiveModuloBySuperset(
+                  context->DomainSuperSetOf(mod_expr)));
+  const EnforcedStatus status =
+      enforced_domains.IntersectDomainWith(target_expr, reduced_target_domain);
   if (!status.ok()) {
     return status.feasibility();
   }
@@ -763,7 +864,7 @@ FeasibilityStatus ExpandIntMod(int c, PresolveContext* context) {
       context->DomainOf(div_var)
           .ContinuousMultiplicationBy(context->DomainSuperSetOf(mod_expr))
           .IntersectionWith(context->DomainSuperSetOf(expr).AdditionWith(
-              context->DomainSuperSetOf(target_expr).Negation()));
+              reduced_target_domain.Negation()));
   if (prod_domain.IsEmpty()) {
     return ExpandAlwaysFalseConstraint(c, context,
                                        "int_mod: empty target domain");
@@ -787,8 +888,10 @@ FeasibilityStatus ExpandIntMod(int c, PresolveContext* context) {
     AddLinearExpressionToLinearConstraint(expr, 1, lin);
     AddLinearExpressionToLinearConstraint(prod_expr, -1, lin);
     AddLinearExpressionToLinearConstraint(target_expr, -1, lin);
+    DCHECK(!context->PossibleIntegerOverflow(lin->vars(), lin->coeffs()));
   });
 
+  enforced_domains.MaybeAddEnforcedDomainConstraints();
   context->solution_crush().SetIntModExpandedVars(
       ct, div_var, prod_var, context->MinOf(div_var), context->MinOf(prod_var));
   context->ClearConstraint(c);
@@ -1016,16 +1119,36 @@ void ExpandLinMax(int c, PresolveContext* context) {
   // affine_max where there is only one variable present in all the expressions.
   if (ExpressionsContainsOnlyOneVar(ct.lin_max().exprs())) return;
 
+  // Pre-check that `target - ai` does not overflow for any expression;
+  // otherwise keep the native `lin_max` constraint for LoadLinMaxConstraint().
+  std::vector<LinearConstraintProto> ge_constraints(num_exprs);
+  std::vector<LinearConstraintProto> le_constraints(num_exprs);
+  for (int i = 0; i < num_exprs; ++i) {
+    FillDomainInProto(0, kint64max, &ge_constraints[i]);
+    FillDomainInProto(kint64min, 0, &le_constraints[i]);
+    const LinearExpressionProto& expr = ct.lin_max().exprs(i);
+    if (!SafeAddLinearExpressionToLinearConstraint(ct.lin_max().target(), 1,
+                                                   &ge_constraints[i]) ||
+        !SafeAddLinearExpressionToLinearConstraint(expr, -1,
+                                                   &ge_constraints[i]) ||
+        !SafeAddLinearExpressionToLinearConstraint(ct.lin_max().target(), 1,
+                                                   &le_constraints[i]) ||
+        !SafeAddLinearExpressionToLinearConstraint(expr, -1,
+                                                   &le_constraints[i]) ||
+        context->PossibleIntegerOverflow(ge_constraints[i].vars(),
+                                         ge_constraints[i].coeffs())) {
+      context->UpdateRuleStats("lin_max: expansion skipped due to overflow");
+      return;
+    }
+  }
+
   // We will create 2 * num_exprs constraints for target = max(a1, ..., an).
 
   // First.
   // - enforcement literals => target >= ai
-  for (const LinearExpressionProto& expr : ct.lin_max().exprs()) {
+  for (int i = 0; i < num_exprs; ++i) {
     context->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
-      LinearConstraintProto* lin = new_ct->mutable_linear();
-      FillDomainInProto(0, kint64max, lin);
-      AddLinearExpressionToLinearConstraint(ct.lin_max().target(), 1, lin);
-      AddLinearExpressionToLinearConstraint(expr, -1, lin);
+      *new_ct->mutable_linear() = std::move(ge_constraints[i]);
     });
   }
 
@@ -1050,10 +1173,7 @@ void ExpandLinMax(int c, PresolveContext* context) {
   for (int i = 0; i < num_exprs; ++i) {
     context->AddEnforcedConstraint(
         {enforcement_literals[i]}, [&](ConstraintProto* new_ct) {
-          LinearConstraintProto* lin = new_ct->mutable_linear();
-          FillDomainInProto(kint64min, 0, lin);
-          AddLinearExpressionToLinearConstraint(ct.lin_max().target(), 1, lin);
-          AddLinearExpressionToLinearConstraint(ct.lin_max().exprs(i), -1, lin);
+          *new_ct->mutable_linear() = std::move(le_constraints[i]);
         });
   }
 
@@ -1192,6 +1312,31 @@ FeasibilityStatus ExpandVariableElement(
       if (AffineExpressionContainsVar(element.exprs(i), index_var)) {
         is_unique = false;
         break;
+      }
+    }
+    if (is_unique) {
+      const int64_t min_index = reduced_index_var_domain.Min();
+      LinearOverflowChecker overflow_checker;
+      bool can_use_mapping_ct =
+          min_index >= -kint64max / 2 && min_index <= kint64max / 2 &&
+          overflow_checker.AddTerm(1, context->MinOf(index_var),
+                                   context->MaxOf(index_var));
+      if (can_use_mapping_ct) {
+        for (const int64_t v : reduced_index_var_domain.Values()) {
+          const int64_t coeff = CapSub(v, min_index);
+          if (AtMinOrMaxInt64(coeff)) {
+            can_use_mapping_ct = false;
+            break;
+          }
+          if (coeff == 0) continue;
+          if (!overflow_checker.AddTerm(-coeff, 0, 1)) {
+            can_use_mapping_ct = false;
+            break;
+          }
+        }
+      }
+      if (!can_use_mapping_ct) {
+        is_unique = false;
       }
     }
     if (is_unique) {
@@ -2245,6 +2390,20 @@ FeasibilityStatus AddSizeTwoTable(
 ModificationStatus ReduceTableInPresenceOfUniqueVariableWithCosts(
     std::vector<int>* vars, std::vector<std::vector<int64_t>>* tuples,
     PresolveContext* context) {
+  if (!context->params().cp_model_presolve() ||
+      context->params().keep_all_feasible_solutions_in_presolve() ||
+      context->ObjectiveDomainIsConstraining()) {
+    return kUnchanged;
+  }
+  bool has_unique_cost_var = false;
+  for (const int var : *vars) {
+    if (context->VariableWithCostIsUnique(var)) {
+      has_unique_cost_var = true;
+      break;
+    }
+  }
+  if (!has_unique_cost_var) return kUnchanged;
+
   const int num_vars = vars->size();
 
   std::vector<bool> only_here_and_in_objective(num_vars, false);
@@ -2254,31 +2413,50 @@ ModificationStatus ReduceTableInPresenceOfUniqueVariableWithCosts(
   for (int var_index = 0; var_index < num_vars; ++var_index) {
     const int var = (*vars)[var_index];
 
-    // We do not use VariableWithCostIsUniqueAndRemovable() since this one
-    // returns false if the objective is constraining but we don't care here.
-    // Our transformation also does not lose solutions.
-    if (context->VariableWithCostIsUnique(var)) {
-      context->UpdateRuleStats("table: removed unused column with cost");
+    // We checked !ObjectiveDomainIsConstraining() above, so keeping only the
+    // minimum-cost tuple for each `new_vars` assignment is valid.
+    if (new_vars.empty() && var_index + 1 == num_vars) {
+      new_vars.push_back(var);
+    } else if (context->VariableWithCostIsUnique(var)) {
       only_here_and_in_objective[var_index] = true;
-      objective_coeffs[var_index] =
-          RefIsPositive(var) ? context->ObjectiveMap().at(var)
-                             : -context->ObjectiveMap().at(PositiveRef(var));
-      context->RemoveVariableFromObjective(var);
-      context->MarkVariableAsRemoved(var);
+      objective_coeffs[var_index] = context->ObjectiveMap().at(var);
       deleted_vars.push_back(var);
     } else if (context->VarToConstraints(var).size() == 1) {
       // If there is no cost, we can remove that variable using the same code by
       // just setting the cost to zero.
-      context->UpdateRuleStats("table: removed unused column");
       only_here_and_in_objective[var_index] = true;
       objective_coeffs[var_index] = 0;
-      context->MarkVariableAsRemoved(var);
       deleted_vars.push_back(var);
     } else {
       new_vars.push_back(var);
     }
   }
-  if (new_vars.size() == num_vars) return kUnchanged;
+
+  // Trade-off: restrict cost-table reduction to unary/binary WCSP tables with
+  // moderate variable domains (<= 1000).
+  // - Higher arity (new_vars.size() > 2): removing a small-domain unique cost
+  //   variable (e.g., {0, 1} in opt-cryptanalysis) replaces one objective
+  //   variable with many tuple literals in the objective, prevents
+  //   `table: reused literals`, and degrades core-based search.
+  // - Huge domains (> 1000, e.g., groupsplitter): transferring costs to
+  //   VarValueEncoding literals and creating per-tuple mapping constraints
+  //   blows up presolve time and Boolean objective size.
+  if (new_vars.size() == num_vars || new_vars.size() > 2) return kUnchanged;
+  for (const int var : new_vars) {
+    if (context->DomainOf(var).Size() > 1000) return kUnchanged;
+  }
+
+  for (int var_index = 0; var_index < num_vars; ++var_index) {
+    if (!only_here_and_in_objective[var_index]) continue;
+    const int var = (*vars)[var_index];
+    if (context->VariableWithCostIsUnique(var)) {
+      context->UpdateRuleStats("table: removed unused column with cost");
+      context->RemoveVariableFromObjective(var);
+    } else {
+      context->UpdateRuleStats("table: removed unused column");
+    }
+    context->MarkVariableAsRemoved(var);
+  }
 
   // Rewrite the tuples.
   // put the cost last.
@@ -2352,7 +2530,7 @@ ModificationStatus ReduceTableInPresenceOfUniqueVariableWithCosts(
     }
   }
 
-  if (min_cost > 0) {
+  if (min_cost != 0) {
     context->AddToObjectiveOffset(min_cost);
     context->UpdateRuleStats("table: transferred min_cost to objective offset");
     for (int i = 0; i < tuples->size(); ++i) {
@@ -2370,29 +2548,27 @@ ModificationStatus ReduceTableInPresenceOfUniqueVariableWithCosts(
   // do it in a more general IP settings when one literal implies that a set of
   // literals with >0 cost are in EXO. We can transfer the min of their cost to
   // that Boolean.
-  if (/*DISABLES CODE*/ (false)) {
-    for (int var_index = 0; var_index < new_vars.size(); ++var_index) {
-      absl::flat_hash_map<int64_t, int64_t> value_to_min_cost;
-      const int num_tuples = tuples->size();
-      for (int i = 0; i < num_tuples; ++i) {
-        const int64_t v = (*tuples)[i][var_index];
-        const int64_t cost = (*tuples)[i].back();
-        auto insert = value_to_min_cost.insert({v, cost});
-        if (!insert.second) {
-          insert.first->second = std::min(insert.first->second, cost);
-        }
+  for (int var_index = 0; var_index < new_vars.size(); ++var_index) {
+    absl::flat_hash_map<int64_t, int64_t> value_to_min_cost;
+    const int num_tuples = tuples->size();
+    for (int i = 0; i < num_tuples; ++i) {
+      const int64_t v = (*tuples)[i][var_index];
+      const int64_t cost = (*tuples)[i].back();
+      auto insert = value_to_min_cost.insert({v, cost});
+      if (!insert.second) {
+        insert.first->second = std::min(insert.first->second, cost);
       }
-      for (int i = 0; i < num_tuples; ++i) {
-        const int64_t v = (*tuples)[i][var_index];
-        (*tuples)[i].back() -= value_to_min_cost.at(v);
-      }
-      for (const auto entry : value_to_min_cost) {
-        if (entry.second == 0) continue;
-        context->UpdateRuleStats("table: transferred cost to encoding");
-        const int value_literal = context->GetOrCreateVarValueEncoding(
-            new_vars[var_index], entry.first);
-        context->AddLiteralToObjective(value_literal, entry.second);
-      }
+    }
+    for (int i = 0; i < num_tuples; ++i) {
+      const int64_t v = (*tuples)[i][var_index];
+      (*tuples)[i].back() -= value_to_min_cost.at(v);
+    }
+    for (const auto entry : value_to_min_cost) {
+      if (entry.second == 0) continue;
+      context->UpdateRuleStats("table: transferred cost to encoding");
+      const int value_literal = context->GetOrCreateVarValueEncoding(
+          new_vars[var_index], entry.first);
+      context->AddLiteralToObjective(value_literal, entry.second);
     }
   }
 
@@ -2423,10 +2599,18 @@ void CompressAndExpandPositiveTable(int c, bool last_column_is_cost,
     domain_sizes.push_back(kint64max);
   }
 
+  // Trade-off: disabling compression on vars[0] increases the number of tuple
+  // literals, but preserves singleton first-column partitioning
+  // (~(x_0 == v) + sum b_i == 1) and the disaggregated LP relaxation, which is
+  // significantly faster on binary WCSP instances (e.g., proteindesign12).
+  const bool compress_first_column =
+      !(last_column_is_cost && vars.size() >= 2 &&
+        ct.enforcement_literal().empty());
+
   // We start by compressing the table with kTableAnyValue only.
   const int compression_level = context->params().table_compression_level();
   if (compression_level > 0) {
-    CompressTuples(domain_sizes, tuples);
+    CompressTuples(domain_sizes, tuples, compress_first_column);
   }
   const int num_tuples_after_first_compression = tuples->size();
 
@@ -2444,7 +2628,8 @@ void CompressAndExpandPositiveTable(int c, bool last_column_is_cost,
   std::vector<std::vector<absl::InlinedVector<int64_t, 2>>> compressed_table;
   if (compression_level > 2 ||
       (compression_level == 2 && num_tuples_after_first_compression > 1000)) {
-    compressed_table = FullyCompressTuples(domain_sizes, tuples);
+    compressed_table =
+        FullyCompressTuples(domain_sizes, tuples, compress_first_column);
     if (compressed_table.size() < num_tuples_before_compression) {
       context->UpdateRuleStats("table: fully compress tuples");
     }
@@ -2507,11 +2692,6 @@ void CompressAndExpandPositiveTable(int c, bool last_column_is_cost,
     }
   }
 
-  // Create one Boolean variable per tuple to indicate if it can still be
-  // selected or not. Enforce an exactly one between them.
-  std::vector<int> exo_literals;
-  exo_literals.reserve(compressed_table.size() + 1);
-
   std::optional<int> table_is_active_literal = std::nullopt;
   // Process enforcement literals.
   if (ct.enforcement_literal().size() == 1) {
@@ -2532,11 +2712,50 @@ void CompressAndExpandPositiveTable(int c, bool last_column_is_cost,
       context->AddImplication(table_is_active_literal.value(), lit);
     }
   }
+
+  // Create one Boolean variable per tuple to indicate if it can still be
+  // selected or not. Enforce an exactly one between them.
+  // Trade-off: restrict omitting the redundant table-wide exactly_one (and
+  // force-creating column-0 value encodings) to cost tables
+  // (`last_column_is_cost`).
+  // - On cost tables (e.g., proteindesign12), omitting the large table-wide
+  //   exactly_one over tuple literals keeps per-value partitions clean and
+  //   halves solve time (e.g., 2DHC: 711s -> 289s).
+  // - On non-cost tables (e.g., orthorio, yumi), forcing column-0 value
+  //   encodings and dropping the table-wide exactly_one degrades
+  //   `objective: shifted cost with exactly ones` (more Booleans in objective)
+  //   and slows down solve time (up to 4.4x on orthorio_challenge_04).
+  bool omit_table_wide_exo = false;
+  if (last_column_is_cost && !table_is_active_literal.has_value() &&
+      num_vars >= 2 && !context->IsFixed(vars[0]) && !has_any[0]) {
+    bool all_col0_size1 = true;
+    for (int i = 0; i < compressed_table.size(); ++i) {
+      if (compressed_table[i][0].size() != 1) {
+        all_col0_size1 = false;
+        break;
+      }
+    }
+    if (all_col0_size1) {
+      omit_table_wide_exo = true;
+      const Domain domain = context->DomainOf(vars[0]);
+      for (const int64_t v : domain.Values()) {
+        context->GetOrCreateVarValueEncoding(vars[0], v);
+      }
+      context->UpdateRuleStats(
+          "table: omitted redundant table-wide exactly_one");
+    }
+  }
+
+  std::vector<int> exo_literals;
+  if (!omit_table_wide_exo) {
+    exo_literals.reserve(compressed_table.size() + 1);
+  }
+
   std::vector<int> existing_row_literals;
   std::vector<SolutionCrush::TableRowLiteral> new_row_literals;
   if (table_is_active_literal.has_value()) {
     const int inactive_lit = NegatedRef(table_is_active_literal.value());
-    exo_literals.push_back(inactive_lit);
+    if (!omit_table_wide_exo) exo_literals.push_back(inactive_lit);
     existing_row_literals.push_back(inactive_lit);
   }
 
@@ -2563,14 +2782,22 @@ void CompressAndExpandPositiveTable(int c, bool last_column_is_cost,
     }
     if (create_new_var) {
       tuple_literals[i] = context->NewBoolVar("table expansion");
-      new_row_literals.push_back({tuple_literals[i], compressed_table[i]});
+      // Note that if `last_column_is_cost` is true, `compressed_table[i]` has
+      // an extra cost column which must not be passed to the solution crush.
+      new_row_literals.push_back({tuple_literals[i],
+                                  {compressed_table[i].begin(),
+                                   compressed_table[i].begin() + num_vars}});
     }
-    exo_literals.push_back(tuple_literals[i]);
+    if (!omit_table_wide_exo) {
+      exo_literals.push_back(tuple_literals[i]);
+    }
   }
-  context->AddConstraint([&exo_literals](ConstraintProto* new_ct) {
-    *new_ct->mutable_exactly_one()->mutable_literals() = {exo_literals.begin(),
-                                                          exo_literals.end()};
-  });
+  if (!omit_table_wide_exo) {
+    context->AddConstraint([&exo_literals](ConstraintProto* new_ct) {
+      *new_ct->mutable_exactly_one()->mutable_literals() = {
+          exo_literals.begin(), exo_literals.end()};
+    });
+  }
   if (num_reused_variables > 0) {
     context->UpdateRuleStats("table: reused literals");
   }
@@ -2713,12 +2940,24 @@ FeasibilityStatus ExpandPositiveTable(int c, PresolveContext* context) {
     }
   }
 
+  bool last_column_is_cost = false;
+  if (context->params().detect_table_with_cost() &&
+      ct.enforcement_literal().empty()) {
+    last_column_is_cost =
+        ReduceTableInPresenceOfUniqueVariableWithCosts(&vars, &tuples, context)
+            .modified();
+  }
+
+  if (last_column_is_cost && vars.size() == 1) {
+    // All costs were already transferred to vars[0]'s value encodings, and
+    // vars[0]'s domain was already intersected with the valid values.
+    context->UpdateRuleStats("table: cost-table reduced to unary objective");
+    context->ClearConstraint(c);
+    return kOk;
+  }
+
   // Tables with two variables do not need tuple literals.
-  //
-  // TODO(user): If there is a unique variable with cost, it is better to
-  // detect it. But if the detection fails, we should still call
-  // AddSizeTwoTable() unlike what happens here.
-  if (num_exprs == 2 && !context->params().detect_table_with_cost() &&
+  if (!last_column_is_cost && vars.size() == 2 &&
       ct.enforcement_literal().empty()) {
     if (AddSizeTwoTable(vars, tuples, values_per_var, context).unsat()) {
       return kUnsat;
@@ -2727,14 +2966,6 @@ FeasibilityStatus ExpandPositiveTable(int c, PresolveContext* context) {
         "table: expanded positive constraint with two variables");
     context->ClearConstraint(c);
     return kOk;
-  }
-
-  bool last_column_is_cost = false;
-  if (context->params().detect_table_with_cost() &&
-      ct.enforcement_literal().empty()) {
-    last_column_is_cost =
-        ReduceTableInPresenceOfUniqueVariableWithCosts(&vars, &tuples, context)
-            .modified();
   }
 
   CompressAndExpandPositiveTable(c, last_column_is_cost, vars, &tuples,
@@ -2790,12 +3021,30 @@ void ExpandComplexLinearConstraint(int c, PresolveContext* context) {
   if (ct.linear().vars().size() == 1) return;
 
   const SatParameters& params = context->params();
-  if (params.encode_complex_linear_constraint_with_integer()) {
+  bool use_integer_slack =
+      params.encode_complex_linear_constraint_with_integer();
+  Domain rhs;
+  if (use_integer_slack) {
+    rhs = ReadDomainFromProto(ct.linear());
+    const std::optional<std::pair<int64_t, int64_t>> bounds =
+        context->ComputeMinMaxActivityIfOverflowSafe(ct.linear().vars(),
+                                                     ct.linear().coeffs());
+    if (rhs.IsEmpty() || !bounds.has_value()) {
+      use_integer_slack = false;
+    } else {
+      LinearOverflowChecker checker;
+      checker.sum_min = bounds->first;
+      checker.sum_max = bounds->second;
+      if (!checker.AddTerm(-1, rhs.Min(), rhs.Max())) {
+        use_integer_slack = false;
+      }
+    }
+  }
+  if (use_integer_slack) {
     // Integer encoding.
     //
     // Here we add a slack with domain equal to rhs and transform
     // expr \in rhs to expr - slack = 0
-    const Domain rhs = ReadDomainFromProto(ct.linear());
     const int slack = context->NewIntVar(rhs);
     context->solution_crush().SetVarToLinearExpression(
         slack, ct.linear().vars(), ct.linear().coeffs());
@@ -2936,7 +3185,6 @@ void ScanModelForAllDiffExpansion(
     const AllDifferentConstraintProto& proto = ct.all_diff();
     for (const LinearExpressionProto& expr : proto.exprs()) {
       for (const int var : expr.vars()) {
-        DCHECK(RefIsPositive(var));
         in_all_diff[var] = true;
       }
     }
@@ -2992,7 +3240,6 @@ void ScanModelForAllDiffExpansion(
           if (other_ct.linear().vars_size() == 1 &&
               IsVarEqOrNeqValue(context, other_ct.linear())) {
             const int lin_var = other_ct.linear().vars(0);
-            DCHECK(RefIsPositive(lin_var));
             ++var_to_num_eq_neq_encoding[lin_var];
           }
           break;
@@ -3071,7 +3318,6 @@ FeasibilityStatus MaybeExpandAllDiff(
       if (expr.vars().empty()) continue;
       DCHECK_EQ(1, expr.vars_size());
       const int var = expr.vars(0);
-      DCHECK(RefIsPositive(var));
       if (context->IsFixed(var)) continue;
       ++num_unfixed;
       const int64_t domain_size = context->DomainOf(var).Size();

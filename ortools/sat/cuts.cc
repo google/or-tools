@@ -25,7 +25,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/container/btree_map.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
@@ -688,7 +687,7 @@ int CutDataBuilder::AddOrMergeBooleanTerms(absl::Span<CutTerm> new_terms,
 
 // TODO(user): Divide by gcd first to avoid possible overflow in the
 // conversion? It is however unlikely given that our coeffs should be small.
-ABSL_DEPRECATED("Only used in tests, this will be removed.")
+[[deprecated("Only used in tests, this will be removed.")]]
 bool CutDataBuilder::ConvertToLinearConstraint(const CutData& cut,
                                                LinearConstraint* output) {
   tmp_map_.clear();

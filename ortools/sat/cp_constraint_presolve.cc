@@ -32,7 +32,6 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/flags/flag.h"
-#include "absl/hash/hash.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
@@ -69,7 +68,6 @@
 #include "ortools/sat/solution_crush.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/affine_relation.h"
-#include "ortools/util/bitset.h"
 #include "ortools/util/deterministic_time.h"
 #include "ortools/util/logging.h"
 #include "ortools/util/saturated_arithmetic.h"
@@ -85,8 +83,8 @@ namespace {
 LinearExpression2 GetLinearExpression2FromProto(int a, int64_t coeff_a, int b,
                                                 int64_t coeff_b) {
   LinearExpression2 result;
-  DCHECK(RefIsPositive(a));
-  DCHECK(RefIsPositive(b));
+  DCHECK_GE(a, 0);
+  DCHECK_GE(b, 0);
   result.vars[0] = IntegerVariable(2 * a);
   result.vars[1] = IntegerVariable(2 * b);
   result.coeffs[0] = IntegerValue(coeff_a);
@@ -540,7 +538,7 @@ template <class ExpressionList>
 int GetFirstVar(const ExpressionList& exprs) {
   for (const LinearExpressionProto& expr : exprs) {
     for (const int var : expr.vars()) {
-      DCHECK(RefIsPositive(var));
+      DCHECK_GE(var, 0);
       return var;
     }
   }
@@ -1553,15 +1551,15 @@ FeasibilityStatus CpConstraintPresolver::PresolveIntProd(int c) {
             "relation");
         return kOk;
       }
-      const int ref = old_target.vars(0);
+      const int var = old_target.vars(0);
       const int64_t coeff = old_target.coeffs(0);
       const int64_t offset = old_target.offset();
       if (context_
-              ->CanonicalizeAffineVariable(ref, coeff, constant_factor, -offset)
+              ->CanonicalizeAffineVariable(var, coeff, constant_factor, -offset)
               .unsat()) {
         return kUnsat;
       }
-      if (context_->IsFixed(ref)) {
+      if (context_->IsFixed(var)) {
         needs_update = true;
       }
     }
@@ -2063,7 +2061,6 @@ FeasibilityStatus CpConstraintPresolver::RemoveSingletonInLinear(
   for (int i = 0; i < num_vars; ++i) {
     const int var = ct.linear().vars(i);
     const int64_t coeff = ct.linear().coeffs(i);
-    CHECK(RefIsPositive(var));
     if (context_->VariableIsUniqueAndRemovable(var)) {
       // This is not needed for the code below, but in practice, removing
       // singleton with a large coefficient create holes in the constraint rhs
@@ -2104,7 +2101,6 @@ FeasibilityStatus CpConstraintPresolver::RemoveSingletonInLinear(
       DeterministicTimer<{.scale = 4.5e-08, .offset = 1.9e-08}> s_timer(
           time_limit_);
       for (const int var : ct.linear().vars()) {
-        if (!RefIsPositive(var)) break;
         if (!context_->VariableWithCostIsUniqueAndRemovable(var) &&
             !context_->VariableIsUniqueAndRemovable(var)) {
           break;
@@ -2120,7 +2116,6 @@ FeasibilityStatus CpConstraintPresolver::RemoveSingletonInLinear(
       std::vector<int64_t> costs;
       for (int i = 0; i < num_vars; ++i) {
         const int var = ct.linear().vars(i);
-        CHECK(RefIsPositive(var));
         domains.push_back(context_->DomainOf(var));
         coeffs.push_back(ct.linear().coeffs(i));
         costs.push_back(context_->ObjectiveCoeff(var));
@@ -2222,7 +2217,6 @@ FeasibilityStatus CpConstraintPresolver::RemoveSingletonInLinear(
     for (int i = 0; i < num_vars; ++i) {
       const int var = ct.linear().vars(i);
       const int64_t coeff = ct.linear().coeffs(i);
-      CHECK(RefIsPositive(var));
 
       // If the variable appears only in the objective and we have an equality,
       // we can transfer the cost to the rest of the linear expression, and
@@ -2379,9 +2373,9 @@ CpConstraintPresolver::AddVarAffineRepresentativeFromLinearEquality(
   }
 
   // If we take the constraint % gcd, we have
-  // ref * coeff % gcd = rhs % gcd
+  // var * coeff % gcd = rhs % gcd
   CHECK_GT(gcd, 1);
-  const int ref = ct.linear().vars(target_index);
+  const int var = ct.linear().vars(target_index);
   const int64_t coeff = ct.linear().coeffs(target_index);
   const int64_t rhs = ct.linear().domain(0);
 
@@ -2389,7 +2383,7 @@ CpConstraintPresolver::AddVarAffineRepresentativeFromLinearEquality(
   // constraint by the gcd.
   if (coeff % gcd == 0) return kOk;
 
-  if (context_->CanonicalizeAffineVariable(ref, coeff, gcd, rhs).unsat()) {
+  if (context_->CanonicalizeAffineVariable(var, coeff, gcd, rhs).unsat()) {
     return kUnsat;
   }
 
@@ -2456,12 +2450,12 @@ FeasibilityStatus CpConstraintPresolver::PresolveLinearEqualityWithModulo(
     bool ok = true;
     std::vector<int> literals;
     for (const int i : mod2_indices) {
-      const int ref = ct.linear().vars(i);
-      if (!context_->CanBeUsedAsLiteral(ref)) {
+      const int var = ct.linear().vars(i);
+      if (!context_->CanBeUsedAsLiteral(var)) {
         ok = false;
         break;
       }
-      literals.push_back(ref);
+      literals.push_back(var);
     }
     if (ok) {
       const int64_t rhs = std::abs(ct.linear().domain(0));
@@ -3784,7 +3778,6 @@ FeasibilityStatus CpConstraintPresolver::PropagateDomainsInLinear(
     for (int i = 0; i < num_vars; ++i) {
       const int var = temp_ct->linear().vars(i);
       const int64_t coeff = temp_ct->linear().coeffs(i);
-      DCHECK(RefIsPositive(var));
       term_domains[i] = context_->DomainOf(var).MultiplicationBy(coeff);
       left_domains[i + 1] =
           left_domains[i].AdditionWith(term_domains[i]).RelaxIfTooComplex();
@@ -3851,7 +3844,6 @@ FeasibilityStatus CpConstraintPresolver::PropagateDomainsInLinear(
           return kUnsat;
         }
       } else if (temp_ct->enforcement_literal().size() == 1) {
-        CHECK(RefIsPositive(var));
         if (!context_->DomainOfVarIsIncludedIn(var, new_domain)) {
           context_->AddDeduction(temp_ct->enforcement_literal(0), var,
                                  new_domain);
@@ -3894,7 +3886,6 @@ FeasibilityStatus CpConstraintPresolver::PropagateDomainsInLinear(
     for (int i = 0; i < num_vars; ++i) {
       const int var = ct.linear().vars(i);
       const int64_t coeff = ct.linear().coeffs(i);
-      DCHECK(RefIsPositive(var));
       term_domains[i] = context_->DomainOf(var).MultiplicationBy(coeff);
       left_domains[i + 1] =
           left_domains[i].AdditionWith(term_domains[i]).RelaxIfTooComplex();
@@ -4047,7 +4038,6 @@ FeasibilityStatus CpConstraintPresolver::PropagateDomainsInLinear(
         }
       } else if (ct.enforcement_literal().size() == 1) {
         // We cannot push the new domain, but we can add some deduction.
-        CHECK(RefIsPositive(var));
         if (!context_->DomainOfVarIsIncludedIn(var, new_domain)) {
           context_->AddDeduction(ct.enforcement_literal(0), var, new_domain);
         }
@@ -4183,7 +4173,8 @@ FeasibilityStatus CpConstraintPresolver::PropagateDomainsInLinear(
       // domain of the variable, this variable is implied free. Otherwise, we
       // check if the intersection with the domain implied by another constraint
       // makes it implied free.
-      if (context_->DomainOf(var) != new_domain) {
+      const bool is_implied_free_by_ct = context_->DomainOf(var) == new_domain;
+      if (!is_implied_free_by_ct) {
         // We only do that for doubleton because we don't want the propagation
         // to be less strong. If we were to replace this variable in other
         // constraint the implied bound from the linear expression might not be
@@ -4192,8 +4183,18 @@ FeasibilityStatus CpConstraintPresolver::PropagateDomainsInLinear(
         // TODO(user): We still substitute even if this happens in the objective
         // though. Is that good?
         if (others.size() != 1) continue;
-        const ConstraintProto& other_ct = context_->Constraint(others.front());
+        const int other_c = others.front();
+        const ConstraintProto& other_ct = context_->Constraint(other_c);
         if (!other_ct.enforcement_literal().empty()) continue;
+        if (context_->CanonicalizeConstraint(other_c).unsat()) return kUnsat;
+        if (!context_->VariableIsUnfixedRepresentative(var)) {
+          recanonicalize = true;
+          continue;
+        }
+        if (other_ct.constraint_case() != ConstraintProto::kLinear ||
+            !other_ct.enforcement_literal().empty()) {
+          continue;
+        }
 
         // Compute the implied domain using the other constraint.
         // We only do that if it is not too long to avoid quadratic worst case.
@@ -4236,6 +4237,56 @@ FeasibilityStatus CpConstraintPresolver::PropagateDomainsInLinear(
         context_->UpdateRuleStats("linear: doubleton free");
       }
 
+      const Domain var_domain_before_substitution = context_->DomainOf(var);
+      absl::c_sort(others);
+      int new_others_size = 0;
+      for (const int c : others) {
+        if (context_->CanonicalizeConstraint(c).unsat()) return kUnsat;
+        if (!context_->VariableIsUnfixedRepresentative(var)) {
+          recanonicalize = true;
+          abort = true;
+          break;
+        }
+        if (context_->DomainOf(var) != var_domain_before_substitution) {
+          // Canonicalizing `c` tightened `DomainOf(var)` (e.g. a 1-variable
+          // linear constraint absorbed into `var`'s domain), so `ct` and the
+          // remaining constraints no longer imply `DomainOf(var)`.
+          abort = true;
+          break;
+        }
+        const ConstraintProto& other_ct = context_->Constraint(c);
+        if (other_ct.constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET) {
+          continue;
+        }
+        const auto mentions_var = [var](int ref) {
+          return PositiveRef(ref) == var;
+        };
+        if (absl::c_any_of(other_ct.enforcement_literal(), mentions_var)) {
+          abort = true;
+          break;
+        }
+        if (other_ct.constraint_case() != ConstraintProto::kLinear) {
+          if (other_ct.constraint_case() != ConstraintProto::kBoolOr ||
+              absl::c_any_of(other_ct.bool_or().literals(), mentions_var)) {
+            abort = true;
+            break;
+          }
+          continue;
+        }
+        if (absl::c_binary_search(other_ct.linear().vars(), var)) {
+          others[new_others_size++] = c;
+        }
+      }
+      if (abort) continue;
+      if (!is_implied_free_by_ct && new_others_size != 1) {
+        // In the doubleton-free case, `other_c` itself is required to enforce
+        // `var`'s tightened domain after substitution; if canonicalizing it
+        // cleared `other_c` (e.g. size-1 linear absorbed into `DomainOf(var)`),
+        // `var` cannot be eliminated.
+        continue;
+      }
+      others.resize(new_others_size);
+
       // Substitute in objective.
       // This can fail in overflow corner cases, so we abort before doing any
       // actual changes.
@@ -4248,7 +4299,6 @@ FeasibilityStatus CpConstraintPresolver::PropagateDomainsInLinear(
 
       // Do the actual substitution.
       ConstraintProto substituted_ct;
-      absl::c_sort(others);
       {
         DeterministicTimer<{.scale = 1.5e-07, .offset = 2.7e-08}> sub_timer(
             time_limit_);
@@ -4350,23 +4400,20 @@ FeasibilityStatus CpConstraintPresolver::FixVariablesExceedingRhs(
   DeterministicTimer<{.scale = 0.0}> timer(time_limit_, num_vars);
   bool domain_changed = false;
   for (int i = 0; i < num_vars; ++i) {
-    int var = arg.vars(i);
-    int64_t coeff = arg.coeffs(i);
-    if (coeff < 0) {
-      var = NegatedRef(var);
-      coeff = -coeff;
-    }
-    const bool fix_to_min = fix_ub && coeff > view->ub;
-    const bool fix_to_max = fix_lb && coeff > rhs_lb;
-    if (!fix_to_min && !fix_to_max) continue;
+    const int var = arg.vars(i);
+    const int64_t coeff = arg.coeffs(i);
+    const int64_t magnitude = std::abs(coeff);
+    const bool fix_from_ub = fix_ub && magnitude > view->ub;
+    const bool fix_from_lb = fix_lb && magnitude > rhs_lb;
+    if (!fix_from_ub && !fix_from_lb) continue;
     if (context_->IsFixed(var)) continue;
 
     context_->UpdateRuleStats("linear: fix variable to its bound");
-    if (fix_to_min && fix_to_max) {
+    if (fix_from_ub && fix_from_lb) {
       return context_->NotifyUnsat("linear: variable forced to both bounds");
     }
-    const int64_t bound =
-        fix_to_min ? context_->MinOf(var) : context_->MaxOf(var);
+    const int64_t bound = (fix_from_ub == (coeff > 0)) ? context_->MinOf(var)
+                                                       : context_->MaxOf(var);
     DCHECK(context_->VariableIsUnfixedRepresentative(var));
     CHECK_EQ(context_->IntersectDomainWith(var, Domain(bound), &domain_changed),
              kOk);
@@ -4419,10 +4466,95 @@ std::optional<int64_t> TryDetectSimpleSumUpperBound(
   return max_number_of_items;
 }
 
+// Rewrites one-sided linear constraint `c` (and updates `*view` in place)
+// after reducing its non-AMO prefix (or strengthening only its tail).
+//
+// In shifted variables `X_k in [0, range_k]`, `*view` represents
+// `sum_k m_k * X_k <= rhs`, where `m_0 < m_1 < ...` are the distinct positive
+// coefficient magnitudes.
+//
+// Partitioning terms X_k around `second_threshold = rhs - m_0`:
+// - Prefix terms (`m_k` <= `second_threshold`): replaced by the caller's
+//   pre-reduced positive magnitudes `new_left_magnitudes`. If `std::nullopt`,
+//   prefix terms are left unchanged (`new_rhs == rhs`).
+// - Partial-AMO terms (`second_threshold < m_k <= rhs`): rewritten to magnitude
+//   `new_rhs`.
+// - Oversized terms (`m_k > rhs`): must have `X_k == 0`, so they are rewritten
+//   to magnitude `new_rhs + 1`.
+//
+// Assumes the rewrite strictly modifies `c`. Updates `c`'s coefficients and
+// domain via `ModifyConstraint`, records `rule_stat`, and refreshes `*view`.
+void RebuildLinearWithPartialAmo(
+    int64_t new_rhs,
+    std::optional<absl::Span<const int64_t>> new_left_magnitudes,
+    std::string_view rule_stat, PresolveContext* context, int c,
+    PresolveContext::MergedLinearConstraintView* view) {
+  const bool use_ub = view->ub < view->max_variation;
+  DCHECK_NE(use_ub, view->lb > 0);
+  DCHECK_GT(new_rhs, 0);
+  DCHECK(!rule_stat.empty());
+  const int64_t rhs = use_ub ? view->ub : (view->max_variation - view->lb);
+  const int64_t second_threshold = rhs - view->terms.front().magnitude;
+  DCHECK(new_left_magnitudes.has_value() || new_rhs == rhs);
+  absl::Span<const PresolveContext::CanonicalTerm> left_terms;
+  if (new_left_magnitudes.has_value()) {
+    DCHECK_LE(new_left_magnitudes->size(), view->terms.size());
+    left_terms =
+        absl::MakeConstSpan(view->terms).first(new_left_magnitudes->size());
+  }
+
+  context->ModifyConstraint(c, [&](ConstraintProto* mutable_ct) {
+    LinearConstraintProto* mutable_linear = mutable_ct->mutable_linear();
+    const int num_vars = mutable_linear->vars_size();
+    bool coeff_changed = false;
+    // Rewrite each unfixed term's coefficient magnitude in place while
+    // preserving its sign. Prefix terms map back to `new_left_magnitudes` or
+    // are skipped when `new_left_magnitudes` is `std::nullopt`.
+    for (int i = 0; i < num_vars; ++i) {
+      const int var = mutable_linear->vars(i);
+      if (context->IsFixed(var)) continue;
+      const int64_t orig_coeff = mutable_linear->coeffs(i);
+      const int64_t orig_mag = std::abs(orig_coeff);
+      int64_t new_mag;
+      if (orig_mag > rhs) {
+        new_mag = new_rhs + 1;
+      } else if (orig_mag > second_threshold) {
+        new_mag = new_rhs;
+      } else if (!new_left_magnitudes.has_value()) {
+        continue;
+      } else {
+        const auto it = absl::c_lower_bound(
+            left_terms, orig_mag,
+            [](const PresolveContext::CanonicalTerm& term, int64_t mag) {
+              return term.magnitude < mag;
+            });
+        DCHECK(it != left_terms.end() && it->magnitude == orig_mag);
+        new_mag = (*new_left_magnitudes)[it - left_terms.begin()];
+      }
+      DCHECK_GT(new_mag, 0);
+      if (new_mag != orig_mag) {
+        coeff_changed = true;
+        mutable_linear->set_coeffs(i, orig_coeff > 0 ? new_mag : -new_mag);
+      }
+    }
+    DCHECK(coeff_changed || new_rhs != rhs);
+
+    const auto [new_activity_min, new_activity_max] =
+        context->ComputeMinMaxActivity(*mutable_linear);
+    const int64_t final_lb =
+        use_ub ? new_activity_min : (new_activity_max - new_rhs);
+    const int64_t final_ub =
+        use_ub ? (new_activity_min + new_rhs) : new_activity_max;
+    FillDomainInProto(Domain(final_lb, final_ub), mutable_linear);
+  });
+
+  context->UpdateRuleStats(rule_stat);
+  *view =
+      context->BuildMergedLinearConstraintView(context->Constraint(c).linear());
+}
+
 }  // namespace
 
-// The constraint from its lower value is sum positive_coeff * X <= rhs.
-// If from_lower_bound is false, then it is the constraint from its upper value.
 FeasibilityStatus CpConstraintPresolver::LowerThanCoeffStrengthening(
     int c, PresolveContext::MergedLinearConstraintView* view) {
   const ConstraintProto& ct = context_->Constraint(c);
@@ -4433,153 +4565,106 @@ FeasibilityStatus CpConstraintPresolver::LowerThanCoeffStrengthening(
   // DetectTwoTermTilting already achieve the optimal coefficient reduction.
   if (view->terms.size() < 3) return kOk;
 
+  // In shifted variables X_k in [0, range_k], a one-sided constraint has the
+  // form `sum m_k * X_k <= rhs`, where `rhs = view->ub` for an upper-bounded
+  // constraint (`use_ub`) or `view->max_variation - view->lb` for a
+  // lower-bounded constraint (`use_lb`).
   const bool use_ub = view->ub < view->max_variation;
   const bool use_lb = view->lb > 0;
   if (use_ub == use_lb) return kOk;
 
+  const int64_t rhs = use_ub ? view->ub : (view->max_variation - view->lb);
   const int64_t min_magnitude = view->terms.front().magnitude;
   const int64_t max_magnitude = view->terms.back().magnitude;
-  if (min_magnitude <= 1) return kOk;
+  DCHECK_GT(min_magnitude, 0);
   DCHECK_LT(min_magnitude, max_magnitude);
+  if (min_magnitude > rhs) return kOk;
 
-  const bool from_lower_bound = use_ub;
-  const int64_t rhs =
-      from_lower_bound ? view->ub : (view->max_variation - view->lb);
   const int64_t second_threshold = rhs - min_magnitude;
   if (max_magnitude <= second_threshold) return kOk;
 
   DeterministicTimer<{.scale = 1.493e-08, .offset = 0.000e+00}> timer(
       time_limit_, ct.linear().vars_size());
-  const LinearConstraintProto& arg = ct.linear();
-  const int num_vars = arg.vars_size();
 
-  // We also have other kind of coefficient strengthening.
-  // In something like 3x + 5y <= 6, the coefficient 5 can be changed to 6.
-  // And in 5x + 12y <= 12, the coeff 5 can be changed to 6 (not sure how to
-  // generalize this one).
-  //
-  // Special case:
-  // - The terms above rhs must be fixed to zero.
-  // - The terms in (second_threshold, rhs] can be fixed to rhs as
-  //   they will force all other terms to zero if not at zero themselves.
-  // - If what is left can be simplified to a single coefficient, we can
-  //   put the constraint into a special form.
-  //
-  // TODO(user): More generally, if we ignore term that set everything else to
-  // zero, we can preprocess the constraint left and then add them back. So we
-  // can do all our other reduction like normal GCD or more advanced ones like
-  // DP based or approximate GCD.
-  if (min_magnitude <= second_threshold) {
-    // Compute max_magnitude for the term <= second_threshold.
-    int64_t max_magnitude_left = 0;
-    int64_t max_activity_left = 0;
-    int64_t activity_when_coeff_are_one = 0;
-    int64_t gcd = 0;
-    for (const auto [range, magnitude] : view->terms) {
-      if (magnitude > second_threshold) break;
-      gcd = std::gcd(gcd, magnitude);
-      max_magnitude_left = magnitude;
-      activity_when_coeff_are_one += range;
-      max_activity_left += magnitude * range;
+  // Terms in (second_threshold, rhs] force all other terms to zero if non-zero
+  // themselves (a partial at-most-one structure), and terms > rhs must be zero.
+  // Ignore those terms, preprocess the remaining prefix `left_terms <= rhs`
+  // while keeping reduced coefficients >= 1, and add the ignored terms back
+  // (in `RebuildLinearWithPartialAmo`) with coefficient `new_rhs` (or
+  // `new_rhs + 1` for terms > rhs).
+  const int num_canonical_terms = static_cast<int>(view->terms.size());
+  int num_left = 0;
+  while (num_left < num_canonical_terms &&
+         view->terms[num_left].magnitude <= second_threshold) {
+    ++num_left;
+  }
+  const absl::Span<const PresolveContext::CanonicalTerm> left_terms =
+      absl::MakeConstSpan(view->terms).first(num_left);
+
+  if (num_left == 0) {
+    // Case 0: empty prefix.
+    if (min_magnitude > 1 || rhs > 1) {
+      RebuildLinearWithPartialAmo(/*new_rhs=*/1, absl::Span<const int64_t>{},
+                                  "linear with partial amo: trivial", context_,
+                                  c, view);
+      return kOk;
     }
-    CHECK_GT(min_magnitude, 0);
-    CHECK_LE(min_magnitude, max_magnitude_left);
-
-    // Not considering the variable that set everyone at zero when true:
-    int64_t new_rhs = 0;
-    bool set_all_to_one = false;
-    if (max_activity_left <= rhs) {
-      // We are left with a trivial constraint.
-      context_->UpdateRuleStats("linear with partial amo: trivial");
-      new_rhs = activity_when_coeff_are_one;
-      set_all_to_one = true;
-    } else if (rhs / min_magnitude == rhs / max_magnitude_left) {
-      // We are left with a sum <= new_rhs constraint.
-      context_->UpdateRuleStats("linear with partial amo: constant coeff");
-      new_rhs = rhs / min_magnitude;
-      set_all_to_one = true;
-    } else if (gcd > 1) {
-      // We are left with a constraint that can be simplified by gcd.
-      context_->UpdateRuleStats("linear with partial amo: gcd");
-      new_rhs = rhs / gcd;
+  } else if (const std::optional<int64_t> simple_ub =
+                 TryDetectSimpleSumUpperBound(left_terms, rhs);
+             simple_ub.has_value()) {
+    // Case 1: prefix reduces to a simple sum (covers all `num_left == 1`).
+    if (left_terms.back().magnitude > 1 || *simple_ub < rhs) {
+      rd_magnitudes_.assign(num_left, 1);
+      RebuildLinearWithPartialAmo(
+          *simple_ub, absl::MakeConstSpan(rd_magnitudes_),
+          "linear with partial amo: simple sum", context_, c, view);
+      return kOk;
     }
-
-    if (new_rhs > 0) {
-      context_->ModifyConstraint(c, [&](ConstraintProto* mutable_ct) {
-        LinearConstraintProto* lin = mutable_ct->mutable_linear();
-        int64_t rhs_offset = 0;
-        for (int i = 0; i < num_vars; ++i) {
-          const int ref = lin->vars(i);
-          const int64_t coeff =
-              from_lower_bound ? lin->coeffs(i) : -lin->coeffs(i);
-
-          int64_t new_coeff;
-          const int64_t magnitude = std::abs(coeff);
-          if (magnitude > rhs) {
-            new_coeff = new_rhs + 1;
-          } else if (magnitude > second_threshold) {
-            new_coeff = new_rhs;
-          } else {
-            new_coeff = set_all_to_one ? 1 : magnitude / gcd;
-          }
-
-          // In the transformed domain we will always have
-          // magnitude * (var - lb) or magnitude * (ub - var)
-          if (coeff > 0) {
-            lin->set_coeffs(i, new_coeff);
-            rhs_offset += new_coeff * context_->MinOf(ref);
-          } else {
-            lin->set_coeffs(i, -new_coeff);
-            rhs_offset -= new_coeff * context_->MaxOf(ref);
-          }
-        }
-        FillDomainInProto(Domain(rhs_offset, new_rhs + rhs_offset), lin);
-      });
-      // Update `view` with the changes made to `ct`.
-      *view = context_->BuildMergedLinearConstraintView(ct.linear());
+  } else if (num_left == 2) {
+    // Case 2: 2-term tilting on the prefix.
+    const TwoTermTilt tilt =
+        TiltTwoTermConstraint(left_terms[0].magnitude, left_terms[1].magnitude,
+                              rhs, left_terms[0].range, left_terms[1].range);
+    if (tilt.new_a1 < left_terms[0].magnitude ||
+        tilt.new_a2 < left_terms[1].magnitude || tilt.best_ub < rhs) {
+      const std::array<int64_t, 2> tilted = {tilt.new_a1, tilt.new_a2};
+      RebuildLinearWithPartialAmo(tilt.best_ub, absl::MakeConstSpan(tilted),
+                                  "linear with partial amo: 2-term tilting",
+                                  context_, c, view);
+      return kOk;
+    }
+  } else {
+    // Case 3: >= 3 distinct magnitudes in the prefix.
+    DCHECK_GE(num_left, 3);
+    int64_t left_gcd = 0;
+    for (const PresolveContext::CanonicalTerm& term : left_terms) {
+      left_gcd = std::gcd(left_gcd, term.magnitude);
+      if (left_gcd == 1) break;
+    }
+    DCHECK_GE(left_gcd, 1);
+    if (left_gcd > 1) {
+      rd_magnitudes_.resize(num_left);
+      for (int j = 0; j < num_left; ++j) {
+        rd_magnitudes_[j] = left_terms[j].magnitude / left_gcd;
+      }
+      RebuildLinearWithPartialAmo(
+          rhs / left_gcd, absl::MakeConstSpan(rd_magnitudes_),
+          "linear with partial amo: gcd", context_, c, view);
       return kOk;
     }
   }
 
-  int first_strengthened = 0;
-  for (; first_strengthened < num_vars; ++first_strengthened) {
-    const int64_t coeff = std::abs(arg.coeffs(first_strengthened));
-    if (coeff > second_threshold && coeff < rhs) break;
-  }
-  if (first_strengthened == num_vars) return kOk;
-
-  int num_strengthened = 0;
-  context_->ModifyConstraint(c, [&](ConstraintProto* mutable_ct) {
-    LinearConstraintProto* lin = mutable_ct->mutable_linear();
-    int64_t rhs_offset = 0;
-    for (int i = first_strengthened; i < num_vars; ++i) {
-      int ref = lin->vars(i);
-      int64_t coeff = lin->coeffs(i);
-      if (coeff < 0) {
-        ref = NegatedRef(ref);
-        coeff = -coeff;
-      }
-
-      if (coeff > second_threshold && coeff < rhs) {
-        ++num_strengthened;
-        if (from_lower_bound) {
-          // coeff * (X - LB + LB) -> rhs * (X - LB) + coeff * LB
-          rhs_offset -= (coeff - rhs) * context_->MinOf(ref);
-        } else {
-          // coeff * (X - UB + UB) -> rhs * (X - UB) + coeff * UB
-          rhs_offset -= (coeff - rhs) * context_->MaxOf(ref);
-        }
-        lin->set_coeffs(i, lin->coeffs(i) > 0 ? rhs : -rhs);
-      }
-    }
-    if (rhs_offset != 0) {
-      FillDomainInProto(
-          ReadDomainFromProto(*lin).AdditionWith(Domain(rhs_offset)), lin);
-    }
-  });
-  context_->UpdateRuleStats(
-      "linear: coefficient strengthening by increasing it", num_strengthened);
-  *view = context_->BuildMergedLinearConstraintView(ct.linear());
+  // Prefix did not reduce; only strengthen tail terms whose magnitude is in
+  // (second_threshold, rhs) or > rhs + 1.
+  const bool has_strengthenable_tail = absl::c_any_of(
+      absl::MakeConstSpan(view->terms).subspan(num_left),
+      [rhs](const PresolveContext::CanonicalTerm& term) {
+        return term.magnitude != rhs && term.magnitude != rhs + 1;
+      });
+  if (!has_strengthenable_tail) return kOk;
+  RebuildLinearWithPartialAmo(
+      rhs, /*new_left_magnitudes=*/std::nullopt,
+      "linear with partial amo: coefficient strengthening", context_, c, view);
   return kOk;
 }
 
@@ -5017,7 +5102,7 @@ CpConstraintPresolver::ExtractEnforcementLiteralFromLinearConstraint(int c) {
     }
 
     // We disable this for now.
-    if (true) return kUnchanged;
+    if (/* DISABLES CODE */ (true)) return kUnchanged;
 
     // Lets not split except if we extract enforcement.
     if (ct_stats.max_coeff_magnitude < std::max(ub_threshold, lb_threshold)) {
@@ -5100,44 +5185,39 @@ CpConstraintPresolver::ExtractEnforcementLiteralFromLinearConstraint(int c) {
     new_enforcements.clear();
   };
   for (int i = 0; i < initial_num_vars; ++i) {
-    int ref = arg.vars(i);
-    int64_t coeff = arg.coeffs(i);
-    if (coeff < 0) {
-      ref = NegatedRef(ref);
-      coeff = -coeff;
-    }
+    const int var = arg.vars(i);
+    const int64_t coeff = arg.coeffs(i);
+    const int64_t magnitude = std::abs(coeff);
+    const bool at_min = lower_bounded == (coeff > 0);
 
     // TODO(user): If the encoding Boolean already exist, we could extract
     // the non-Boolean enforcement term.
-    const bool is_boolean = context_->CanBeUsedAsLiteral(ref);
-    if (context_->IsFixed(ref) || coeff < threshold ||
+    const bool is_boolean = context_->CanBeUsedAsLiteral(var);
+    if (context_->IsFixed(var) || magnitude < threshold ||
         (only_extract_booleans && !is_boolean)) {
-      int64_t new_magnitude = std::abs(arg.coeffs(i));
-      if (coeff > threshold) {
+      int64_t new_magnitude = magnitude;
+      if (magnitude > threshold) {
         // We keep this term but reduce its coeff.
         // This is only for the case where only_extract_booleans == true.
         new_magnitude = threshold;
         context_->UpdateRuleStats("linear: coefficient strengthening");
-      } else if (coeff > second_threshold && coeff < threshold) {
+      } else if (magnitude > second_threshold && magnitude < threshold) {
         // This covers the special case where one big + one small is enough
         // to satisfy the constraint, we can reduce the big.
         new_magnitude = second_threshold;
         context_->UpdateRuleStats("linear: advanced coefficient strengthening");
       }
-      if (coeff != new_magnitude) {
+      const int64_t new_coeff = coeff > 0 ? new_magnitude : -new_magnitude;
+      if (new_coeff != coeff) {
         ensure_terms_copied(i);
-        if (lower_bounded) {
-          // coeff * (X - LB + LB) -> new_magnitude * (X - LB) + coeff * LB
-          rhs_offset -= (coeff - new_magnitude) * context_->MinOf(ref);
-        } else {
-          // coeff * (X - UB + UB) -> new_magnitude * (X - UB) + coeff * UB
-          rhs_offset -= (coeff - new_magnitude) * context_->MaxOf(ref);
-        }
+        const int64_t bound =
+            at_min ? context_->MinOf(var) : context_->MaxOf(var);
+        // coeff * X -> new_coeff * (X - bound) + coeff * bound
+        rhs_offset -= (coeff - new_coeff) * bound;
       }
 
       if (modified) {
-        new_terms.push_back(
-            {arg.vars(i), arg.coeffs(i) > 0 ? new_magnitude : -new_magnitude});
+        new_terms.push_back({var, new_coeff});
       }
       continue;
     }
@@ -5149,19 +5229,11 @@ CpConstraintPresolver::ExtractEnforcementLiteralFromLinearConstraint(int c) {
       context_->UpdateRuleStats(
           "linear: extracted integer enforcement literal");
     }
-    if (lower_bounded) {
-      new_enforcements.push_back(is_boolean
-                                     ? NegatedRef(ref)
-                                     : context_->GetOrCreateVarValueEncoding(
-                                           ref, context_->MinOf(ref)));
-      rhs_offset -= coeff * context_->MinOf(ref);
-    } else {
-      new_enforcements.push_back(is_boolean
-                                     ? ref
-                                     : context_->GetOrCreateVarValueEncoding(
-                                           ref, context_->MaxOf(ref)));
-      rhs_offset -= coeff * context_->MaxOf(ref);
-    }
+    const int64_t bound = at_min ? context_->MinOf(var) : context_->MaxOf(var);
+    new_enforcements.push_back(
+        is_boolean ? (at_min ? NegatedRef(var) : var)
+                   : context_->GetOrCreateVarValueEncoding(var, bound));
+    rhs_offset -= coeff * bound;
   }
   if (!modified) return kUnchanged;
   context_->ModifyConstraint(c, [&](ConstraintProto* mutable_ct) {
@@ -5204,7 +5276,6 @@ FeasibilityStatus CpConstraintPresolver::PresolveLinearOnBooleans(int c) {
     // We assume we already ran PresolveLinear().
     const int var = arg.vars(i);
     const int64_t coeff = arg.coeffs(i);
-    CHECK(RefIsPositive(var));
     CHECK_NE(coeff, 0);
     if (context_->MinOf(var) != 0) return kOk;
     if (context_->MaxOf(var) != 1) return kOk;
@@ -5435,7 +5506,6 @@ FeasibilityStatus CpConstraintPresolver::PresolveSmallLinearOnBooleans(int c) {
       int reference_sol1 = 0;
       for (int i = 0; i < num_vars; ++i) {
         const int var = linear.vars(i);
-        CHECK(RefIsPositive(var));
         const int sol1 = (masks[0] >> i) & 1;
         const int sol2 = (masks[1] >> i) & 1;
         if (sol1 == sol2) {
@@ -6141,10 +6211,11 @@ FeasibilityStatus CpConstraintPresolver::PresolveTable(int c) {
     for (int e = 0; e < num_exprs; ++e) {
       var_to_values[e].assign(new_domains[e].begin(), new_domains[e].end());
     }
-    std::vector<std::vector<int64_t>> all_tuples(prod);
-    for (int i = 0; i < prod; ++i) {
+    const int64_t total_tuples = static_cast<int64_t>(prod);
+    std::vector<std::vector<int64_t>> all_tuples(total_tuples);
+    for (int64_t i = 0; i < total_tuples; ++i) {
       all_tuples[i].resize(num_exprs);
-      int index = i;
+      int64_t index = i;
       for (int j = 0; j < num_exprs; ++j) {
         all_tuples[i][j] = var_to_values[j][index % var_to_values[j].size()];
         index /= var_to_values[j].size();
@@ -6153,7 +6224,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveTable(int c) {
     gtl::STLSortAndRemoveDuplicates(&all_tuples);
 
     // Compute the complement of new_tuples.
-    std::vector<std::vector<int64_t>> diff(prod - num_tuples);
+    std::vector<std::vector<int64_t>> diff(total_tuples - num_tuples);
     std::set_difference(all_tuples.begin(), all_tuples.end(),
                         current_tuples.begin(), current_tuples.end(),
                         diff.begin());
@@ -6360,6 +6431,17 @@ FeasibilityStatus CpConstraintPresolver::PresolveAllDiff(int c) {
   return kOk;
 }
 
+namespace {
+
+FeasibilityStatus CanonicalizeIntervalIfActive(int interval_index,
+                                               PresolveContext* context) {
+  if (context->ConstraintIsInactive(interval_index)) return kOk;
+  if (context->CanonicalizeConstraint(interval_index).unsat()) return kUnsat;
+  return kOk;
+}
+
+}  // namespace
+
 FeasibilityStatus CpConstraintPresolver::PresolveNoOverlap(int c) {
   const ConstraintProto& ct = context_->Constraint(c);
   DeterministicTimer<{.scale = 1.3e-07, .offset = 1.9e-06}> timer(
@@ -6383,6 +6465,9 @@ FeasibilityStatus CpConstraintPresolver::PresolveNoOverlap(int c) {
     const int initial_num_intervals = intervals.size();
     for (int i = 0; i < initial_num_intervals; ++i) {
       const int interval_index = intervals[i];
+      if (CanonicalizeIntervalIfActive(interval_index, context_).unsat()) {
+        return kUnsat;
+      }
       if (context_->ConstraintIsInactive(interval_index)) continue;
       intervals[new_size++] = interval_index;
     }
@@ -6981,6 +7066,10 @@ FeasibilityStatus CpConstraintPresolver::PresolveNoOverlap2D(int c) {
       // presolve), but we don't want to bother with negative sizes downstream
       // in this function, so we want to remove them ASAP.
       for (const int interval_index : {x_interval_index, y_interval_index}) {
+        if (CanonicalizeIntervalIfActive(interval_index, context_).unsat()) {
+          return kUnsat;
+        }
+        if (context_->ConstraintIsInactive(interval_index)) continue;
         if (context_->StartMin(interval_index) >
             context_->EndMax(interval_index)) {
           const ConstraintProto& interval_ct =
@@ -7435,6 +7524,9 @@ FeasibilityStatus PresolveCumulativeIntervals(int64_t capacity_max,
     absl::flat_hash_map<std::pair<int, int>, int> optional_interval_cache;
     for (int i = 0; i < cumulative->proto().intervals_size(); ++i) {
       int interval_index = cumulative->proto().intervals(i);
+      if (CanonicalizeIntervalIfActive(interval_index, context).unsat()) {
+        return kUnsat;
+      }
       if (context->ConstraintIsInactive(interval_index)) continue;
 
       const LinearExpressionProto* demand = &cumulative->proto().demands(i);
@@ -7497,6 +7589,9 @@ FeasibilityStatus PresolveCumulativeIntervals(int64_t capacity_max,
           auto [it, inserted] = optional_interval_cache.try_emplace(
               {interval_index, demand_lit}, -1);
           if (inserted) {
+            if (context->CanonicalizeConstraint(interval_index).unsat()) {
+              return kUnsat;
+            }
             it->second = context->AddConstraint([&](ConstraintProto* new_ct) {
               *new_ct = context->Constraint(interval_index);
               new_ct->clear_enforcement_literal();
@@ -7660,6 +7755,25 @@ FeasibilityStatus CpConstraintPresolver::PresolveCumulative(int c) {
                                   &move_constraint_last, context_)
           .unsat()) {
     return kUnsat;
+  }
+  // Avoid calling `cumulative.mutable_proto()` unless an expression actually
+  // needs canonicalization, so `LazyCumulativeProto` does not copy and mark the
+  // constraint modified on no-ops.
+  const auto expr_needs_canonicalization =
+      [this](const LinearExpressionProto& expr) {
+        return absl::c_any_of(expr.vars(), [this](int var) {
+          return !context_->VariableIsUnfixedRepresentative(var);
+        });
+      };
+  if (expr_needs_canonicalization(cumulative.proto().capacity())) {
+    context_->CanonicalizeLinearExpression(
+        {}, cumulative.mutable_proto()->mutable_capacity());
+  }
+  for (int i = 0; i < cumulative.proto().demands_size(); ++i) {
+    if (expr_needs_canonicalization(cumulative.proto().demands(i))) {
+      context_->CanonicalizeLinearExpression(
+          {}, cumulative.mutable_proto()->mutable_demands(i));
+    }
   }
 
   // Split constraints in disjoint sets.
@@ -7866,6 +7980,10 @@ FeasibilityStatus CpConstraintPresolver::PresolveCumulative(int c) {
   bool has_optional_interval = false;
   for (int i = 0; i < num_intervals; ++i) {
     const int index = proto.intervals(i);
+    if (CanonicalizeIntervalIfActive(index, context_).unsat()) {
+      return kUnsat;
+    }
+    if (context_->ConstraintIsInactive(index)) return finalize_return();
     // TODO(user): adapt in the presence of optional intervals.
     if (context_->ConstraintIsOptional(index)) has_optional_interval = true;
     const ConstraintProto& interval_ct = context_->Constraint(index);
@@ -8765,7 +8883,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveOneConstraint(int c) {
 }
 
 FeasibilityStatus CpConstraintPresolver::TryToSimplifyDomain(int var) {
-  DCHECK(RefIsPositive(var));
+  DCHECK_GE(var, 0);
   if (context_->IsFixed(var)) return kOk;
   if (context_->VariableWasRemoved(var)) return kOk;
   if (context_->VariableIsNotUsedAnymore(var)) return kOk;

@@ -252,9 +252,6 @@ struct IntegerLiteral {
   bool operator==(IntegerLiteral o) const {
     return var == o.var && bound == o.bound;
   }
-  bool operator!=(IntegerLiteral o) const {
-    return var != o.var || bound != o.bound;
-  }
 
   std::string DebugString() const {
     if (var == kNoIntegerVariable) return IsAlwaysTrue() ? "<true>" : "<false>";
@@ -674,6 +671,30 @@ inline IntegerLiteral AffineExpression::LowerOrEqual(IntegerValue bound) const {
   return IntegerLiteral::LowerOrEqual(
       var, coeff == 1 ? bound - constant : FloorRatio(bound - constant, coeff));
 }
+
+// Tracks IntegerVariables identified by DetectContinuousVariables() as
+// "continuous-like" (large dense domain, only in linear constraints, and tiny
+// coefficient relative to every row's activity span).
+struct ContinuousVariables {
+  bool IsContinuous(IntegerVariable var) const {
+    const IntegerVariable pos = PositiveVariable(var);
+    return pos < is_continuous.size() && is_continuous[pos];
+  }
+
+  void MarkContinuous(IntegerVariable var) {
+    const IntegerVariable pos = PositiveVariable(var);
+    if (pos >= is_continuous.size()) {
+      is_continuous.resize(pos.value() + 1, false);
+    }
+    if (!is_continuous[pos]) {
+      is_continuous[pos] = true;
+      ++num_continuous;
+    }
+  }
+
+  util_intops::StrongVector<IntegerVariable, bool> is_continuous;
+  int num_continuous = 0;
+};
 
 }  // namespace sat
 }  // namespace operations_research

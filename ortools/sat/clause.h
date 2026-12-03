@@ -457,7 +457,6 @@ class ClauseManager : public SatPropagator {
 struct BinaryClause {
   BinaryClause(Literal _a, Literal _b) : a(_a), b(_b) {}
   bool operator==(BinaryClause o) const { return a == o.a && b == o.b; }
-  bool operator!=(BinaryClause o) const { return a != o.a || b != o.b; }
   Literal a;
   Literal b;
 };
