@@ -117,7 +117,7 @@ void AddCumulative(const std::vector<Literal>& enforcement_literals,
     const IntegerValue capa_max = integer_trail->UpperBound(capacity);
     for (int i = 0; i < vars.size(); ++i) {
       const IntegerValue size_min = intervals->MinSize(vars[i]);
-      if (size_min == 0) continue;
+      if (size_min <= 0) continue;
       const IntegerValue demand_min = integer_trail->LowerBound(demands[i]);
       if (2 * demand_min > capa_max) {
         in_disjunction.push_back(vars[i]);
@@ -131,7 +131,7 @@ void AddCumulative(const std::vector<Literal>& enforcement_literals,
       IntegerValue lift_size(0);
       for (int i = 0; i < vars.size(); ++i) {
         const IntegerValue size_min = intervals->MinSize(vars[i]);
-        if (size_min == 0) continue;
+        if (size_min <= 0) continue;
         const IntegerValue demand_min = integer_trail->LowerBound(demands[i]);
         if (2 * demand_min > capa_max) continue;
         if (min_of_demands + demand_min > capa_max && size_min > lift_size) {

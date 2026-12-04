@@ -420,6 +420,29 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Combine(::testing::Range(3, DEBUG_MODE ? 4 : 5),
                        ::testing::Bool(), ::testing::Bool()));
 
+TEST(CumulativeTest, OptionalIntervalWithNegativeSizeMin) {
+  Model model;
+  const Literal is_present = Literal(model.Add(NewBooleanVariable()), true);
+  const IntegerVariable y = model.Add(NewIntegerVariable(-1, 1));
+  AddImplication({is_present}, IntegerLiteral::GreaterOrEqual(y, 0), &model);
+
+  auto* repo = model.GetOrCreate<IntervalsRepository>();
+  const IntervalVariable a = model.Add(NewInterval(-1, 1, 2));
+  const IntervalVariable z = repo->CreateInterval(
+      AffineExpression(IntegerValue(0)), AffineExpression(y),
+      AffineExpression(y), is_present.Index());
+
+  model.GetOrCreate<SatParameters>()
+      ->set_use_disjunctive_constraint_in_cumulative(true);
+  AddCumulative(/*enforcement_literals=*/{}, {a, z},
+                {IntegerValue(1), IntegerValue(3)}, IntegerValue(2), &model);
+
+  EXPECT_TRUE(model.GetOrCreate<SatSolver>()->AddUnitClause(is_present));
+  EXPECT_EQ(SolveIntegerProblemWithLazyEncoding(&model),
+            SatSolver::Status::FEASIBLE);
+  EXPECT_EQ(model.Get(Value(y)), 0);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
