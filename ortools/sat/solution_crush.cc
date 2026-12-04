@@ -671,17 +671,19 @@ void SolutionCrush::SetReservoirCircuitVars(
   };
   const int num_events = reservoir.time_exprs_size();
   std::vector<ReservoirEventValues> active_event_values;
+  const bool has_active_literals = !reservoir.active_literals().empty();
   for (int i = 0; i < num_events; ++i) {
-    if (!HasValue(PositiveRef(reservoir.active_literals(i)))) return;
-    if (GetLiteralValue(reservoir.active_literals(i))) {
-      const std::optional<int64_t> time_value =
-          GetExpressionValue(reservoir.time_exprs(i));
-      const std::optional<int64_t> change_value =
-          GetExpressionValue(reservoir.level_changes(i));
-      if (!time_value.has_value() || !change_value.has_value()) return;
-      active_event_values.push_back(
-          {i, time_value.value(), change_value.value()});
+    if (has_active_literals) {
+      if (!HasValue(PositiveRef(reservoir.active_literals(i)))) return;
+      if (!GetLiteralValue(reservoir.active_literals(i))) continue;
     }
+    const std::optional<int64_t> time_value =
+        GetExpressionValue(reservoir.time_exprs(i));
+    const std::optional<int64_t> change_value =
+        GetExpressionValue(reservoir.level_changes(i));
+    if (!time_value.has_value() || !change_value.has_value()) return;
+    active_event_values.push_back(
+        {i, time_value.value(), change_value.value()});
   }
 
   // Update the `level_vars` values by computing the level at each active event.
@@ -747,7 +749,7 @@ void SolutionCrush::SetReservoirCircuitVars(
       // Arc between two different event nodes.
       const int tail_index = active_event_value_index[tail];
       const int head_index = active_event_value_index[head];
-      SetLiteralValue(literal, tail_index != -1 && tail_index != -1 &&
+      SetLiteralValue(literal, tail_index != -1 && head_index != -1 &&
                                    head_index == tail_index + 1);
     }
   }
