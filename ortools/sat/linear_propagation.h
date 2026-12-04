@@ -243,10 +243,11 @@ class LinearPropagator : public PropagatorInterface,
   bool Propagate() final;
   void SetLevel(int level) final;
 
-  // In FIXED_SEARCH and until the first backtrack, Propagate() does not fully
-  // propagate in order to be faster. In this case, completes the propagation
-  // and disables the "fast propagation" mode. Otherwise does nothing.
-  bool PropagateAll();
+  // In FIXED_SEARCH, Propagate() initially only propagates unit linear
+  // constraints to be faster. Disables this mode and schedules all constraints
+  // for propagation on the next GenericLiteralWatcher pass.
+  void EnableFullPropagation();
+  bool OnlyPropagateUnitLinear() const { return only_propagate_unit_linear_; }
 
   std::string LazyReasonName() const override { return "LinearPropagator"; }
 

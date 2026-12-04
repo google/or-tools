@@ -269,6 +269,18 @@ bool LinearPropagator::Propagate() {
   //  - 2 * Y + Z + T <= 11   ==>   Y <= 5, Z <= 11, T <= 11  (1)
   //  - Z + Y >= 6            ==>   Z >= 1
   //  - (1) again to push T <= 10  and reach the propagation fixed point.
+  const auto handle_bool_abort = [this]() {
+    ++num_bool_aborts_;
+    PushPendingLin2Bounds();
+    if (!propagation_queue_.empty() || !order_.IsEmpty()) {
+      // Ensure we resume propagating remaining constraints after SAT
+      // propagation finishes, whether called via GenericLiteralWatcher or
+      // directly from PropagateAll().
+      watcher_->CallAgainDuringThisPropagation();
+      watcher_->CallOnNextPropagate(watcher_id_);
+    }
+    return true;
+  };
   Bitset64<int>::View in_queue = in_queue_.view();
   const bool push_affine_ub = push_affine_ub_for_binary_relations_ ||
                               trail_->CurrentDecisionLevel() == 0;
@@ -294,9 +306,7 @@ bool LinearPropagator::Propagate() {
         // TODO(user): Maybe we should "update" explanation if we have a shorter
         // one to be less reliant on the propagation order.
         if (trail_->Index() > saved_index) {
-          ++num_bool_aborts_;
-          PushPendingLin2Bounds();
-          return true;
+          return handle_bool_abort();
         }
       } else if (num_to_push > 0) {
         // Note that the last constraint added in to_propagate_ should never
@@ -349,24 +359,24 @@ bool LinearPropagator::Propagate() {
     // Boolean with a really small explanation, maybe we want to push more of
     // these rather than go back to pure-binary propagation.
     if (trail_->Index() > saved_index) {
-      ++num_bool_aborts_;
-      PushPendingLin2Bounds();
-      return true;
+      return handle_bool_abort();
     }
   }
   PushPendingLin2Bounds();
   return true;
 }
 
-bool LinearPropagator::PropagateAll() {
+void LinearPropagator::EnableFullPropagation() {
   if (!only_propagate_unit_linear_) {
-    return true;
+    return;
   }
   only_propagate_unit_linear_ = false;
   for (int i = 0; i < infos_.size(); ++i) {
     AddToQueueIfNeeded(i);
   }
-  return Propagate();
+  if (!propagation_queue_.empty()) {
+    watcher_->CallOnNextPropagate(watcher_id_);
+  }
 }
 
 // Adds a new constraint to the propagator.
