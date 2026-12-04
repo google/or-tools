@@ -8236,6 +8236,87 @@ TEST(SolveCpModelTest, InterleaveSearchWithHintInfeasibleDuringLoading) {
   }
 }
 
+TEST(SolveCpModelTest, FixedSearchWithSharedObjectiveBounds) {
+  CpModelProto model_proto;
+  auto add_var = [&](const char* name, int64_t lb, int64_t ub) {
+    auto* var = model_proto.add_variables();
+    var->set_name(name);
+    var->add_domain(lb);
+    var->add_domain(ub);
+  };
+  add_var("x", -3, -2);
+  add_var("y", 1, 3);
+  add_var("a", 0, 1);
+  add_var("b", 0, 1);
+
+  {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(1);
+    interval->mutable_start()->add_coeffs(2);
+    interval->mutable_start()->set_offset(2);
+    interval->mutable_end()->add_vars(1);
+    interval->mutable_end()->add_coeffs(2);
+    interval->mutable_end()->set_offset(4);
+    interval->mutable_size()->set_offset(2);
+  }
+  {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(1);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(1);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+  }
+  {
+    auto* no_overlap = model_proto.add_constraints()->mutable_no_overlap();
+    no_overlap->add_intervals(0);
+    no_overlap->add_intervals(1);
+  }
+  {
+    auto* linear = model_proto.add_constraints()->mutable_linear();
+    linear->add_vars(0);
+    linear->add_vars(1);
+    linear->add_coeffs(1);
+    linear->add_coeffs(1);
+    linear->add_domain(-1);
+    linear->add_domain(std::numeric_limits<int64_t>::max());
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(2);
+    auto* linear = ct->mutable_linear();
+    linear->add_vars(0);
+    linear->add_coeffs(1);
+    linear->add_domain(-2);
+    linear->add_domain(-2);
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(3);
+    auto* linear = ct->mutable_linear();
+    linear->add_vars(1);
+    linear->add_coeffs(1);
+    linear->add_domain(3);
+    linear->add_domain(3);
+  }
+  auto* obj = model_proto.mutable_objective();
+  obj->add_vars(0);
+  obj->add_vars(1);
+  obj->add_coeffs(1);
+  obj->add_coeffs(4294967296);
+
+  SatParameters params;
+  params.set_num_workers(1);
+  params.set_interleave_search(true);
+  params.add_subsolvers("fixed");
+  params.set_cp_model_presolve(false);
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 4294967294);
+  EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

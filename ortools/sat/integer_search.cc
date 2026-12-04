@@ -2291,15 +2291,15 @@ SatSolver::Status IntegerSearchHelper::SolveIntegerProblem() {
       // unassigned variables, or violated constraints. So do one round of full
       // propagation before accepting that solution.
       LinearPropagator* linear_propagator = model_->Mutable<LinearPropagator>();
-      if (linear_propagator != nullptr && (!linear_propagator->PropagateAll() ||
-                                           !sat_solver_->FinishPropagation())) {
-        // Should not happen, but restart if it does (PropagateAll() disables
-        // the incomplete propagation in the linear propagator, and is a no-op
-        // after that; hence this can only happen at most once).
-        sat_solver_->Backtrack(0);
+      if (linear_propagator != nullptr &&
+          linear_propagator->OnlyPropagateUnitLinear()) {
+        linear_propagator->EnableFullPropagation();
         if (!sat_solver_->FinishPropagation()) {
           return sat_solver_->UnsatStatus();
         }
+        // Full linear propagation may tighten domains, trigger conflicts or
+        // backjumps, or reach the time limit; re-enter the loop rather than
+        // accepting the solution directly.
         continue;
       }
 
