@@ -768,14 +768,14 @@ void SolutionCrush::SetVarToReifiedPrecedenceLiteral(
     step->set_active_j(active_j);
   }
   if (!solution_is_loaded_) return;
-  std::optional<int64_t> time_i_value = GetExpressionValue(time_i);
-  std::optional<int64_t> time_j_value = GetExpressionValue(time_j);
-  std::optional<int64_t> active_i_value = GetRefValue(active_i);
-  std::optional<int64_t> active_j_value = GetRefValue(active_j);
-  if (time_i_value.has_value() && time_j_value.has_value() &&
-      active_i_value.has_value() && active_j_value.has_value()) {
-    const bool reified_value = (active_i_value.value() != 0) &&
-                               (active_j_value.value() != 0) &&
+  if (!HasValue(PositiveRef(active_i)) || !HasValue(PositiveRef(active_j))) {
+    return;
+  }
+  const std::optional<int64_t> time_i_value = GetExpressionValue(time_i);
+  const std::optional<int64_t> time_j_value = GetExpressionValue(time_j);
+  if (time_i_value.has_value() && time_j_value.has_value()) {
+    const bool reified_value = GetLiteralValue(active_i) &&
+                               GetLiteralValue(active_j) &&
                                (time_i_value.value() <= time_j_value.value());
     SetVarValue(var, reified_value);
   }
@@ -911,7 +911,19 @@ void SolutionCrush::SetAutomatonExpandedVars(
     label_values.push_back(label_value.value());
 
     const auto it = transitions.find({current_state, label_value.value()});
-    if (it == transitions.end()) return;
+    if (it == transitions.end()) {
+      // When an enforced automaton is inactive, the hinted expression values
+      // need not match a valid transition. Populate expanded variables with 0
+      // so the crushed hint remains complete.
+      for (const auto& [var, time, state] : state_vars) {
+        SetVarValue(var, 0);
+      }
+      for (const auto& [var, time, transition_tail, transition_label] :
+           transition_vars) {
+        SetVarValue(var, 0);
+      }
+      return;
+    }
     current_state = it->second;
     state_values.push_back(current_state);
   }

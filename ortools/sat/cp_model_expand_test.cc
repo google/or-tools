@@ -798,6 +798,71 @@ TEST(ReservoirExpandTest, ExpandReservoirUsingSumWithEnforcementLiteral) {
   EXPECT_EQ(1 + 2 * 2, solutions.size());
 }
 
+TEST(ReservoirExpandTest, NegatedActiveLiteralsPreserveHint) {
+  {
+    const CpModelProto initial_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        reservoir {
+          min_level: -1
+          max_level: 1
+          time_exprs { offset: 0 }
+          time_exprs { offset: 1 }
+          level_changes { offset: 1 }
+          level_changes { offset: -2 }
+          active_literals: [ -1, -1 ]
+        }
+      }
+      solution_hint { vars: 0 values: 0 }
+    )pb");
+    const CpSolverResponse response =
+        SolveAndCheck(initial_model, "cp_model_presolve:false");
+    EXPECT_EQ(OPTIMAL, response.status());
+  }
+  {
+    const CpModelProto initial_model = ParseTestProto(R"pb(
+      variables {
+        name: "x"
+        domain: [ 0, 1 ]
+      }
+      variables {
+        name: "y"
+        domain: [ 0, 1 ]
+      }
+      constraints {
+        reservoir {
+          min_level: -4
+          max_level: 4
+          time_exprs { offset: 0 }
+          time_exprs { offset: 0 }
+          time_exprs { offset: 4 }
+          time_exprs { offset: 0 }
+          level_changes { offset: -3 }
+          level_changes { offset: -1 }
+          level_changes { offset: 2 }
+          level_changes { offset: -2 }
+          active_literals: [ 0, 1, 0, -1 ]
+        }
+      }
+      objective {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+      }
+      solution_hint {
+        vars: [ 0, 1 ]
+        values: [ 0, 1 ]
+      }
+    )pb");
+    Model model;
+    SatParameters params;
+    params.set_num_workers(1);
+    params.set_debug_crash_if_presolve_breaks_hint(true);
+    model.Add(NewSatParameters(params));
+    const CpSolverResponse response = SolveCpModel(initial_model, &model);
+    EXPECT_EQ(OPTIMAL, response.status());
+  }
+}
+
 TEST(IntModExpandTest, FzTest) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { name: 'x' domain: 50 domain: 60 }
@@ -1987,6 +2052,33 @@ TEST(AutomatonExpandTest, LoopingAutomatonMultipleFinalStatesNegatedVariables) {
       {1, -2, 1, 2, 1, 2, 0, 0, 0, 0}, {1, -2, 1, 2, 1, 2, 1, 2, 0, 0},
       {1, -2, 1, 2, 1, 2, 1, 2, 1, 2}};
   EXPECT_EQ(found_solutions, expected);
+}
+
+TEST(AutomatonExpandTest, EnforcedAutomatonPreservesHintWhenUnenforced) {
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 2 ] }
+    constraints {
+      enforcement_literal: 0
+      automaton {
+        starting_state: 0
+        final_states: [ 0 ]
+        transition_tail: [ 0, 0 ]
+        transition_head: [ 0, 0 ]
+        transition_label: [ 0, 1 ]
+        exprs { vars: 1 coeffs: 1 }
+      }
+    }
+    solution_hint {
+      vars: [ 0, 1 ]
+      values: [ 0, 2 ]
+    }
+  )pb");
+  absl::btree_set<std::vector<int>> solutions;
+  const CpSolverResponse response =
+      SolveAndCheck(initial_model, "cp_model_presolve:false", &solutions);
+  EXPECT_EQ(OPTIMAL, response.status());
+  EXPECT_EQ(solutions.size(), 5);
 }
 
 TEST(AutomatonExpandTest, AnotherAutomaton) {
