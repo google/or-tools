@@ -1283,6 +1283,7 @@ std::function<BooleanOrIntegerLiteral()> CumulativePrecedenceSearchHeuristic(
     int best_after = 0;
     for (const auto h : repo->AllCumulativeHelpers()) {
       auto* helper = h.task_helper;
+      if (!helper->IsEnforced()) continue;
       if (!helper->SynchronizeAndSetTimeDirection(true)) {
         return BooleanOrIntegerLiteral();
       }

@@ -462,6 +462,38 @@ TEST(SolveCpModelTest, CumulativeWithEnforcementLiteral) {
   EXPECT_EQ(count, 4 + 3 * 4 * 2);
 }
 
+TEST(SolveCpModelTest, CumulativeWithEnforcementAndDynamicPrecedence) {
+  CpModelProto model_proto;
+  const int b = AddVariable(0, 1, &model_proto);
+  auto* i_a = model_proto.add_constraints()->mutable_interval();
+  i_a->mutable_start()->set_offset(0);
+  i_a->mutable_size()->set_offset(3);
+  i_a->mutable_end()->set_offset(3);
+  auto* i_b = model_proto.add_constraints()->mutable_interval();
+  i_b->mutable_start()->set_offset(0);
+  i_b->mutable_size()->set_offset(0);
+  i_b->mutable_end()->set_offset(0);
+
+  ConstraintProto* cumulative = model_proto.add_constraints();
+  cumulative->add_enforcement_literal(NegatedRef(b));
+  cumulative->mutable_cumulative()->add_intervals(0);
+  cumulative->mutable_cumulative()->add_intervals(1);
+  cumulative->mutable_cumulative()->add_demands()->set_offset(3);
+  cumulative->mutable_cumulative()->add_demands()->set_offset(0);
+  cumulative->mutable_cumulative()->mutable_capacity()->set_offset(2);
+
+  Model model;
+  SatParameters params;
+  params.set_num_workers(1);
+  params.set_cp_model_presolve(false);
+  params.set_use_dynamic_precedence_in_cumulative(true);
+  model.Add(NewSatParameters(params));
+
+  const CpSolverResponse response = SolveCpModel(model_proto, &model);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.solution(b), 1);
+}
+
 TEST(SolveCpModelTest, NonInstantiatedVariables) {
   CpModelProto model_proto;
   const int a = AddVariable(0, 10, &model_proto);
