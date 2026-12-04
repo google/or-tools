@@ -740,6 +740,34 @@ TEST(ReservoirExpandTest, ExpandReservoirUsingCircuitWithEnforcementLiteral) {
   EXPECT_EQ(2 + 2 * 2, solutions.size());
 }
 
+TEST(ReservoirExpandTest,
+     ExpandReservoirUsingCircuitWithoutActiveLiteralsAndWithHint) {
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 1
+        time_exprs { offset: 0 }
+        time_exprs { vars: 0 coeffs: 1 }
+        level_changes { offset: 1 }
+        level_changes { offset: -1 }
+      }
+    }
+    solution_hint {
+      vars: [ 0 ]
+      values: [ 1 ]
+    }
+  )pb");
+  absl::btree_set<std::vector<int>> solutions;
+  const CpSolverResponse response = SolveAndCheck(
+      initial_model,
+      "expand_reservoir_using_circuit:true cp_model_presolve:false",
+      &solutions);
+  EXPECT_EQ(OPTIMAL, response.status());
+  EXPECT_EQ(solutions.size(), 2);
+}
+
 TEST(ReservoirExpandTest, ExpandReservoirUsingSumWithEnforcementLiteral) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 1 ] }
