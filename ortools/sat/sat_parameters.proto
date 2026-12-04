@@ -431,9 +431,10 @@ message SatParameters {
   // Experimental.
   //
   // This is an old experiment, it might cause crashes in multi-thread and you
-  // should double check the solver result. It can still be used if you only
-  // care about feasible solutions (these are checked) and it gives good result
-  // on your problem. We might revive it at some point.
+  // should double check the solver result. Enforcement literals and several
+  // CP-SAT constraints are not supported and will abort. It can still be used
+  // if you only care about feasible solutions (these are checked) and it gives
+  // good result on your problem. We might revive it at some point.
   //
   // Whether to use pseudo-Boolean resolution to analyze a conflict. Note that
   // this option only make sense if your problem is modelized using
@@ -441,6 +442,8 @@ message SatParameters {
   // anything (except slow the solver down).
   optional bool use_pb_resolution = 43 [default = false];
 
+  // Experimental (only used when use_pb_resolution is true).
+  //
   // A different algorithm during PB resolution. It minimizes the number of
   // calls to ReduceCoefficients() which can be time consuming. However, the
   // search space will be different and if the coefficients are large, this may
