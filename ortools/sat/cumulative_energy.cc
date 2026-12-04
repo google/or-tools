@@ -25,6 +25,7 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
+#include "absl/numeric/int128.h"
 #include "absl/types/span.h"
 #include "ortools/base/iterator_adaptors.h"
 #include "ortools/sat/2d_orthogonal_packing.h"
@@ -281,13 +282,16 @@ bool CumulativeIsAfterSubsetConstraint::Propagate() {
   IntegerValue best_bound = kMinIntegerValue;
 
   IntegerValue previous_time = kMaxIntegerValue;
-  IntegerValue energy_after_time(0);
+  // 128-bit accumulator: energy can exceed int64_t on valid models, whereas
+  // profile_height fits in int64_t by model preconditions.
+  absl::int128 energy_after_time = 0;
   IntegerValue profile_height(0);
 
   // If the capacity_max is low enough, we compute the exact possible subset
   // of reachable "sum of demands" of all tasks used in the energy. We will use
   // the highest reachable as the capacity max.
   const IntegerValue capacity_max = integer_trail_->UpperBound(capacity_);
+  if (capacity_max <= 0) return true;
   dp_.Reset(capacity_max.value());
 
   // We consider the energy after a given time.
@@ -306,7 +310,8 @@ bool CumulativeIsAfterSubsetConstraint::Propagate() {
 
     const IntegerValue time = profile[i].time;
     if (profile_height > 0) {
-      energy_after_time += profile_height * (previous_time - time);
+      energy_after_time += absl::int128(profile_height.value()) *
+                           (absl::int128(previous_time.value()) - time.value());
     }
     previous_time = time;
 
@@ -342,10 +347,18 @@ bool CumulativeIsAfterSubsetConstraint::Propagate() {
     // of any of the tasks considered here. TODO(user): Actually, we will push
     // using the last task, and the reason will be non-optimal, fix.
     if (energy_after_time == 0) continue;
-    DCHECK_GT(saved_capa_max, 0);
+    // No task of this suffix fits in the capacity (only possible in an
+    // infeasible state): skip energy bound and let other propagators fail.
+    if (saved_capa_max <= 0) continue;
     DCHECK_LT(saved_min_offset, kMaxIntegerValue);
+    const absl::int128 capa(saved_capa_max.value());
+    const absl::int128 min_duration_128 = (energy_after_time + capa - 1) / capa;
+    const IntegerValue min_duration(
+        min_duration_128 >= std::numeric_limits<int64_t>::max()
+            ? std::numeric_limits<int64_t>::max()
+            : static_cast<int64_t>(min_duration_128));
     const IntegerValue end_min_with_offset =
-        time + CeilRatio(energy_after_time, saved_capa_max) + saved_min_offset;
+        CapAddI(CapAddI(time, min_duration), saved_min_offset);
     if (end_min_with_offset > best_bound) {
       best_time = time;
       best_bound = end_min_with_offset;
@@ -353,42 +366,39 @@ bool CumulativeIsAfterSubsetConstraint::Propagate() {
   }
   DCHECK_EQ(profile_height, 0);
 
-  if (best_bound == kMinIntegerValue) return true;
-  if (best_bound > integer_trail_->LowerBound(var_to_push_)) {
-    // Compute the reason.
-    // It is just the reason for the energy after time.
-    helper_->ResetReason();
-    for (int t = 0; t < helper_->NumTasks(); ++t) {
-      if (!is_in_subtasks_[t]) continue;
-      if (!helper_->IsPresent(t)) continue;
+  if (best_bound <= integer_trail_->LowerBound(var_to_push_)) {
+    return true;
+  }
+  // Compute the reason.
+  // It is just the reason for the energy after time.
+  helper_->ResetReason();
+  for (int t = 0; t < helper_->NumTasks(); ++t) {
+    if (!is_in_subtasks_[t]) continue;
+    if (!helper_->IsPresent(t)) continue;
 
-      const IntegerValue size_min = helper_->SizeMin(t);
-      if (size_min == 0) continue;
+    const IntegerValue size_min = helper_->SizeMin(t);
+    if (size_min == 0) continue;
 
-      const IntegerValue demand_min = demands_->DemandMin(t);
-      if (demand_min == 0) continue;
+    const IntegerValue demand_min = demands_->DemandMin(t);
+    if (demand_min == 0) continue;
 
-      const IntegerValue end_min = helper_->EndMin(t);
-      if (end_min <= best_time) continue;
+    const IntegerValue end_min = helper_->EndMin(t);
+    if (end_min <= best_time) continue;
 
-      helper_->AddEndMinReason(t, std::min(best_time + size_min, end_min));
-      helper_->AddSizeMinReason(t);
-      helper_->AddPresenceReason(t);
-      demands_->AddDemandMinReason(t);
-    }
-    if (capacity_.var != kNoIntegerVariable) {
-      helper_->AddIntegerReason(
-          integer_trail_->UpperBoundAsLiteral(capacity_.var));
-    }
-
-    // Propagate.
-    if (!helper_->PushIntegerLiteral(
-            IntegerLiteral::GreaterOrEqual(var_to_push_, best_bound))) {
-      return false;
-    }
+    helper_->AddEndMinReason(t,
+                             std::min(CapAddI(best_time, size_min), end_min));
+    helper_->AddSizeMinReason(t);
+    helper_->AddPresenceReason(t);
+    demands_->AddDemandMinReason(t);
+  }
+  if (capacity_.var != kNoIntegerVariable) {
+    helper_->AddIntegerReason(
+        integer_trail_->UpperBoundAsLiteral(capacity_.var));
   }
 
-  return true;
+  // Propagate (or conflict if `best_bound > UpperBound(var_to_push_)`).
+  return helper_->PushIntegerLiteral(
+      IntegerLiteral::GreaterOrEqual(var_to_push_, best_bound));
 }
 
 void CumulativeIsAfterSubsetConstraint::RegisterWith(
