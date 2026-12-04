@@ -600,6 +600,8 @@ bool CumulativeDualFeasibleEnergyConstraint::Propagate() {
     if (demands_->DemandMin(current_task) > capacity_max) {
       // Obvious conflict, we check here since we assume the demand for each
       // task to be lower than the capacity in the code downstream.
+      helper_->ResetReason();
+      helper_->AddPresenceReason(current_task);
       demands_->AddDemandMinReason(current_task);
 
       if (capacity_.var != kNoIntegerVariable) {

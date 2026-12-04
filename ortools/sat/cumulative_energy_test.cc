@@ -562,6 +562,39 @@ TEST(IsAfterCumulativeTest, BasicCase2) {
                                     /*expected_end_min=*/6));
 }
 
+// Regression test for https://github.com/google/or-tools/issues/5704.
+// When an optional task has demand > capacity_max, the conflict explanation in
+// CumulativeDualFeasibleEnergyConstraint must include the task's presence
+// literal so the solver infers absence rather than global UNSAT.
+TEST(CumulativeDualFeasibleEnergyTest,
+     OversizedOptionalTaskConflictUsesPresence) {
+  Model model;
+  const Literal present(model.Add(NewBooleanVariable()), true);
+  const IntervalVariable optional_task =
+      model.Add(NewOptionalInterval(0, 10, 1, present));
+  const IntervalVariable task = model.Add(NewInterval(0, 10, 1));
+
+  SchedulingConstraintHelper* helper =
+      model.GetOrCreate<IntervalsRepository>()->GetOrCreateHelper(
+          /*enforcement_literals=*/{}, {optional_task, task});
+  auto* demands = new SchedulingDemandHelper(
+      {AffineExpression(IntegerValue(6)), AffineExpression(IntegerValue(2))},
+      helper, &model);
+  model.TakeOwnership(demands);
+
+  AddCumulativeOverloadCheckerDff(AffineExpression(IntegerValue(5)), helper,
+                                  demands, &model);
+
+  auto* sat = model.GetOrCreate<SatSolver>();
+  ASSERT_TRUE(sat->Propagate());
+
+  // The optional task cannot be present, but the model remains feasible when it
+  // is absent.
+  (void)sat->EnqueueDecisionAndBackjumpOnConflict(present);
+  EXPECT_FALSE(sat->ModelIsUnsat());
+  EXPECT_TRUE(model.GetOrCreate<Trail>()->Assignment().LiteralIsFalse(present));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
