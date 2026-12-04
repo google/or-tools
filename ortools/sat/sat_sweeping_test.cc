@@ -84,6 +84,26 @@ TEST(SatSweepingTest, FullSatSweepingOneProblem) {
   EXPECT_THAT(result.unary_clauses, ElementsAre(Literal(-18)));
 }
 
+TEST(SatSweepingTest, EquivalenceSatSweepingBinaryClauses) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  sat_solver->SetNumVariables(4);
+
+  // Add binary implications forming a 4-cycle: x0 => x1 => x2 => x3 => x0.
+  // Every variable appears only in binary clauses (no ternary+ clauses).
+  const auto lit = [](int v, bool pos) {
+    return Literal(BooleanVariable(v), pos);
+  };
+  for (int i = 0; i < 4; ++i) {
+    const int next = (i + 1) % 4;
+    sat_solver->AddProblemClause({lit(i, false), lit(next, true)});
+  }
+
+  auto* sweeping = model.GetOrCreate<EquivalenceSatSweeping>();
+  EXPECT_TRUE(sweeping->DoOneRound(
+      [](Model* m) { m->GetOrCreate<Inprocessing>()->InprocessingRound(); }));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
