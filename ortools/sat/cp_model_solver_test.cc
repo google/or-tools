@@ -7949,6 +7949,92 @@ TEST(SolveCpModelTest, TimeTableEdgeFindingLargeHorizonCapacityOverflow) {
   }
 }
 
+TEST(SolveCpModelTest, NoOverlap2DSplitOptionalBoxHint) {
+  // Regression test for https://github.com/google/or-tools/issues/5685.
+  // Splitting a NoOverlap2D with fixed-box partitions into optional regions
+  // must preserve complete feasible hints for optional boxes (both when x and y
+  // have distinct presence literals and when a box is hinted absent).
+  auto build_model = [](int px_val, int py_val) {
+    CpModelProto model_proto;
+    const int x = AddVariable(0, 7, &model_proto);
+    const int y = AddVariable(0, 4, &model_proto);
+    const int px = AddVariable(0, 1, &model_proto);
+    const int py = AddVariable(0, 1, &model_proto);
+    const int u = AddVariable(0, 7, &model_proto);
+    const int v = AddVariable(0, 4, &model_proto);
+
+    auto add_fixed_size_interval = [&](int start_var, int64_t size,
+                                       int enf_lit) {
+      const int idx = model_proto.constraints_size();
+      ConstraintProto* ct = model_proto.add_constraints();
+      if (enf_lit >= 0) {
+        ct->add_enforcement_literal(enf_lit);
+      }
+      IntervalConstraintProto* interval = ct->mutable_interval();
+      interval->mutable_start()->add_vars(start_var);
+      interval->mutable_start()->add_coeffs(1);
+      interval->mutable_size()->set_offset(size);
+      interval->mutable_end()->add_vars(start_var);
+      interval->mutable_end()->add_coeffs(1);
+      interval->mutable_end()->set_offset(size);
+      return idx;
+    };
+    auto add_const_interval = [&](int64_t start, int64_t size) {
+      const int idx = model_proto.constraints_size();
+      IntervalConstraintProto* interval =
+          model_proto.add_constraints()->mutable_interval();
+      interval->mutable_start()->set_offset(start);
+      interval->mutable_size()->set_offset(size);
+      interval->mutable_end()->set_offset(start + size);
+      return idx;
+    };
+
+    const int ix = add_fixed_size_interval(x, 2, px);
+    const int iy = add_fixed_size_interval(y, 2, py);
+    const int jx = add_fixed_size_interval(u, 2, -1);
+    const int jy = add_fixed_size_interval(v, 2, -1);
+    const int wall_x = add_const_interval(4, 1);
+    const int wall_y = add_const_interval(0, 6);
+
+    NoOverlap2DConstraintProto* no_overlap_2d =
+        model_proto.add_constraints()->mutable_no_overlap_2d();
+    no_overlap_2d->add_x_intervals(ix);
+    no_overlap_2d->add_x_intervals(jx);
+    no_overlap_2d->add_x_intervals(wall_x);
+    no_overlap_2d->add_y_intervals(iy);
+    no_overlap_2d->add_y_intervals(jy);
+    no_overlap_2d->add_y_intervals(wall_y);
+
+    PartialVariableAssignment* hint = model_proto.mutable_solution_hint();
+    for (const auto [var, val] :
+         std::vector<std::pair<int, int64_t>>{{x, 0},
+                                              {y, 0},
+                                              {px, px_val},
+                                              {py, py_val},
+                                              {u, (px_val && py_val) ? 5 : 0},
+                                              {v, 0}}) {
+      hint->add_vars(var);
+      hint->add_values(val);
+    }
+    return model_proto;
+  };
+
+  for (const bool keep_all : {false, true}) {
+    for (const auto [px_val, py_val] :
+         std::vector<std::pair<int, int>>{{0, 0}, {0, 1}, {1, 0}, {1, 1}}) {
+      SatParameters params;
+      params.set_num_workers(1);
+      params.set_maximum_regions_to_split_in_disconnected_no_overlap_2d(8);
+      params.set_keep_all_feasible_solutions_in_presolve(keep_all);
+      params.set_debug_crash_if_presolve_breaks_hint(true);
+      const CpSolverResponse response =
+          SolveWithParameters(build_model(px_val, py_val), params);
+      EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL)
+          << "keep_all=" << keep_all << " px=" << px_val << " py=" << py_val;
+    }
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
