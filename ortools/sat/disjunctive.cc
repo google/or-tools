@@ -76,10 +76,16 @@ void AddDisjunctive(const std::vector<Literal>& enforcement_literals,
   // Depending on the parameters, create all pairs of conditional precedences.
   // TODO(user): create them dynamically instead?
   const auto& params = *model->GetOrCreate<SatParameters>();
-  if (unique_intervals.size() <=
-          params.max_size_to_create_precedence_literals_in_disjunctive() &&
+  // Only skip DisjunctiveSimplePrecedences below when pairwise precedence
+  // literals are actually created (no enforcement literals and within size
+  // limit). Otherwise no disjunctive propagator would enforce no_overlap
+  // during FIXED_SEARCH before the first conflict.
+  const bool precedence_literals_created =
       params.use_strong_propagation_in_disjunctive() &&
-      enforcement_literals.empty()) {
+      enforcement_literals.empty() &&
+      static_cast<int64_t>(unique_intervals.size()) <=
+          params.max_size_to_create_precedence_literals_in_disjunctive();
+  if (precedence_literals_created) {
     AddDisjunctiveWithBooleanPrecedencesOnly(unique_intervals, model);
   }
 
@@ -136,7 +142,7 @@ void AddDisjunctive(const std::vector<Literal>& enforcement_literals,
   } else {
     // We decided to create the propagators in this particular order, but it
     // shouldn't matter much because of the different priorities used.
-    if (!params.use_strong_propagation_in_disjunctive()) {
+    if (!precedence_literals_created) {
       // This one will not propagate anything if we added all precedence
       // literals since the linear propagator will already do that in that case.
       for (const bool time_direction : {true, false}) {

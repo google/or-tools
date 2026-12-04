@@ -563,6 +563,20 @@ TEST(DisjunctiveTest, OptionalIntervalsWithLinkedPresence) {
   EXPECT_EQ(num_solutions_found, /*alternative*/ 6 + /*!alternative*/ 3);
 }
 
+TEST(DisjunctiveTest, NegativeMaxSizeDoesNotCreatePrecedenceLiterals) {
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_use_strong_propagation_in_disjunctive(true);
+  params->set_max_size_to_create_precedence_literals_in_disjunctive(-1);
+  const std::vector<IntervalVariable> intervals = {
+      model.Add(NewInterval(0, 10, 2)),
+      model.Add(NewInterval(0, 10, 2)),
+      model.Add(NewInterval(0, 10, 2)),
+  };
+  AddDisjunctive(/*enforcement_literals=*/{}, intervals, &model);
+  EXPECT_EQ(model.GetOrCreate<SatSolver>()->NumVariables(), 0);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
