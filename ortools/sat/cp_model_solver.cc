@@ -3199,7 +3199,8 @@ bool CpModelSolver::CopyInputProto() {
   //
   // Note that this is the "presolve one", each worker will have its own.
   presolve_lrat_proof_handler_ = LratProofHandler::MaybeCreate(
-      model_, /*enable_rat_proofs=*/params_.cp_model_pure_sat_presolve());
+      model_, /*enable_rat_proofs=*/params_.cp_model_presolve() &&
+                  params_.cp_model_pure_sat_presolve());
   if (presolve_lrat_proof_handler_ != nullptr) {
     model_->Register<LratProofHandler>(presolve_lrat_proof_handler_.get());
   }

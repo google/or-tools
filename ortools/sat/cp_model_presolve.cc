@@ -8344,7 +8344,8 @@ CpSolverStatus CpModelPresolver::Presolve() {
   // be costly, so better to remove trivially feasible constraint for instance.
   if (context_->InitializeNewDomains().unsat()) return InfeasibleStatus();
 
-  if (context_->params().cp_model_pure_sat_presolve()) {
+  if (context_->params().cp_model_presolve() &&
+      context_->params().cp_model_pure_sat_presolve()) {
     if (PresolvePureSatProblem().unsat()) return InfeasibleStatus();
     if (context_->lrat_proof_handler() == nullptr &&
         CanonicalizeConstraintsLazily().unsat()) {

@@ -97,6 +97,41 @@ TEST(LoadCpModelTest, PureSatProblem) {
   LOG(INFO) << CpSolverResponseStats(response);
 }
 
+TEST(LoadCpModelTest, PureSatPresolveIgnoredWhenPresolveDisabled) {
+  {
+    CpModelProto model_proto;
+    AddVariable(0, 1, &model_proto);
+    AddVariable(0, 1, &model_proto);
+    BoolArgumentProto* const bool_or =
+        model_proto.add_constraints()->mutable_bool_or();
+    bool_or->add_literals(0);
+    bool_or->add_literals(1);
+    SatParameters params;
+    params.set_cp_model_presolve(false);
+    params.set_cp_model_pure_sat_presolve(true);
+    const CpSolverResponse response = SolveWithParameters(model_proto, params);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    ASSERT_EQ(response.solution_size(), 2);
+    EXPECT_TRUE(SolutionIsFeasible(
+        model_proto, std::vector<int64_t>(response.solution().begin(),
+                                          response.solution().end())));
+  }
+  {
+    // A non-pure-SAT model must not fail when cp_model_presolve is false.
+    CpModelProto model_proto;
+    AddVariable(0, 5, &model_proto);
+    model_proto.mutable_objective()->add_vars(0);
+    model_proto.mutable_objective()->add_coeffs(1);
+    SatParameters params;
+    params.set_cp_model_presolve(false);
+    params.set_cp_model_pure_sat_presolve(true);
+    const CpSolverResponse response = SolveWithParameters(model_proto, params);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    ASSERT_EQ(response.solution_size(), 1);
+    EXPECT_EQ(response.solution(0), 0);
+  }
+}
+
 TEST(LoadCpModelTest, PureSatProblemWithLimit) {
   const CpModelProto model_proto = Random3SatProblem(500);
   LOG(INFO) << CpModelStats(model_proto);

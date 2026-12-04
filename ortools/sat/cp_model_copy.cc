@@ -281,7 +281,8 @@ CopyStatus ModelCopy::ImportAndSimplifyConstraints(
     lrat_proof_handler_->proof_status()->SetMaxOneBasedCnfIndex(
         in_model.constraints_size());
   }
-  if (first_copy && params_.cp_model_pure_sat_presolve()) {
+  if (first_copy && params_.cp_model_presolve() &&
+      params_.cp_model_pure_sat_presolve()) {
     // In this case, just copy all the constraints as is (just with duplicate
     // literals removed). If LRAT is enabled we cannot simply drop a constraint,
     // otherwise the occurrence counts in the LRAT checker would be incorrect.
