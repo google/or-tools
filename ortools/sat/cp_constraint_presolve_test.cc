@@ -3289,6 +3289,64 @@ TEST(PresolveCpModelTest,
                 domain: [ 2, 5 ]
               )pb"));
 }
+
+TEST(PresolveCpModelTest, CumulativeWithNewlyAbsentOptionalInterval) {
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 2 ] }
+    constraints {
+      enforcement_literal: 0
+      interval {
+        start {}
+        size { offset: 1 }
+        end { offset: 1 }
+      }
+    }
+    constraints {
+      enforcement_literal: 0
+      interval {
+        start { offset: 1 }
+        size { offset: 1 }
+        end { offset: 2 }
+      }
+    }
+    constraints {
+      interval {
+        start {}
+        size { offset: 1 }
+        end { offset: 1 }
+      }
+    }
+    constraints {
+      cumulative {
+        capacity {}
+        intervals: [ 0, 1 ]
+        demands { vars: 1 coeffs: 1 }
+        demands { offset: 1 }
+      }
+    }
+    constraints {
+      cumulative {
+        capacity { vars: 1 coeffs: 1 }
+        intervals: [ 2 ]
+        demands { offset: 2 }
+      }
+    }
+  )pb");
+
+  CpModelProto mapping_model;
+  Model model;
+  PresolveContext context(&model, &working_model, &mapping_model);
+  CpConstraintPresolver presolver(&context);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+  EXPECT_EQ(presolver.PresolveOneConstraint(/*c=*/3), kOk);
+  EXPECT_EQ(presolver.PresolveOneConstraint(/*c=*/4), kOk);
+  EXPECT_TRUE(context.IsFixed(0));
+  EXPECT_EQ(context.FixedValue(0), 0);
+  EXPECT_EQ(context.DomainOf(1), Domain(2));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

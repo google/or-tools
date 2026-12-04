@@ -7688,22 +7688,46 @@ FeasibilityStatus PresolveCumulativeIntervals(int64_t capacity_max,
     }
   }
 
-  // Checks the compatibility of demands w.r.t. the capacity.
+  // Checks the compatibility of demands w.r.t. the capacity, and remove any
+  // interval that became inactive during the first loop.
+  int new_size = 0;
+  int num_newly_inactive_intervals = 0;
   for (int i = 0; i < cumulative->proto().demands_size(); ++i) {
     const int interval = cumulative->proto().intervals(i);
+    if (context->ConstraintIsInactive(interval)) {
+      ++num_newly_inactive_intervals;
+      continue;
+    }
     const LinearExpressionProto& demand_expr = cumulative->proto().demands(i);
-    if (context->ConstraintIsOptional(interval)) continue;
-    if (context->SizeMin(interval) <= 0) continue;
-    bool domain_changed = false;
-    if (context
-            ->IntersectDomainWith(demand_expr, {0, capacity_max},
-                                  &domain_changed)
-            .unsat()) {
-      return kUnsat;
+    if (!context->ConstraintIsOptional(interval) &&
+        context->SizeMin(interval) > 0) {
+      bool domain_changed = false;
+      if (context
+              ->IntersectDomainWith(demand_expr, {0, capacity_max},
+                                    &domain_changed)
+              .unsat()) {
+        return kUnsat;
+      }
+      if (domain_changed) {
+        context->UpdateRuleStats("cumulative: fit demand in [0..capacity_max]");
+      }
     }
-    if (domain_changed) {
-      context->UpdateRuleStats("cumulative: fit demand in [0..capacity_max]");
+    if (new_size != i) {
+      CumulativeConstraintProto* new_proto = cumulative->mutable_proto();
+      new_proto->set_intervals(new_size, interval);
+      *new_proto->mutable_demands(new_size) = new_proto->demands(i);
     }
+    ++new_size;
+  }
+  if (new_size < cumulative->proto().intervals_size()) {
+    CumulativeConstraintProto* new_proto = cumulative->mutable_proto();
+    new_proto->mutable_intervals()->Truncate(new_size);
+    new_proto->mutable_demands()->DeleteSubrange(
+        new_size, new_proto->demands_size() - new_size);
+  }
+  if (num_newly_inactive_intervals > 0) {
+    context->UpdateRuleStats(
+        "cumulative: removed intervals that can't be performed");
   }
 
   return kOk;
