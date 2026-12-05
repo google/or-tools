@@ -126,10 +126,16 @@ void PrimalEdgeNorms::UpdateBeforeBasisPivot(ColIndex entering_col,
   SCOPED_TIME_STAT(&stats_);
   DCHECK_NE(entering_col, leaving_col);
   if (!recompute_edge_squared_norms_) {
-    update_row->ComputeUpdateRow(leaving_row);
+    // Keep the unit-row solve before the direction solve (as previously)
+    // because the factorization may cache intermediate results for tau.
+    update_row->ComputeUnitRowLeftInverse(leaving_row);
     ComputeDirectionLeftInverse(entering_col, direction);
+    DenseRow extra_products;
+    const bool fused = update_row->ComputeUpdateRowWithExtraProduct(
+        leaving_row, &direction_left_inverse_.values, &extra_products);
     UpdateEdgeSquaredNorms(entering_col, leaving_col, leaving_row,
-                           direction.values, *update_row);
+                           direction.values, *update_row,
+                           fused ? &extra_products : nullptr);
   }
   if (!reset_devex_weights_) {
     // Resets devex weights once in a while. If so, no need to update them
@@ -234,7 +240,8 @@ void PrimalEdgeNorms::UpdateEdgeSquaredNorms(ColIndex entering_col,
                                              ColIndex leaving_col,
                                              RowIndex leaving_row,
                                              const DenseColumn& direction,
-                                             const UpdateRow& update_row) {
+                                             const UpdateRow& update_row,
+                                             const DenseRow* extra_products) {
   SCOPED_TIME_STAT(&stats_);
   deterministic_timer_.Start();
 
@@ -263,9 +270,11 @@ void PrimalEdgeNorms::UpdateEdgeSquaredNorms(ColIndex entering_col,
   for (const ColIndex col : update_row.GetNonZeroPositions()) {
     const Fractional coeff = update_row.GetCoefficient(col);
     const Fractional scalar_product =
-        col >= first_slack
-            ? direction_left_inverse_[col - first_slack]
-            : view.ColumnScalarProduct(col, direction_left_inverse);
+        extra_products != nullptr
+            ? (*extra_products)[col]
+            : (col >= first_slack
+                   ? direction_left_inverse_[col - first_slack]
+                   : view.ColumnScalarProduct(col, direction_left_inverse));
     num_operations += view.ColumnNumEntries(col).value();
 
     // Update the edge squared norm of this column. Note that the update

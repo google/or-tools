@@ -180,7 +180,8 @@ class PrimalEdgeNorms {
   void UpdateEdgeSquaredNorms(ColIndex entering_col, ColIndex leaving_col,
                               RowIndex leaving_row,
                               const DenseColumn& direction,
-                              const UpdateRow& update_row);
+                              const UpdateRow& update_row,
+                              const DenseRow* extra_products);
 
   // Resets all devex weights to 1.0 .
   void ResetDevexWeights();
