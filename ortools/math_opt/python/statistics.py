@@ -152,8 +152,13 @@ def compute_model_ranges(mdl: model.Model) -> ModelRanges:
       The ranges of the finite non-zero values in the model.
     """
     return ModelRanges(
-        objective_terms=absolute_finite_non_zeros_range(
-            term.coefficient for term in mdl.objective.linear_terms()
+        objective_terms=merge_optional_ranges(
+            absolute_finite_non_zeros_range(
+                term.coefficient for term in mdl.objective.linear_terms()
+            ),
+            absolute_finite_non_zeros_range(
+                term.coefficient for term in mdl.objective.quadratic_terms()
+            ),
         ),
         variable_bounds=merge_optional_ranges(
             absolute_finite_non_zeros_range(v.lower_bound for v in mdl.variables()),
