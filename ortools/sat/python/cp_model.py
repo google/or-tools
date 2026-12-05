@@ -288,6 +288,8 @@ def _convert_to_series_and_validate_index(
 def _convert_to_series_and_validate_index(value_or_series, index):
     """Returns a pd.Series of the given index with the corresponding values."""
     if isinstance(value_or_series, pd.Series):
+        # Matching indexes guarantee that callers can iterate corresponding
+        # rows by position, even when the labels are not unique.
         if value_or_series.index.equals(index):
             return value_or_series
         else:
@@ -426,10 +428,8 @@ class CpModel(cmh.CpBaseModel):
                 # pylint: disable=g-complex-comprehension
                 IntVar(self.model_proto)
                 .with_name(f"{name}[{i}]")
-                .with_domain(
-                    sorted_interval_list.Domain(lower_bounds[i], upper_bounds[i])
-                )
-                for i in index
+                .with_domain(sorted_interval_list.Domain(lb, ub))
+                for i, lb, ub in zip(index, lower_bounds, upper_bounds)
             ],
         )
 
@@ -1184,12 +1184,12 @@ class CpModel(cmh.CpBaseModel):
         sizes = _convert_to_series_and_validate_index(sizes, index)
         ends = _convert_to_series_and_validate_index(ends, index)
         interval_array = []
-        for i in index:
+        for i, start, size, end in zip(index, starts, sizes, ends):
             interval_array.append(
                 self.new_interval_var(
-                    start=starts[i],
-                    size=sizes[i],
-                    end=ends[i],
+                    start=start,
+                    size=size,
+                    end=end,
                     name=f"{name}[{i}]",
                 )
             )
@@ -1249,11 +1249,11 @@ class CpModel(cmh.CpBaseModel):
         starts = _convert_to_series_and_validate_index(starts, index)
         sizes = _convert_to_series_and_validate_index(sizes, index)
         interval_array = []
-        for i in index:
+        for i, start, size in zip(index, starts, sizes):
             interval_array.append(
                 self.new_fixed_size_interval_var(
-                    start=starts[i],
-                    size=sizes[i],
+                    start=start,
+                    size=size,
                     name=f"{name}[{i}]",
                 )
             )
@@ -1342,13 +1342,15 @@ class CpModel(cmh.CpBaseModel):
         are_present = _convert_to_series_and_validate_index(are_present, index)
 
         interval_array = []
-        for i in index:
+        for i, start, size, end, is_present in zip(
+            index, starts, sizes, ends, are_present
+        ):
             interval_array.append(
                 self.new_optional_interval_var(
-                    start=starts[i],
-                    size=sizes[i],
-                    end=ends[i],
-                    is_present=are_present[i],
+                    start=start,
+                    size=size,
+                    end=end,
+                    is_present=is_present,
                     name=f"{name}[{i}]",
                 )
             )
@@ -1425,12 +1427,12 @@ class CpModel(cmh.CpBaseModel):
         sizes = _convert_to_series_and_validate_index(sizes, index)
         are_present = _convert_to_series_and_validate_index(are_present, index)
         interval_array = []
-        for i in index:
+        for i, start, size, is_present in zip(index, starts, sizes, are_present):
             interval_array.append(
                 self.new_optional_fixed_size_interval_var(
-                    start=starts[i],
-                    size=sizes[i],
-                    is_present=are_present[i],
+                    start=start,
+                    size=size,
+                    is_present=is_present,
                     name=f"{name}[{i}]",
                 )
             )
