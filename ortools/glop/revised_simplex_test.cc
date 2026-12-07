@@ -1518,6 +1518,68 @@ TEST(RevisedSimplexTest, SubnormalStepToBoundUnderflow) {
   EXPECT_EQ(simplex.GetProblemStatus(), ProblemStatus::OPTIMAL);
 }
 
+TEST(RevisedSimplexTest, PrimalPhaseISucceedsAtExactFeasibilityTolerance) {
+  // Strictly feasible LP (e.g. x1 = 0.5, x2 = 0, x3 = 1, y = 1).
+  // Starting from x1 = 0, x3 = 0, x2 = -0.5 (basic, infeasible), y = 0.5
+  // (basic), Primal Phase I pivots x1 in and x2 out to its lower bound 0,
+  // leaving x1 = 0.5, x2 = 0, and y = 0.0, whose infeasibility below its lower
+  // bound `kTol` is exact `kTol`. Since `UpdatePrimalPhaseICosts()` treats
+  // `infeasibility <= kTol` as feasible, Phase I terminates with no entering
+  // column and must accept the basis as primal feasible instead of reporting
+  // PRIMAL_INFEASIBLE (or IMPRECISE when change_status_to_imprecise is true).
+  constexpr Fractional kTol = 1e-8;
+  LinearProgram lp;
+  const ColIndex x1 = lp.CreateNewVariable();
+  const ColIndex x2 = lp.CreateNewVariable();
+  const ColIndex x3 = lp.CreateNewVariable();
+  const ColIndex y = lp.CreateNewVariable();
+  lp.SetVariableBounds(x1, 0.0, 1.0);
+  lp.SetVariableBounds(x2, 0.0, 1.0);
+  lp.SetVariableBounds(x3, 0.0, 1.0);
+  lp.SetVariableBounds(y, kTol, 1.0);
+  lp.SetObjectiveCoefficient(x1, 1.0);
+
+  const RowIndex r1 = lp.CreateNewConstraint();
+  lp.SetConstraintBounds(r1, 0.5, 0.5);
+  lp.SetCoefficient(r1, y, 1.0);
+  lp.SetCoefficient(r1, x1, 1.0);
+  lp.SetCoefficient(r1, x3, -1.0);
+
+  const RowIndex r2 = lp.CreateNewConstraint();
+  lp.SetConstraintBounds(r2, -0.5, -0.5);
+  lp.SetCoefficient(r2, x2, 1.0);
+  lp.SetCoefficient(r2, x1, -1.0);
+
+  lp.AddSlackVariablesWhereNecessary(false);
+
+  BasisState state;
+  state.statuses = {
+      VariableStatus::AT_LOWER_BOUND,  // x1
+      VariableStatus::BASIC,           // x2
+      VariableStatus::AT_LOWER_BOUND,  // x3
+      VariableStatus::BASIC,           // y
+      VariableStatus::FIXED_VALUE,     // slack r1
+      VariableStatus::FIXED_VALUE,     // slack r2
+  };
+
+  for (const bool change_status_to_imprecise : {false, true}) {
+    SCOPED_TRACE(absl::StrCat("change_status_to_imprecise=",
+                              change_status_to_imprecise));
+    GlopParameters params;
+    params.set_use_dual_simplex(false);
+    params.set_primal_feasibility_tolerance(kTol);
+    params.set_change_status_to_imprecise(change_status_to_imprecise);
+
+    RevisedSimplex simplex;
+    simplex.SetParameters(params);
+    simplex.LoadStateForNextSolve(state);
+    std::unique_ptr<TimeLimit> limit = TimeLimit::Infinite();
+    const SolveStatus status = simplex.Solve(lp, *limit);
+    EXPECT_TRUE(status.Is<SolveStatus::Optimal>()) << status;
+    EXPECT_NEAR(simplex.GetObjectiveValue(), 0.5, 1e-6);
+  }
+}
+
 }  // namespace
 }  // namespace glop
 }  // namespace operations_research
