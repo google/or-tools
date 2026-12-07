@@ -93,9 +93,9 @@ or_cc_library(
     name = "saturated_arithmetic",
     hdrs = ["saturated_arithmetic.h"],
     deps = [
-        ":bitset",
         "//ortools/base:types",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/numeric:bits",
     ],
 )
 
@@ -309,8 +309,8 @@ or_cc_library(
     name = "range_minimum_query",
     hdrs = ["range_minimum_query.h"],
     deps = [
-        ":bitset",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/numeric:bits",
     ],
 )
 
@@ -1000,6 +1000,7 @@ or_cc_library(
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/container:inlined_vector",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/numeric:bits",
         "@abseil-cpp//absl/numeric:int128",
         "@abseil-cpp//absl/types:span",
     ],

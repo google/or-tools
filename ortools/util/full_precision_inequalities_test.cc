@@ -2242,6 +2242,281 @@ INSTANTIATE_TEST_SUITE_P(
                                .b = std::numeric_limits<double>::max(),
                                .expected_bounds = {kInf, kInf}}));
 
+struct QuotientFloorCeilTestCase {
+  double a;
+  double b;
+  std::pair<std::optional<int64_t>, std::optional<int64_t>> expected_bounds;
+};
+
+using QuotientFloorCeilTest = testing::TestWithParam<QuotientFloorCeilTestCase>;
+
+void CheckQuotientFloorCeilContract(
+    double a, double b,
+    const std::pair<std::optional<int64_t>, std::optional<int64_t>>& res) {
+  const auto [fl, cl] = res;
+  ASSERT_TRUE(fl.has_value() || cl.has_value());
+  if (!std::isfinite(a)) {
+    const bool pos = (a > 0.0) == (b > 0.0);
+    if (pos) {
+      EXPECT_EQ(fl, std::numeric_limits<int64_t>::max());
+      EXPECT_EQ(cl, std::nullopt);
+    } else {
+      EXPECT_EQ(fl, std::nullopt);
+      EXPECT_EQ(cl, std::numeric_limits<int64_t>::min());
+    }
+    return;
+  }
+  const double a_norm = b < 0.0 ? -a : a;
+  const double b_pos = b < 0.0 ? -b : b;
+  if (fl.has_value() && cl.has_value()) {
+    if (*fl == *cl) {
+      EXPECT_EQ(TightSum().Add(a_norm).AddProd(-b_pos, *fl) <=> 0.0,
+                std::strong_ordering::equal);
+    } else {
+      EXPECT_EQ(*fl + 1, *cl);
+      EXPECT_EQ(TightSum().Add(a_norm).AddProd(-b_pos, *fl) <=> 0.0,
+                std::strong_ordering::greater);
+      EXPECT_EQ(TightSum().Add(a_norm).AddProd(-b_pos, *cl) <=> 0.0,
+                std::strong_ordering::less);
+    }
+  } else if (fl.has_value()) {
+    EXPECT_EQ(*fl, std::numeric_limits<int64_t>::max());
+    EXPECT_EQ(TightSum().Add(a_norm).AddProd(-b_pos, *fl) <=> 0.0,
+              std::strong_ordering::greater);
+  } else {
+    EXPECT_EQ(*cl, std::numeric_limits<int64_t>::min());
+    EXPECT_EQ(TightSum().Add(a_norm).AddProd(-b_pos, *cl) <=> 0.0,
+              std::strong_ordering::less);
+  }
+}
+
+std::pair<std::optional<int64_t>, std::optional<int64_t>> NegateFloorCeil(
+    const std::pair<std::optional<int64_t>, std::optional<int64_t>>& bounds) {
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  if (!bounds.first.has_value()) return {kMax, std::nullopt};
+  if (!bounds.second.has_value()) return {std::nullopt, kMin};
+  if (*bounds.first == kMin && *bounds.second == kMin) {
+    return {kMax, std::nullopt};
+  }
+  return {-*bounds.second, -*bounds.first};
+}
+
+TEST_P(QuotientFloorCeilTest, PosPos) {
+  const auto param = GetParam();
+  const auto res = QuotientFloorCeil(param.a, param.b);
+  EXPECT_EQ(res, param.expected_bounds);
+  CheckQuotientFloorCeilContract(param.a, param.b, res);
+}
+
+TEST_P(QuotientFloorCeilTest, NegNeg) {
+  const auto param = GetParam();
+  const auto res = QuotientFloorCeil(-param.a, -param.b);
+  EXPECT_EQ(res, param.expected_bounds);
+  CheckQuotientFloorCeilContract(-param.a, -param.b, res);
+}
+
+TEST_P(QuotientFloorCeilTest, NegatedSign) {
+  const auto param = GetParam();
+  // Skip positive quotients that saturate above kMax where -a/b can equal kMin
+  // exactly (tested separately below).
+  if (!param.expected_bounds.second.has_value()) return;
+  const auto expected_neg = NegateFloorCeil(param.expected_bounds);
+  const auto res_pos_neg = QuotientFloorCeil(param.a, -param.b);
+  EXPECT_EQ(res_pos_neg, expected_neg);
+  CheckQuotientFloorCeilContract(param.a, -param.b, res_pos_neg);
+  const auto res_neg_pos = QuotientFloorCeil(-param.a, param.b);
+  EXPECT_EQ(res_neg_pos, expected_neg);
+  CheckQuotientFloorCeilContract(-param.a, param.b, res_neg_pos);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, QuotientFloorCeilTest,
+    testing::Values(
+        // Exact integer quotients and zeros.
+        QuotientFloorCeilTestCase{
+            .a = 0.0, .b = 3.0, .expected_bounds = {0, 0}},
+        QuotientFloorCeilTestCase{
+            .a = -0.0, .b = 3.0, .expected_bounds = {0, 0}},
+        QuotientFloorCeilTestCase{
+            .a = 6.0, .b = 3.0, .expected_bounds = {2, 2}},
+        QuotientFloorCeilTestCase{
+            .a = 1.0, .b = 0.5, .expected_bounds = {2, 2}},
+        QuotientFloorCeilTestCase{
+            .a = 3.75, .b = 1.25, .expected_bounds = {3, 3}},
+        QuotientFloorCeilTestCase{.a = std::nextafter(1.0, 2.0),
+                                  .b = std::nextafter(1.0, 2.0),
+                                  .expected_bounds = {1, 1}},
+        QuotientFloorCeilTestCase{.a = std::numeric_limits<double>::max(),
+                                  .b = std::numeric_limits<double>::max(),
+                                  .expected_bounds = {1, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {1, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::min(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {int64_t{1} << 52, int64_t{1} << 52}},
+        // Decimal approximation: fl(0.5 / 0.1) == 5.0, exact 0.5 / 0.1 < 5.
+        QuotientFloorCeilTestCase{
+            .a = 0.5, .b = 0.1, .expected_bounds = {4, 5}},
+        QuotientFloorCeilTestCase{
+            .a = 0.3, .b = 0.1, .expected_bounds = {2, 3}},
+        QuotientFloorCeilTestCase{
+            .a = 0.6, .b = 0.1, .expected_bounds = {5, 6}},
+        QuotientFloorCeilTestCase{.a = std::ldexp(0.5, -500),
+                                  .b = std::ldexp(0.1, -500),
+                                  .expected_bounds = {4, 5}},
+        // Fractional and underflowing quotients in (0, 1).
+        QuotientFloorCeilTestCase{
+            .a = 1.0, .b = 3.0, .expected_bounds = {0, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::nextafter(1.0, 0.0), .b = 1.0, .expected_bounds = {0, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::nextafter(std::numeric_limits<double>::min(), 0.0),
+            .b = std::numeric_limits<double>::min(),
+            .expected_bounds = {0, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = 2.0,
+            .expected_bounds = {0, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = std::numeric_limits<double>::max(),
+            .expected_bounds = {0, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::nextafter(std::numeric_limits<double>::max(), 0.0),
+            .b = std::numeric_limits<double>::max(),
+            .expected_bounds = {0, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = std::nextafter(std::numeric_limits<double>::max(), 0.0),
+            .expected_bounds = {1, 2}},
+        // Huge and tiny matching magnitudes.
+        QuotientFloorCeilTestCase{.a = std::ldexp(3.0, 1000),
+                                  .b = std::ldexp(1.5, 999),
+                                  .expected_bounds = {4, 4}},
+        QuotientFloorCeilTestCase{.a = std::ldexp(1.0, -1000),
+                                  .b = std::ldexp(1.0, -1002),
+                                  .expected_bounds = {4, 4}},
+        QuotientFloorCeilTestCase{.a = std::ldexp(1.0, -1000),
+                                  .b = std::ldexp(3.0, -1003),
+                                  .expected_bounds = {2, 3}},
+        // Around 2^53 (including non-double integers and ulp > 1).
+        QuotientFloorCeilTestCase{
+            .a = std::ldexp(1.0, 53) - 1.0,
+            .b = std::nextafter(1.0, 0.0),
+            .expected_bounds = {int64_t{1} << 53, int64_t{1} << 53}},
+        QuotientFloorCeilTestCase{.a = std::ldexp(1.0, 53),
+                                  .b = std::nextafter(1.0, 0.0),
+                                  .expected_bounds = {(int64_t{1} << 53) + 1,
+                                                      (int64_t{1} << 53) + 2}},
+        QuotientFloorCeilTestCase{.a = 3.0 * std::ldexp(1.0, 52) + 2.0,
+                                  .b = 1.5,
+                                  .expected_bounds = {(int64_t{1} << 53) + 1,
+                                                      (int64_t{1} << 53) + 2}},
+        QuotientFloorCeilTestCase{.a = 3.0 * std::ldexp(1.0, 52) + 4.0,
+                                  .b = 1.5,
+                                  .expected_bounds = {(int64_t{1} << 53) + 2,
+                                                      (int64_t{1} << 53) + 3}},
+        QuotientFloorCeilTestCase{.a = 3.0 * std::ldexp(1.0, 54) + 8.0,
+                                  .b = 3.0,
+                                  .expected_bounds = {(int64_t{1} << 54) + 2,
+                                                      (int64_t{1} << 54) + 3}},
+        QuotientFloorCeilTestCase{
+            .a = std::ldexp(1.0, 62),
+            .b = 3.0,
+            .expected_bounds = {int64_t{1537228672809129301},
+                                int64_t{1537228672809129302}}},
+        // Near and past +/-2^63.
+        QuotientFloorCeilTestCase{
+            .a = std::nextafter(std::ldexp(1.0, 63), 0.0),
+            .b = 1.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::max() - 1023,
+                                std::numeric_limits<int64_t>::max() - 1023}},
+        QuotientFloorCeilTestCase{
+            .a = std::ldexp(1.0, 63),
+            .b = std::nextafter(1.0, 2.0),
+            .expected_bounds = {std::numeric_limits<int64_t>::max() - 2047,
+                                std::numeric_limits<int64_t>::max() - 2046}},
+        QuotientFloorCeilTestCase{
+            .a = std::ldexp(1.0, 63),
+            .b = 1.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        QuotientFloorCeilTestCase{
+            .a = std::nextafter(std::ldexp(1.0, 63), 0.0),
+            .b = std::nextafter(1.0, 0.0),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        QuotientFloorCeilTestCase{
+            .a = std::ldexp(1.0, 63),
+            .b = 0.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        QuotientFloorCeilTestCase{
+            .a = std::ldexp(1.0, 64),
+            .b = 0.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = 0.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        // Infinite dividend.
+        QuotientFloorCeilTestCase{
+            .a = kInf,
+            .b = 3.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        QuotientFloorCeilTestCase{
+            .a = kInf,
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}}));
+
+TEST(QuotientFloorCeilBoundaryTest, Int64MinAndNegativeOverflow) {
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  const double two_63 = std::ldexp(1.0, 63);
+  const auto min_pair =
+      std::make_pair(std::make_optional(kMin), std::make_optional(kMin));
+  const auto under_pair =
+      std::make_pair(std::optional<int64_t>{}, std::make_optional(kMin));
+  const auto over_pair =
+      std::make_pair(std::make_optional(kMax), std::optional<int64_t>{});
+
+  EXPECT_EQ(QuotientFloorCeil(-two_63, 1.0), min_pair);
+  EXPECT_EQ(QuotientFloorCeil(two_63, -1.0), min_pair);
+  EXPECT_EQ(
+      QuotientFloorCeil(-std::nextafter(two_63, 0.0), std::nextafter(1.0, 0.0)),
+      min_pair);
+  EXPECT_EQ(
+      QuotientFloorCeil(std::ldexp(std::numeric_limits<double>::min(), 11),
+                        -std::numeric_limits<double>::denorm_min()),
+      min_pair);
+  EXPECT_EQ(QuotientFloorCeil(-two_63, std::nextafter(1.0, 0.0)), under_pair);
+  EXPECT_EQ(QuotientFloorCeil(-std::nextafter(two_63, kInf), 1.0), under_pair);
+  EXPECT_EQ(QuotientFloorCeil(-two_63, 0.5), under_pair);
+  EXPECT_EQ(QuotientFloorCeil(-std::ldexp(1.0, 64), 0.5), under_pair);
+  EXPECT_EQ(QuotientFloorCeil(std::numeric_limits<double>::max(), -0.5),
+            under_pair);
+  EXPECT_EQ(QuotientFloorCeil(-kInf, 3.0), under_pair);
+  EXPECT_EQ(QuotientFloorCeil(kInf, -3.0), under_pair);
+  EXPECT_EQ(QuotientFloorCeil(-kInf, -3.0), over_pair);
+  EXPECT_EQ(QuotientFloorCeil(0.5 / 1.0, 0.1),
+            std::make_pair(std::make_optional(int64_t{4}),
+                           std::make_optional(int64_t{5})));
+  ASSERT_EQ(0.5 / 0.1, 5.0);
+}
+
 TEST(TightSumTest, DefaultConstructedIsZero) {
   TightSum sum;
 

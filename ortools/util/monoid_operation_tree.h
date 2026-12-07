@@ -15,6 +15,7 @@
 #define ORTOOLS_UTIL_MONOID_OPERATION_TREE_H_
 
 #include <algorithm>
+#include <bit>
 #include <string>
 #include <vector>
 
@@ -144,18 +145,15 @@ class MonoidOperationTree {
 
 template <class T>
 int MonoidOperationTree<T>::ComputeLeafOffset(int size) {
-  int smallest_pow_two_not_less_than_size = 1;
-  while (smallest_pow_two_not_less_than_size < size) {
-    smallest_pow_two_not_less_than_size <<= 1;
-  }
-  return std::max(1, smallest_pow_two_not_less_than_size - 1);
+  const unsigned int min_leaves = std::max(size, 2);
+  return std::bit_ceil(min_leaves) - 1;
 }
 
 template <class T>
 int MonoidOperationTree<T>::ComputeNumberOfNodes(int leaf_offset) {
   // leaf_offset should be a power of 2 minus 1.
-  DCHECK_EQ(0, (leaf_offset) & (leaf_offset + 1));
   const int num_leaves = leaf_offset + 1;
+  DCHECK(std::has_single_bit(static_cast<unsigned int>(num_leaves)));
   const int num_nodes = leaf_offset + num_leaves;
   DCHECK_GE(num_nodes, 3);  // We need at least the root and its 2 children
   return num_nodes;

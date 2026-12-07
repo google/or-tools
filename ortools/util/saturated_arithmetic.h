@@ -20,8 +20,8 @@
 #include <type_traits>
 
 #include "absl/log/check.h"
+#include "absl/numeric/bits.h"
 #include "ortools/base/types.h"
-#include "ortools/util/bitset.h"
 
 // This file contains implementations for saturated addition, subtraction, and
 // multiplication.
@@ -180,26 +180,23 @@ inline uint64_t uint_abs(int64_t n) {
 inline int64_t CapProdGeneric(int64_t x, int64_t y) {
   const uint64_t a = cap_prod_util::uint_abs(x);
   const uint64_t b = cap_prod_util::uint_abs(y);
-  // Let MSB(x) denote the most significant bit of x. We have:
-  // MSB(x) + MSB(y) <= MSB(x * y) <= MSB(x) + MSB(y) + 1
-  const int msb_sum =
-      MostSignificantBitPosition64(a) + MostSignificantBitPosition64(b);
-  const int kMaxBitIndexInInt64 = 63;
-  if (msb_sum <= kMaxBitIndexInInt64 - 2) return x * y;
-  // Catch a == 0 or b == 0 now, as MostSignificantBitPosition64(0) == 0.
-  // TODO(user): avoid this by writing function Log2(a) with Log2(0) == -1.
-  if (a == 0 || b == 0) return 0;
+  // Let W(x) = absl::bit_width(x) be the number of bits needed to represent x
+  // (0 for 0, and floor(log2(x)) + 1 for x > 0).
+  // - If W(a) + W(b) <= 63, a * b < 2^63, so x * y cannot overflow int64_t.
+  // - If W(a) + W(b) >= 65, both a and b are non-zero (since W <= 64) and
+  //   a * b >= 2^63, so the product saturates to cap.
+  // - If W(a) + W(b) == 64, a * b < 2^64 fits in uint64_t without overflow
+  //   (including 0 * |INT64_MIN|, where u_prod == 0).
+  const int bit_width_sum = absl::bit_width(a) + absl::bit_width(b);
+  if (bit_width_sum <= 63) return x * y;
   const int64_t cap = CapWithSignOf(x ^ y);
-  if (msb_sum >= kMaxBitIndexInInt64) return cap;
-  // The corner case is when msb_sum == 62, i.e. at least 63 bits will be
-  // needed to store the product. The following product will never overflow
-  // on uint64_t, since msb_sum == 62.
+  if (bit_width_sum >= 65) return cap;
   const uint64_t u_prod = a * b;
   // The overflow cases are captured by one of the following conditions:
   // (cap >= 0 && u_prod >= static_cast<uint64_t>(kint64max) or
   // (cap < 0 && u_prod >= static_cast<uint64_t>(kint64min)).
   // These can be optimized as follows (and if the condition is false, it is
-  // safe to compute x * y.
+  // safe to compute x * y).
   if (u_prod >= static_cast<uint64_t>(cap)) return cap;
   const int64_t abs_result = std::bit_cast<int64_t>(u_prod);
   return cap < 0 ? -abs_result : abs_result;
