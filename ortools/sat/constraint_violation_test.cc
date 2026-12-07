@@ -578,6 +578,51 @@ TEST(ConstraintViolationTest, BasicCumulativeExample) {
   EXPECT_EQ(0, ls.SumOfViolations());
 }
 
+TEST(ConstraintViolationTest, EnforcedCumulativeTransition) {
+  const CpModelProto model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 2 ] }
+    constraints {
+      interval {
+        start { vars: 2 coeffs: 1 }
+        end { vars: 2 coeffs: 1 offset: 1 }
+        size { offset: 1 }
+      }
+    }
+    constraints {
+      enforcement_literal: 0
+      cumulative {
+        capacity { vars: 1 coeffs: 1 }
+        intervals: 0
+        demands { offset: 1 }
+      }
+    }
+  )pb");
+
+  SatParameters params;
+  TimeLimit time_limit;
+  LsEvaluator ls(model, params, &time_limit);
+  std::vector<int64_t> solution = {0, 0, 0};
+  const std::vector<double> weights(ls.NumEvaluatorConstraints(), 1.0);
+  ls.ComputeAllViolations(solution);
+  EXPECT_EQ(0, ls.SumOfViolations());
+
+  // Flipping enforcement literal from 0 to 1 must increase violation to 1.
+  EXPECT_EQ(1.0, ls.WeightedViolationDelta(/*linear_only=*/false, weights, 0, 1,
+                                           absl::MakeSpan(solution)));
+  solution[0] = 1;
+  ls.UpdateNonLinearViolations(0, /*old_value=*/0, solution);
+  EXPECT_EQ(1, ls.SumOfViolations());
+
+  // Flipping enforcement literal back to 0 must reduce violation to 0.
+  EXPECT_EQ(-1.0, ls.WeightedViolationDelta(/*linear_only=*/false, weights, 0,
+                                            -1, absl::MakeSpan(solution)));
+  solution[0] = 0;
+  ls.UpdateNonLinearViolations(0, /*old_value=*/1, solution);
+  EXPECT_EQ(0, ls.SumOfViolations());
+}
+
 TEST(ConstraintViolationTest, EmptyNoOverlap) {
   const CpModelProto model = ParseTestProto(R"pb(
     variables { domain: [ 0, 10 ] }

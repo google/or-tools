@@ -8570,6 +8570,60 @@ TEST(SolveCpModelTest, FixedSearchWithSharedObjectiveBounds) {
   EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
 }
 
+TEST(SolveCpModelTest, ViolationLsEnforcedCumulative) {
+  CpModelProto model_proto;
+  {
+    auto* b = model_proto.add_variables();
+    b->set_name("b");
+    b->add_domain(0);
+    b->add_domain(1);
+    auto* cap = model_proto.add_variables();
+    cap->set_name("capacity");
+    cap->add_domain(0);
+    cap->add_domain(1);
+    auto* x = model_proto.add_variables();
+    x->set_name("x");
+    x->add_domain(0);
+    x->add_domain(2);
+  }
+  {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(2);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(2);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(0);
+    auto* cumul = ct->mutable_cumulative();
+    cumul->mutable_capacity()->add_vars(1);
+    cumul->mutable_capacity()->add_coeffs(1);
+    cumul->add_intervals(0);
+    cumul->add_demands()->set_offset(1);
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(-1);
+    auto* all_diff = ct->mutable_all_diff();
+    all_diff->add_exprs();
+    auto* expr = all_diff->add_exprs();
+    expr->add_vars(2);
+    expr->add_coeffs(1);
+  }
+
+  SatParameters params;
+  params.set_num_workers(1);
+  params.set_use_ls_only(true);
+  params.set_cp_model_presolve(false);
+  params.set_max_deterministic_time(0.5);
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
