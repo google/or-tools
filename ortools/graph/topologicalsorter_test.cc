@@ -547,7 +547,7 @@ TEST(RemoveDuplicatesTest, LargeRandomizedTest) {
   //
   // We keep a copy of those vectors with their duplicates removed in
   // a canonical way, to compare them with the output.
-  const int kNumVectors = 1000000;
+  constexpr int kNumVectors = DEBUG_MODE ? 100'000 : 1'000'000;
   std::vector<
       ::util::internal::DenseIntTopologicalSorterTpl<true>::AdjacencyList>
       vectors(kNumVectors);
@@ -712,8 +712,8 @@ TYPED_TEST(TopologicalSorterRandomizedTest, DAG) {
   // that should cover all corner cases (from empty nodes to full DAGs,
   // with possibly over-repeated edges), and with a volume that should
   // detect all hidden bugs.
-  const int kMaxNumNodes = 20000;
-  const int kMaxNumEdges = 20000;
+  constexpr int kMaxNumNodes = DEBUG_MODE ? 2'000 : 20'000;
+  constexpr int kMaxNumEdges = DEBUG_MODE ? 2'000 : 20'000;
   const int kAvgStringSize = 20;
   std::vector<std::string> nodes =
       CreateRandomStringArray(this->my_random_, kMaxNumNodes, kAvgStringSize);
@@ -778,8 +778,8 @@ TYPED_TEST(TopologicalSorterRandomizedTest, DAG) {
 
 TYPED_TEST(TopologicalSorterRandomizedTest, CyclicGraph) {
   // Another randomized, high-volume test but this time the graphs are cyclic.
-  const int kMaxNumNodes = 10000;
-  const int kMaxNumEdges = 10000;
+  constexpr int kMaxNumNodes = DEBUG_MODE ? 1'000 : 10'000;
+  constexpr int kMaxNumEdges = DEBUG_MODE ? 1'000 : 10'000;
   const int kAvgStringSize = 20;
   std::vector<std::string> nodes =
       CreateRandomStringArray(this->my_random_, kMaxNumNodes, kAvgStringSize);
@@ -1022,8 +1022,11 @@ TEST(SimpleTopologicalSortTest, StableTopologicalSortCyclicInput) {
 }
 
 TEST(SimpleTopologicalSortTest, TopologicalSortAllInputOrderings) {
-  // Warning: runs 8! ~= 40k sorts, one for each permutation
-  std::vector<int> nodes({0, 2, 3, 5, 7, 8, 9, 11});
+  // Warning: runs 8! ~= 40k sorts (7! ~= 5k in debug mode), one for each
+  // permutation.
+  std::vector<int> nodes = DEBUG_MODE
+                               ? std::vector<int>({0, 2, 5, 7, 8, 9, 11})
+                               : std::vector<int>({0, 2, 3, 5, 7, 8, 9, 11});
   std::vector<std::pair<int, int>> arcs({{9, 5}, {2, 5}, {5, 8}, {8, 7}});
   do {
     std::vector<int> order;
@@ -1117,7 +1120,7 @@ TEST(SimpleTopologicalSortTest, DenseIntTopologicalSortEmptyInput) {
 TEST(DenseIntTopologicalSortTest, RandomizedStressTest) {
   // This test generates many small graphs, so that we hopefully cover all
   // corner cases.
-  constexpr int kNumTests = DEBUG_MODE ? 100'000 : 200'000;
+  constexpr int kNumTests = DEBUG_MODE ? 10'000 : 200'000;
   absl::BitGen random;
   std::vector<int> topo_order;
   std::vector<int> nodes;
@@ -1140,7 +1143,7 @@ TEST(DenseIntTopologicalSortTest, SelfArc) {
 }
 
 TEST(FastTopologicalSortTest, RandomizedStressTest) {
-  constexpr int kNumTests = DEBUG_MODE ? 100'000 : 200'000;
+  constexpr int kNumTests = DEBUG_MODE ? 10'000 : 200'000;
   absl::BitGen random;
   for (int t = 0; t < kNumTests; ++t) {
     const int num_nodes = absl::LogUniform(random, 2, 16);

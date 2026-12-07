@@ -706,13 +706,17 @@ or_cc_library(
         "//ortools/graph",
         "//ortools/linear_solver:linear_solver_cc_proto",
         "//ortools/linear_solver:linear_solver_lib",
-        "//ortools/linear_solver:linear_solver_scip",
         "//ortools/util:saturated_arithmetic",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
-    ],
+    ] + select({
+        "//ortools/linear_solver:use_scip": [
+            "//ortools/linear_solver:linear_solver_scip",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 or_cc_test(
