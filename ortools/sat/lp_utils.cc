@@ -3794,6 +3794,20 @@ bool ConvertVariableToCpVariable(const SatParameters& params, int var_index,
     cp_var->add_domain(static_cast<int64_t>(d_max));
     state->error_lb = err_lb;
     state->error_ub = err_ub;
+  } else if (!state->is_integer) {
+    // Round continuous bounds outward (with mip_tight_precision snapping for
+    // near-integer bounds) so non-integer scaled bounds are not shrunk inside
+    // tight constraint bounds.
+    const double lb_tol =
+        std::max(params.mip_tight_precision(), -state->error_lb);
+    const double ub_tol =
+        std::max(params.mip_tight_precision(), state->error_ub);
+    cp_var->add_domain(static_cast<int64_t>(std::floor(var_lb + lb_tol)));
+    cp_var->add_domain(static_cast<int64_t>(std::ceil(var_ub - ub_tol)));
+    if (var_lb != 0.0 || var_ub != 0.0) {
+      state->error_lb = -1.0;
+      state->error_ub = 1.0;
+    }
   } else {
     const double lb_tol =
         std::max(params.mip_wanted_precision(), -state->error_lb);
@@ -3801,10 +3815,6 @@ bool ConvertVariableToCpVariable(const SatParameters& params, int var_index,
         std::max(params.mip_wanted_precision(), state->error_ub);
     cp_var->add_domain(static_cast<int64_t>(std::ceil(var_lb - lb_tol)));
     cp_var->add_domain(static_cast<int64_t>(std::floor(var_ub + ub_tol)));
-    if (!state->is_integer && (var_lb != 0.0 || var_ub != 0.0)) {
-      state->error_lb = -1.0;
-      state->error_ub = 1.0;
-    }
   }
 
   if (cp_var->domain(0) > cp_var->domain(1)) {
