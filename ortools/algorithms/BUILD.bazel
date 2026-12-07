@@ -66,6 +66,7 @@ or_cc_library(
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/numeric:bits",
         "@abseil-cpp//absl/types:span",
     ],
 )
@@ -82,6 +83,7 @@ or_cc_test(
         "//ortools/base:mathutil",
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/log",
+        "@abseil-cpp//absl/numeric:bits",
         "@abseil-cpp//absl/numeric:int128",
         "@abseil-cpp//absl/random",
         "@abseil-cpp//absl/random:bit_gen_ref",
@@ -586,6 +588,7 @@ or_cc_test(
         "//ortools/base:strong_vector",
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/log:absl_log",
+        "@abseil-cpp//absl/numeric:bits",
         "@abseil-cpp//absl/random",
         "@abseil-cpp//absl/time",
         "@abseil-cpp//absl/types:span",

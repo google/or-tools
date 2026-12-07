@@ -14,7 +14,6 @@
 #include "ortools/algorithms/auto_radix_sort.h"
 
 #include <algorithm>
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -29,6 +28,7 @@
 
 #include "absl/algorithm/container.h"
 #include "absl/log/absl_log.h"
+#include "absl/numeric/bits.h"
 #include "absl/random/random.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
@@ -852,7 +852,7 @@ void RunPerformanceComparisonTest(const std::string& sort_name,
   absl::Time start2 = absl::Now();
   int num_bits = 64;
   if (min_val >= 0 && max_val > 0) {
-    num_bits = 64 - std::countl_zero(static_cast<uint64_t>(max_val));
+    num_bits = absl::bit_width(static_cast<uint64_t>(max_val));
   }
   ::operations_research::RadixSort(absl::MakeSpan(copy2), num_bits);
   absl::Duration time2 = absl::Now() - start2;

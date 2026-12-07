@@ -44,6 +44,7 @@
 #include "absl/algorithm/container.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/numeric/bits.h"
 #include "absl/types/span.h"
 #include "ortools/base/log_severity.h"
 #include "ortools/base/types.h"
@@ -255,7 +256,7 @@ int NumBitsForZeroTo(T max_value) {
   } else {
     using U = std::make_unsigned_t<T>;
     DCHECK_GE(max_value, 0);
-    return std::numeric_limits<U>::digits - std::countl_zero<U>(max_value);
+    return absl::bit_width(static_cast<U>(max_value));
   }
 }
 
