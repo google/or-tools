@@ -110,6 +110,34 @@ class IndexManagerTest(absltest.TestCase):
             expected_indices_from_nodes, manager.nodes_to_indices(input_nodes)
         )
 
+    def test_starts_ends_pairs(self):
+        manager = routing.IndexManager(
+            num_nodes=5, num_vehicles=2, starts_ends=[(0, 1), (2, 3)]
+        )
+        self.assertEqual(5, manager.num_nodes())
+        self.assertEqual(2, manager.num_vehicles())
+        self.assertEqual(5, manager.num_indices())
+        self.assertEqual(4, manager.num_unique_depots())
+        self.assertEqual(
+            0, manager.index_to_node(index=manager.get_start_index(vehicle=0))
+        )
+        self.assertEqual(
+            1, manager.index_to_node(index=manager.get_end_index(vehicle=0))
+        )
+        self.assertEqual(
+            2, manager.index_to_node(index=manager.get_start_index(vehicle=1))
+        )
+        self.assertEqual(
+            3, manager.index_to_node(index=manager.get_end_index(vehicle=1))
+        )
+        self.assertEqual(
+            manager.get_start_index(vehicle=0), manager.node_to_index(node=0)
+        )
+        index_to_node = manager.get_index_to_node_map()
+        self.assertLen(index_to_node, manager.num_indices())
+        for i, node in enumerate(index_to_node):
+            self.assertEqual(node, manager.index_to_node(index=i))
+
 
 if __name__ == "__main__":
     absltest.main()

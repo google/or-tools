@@ -450,6 +450,146 @@ class DimensionTest(absltest.TestCase):
             dim.get_break_intervals_ordering_of_vehicle(0),
         )
 
+    def test_constant_dimension_with_slack(self) -> None:
+        manager = routing.IndexManager(num_nodes=5, num_vehicles=1, depot=0)
+        routing_model = routing.Model(manager)
+        cb_idx, created = routing_model.add_constant_dimension_with_slack(
+            value=2,
+            capacity=100,
+            slack_max=7,
+            fix_start_cumul_to_zero=True,
+            name="Time",
+        )
+        self.assertTrue(created)
+        self.assertGreater(cb_idx, 0)
+        dim = routing_model.get_dimension_or_die("Time")
+        node = manager.node_to_index(1)
+        self.assertEqual(100, dim.get_cumul_var_max(node))
+        self.assertEqual(7, dim.slack_var(node).max())
+
+    def test_dimension_parity_methods(self) -> None:
+        manager = routing.IndexManager(num_nodes=6, num_vehicles=2, depot=0)
+        routing_model = routing.Model(manager)
+        transit_idx = routing_model.register_transit_callback(lambda i, j: 3)
+        routing_model.set_arc_cost_evaluator_of_all_vehicles(transit_idx)
+        routing_model.add_dimension(
+            transit_idx, 10, 100, True, "Time", has_variable_transits=True
+        )
+        dim = routing_model.get_dimension_or_die("Time")
+
+        self.assertEqual("Time", dim.name())
+        self.assertEqual(0, dim.index())
+        self.assertIsNone(dim.base_dimension())
+        self.assertIsNotNone(dim.fixed_transit_var(0))
+        self.assertIsNotNone(dim.variable_transit_var(0))
+
+        dim.set_span_upper_bound_for_vehicle(50, 0)
+        self.assertEqual(50, dim.get_span_upper_bound_for_vehicle(0))
+        dim.set_span_cost_coefficient_for_vehicle(4, 0)
+        self.assertEqual(4, dim.get_span_cost_coefficient_for_vehicle(0))
+        dim.set_slack_cost_coefficient_for_vehicle(5, 1)
+        self.assertEqual(5, dim.get_slack_cost_coefficient_for_vehicle(1))
+        dim.set_global_span_cost_coefficient(6)
+        self.assertEqual(6, dim.global_span_cost_coefficient())
+
+        # Break pre/post travel evaluators.
+        with self.assertRaises(ValueError):
+            dim.get_pre_travel_evaluator_of_vehicle(0)
+        with self.assertRaises(ValueError):
+            dim.get_post_travel_evaluator_of_vehicle(0)
+        dim.initialize_breaks()
+        self.assertEqual(-1, dim.get_pre_travel_evaluator_of_vehicle(0))
+        self.assertEqual(-1, dim.get_post_travel_evaluator_of_vehicle(0))
+        with self.assertRaises(IndexError):
+            dim.get_pre_travel_evaluator_of_vehicle(-1)
+        with self.assertRaises(IndexError):
+            dim.get_pre_travel_evaluator_of_vehicle(2)
+        with self.assertRaises(IndexError):
+            dim.get_post_travel_evaluator_of_vehicle(-1)
+        with self.assertRaises(IndexError):
+            dim.get_post_travel_evaluator_of_vehicle(2)
+
+        # Pickup-to-delivery limits.
+        p = manager.node_to_index(1)
+        d = manager.node_to_index(2)
+        routing_model.add_pickup_and_delivery(p, d)
+        self.assertFalse(dim.has_pickup_to_delivery_limits())
+        dim.set_pickup_to_delivery_limit_function_for_pair(lambda pi, di: 20, 0)
+        self.assertTrue(dim.has_pickup_to_delivery_limits())
+
+        # Node precedences (both overloads).
+        n3 = manager.node_to_index(3)
+        n4 = manager.node_to_index(4)
+        dim.add_node_precedence(n3, n4, 5)
+        prec = routing.Dimension.NodePrecedence(
+            n3,
+            n4,
+            10,
+            routing.Dimension.NodePrecedence.PerformedConstraint.kFirstAndSecondEqual,
+        )
+        dim.add_node_precedence(prec)
+        precedences = dim.get_node_precedences()
+        self.assertLen(precedences, 2)
+        self.assertEqual(n3, precedences[0].first_node)
+        self.assertEqual(n4, precedences[0].second_node)
+        self.assertEqual(5, precedences[0].offset)
+        self.assertEqual(
+            routing.Dimension.NodePrecedence.PerformedConstraint.kFirstAndSecondEqual,
+            precedences[1].performed_constraint,
+        )
+
+        self.assertTrue(hasattr(dim, "shortest_transition_slack"))
+
+        routing_model.close_model()
+        self.assertGreaterEqual(dim.get_global_optimizer_offset(), 0)
+        self.assertGreaterEqual(dim.get_local_optimizer_offset_for_vehicle(0), 0)
+
+    def test_simple_bound_costs(self) -> None:
+        sbc = routing.SimpleBoundCosts(3, routing.BoundCost(10, 5))
+        self.assertEqual(3, sbc.size())
+        bc = sbc.bound_cost(1)
+        self.assertEqual(10, bc.bound)
+        self.assertEqual(5, bc.cost)
+        with self.assertRaises(ValueError):
+            routing.SimpleBoundCosts(-1, routing.BoundCost(0, 0))
+        with self.assertRaises(IndexError):
+            sbc.bound_cost(-1)
+        with self.assertRaises(IndexError):
+            sbc.bound_cost(3)
+
+    def test_dimension_bounds_and_validation(self) -> None:
+        manager = routing.IndexManager(num_nodes=5, num_vehicles=2, depot=0)
+        routing_model = routing.Model(manager)
+        transit_idx = routing_model.register_transit_callback(lambda i, j: 3)
+        routing_model.add_dimension(transit_idx, 10, 100, True, "FixedOnly")
+        fixed_dim = routing_model.get_dimension_or_die("FixedOnly")
+        routing_model.add_dimension(
+            transit_idx, 10, 100, True, "WithVar", has_variable_transits=True
+        )
+        var_dim = routing_model.get_dimension_or_die("WithVar")
+
+        size = routing_model.size()
+        with self.assertRaises(IndexError):
+            fixed_dim.fixed_transit_var(-1)
+        with self.assertRaises(IndexError):
+            fixed_dim.fixed_transit_var(size)
+        with self.assertRaises(ValueError):
+            fixed_dim.variable_transit_var(0)
+        with self.assertRaises(IndexError):
+            var_dim.variable_transit_var(-1)
+        with self.assertRaises(IndexError):
+            var_dim.variable_transit_var(size)
+
+        for bad_vehicle in (-1, 2):
+            with self.assertRaises(IndexError):
+                fixed_dim.get_span_upper_bound_for_vehicle(bad_vehicle)
+            with self.assertRaises(IndexError):
+                fixed_dim.get_span_cost_coefficient_for_vehicle(bad_vehicle)
+            with self.assertRaises(IndexError):
+                fixed_dim.get_slack_cost_coefficient_for_vehicle(bad_vehicle)
+            with self.assertRaises(IndexError):
+                fixed_dim.get_local_optimizer_offset_for_vehicle(bad_vehicle)
+
 
 if __name__ == "__main__":
     absltest.main()

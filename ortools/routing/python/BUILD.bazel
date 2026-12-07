@@ -36,26 +36,21 @@ or_pybind_extension(
     deps = [
         ":doc_cc",
         "//ortools/constraint_solver:cp",
-        "//ortools/constraint_solver:search_stats_cc_proto",
-        "//ortools/constraint_solver:solver_parameters_cc_proto",
         "//ortools/constraint_solver/python:constraint_solver_deps",  # buildcleaner: keep: OSS export
-        "//ortools/port:proto_utils",
         "//ortools/routing",
-        "//ortools/routing:enums_cc_proto",
-        "//ortools/routing:heuristic_parameters_cc_proto",
         "//ortools/routing:ils_cc_proto",
         "//ortools/routing:index_manager",
         "//ortools/routing:parameters",
         "//ortools/routing:parameters_cc_proto",
         "//ortools/routing:types",
         "//ortools/sat:sat_parameters_cc_proto",
-        "//ortools/util:optional_boolean_cc_proto",
         "//ortools/util:piecewise_linear_function",
         "//ortools/util:sorted_interval_list",
         "//ortools/util/python:piecewise_linear_function_deps",  # buildcleaner: keep: OSS export
         "//ortools/util/python:sorted_interval_list_deps",  # buildcleaner: keep: OSS export
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/time",
         "@abseil-cpp//absl/types:span",
         "@protobuf//:duration_cc_proto",
         "@pybind11_abseil//pybind11_abseil:absl_casters",
@@ -73,6 +68,8 @@ py_library(
         "//ortools/constraint_solver:solver_parameters_py_pb2",
         "//ortools/constraint_solver/python:constraint_solver",
         "//ortools/routing:enums_py_pb2",
+        "//ortools/routing:heuristic_parameters_py_pb2",
+        "//ortools/routing:ils_py_pb2",
         "//ortools/routing:parameters_py_pb2",
         "//ortools/util:optional_boolean_py_pb2",
         "//ortools/util/python:piecewise_linear_function",
@@ -89,6 +86,7 @@ py_test(
         "//ortools/constraint_solver:search_stats_py_pb2",  # buildcleaner: keep: OSS export
         "//ortools/constraint_solver/python:constraint_solver",
         "//ortools/routing:enums_py_pb2",
+        "//ortools/routing:ils_py_pb2",
         "//ortools/routing:parameters_py_pb2",
         "//ortools/util/python:piecewise_linear_function",  # buildcleaner: keep: OSS export
         "//ortools/util/python:sorted_interval_list",  # buildcleaner: keep: OSS export
