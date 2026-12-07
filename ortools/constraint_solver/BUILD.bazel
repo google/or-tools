@@ -975,6 +975,8 @@ or_cc_binary(
     deps = [
         ":core",
         ":local_search",
+        ":solver_parameters_cc_proto",
+        "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/types:span",
         "@google_benchmark//:benchmark_main",
     ],

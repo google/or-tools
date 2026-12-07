@@ -14,6 +14,7 @@
 #include "ortools/constraint_solver/search.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -5156,14 +5157,9 @@ namespace {
 int64_t NextLuby(int i) {
   DCHECK_GT(i, 0);
   DCHECK_LT(i, kint32max);
-  int64_t power;
-
-  // let's find the least power of 2 >= (i+1).
-  power = 2;
+  // Find the least power of 2 >= (i + 1).
   // Cannot overflow, because bounded by kint32max + 1.
-  while (power < (i + 1)) {
-    power <<= 1;
-  }
+  const int64_t power = std::bit_ceil(static_cast<uint64_t>(i) + 1);
   if (power == i + 1) {
     return (power / 2);
   }

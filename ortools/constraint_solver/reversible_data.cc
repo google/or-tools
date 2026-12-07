@@ -49,7 +49,7 @@ int64_t SmallRevBitSet::GetFirstOne() const {
   if (bits_.Value() == 0) {
     return -1;
   }
-  return LeastSignificantBitPosition64(bits_.Value());
+  return std::countr_zero(bits_.Value());
 }
 
 // ---------- RevBitSet ----------

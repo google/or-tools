@@ -16,11 +16,13 @@
 #include <utility>
 #include <vector>
 
+#include "absl/log/check.h"
 #include "absl/types/span.h"
 #include "benchmark/benchmark.h"
 #include "ortools/constraint_solver/assignment.h"
 #include "ortools/constraint_solver/constraint_solver.h"
 #include "ortools/constraint_solver/local_search.h"
+#include "ortools/constraint_solver/solver_parameters.pb.h"
 
 namespace operations_research {
 namespace {
@@ -122,6 +124,126 @@ BENCHMARK_GENERATE_NEIGHBORS(SWAPACTIVE)
 BENCHMARK_GENERATE_NEIGHBORS(EXTENDEDSWAPACTIVE)
 
 #undef BENCHMARK_GENERATE_NEIGHBORS
+
+class DummyPathOperator : public PathOperator</*ignore_path_vars=*/true> {
+ public:
+  explicit DummyPathOperator(const std::vector<IntVar*>& next_vars)
+      : PathOperator(next_vars, /*path_vars=*/{},
+                     {.number_of_base_nodes = 2,
+                      .skip_locally_optimal_paths = true,
+                      .accept_path_end_base = false}) {}
+  bool MakeNeighbor() override { return false; }
+};
+
+// Benchmarks PathOperator::OnStart() (InitializeInactives +
+// InitializePathStarts + ActivePaths::ActivatePath), excluding the
+// Assignment-copying cost in IntVarLocalSearchOperator::Start().
+void BM_PathOperator_OnStart(benchmark::State& state) {
+  const int num_paths = state.range(0);
+  const int path_size = state.range(1);
+  const int num_nodes = num_paths * path_size;
+
+  ConstraintSolverParameters params = Solver::DefaultSolverParameters();
+  params.set_skip_locally_optimal_paths(true);
+  Solver solver("BM_PathOperator_OnStart", params);
+
+  std::vector<IntVar*> nexts;
+  solver.MakeIntVarArray(num_nodes, num_paths, num_nodes + num_paths - 1, "",
+                         &nexts);
+  Assignment solution(&solver);
+  solution.Add(nexts);
+  for (int path = 0; path < num_paths; ++path) {
+    for (int position = 0; position < path_size; ++position) {
+      const int node = path + num_paths * position;
+      solution.SetValue(nexts[node], node + num_paths);
+    }
+  }
+  std::unique_ptr<IntVarLocalSearchOperator> op =
+      std::make_unique<DummyPathOperator>(nexts);
+  op->Start(&solution);
+
+  int64_t num_starts = 0;
+  for (auto s : state) {
+    op->OnStart();
+    ++num_starts;
+  }
+  state.SetItemsProcessed(num_starts);
+}
+
+BENCHMARK(BM_PathOperator_OnStart)
+    ->ArgPair(10, 10)
+    ->ArgPair(50, 20)
+    ->ArgPair(50, 80)
+    ->ArgPair(200, 20);
+
+enum class PathChangeScope { kTwoPaths, kAllPaths };
+
+// Benchmarks full PathOperator::Start() when alternating between two solutions
+// that differ on either two paths (typical inter-route move) or all paths
+// (large re-optimization), exercising InitializeInactives() and
+// ActivePaths::ActivatePath().
+template <PathChangeScope change_scope>
+void BM_PathOperator_Start_ActivatePaths(benchmark::State& state) {
+  const int num_paths = state.range(0);
+  const int path_size = state.range(1);
+  CHECK_GE(num_paths, 2);
+  CHECK_GE(path_size, 4);
+  const int num_nodes = num_paths * path_size;
+
+  ConstraintSolverParameters params = Solver::DefaultSolverParameters();
+  params.set_skip_locally_optimal_paths(true);
+  Solver solver("BM_PathOperator_Start_ActivatePaths", params);
+
+  std::vector<IntVar*> nexts;
+  solver.MakeIntVarArray(num_nodes, num_paths, num_nodes + num_paths - 1, "",
+                         &nexts);
+  Assignment sol_a(&solver);
+  Assignment sol_b(&solver);
+  sol_a.Add(nexts);
+  sol_b.Add(nexts);
+  for (int path = 0; path < num_paths; ++path) {
+    for (int position = 0; position < path_size; ++position) {
+      const int node = path + num_paths * position;
+      sol_a.SetValue(nexts[node], node + num_paths);
+      sol_b.SetValue(nexts[node], node + num_paths);
+    }
+  }
+  const int paths_to_mutate =
+      change_scope == PathChangeScope::kAllPaths ? num_paths : 2;
+  for (int path = 0; path < paths_to_mutate; ++path) {
+    const int n0 = path;
+    const int n1 = path + num_paths;
+    const int n2 = path + 2 * num_paths;
+    const int n3 = path + 3 * num_paths;
+    sol_b.SetValue(nexts[n0], n2);
+    sol_b.SetValue(nexts[n2], n1);
+    sol_b.SetValue(nexts[n1], n3);
+  }
+  LocalSearchOperator* const op =
+      solver.MakeOperator(nexts, {}, Solver::RELOCATE);
+  op->Start(&sol_a);
+  op->Start(&sol_b);
+
+  bool flip = false;
+  int64_t num_starts = 0;
+  for (auto s : state) {
+    op->Start(flip ? &sol_b : &sol_a);
+    flip = !flip;
+    ++num_starts;
+  }
+  state.SetItemsProcessed(num_starts);
+}
+
+BENCHMARK_TEMPLATE(BM_PathOperator_Start_ActivatePaths,
+                   PathChangeScope::kTwoPaths)
+    ->ArgPair(10, 10)
+    ->ArgPair(50, 20)
+    ->ArgPair(200, 20);
+BENCHMARK_TEMPLATE(BM_PathOperator_Start_ActivatePaths,
+                   PathChangeScope::kAllPaths)
+    ->ArgPair(10, 10)
+    ->ArgPair(50, 20)
+    ->ArgPair(200, 20);
 
 enum class Feasibility : bool { kFeasible, kInfeasible };
 
