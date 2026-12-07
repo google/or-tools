@@ -141,6 +141,14 @@ class SatDecisionPolicy {
   // new region of the search space.
   void ResetActivitiesToFollowBestPartialAssignment();
 
+  // Registers the mapping from CpModelProto variable indices to SAT literals
+  // so UseLsSolutionAsInitialPolarity() can map SharedLsSolutionRepository
+  // hints onto SAT polarities without depending on CpModelMapping.
+  void SetProtoVarToLiteralMapping(
+      std::vector<std::pair<int, Literal>> mapping) {
+    proto_var_to_literal_ = std::move(mapping);
+  }
+
  private:
   // Computes an initial variable ordering.
   void InitializeVariableOrdering();
@@ -172,11 +180,8 @@ class SatDecisionPolicy {
   TimeLimit* time_limit_;
   absl::BitGenRef random_;
 
-  // TODO(user): This is in terms of proto indices. Ideally we would need
-  // CpModelMapping to map that to Booleans but this currently leads to cyclic
-  // dependencies. For now we just assume one to one correspondence for the
-  // first entries. This will only work on pure Boolean problems.
   SharedLsSolutionRepository* ls_hints_;
+  std::vector<std::pair<int, Literal>> proto_var_to_literal_;
 
   // Variable ordering (priority will be adjusted dynamically). queue_elements_
   // holds the elements used by var_ordering_ (it uses pointers).

@@ -3115,6 +3115,7 @@ Neighborhood RelaxationInducedNeighborhoodGenerator::Generate(
     return neighborhood;
   }
   neighborhood.source_info = reduced_domains.source_info;
+  neighborhood.emphasis_lp = reduced_domains.emphasis_lp;
 
   absl::ReaderMutexLock graph_lock(helper_.graph_mutex_);
   // Fix the variables in the local model.
@@ -3151,7 +3152,7 @@ Neighborhood RelaxationInducedNeighborhoodGenerator::Generate(
       new_domain = Domain::FromValues(
           {domain.ClosestValue(lb), domain.ClosestValue(ub)});
     }
-    FillDomainInProto(domain, neighborhood.delta.mutable_variables(var));
+    FillDomainInProto(new_domain, neighborhood.delta.mutable_variables(var));
     neighborhood.is_reduced = true;
   }
   neighborhood.is_generated = true;

@@ -76,6 +76,15 @@ message BoolArgumentProto {
 // Some constraints support linear expressions instead of just using a reference
 // to a variable. This is especially useful during presolve to reduce the model
 // size.
+//
+// Overflow preconditions (parameterized by `limit`, default kint64max / 2):
+//   - Any partial sum of the terms (with or without the offset) must fit in
+//     [-limit, limit], and the span of the terms (max - min) must be <= limit.
+//   - In constraints that compare or combine expressions pairwise (element's
+//     target/exprs, int_div, int_mod, lin_max, and reservoir.time_exprs), each
+//     expression must satisfy this precondition with the tighter limit
+//     kint64max / 4 so that pairwise sums or differences satisfy it with
+//     kint64max / 2.
 message LinearExpressionProto {
   repeated int32 vars = 1;
   repeated int64 coeffs = 2;
@@ -106,6 +115,9 @@ message LinearConstraintProto {
 
 // The constraint linear_target = exprs[linear_index].
 // This enforces that index takes one of the values in [0, vars_size()).
+// To prevent integer overflow, linear_target and exprs (or legacy target and
+// vars) must each satisfy the LinearExpressionProto overflow precondition with
+// a limit of kint64max / 4.
 message ElementConstraintProto {
   int32 index = 1;          // Legacy field.
   int32 target = 2;         // Legacy field.
@@ -160,6 +172,10 @@ message NoOverlap2DConstraintProto {
 // checked at validation. Even if there are no intervals, this constraint
 // implicitly enforces capacity >= 0. In other words, a negative capacity is
 // considered valid but always infeasible.
+//
+// To prevent integer overflow, the linear expression sum_i demands[i] -
+// capacity must satisfy the LinearExpressionProto overflow precondition with a
+// limit of kint64max / 2.
 message CumulativeConstraintProto {
   LinearExpressionProto capacity = 1;
   repeated int32 intervals = 2;
@@ -182,6 +198,10 @@ message CumulativeConstraintProto {
 // The array of Boolean variables 'actives', if defined, indicates which actions
 // are actually performed. If this array is not defined, then it is assumed that
 // all actions will be performed.
+//
+// To prevent integer overflow, each time_exprs[i] must satisfy the
+// LinearExpressionProto overflow precondition with a limit of kint64max / 4,
+// and the sum of max(|level_changes[i]|) must be <= kint64max / 2.
 message ReservoirConstraintProto {
   int64 min_level = 1;
   int64 max_level = 2;
@@ -373,11 +393,17 @@ message ConstraintProto {
     // a = b * t.
     //
     // If 0 belongs to the domain of exprs[1], then the model is deemed invalid.
+    // To prevent integer overflow, target and exprs must satisfy the
+    // LinearExpressionProto overflow precondition with a limit of
+    // kint64max / 4.
     LinearArgumentProto int_div = 7;
 
     // The int_mod constraint forces the target to equal exprs[0] % exprs[1].
     // The domain of exprs[1] must be strictly positive. The sign of the target
     // is the same as the sign of exprs[0].
+    // To prevent integer overflow, target and exprs must satisfy the
+    // LinearExpressionProto overflow precondition with a limit of
+    // kint64max / 4.
     LinearArgumentProto int_mod = 8;
 
     // The int_prod constraint forces the target to equal the product of all
@@ -393,6 +419,9 @@ message ConstraintProto {
     // The lin_max constraint forces the target to equal the maximum of all
     // linear expressions.
     // Note that this can model a minimum simply by negating all expressions.
+    // To prevent integer overflow, target and exprs must satisfy the
+    // LinearExpressionProto overflow precondition with a limit of
+    // kint64max / 4.
     LinearArgumentProto lin_max = 27;
 
     // The linear constraint enforces a linear inequality among the variables,

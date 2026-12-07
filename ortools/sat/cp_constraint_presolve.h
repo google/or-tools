@@ -143,6 +143,8 @@ class CpConstraintPresolver {
   FeasibilityStatus PresolveBoolXor(int c);
 
   // For the linear constraints, we have more than one function.
+  FeasibilityStatus SimplifyLinearRhsWithImpliedDomain(
+      int c, const Domain& implied_rhs);
   FeasibilityStatus PropagateDomainsInLinear(int ct_index);
   FeasibilityStatus RemoveSingletonInLinear(int c, bool* modified);
   FeasibilityStatus PresolveLinearOfSizeOne(int c);
@@ -218,8 +220,9 @@ class CpConstraintPresolver {
 
   // Fixes variables whose coefficient magnitude exceeds the active upper- or
   // lower-bound slack on an unenforced linear constraint. If any domain is
-  // modified, re-canonicalizes `c` to remove the fixed variables and updates
-  // `*view` in place (if constraint `c` remains an active linear constraint).
+  // modified, re-canonicalizes `c` to remove the fixed variables, marks `c`
+  // infeasible or clears it if it becomes trivial, and updates `*view` in place
+  // (if constraint `c` remains an active linear constraint).
   FeasibilityStatus FixVariablesExceedingRhs(
       int c, PresolveContext::MergedLinearConstraintView* view);
 
@@ -244,8 +247,8 @@ class CpConstraintPresolver {
   // size 2 into an implication instead of fully presolving it.
   ChangeStatus MarkConstraintAsFalseInternal(int c, std::string_view reason);
 
-  FeasibilityStatus AddLinear2ToModel(const LinearExpression2& linear2,
-                                      int64_t lb, int64_t ub);
+  ChangeStatus AddLinear2ToModel(const LinearExpression2& linear2, int64_t lb,
+                                 int64_t ub);
 
   PresolveContext* context_;
   SolutionCrush& solution_crush_;

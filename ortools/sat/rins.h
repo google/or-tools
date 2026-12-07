@@ -40,6 +40,7 @@ struct ReducedDomainNeighborhood {
       std::pair</*model_var*/ int, /*domain*/ std::pair<int64_t, int64_t>>>
       reduced_domain_vars;
   std::string source_info;
+  bool emphasis_lp = false;
 };
 
 // Helper method to create a RINS neighborhood by fixing variables with the same

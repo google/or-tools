@@ -14,6 +14,7 @@
 #include "ortools/sat/cp_model_checker.h"
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -502,12 +503,28 @@ TEST(LinearOverflowCheckerTest, TermContributions) {
 
 TEST(LinearOverflowCheckerTest, SumsAreValid) {
   const int64_t kHalfMax = kint64max / 2;
-  EXPECT_TRUE(LinearOverflowChecker::SumsAreValid(0, kHalfMax));
-  EXPECT_TRUE(LinearOverflowChecker::SumsAreValid(-kHalfMax, 0));
-  EXPECT_TRUE(LinearOverflowChecker::SumsAreValid(-1, kHalfMax - 1));
-  EXPECT_FALSE(LinearOverflowChecker::SumsAreValid(0, kHalfMax + 1));
-  EXPECT_FALSE(LinearOverflowChecker::SumsAreValid(-kHalfMax - 1, 0));
-  EXPECT_FALSE(LinearOverflowChecker::SumsAreValid(-1, kHalfMax));
+  EXPECT_TRUE((LinearOverflowChecker{.sum_min = 0, .sum_max = kHalfMax})
+                  .SumsAreValid());
+  EXPECT_TRUE((LinearOverflowChecker{.sum_min = -kHalfMax, .sum_max = 0})
+                  .SumsAreValid());
+  EXPECT_TRUE((LinearOverflowChecker{.sum_min = -1, .sum_max = kHalfMax - 1})
+                  .SumsAreValid());
+  EXPECT_FALSE((LinearOverflowChecker{.sum_min = 0, .sum_max = kHalfMax + 1})
+                   .SumsAreValid());
+  EXPECT_FALSE((LinearOverflowChecker{.sum_min = -kHalfMax - 1, .sum_max = 0})
+                   .SumsAreValid());
+  EXPECT_FALSE((LinearOverflowChecker{.sum_min = -1, .sum_max = kHalfMax})
+                   .SumsAreValid());
+
+  const int64_t kQuarterMax = kint64max / 4;
+  EXPECT_TRUE(
+      (LinearOverflowChecker{
+           .sum_min = -1, .sum_max = kQuarterMax - 1, .limit = kQuarterMax})
+          .SumsAreValid());
+  EXPECT_FALSE(
+      (LinearOverflowChecker{
+           .sum_min = -1, .sum_max = kQuarterMax, .limit = kQuarterMax})
+          .SumsAreValid());
 }
 
 TEST(LinearOverflowCheckerTest, CheckOffset) {
@@ -950,7 +967,7 @@ TEST(ValidateCpModelTest, IntervalMustAppearBeforeTheyAreUsed) {
       }
     }
   )pb");
-  EXPECT_THAT(ValidateCpModel(model, /*after_presolve=*/true),
+  EXPECT_THAT(ValidateCpModel(model, CpModelValidationMode::kPresolvedModel),
               HasSubstr("must appear before"));
 }
 
@@ -1117,14 +1134,14 @@ TEST(ValidateCpModelTest, ReservoirTimeExprsOverflow) {
     }
   )pb");
   EXPECT_THAT(ValidateCpModel(model_overflow),
-              HasSubstr("Potential integer overflow on time_expr"));
+              HasSubstr("Possible overflow in linear expression"));
 }
 
 TEST(ValidateCpModelTest, VariableModuloIntModOverflow) {
-  // Constant modulo with large dividend is valid (handled by fixed-mod
-  // propagator without decomposition).
+  // Constant modulo with dividend in [-kint64max / 4, kint64max / 4] is valid
+  // (handled by fixed-mod propagator without decomposition).
   const CpModelProto const_mod_ok = ParseTestProto(R"pb(
-    variables { domain: [ 0, 3000000000000000000 ] }
+    variables { domain: [ 0, 2000000000000000000 ] }
     variables { domain: [ 0, 10 ] }
     constraints {
       int_mod {
@@ -1136,12 +1153,13 @@ TEST(ValidateCpModelTest, VariableModuloIntModOverflow) {
   )pb");
   EXPECT_EQ(ValidateCpModel(const_mod_ok), "");
 
-  // Non-fixed modulo where `expr - prod - target` exceeds kint64max / 2 is
+  // Non-fixed modulo where each expression fits in [-kint64max / 4,
+  // kint64max / 4] but `expr - prod - target` exceeds kint64max / 2 is
   // rejected upfront.
   const CpModelProto var_mod_overflow = ParseTestProto(R"pb(
-    variables { domain: [ 0, 3000000000000000000 ] }
-    variables { domain: [ 1, 3000000000000000000 ] }
-    variables { domain: [ 0, 3000000000000000000 ] }
+    variables { domain: [ 0, 2000000000000000000 ] }
+    variables { domain: [ 1, 2000000000000000000 ] }
+    variables { domain: [ 0, 2000000000000000000 ] }
     constraints {
       int_mod {
         target { vars: 2 coeffs: 1 }
@@ -1172,6 +1190,165 @@ TEST(ValidateCpModelTest, VariableModuloIntModOverflow) {
   )pb");
   EXPECT_THAT(ValidateCpModel(enforced_var_mod_overflow),
               HasSubstr("Possible integer overflow in int_mod"));
+}
+
+TEST(ValidateCpModelTest, LinMaxDifferenceOverflow) {
+  const CpModelProto model_ok = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1000000000000000000 ] }
+    variables { domain: [ 0, 1000000000000000000 ] }
+    constraints {
+      lin_max {
+        target { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+      }
+    }
+  )pb");
+  EXPECT_EQ(ValidateCpModel(model_ok), "");
+
+  const CpModelProto model_overflow = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3000000000000000000 ] }
+    variables { domain: [ 0, 3000000000000000000 ] }
+    constraints {
+      lin_max {
+        target { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+      }
+    }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(model_overflow),
+              HasSubstr("Possible overflow in linear expression"));
+}
+
+TEST(ValidateCpModelTest, CumulativeCapacityAndSumDemandsOverflow) {
+  const CpModelProto cap_minus_demand_overflow = ParseTestProto(R"pb(
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 3000000000000000000 ] }
+    variables { domain: [ 0, 3000000000000000000 ] }
+    constraints {
+      interval {
+        start { vars: 0 coeffs: 1 }
+        size { offset: 1 }
+        end { vars: 0 coeffs: 1 offset: 1 }
+      }
+    }
+    constraints {
+      cumulative {
+        capacity { vars: 1 coeffs: 1 }
+        intervals: [ 0 ]
+        demands { vars: 2 coeffs: 1 }
+      }
+    }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(cap_minus_demand_overflow),
+              HasSubstr("Possible overflow in sum(demands) - capacity"));
+
+  const CpModelProto sum_demands_overflow = ParseTestProto(R"pb(
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 3000000000000000000 ] }
+    variables { domain: [ 0, 3000000000000000000 ] }
+    constraints {
+      interval {
+        start { vars: 0 coeffs: 1 }
+        size { offset: 1 }
+        end { vars: 0 coeffs: 1 offset: 1 }
+      }
+    }
+    constraints {
+      cumulative {
+        capacity { offset: 100 }
+        intervals: [ 0, 0 ]
+        demands { vars: 1 coeffs: 1 }
+        demands { vars: 2 coeffs: 1 }
+      }
+    }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(sum_demands_overflow),
+              HasSubstr("Possible overflow in sum(demands) - capacity"));
+
+  // Constant demand == constant capacity of 3e18: sum(demands) - capacity has
+  // offset 0 and satisfies the LinearExpressionProto overflow precondition.
+  const CpModelProto equal_large_constants_ok = ParseTestProto(R"pb(
+    variables { domain: [ 0, 10 ] }
+    constraints {
+      interval {
+        start { vars: 0 coeffs: 1 }
+        size { offset: 1 }
+        end { vars: 0 coeffs: 1 offset: 1 }
+      }
+    }
+    constraints {
+      cumulative {
+        capacity { offset: 3000000000000000000 }
+        intervals: [ 0 ]
+        demands { offset: 3000000000000000000 }
+      }
+    }
+  )pb");
+  EXPECT_EQ(ValidateCpModel(equal_large_constants_ok), "");
+}
+
+TEST(ValidateCpModelTest, IntDivExpressionOverflow) {
+  const CpModelProto model_overflow = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3000000000000000000 ] }
+    variables { domain: [ 0, 3000000000000000000 ] }
+    constraints {
+      int_div {
+        target { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { offset: 2 }
+      }
+    }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(model_overflow),
+              HasSubstr("Possible overflow in linear expression"));
+}
+
+TEST(ValidateCpModelTest, ValidateMappingModel) {
+  constexpr int64_t kHalfMax = std::numeric_limits<int64_t>::max() / 2;
+  auto add_var = [](CpModelProto& model, int64_t lb, int64_t ub) {
+    auto* v = model.add_variables();
+    v->add_domain(lb);
+    v->add_domain(ub);
+  };
+
+  // Sum of all variable domains exceeding kint64max is allowed in kMappingModel
+  // (which holds both original and presolve-created variables and never runs
+  // LP/cuts), while individual invalid variable domains are still rejected.
+  {
+    CpModelProto model;
+    add_var(model, 0, kHalfMax);
+    add_var(model, 0, kHalfMax);
+    add_var(model, 0, kHalfMax);
+    EXPECT_THAT(ValidateCpModel(model, CpModelValidationMode::kInputModel),
+                HasSubstr("sum of all variable domains"));
+    EXPECT_THAT(ValidateCpModel(model, CpModelValidationMode::kPresolvedModel),
+                HasSubstr("sum of all variable domains"));
+    EXPECT_EQ(ValidateCpModel(model, CpModelValidationMode::kMappingModel), "");
+
+    add_var(model, 0, kHalfMax + 1);
+    EXPECT_THAT(ValidateCpModel(model, CpModelValidationMode::kMappingModel),
+                HasSubstr("does not fall in"));
+  }
+
+  // Linear overflow preconditions remain strictly enforced in kMappingModel.
+  {
+    CpModelProto model;
+    auto* v0 = model.add_variables();
+    v0->add_domain(0);
+    v0->add_domain(0);
+    v0->add_domain(kHalfMax);
+    v0->add_domain(kHalfMax);
+    add_var(model, 0, 1);
+    auto* lin = model.add_constraints()->mutable_linear();
+    lin->add_vars(0);
+    lin->add_coeffs(1);
+    lin->add_vars(1);
+    lin->add_coeffs(-kHalfMax);
+    lin->add_domain(0);
+    lin->add_domain(0);
+    EXPECT_THAT(ValidateCpModel(model, CpModelValidationMode::kMappingModel),
+                HasSubstr("Possible integer overflow"));
+  }
 }
 
 }  // namespace

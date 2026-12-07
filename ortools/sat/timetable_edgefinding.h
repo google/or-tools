@@ -21,6 +21,7 @@
 #include "ortools/sat/intervals.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/scheduling_helpers.h"
+#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {

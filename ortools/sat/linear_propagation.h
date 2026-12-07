@@ -22,7 +22,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
 #include "absl/random/bit_gen_ref.h"
@@ -299,11 +298,10 @@ class LinearPropagator : public PropagatorInterface,
   void AddVarConstraintsToQueue(IntegerVariable var);
 
   // Returns false on conflict.
-  ABSL_MUST_USE_RESULT bool PropagateOneConstraint(int id);
-  ABSL_MUST_USE_RESULT bool PropagateInfeasibleConstraint(int id,
-                                                          IntegerValue slack);
-  ABSL_MUST_USE_RESULT bool ReportConflictingCycle();
-  ABSL_MUST_USE_RESULT bool DisassembleSubtree(int root_id, int num_tight);
+  [[nodiscard]] bool PropagateOneConstraint(int id);
+  [[nodiscard]] bool PropagateInfeasibleConstraint(int id, IntegerValue slack);
+  [[nodiscard]] bool ReportConflictingCycle();
+  [[nodiscard]] bool DisassembleSubtree(int root_id, int num_tight);
 
   // This loops over the given constraint and returns the coefficient of var and
   // NegationOf(next_var). Both should be non-zero (Checked).
@@ -379,6 +377,12 @@ class LinearPropagator : public PropagatorInterface,
   // Whether to only propagate linear constraints with exactly one non-fixed
   // variable. This only applies before the first conflict is detected.
   bool only_propagate_unit_linear_;
+
+  // Set when level-zero propagation is interrupted (e.g., by a temporary time
+  // limit during shaving) before draining all pending constraints. On the next
+  // level-zero Propagate() once the limit is no longer reached, all constraints
+  // are re-queued so no level-zero deductions are lost across backtracks.
+  bool level_zero_propagation_aborted_ = false;
 
   // Lin3 constraints that need to be processed to push lin2 bounds.
   SparseBitset<int> lin3_ids_;

@@ -670,8 +670,8 @@ void SolutionCrush::SetReservoirCircuitVars(
     int64_t level_change;
   };
   const int num_events = reservoir.time_exprs_size();
-  std::vector<ReservoirEventValues> active_event_values;
   const bool has_active_literals = !reservoir.active_literals().empty();
+  std::vector<ReservoirEventValues> active_event_values;
   for (int i = 0; i < num_events; ++i) {
     if (has_active_literals) {
       if (!HasValue(PositiveRef(reservoir.active_literals(i)))) return;

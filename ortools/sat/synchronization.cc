@@ -239,6 +239,37 @@ void SharedLPSolutionRepository::NewLPSolution(
   }
 }
 
+void SharedNearFeasibleSolutionRepository::AddSolution(
+    std::vector<int64_t> solution, int64_t num_violations,
+    absl::string_view info) {
+  SharedSolutionRepository<int64_t>::Solution sol;
+  sol.rank = num_violations;
+  sol.variable_values = std::move(solution);
+  sol.info = std::string(info);
+  Add(sol);
+}
+
+std::shared_ptr<const SharedSolutionRepository<int64_t>::Solution>
+SharedNearFeasibleSolutionRepository::GetStartingPoint(absl::BitGenRef random) {
+  absl::MutexLock mutex_lock(mutex_);
+  ++num_queried_;
+  tmp_indices_.clear();
+  for (int i = 0; i < solutions_.size(); ++i) {
+    if (solutions_[i]->num_selected_at_last_sync < kMaxStartsPerSolution) {
+      tmp_indices_.push_back(i);
+    }
+  }
+  if (tmp_indices_.empty()) return nullptr;
+  const int index =
+      tmp_indices_[absl::Uniform<int>(random, 0, tmp_indices_.size())];
+  solutions_[index]->num_selected++;
+  if (always_synchronize_) {
+    solutions_[index]->num_selected_at_last_sync =
+        solutions_[index]->num_selected;
+  }
+  return solutions_[index];
+}
+
 void SharedIncompleteSolutionManager::AddSolution(
     const std::vector<double>& lp_solution) {
   absl::MutexLock mutex_lock(mutex_);

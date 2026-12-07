@@ -702,6 +702,65 @@ TEST(ViolationLsSolverTest, ReinitializeAbortedByTimeLimitDoesNotCrash) {
   solver.GenerateTask(2)();
 }
 
+TEST(ViolationLsSolverTest, RestartsFromNearFeasiblePoolBeforeFirstSolution) {
+  // x + y == 5 and x - y == 2 have no integer solution, so the solver keeps
+  // restarting and never leaves the first solution phase.
+  CpModelProto model_proto;
+  for (int i = 0; i < 2; ++i) {
+    auto* var = model_proto.add_variables();
+    var->add_domain(0);
+    var->add_domain(10);
+  }
+  for (const int y_coeff : {1, -1}) {
+    auto* ct = model_proto.add_constraints()->mutable_linear();
+    ct->add_vars(0);
+    ct->add_coeffs(1);
+    ct->add_vars(1);
+    ct->add_coeffs(y_coeff);
+    const int rhs = y_coeff == 1 ? 5 : 2;
+    ct->add_domain(rhs);
+    ct->add_domain(rhs);
+  }
+
+  Model model;
+  SatParameters params;
+  params.set_feasibility_jump_restart_factor(1);
+  params.set_feasibility_jump_batch_dtime(1e-4);
+  *model.GetOrCreate<SatParameters>() = params;
+
+  auto* shared_time_limit = model.GetOrCreate<ModelSharedTimeLimit>();
+  SharedResponseManager shared_response(&model);
+  SharedBoundsManager shared_bounds(model_proto);
+  SharedClausesManager shared_clauses(/*always_synchronize=*/true);
+  SharedLsSolutionRepository shared_hints;
+  SharedStatTables stat_tables;
+  auto ls_states = std::make_shared<SharedLsStates>("ls", params, &stat_tables);
+
+  SharedNearFeasibleSolutionRepository near_feasible;
+  near_feasible.AddSolution({3, 2}, /*num_violations=*/1, "test_producer");
+  near_feasible.Synchronize();
+
+  ViolationLsSolver solver("ls", /*find_first_solution=*/true,
+                           /*improve_solutions=*/false, model_proto, params,
+                           ls_states, shared_time_limit, &shared_response,
+                           &shared_bounds, &shared_clauses, &shared_hints,
+                           &stat_tables, /*active_constraints=*/nullptr,
+                           &near_feasible);
+
+  bool started_from_pool = false;
+  for (int t = 0; t < 64; ++t) {
+    auto task = solver.GenerateTask(t);
+    // The state is reserved by GenerateTask() and stays owned by ls_states.
+    LsState* state = ViolationLsSolverTestPeer::State(solver);
+    ASSERT_NE(state, nullptr);
+    task();
+    if (state->start_info == "test_producer") started_from_pool = true;
+  }
+  EXPECT_TRUE(started_from_pool);
+  EXPECT_GT(near_feasible.num_queried(), 0);
+  EXPECT_FALSE(shared_response.HasFeasibleSolution());
+}
+
 TEST(ViolationLsSolverTest, StopsMidBatchWhenTimeLimitIsStopped) {
   const CpModelProto proto = PigeonholeProblem(30);
   SatParameters params;

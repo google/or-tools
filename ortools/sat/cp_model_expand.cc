@@ -229,9 +229,20 @@ void ExpandEnforcedAtMostOneOrExactlyOneConstraint(
   }
   const auto& src = ct.has_at_most_one() ? ct.at_most_one().literals()
                                          : ct.exactly_one().literals();
-  tmp_literals->assign(src.begin(), src.end());
+  if (ct.has_at_most_one() && src.size() <= 1) {
+    context->ClearConstraint(c);
+    return;
+  }
+  tmp_literals->clear();
+  tmp_literals->reserve(src.size());
+  for (const int lit : src) {
+    tmp_literals->push_back(context->GetLiteralRepresentative(lit));
+  }
   const int64_t lb = ct.has_at_most_one() ? 0 : 1;
   context->ModifyConstraint(c, [&](ConstraintProto* mutable_ct) {
+    for (int& lit : *mutable_ct->mutable_enforcement_literal()) {
+      lit = context->GetLiteralRepresentative(lit);
+    }
     LiteralsToLinear(*tmp_literals, lb, /*ub=*/1, mutable_ct->mutable_linear());
   });
 }

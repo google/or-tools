@@ -42,6 +42,7 @@
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_parameters.pb.h"
+#include "ortools/sat/sat_trail.h"
 #include "ortools/util/fp_utils_testing.h"
 #include "ortools/util/sorted_interval_list.h"
 #include "ortools/util/strong_integers.h"
@@ -2912,6 +2913,235 @@ TEST(ImpliedBoundsProcessorTest,
   term.bound_diff = kMaxIntegerValue;
   EXPECT_FALSE(
       processor.DecomposeWithImpliedLowerBound(term, bool_term, slack_term));
+}
+
+TEST(CutsOverflowTest,
+     ApplyWithPostprocessingRejectsExtremeInt128RhsWhenDivisorIsOne) {
+  Model model;
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 1));
+  GUBHelper helper(&model);
+  const auto scale_by_two = [](IntegerValue v) { return 2 * v; };
+
+  for (const absl::int128 extreme_rhs :
+       {absl::Int128Max(), absl::Int128Max() - 1, absl::Int128Min(),
+        absl::Int128Min() + 1, absl::Int128Min() + 2}) {
+    CutData data;
+    ASSERT_TRUE(data.FillFromParallelVectors(
+        IntegerValue(0), {x}, {IntegerValue(1)}, {0.5}, {IntegerValue(0)},
+        {IntegerValue(1)}));
+    data.rhs = extreme_rhs;
+    EXPECT_FALSE(helper.ApplyWithPostprocessing(scale_by_two, IntegerValue(1),
+                                                nullptr, &data));
+    EXPECT_EQ(data.rhs, extreme_rhs);
+  }
+}
+
+TEST(ImpliedBoundsProcessorTest, SeparateAmoImpliedBoundCut) {
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_use_implied_bounds(true);
+  auto* integer_encoder = model.GetOrCreate<IntegerEncoder>();
+  auto* implied_bounds = model.GetOrCreate<ImpliedBounds>();
+  auto* implications = model.GetOrCreate<BinaryImplicationGraph>();
+
+  const IntegerVariable x = model.Add(NewIntegerVariable(10, 100));
+  const BooleanVariable b1 = model.Add(NewBooleanVariable());
+  const BooleanVariable b2 = model.Add(NewBooleanVariable());
+  const BooleanVariable b3 = model.Add(NewBooleanVariable());
+  const BooleanVariable b4 = model.Add(NewBooleanVariable());
+  const IntegerVariable v1 = model.Add(NewIntegerVariable(0, 1));
+  const IntegerVariable v2 = model.Add(NewIntegerVariable(0, 1));
+  integer_encoder->AssociateToIntegerEqualValue(Literal(b1, true), v1,
+                                                IntegerValue(1));
+  integer_encoder->AssociateToIntegerEqualValue(Literal(b2, true), v2,
+                                                IntegerValue(1));
+  // Stored AMO (size > at_most_one_max_expansion_size=3):
+  // b1 + b2 + b3 + b4 <= 1, with b1 => x >= 20 (diff 10) and b2 => x >= 25
+  // (diff 15).
+  ASSERT_TRUE(
+      implications->AddAtMostOne({Literal(b1, true), Literal(b2, true),
+                                  Literal(b3, true), Literal(b4, true)}));
+  ASSERT_TRUE(implications->HasAtMostOnes());
+  implied_bounds->Add(Literal(b1, true),
+                      IntegerLiteral::GreaterOrEqual(x, IntegerValue(20)));
+  implied_bounds->Add(Literal(b2, true),
+                      IntegerLiteral::GreaterOrEqual(x, IntegerValue(25)));
+
+  auto* processor = model.GetOrCreate<ImpliedBoundsProcessor>();
+  // Individual IBs are respected: 10 + 10*0.4 = 14 <= 18 and 10 + 15*0.5 = 17.5
+  // <= 18, while the AMO cut requires x >= 10 + 10*0.4 + 15*0.5 = 21.5 > 18.
+  InitializeLpValues({18.0, 0.4, 0.5}, &model);
+  auto* manager = model.GetOrCreate<LinearConstraintManager>();
+  processor->RecomputeCacheAndSeparateSomeImpliedBoundCuts({x, v1, v2},
+                                                           manager->LpValues());
+
+  processor->IbCutPool().TransferToManager(manager);
+  EXPECT_EQ(manager->num_cuts(), 0);
+  processor->AmoIbCutPool().TransferToManager(manager);
+  ASSERT_EQ(manager->num_cuts(), 1);
+  EXPECT_EQ(manager->type_to_num_cuts().at("IB_AMO"), 1);
+  EXPECT_EQ(manager->AllConstraints().front().constraint.DebugString(),
+            "10 <= 1*I0 -10*I1 -15*I2 <= 100");
+
+  // When the AMO itself is violated by the LP (0.7 + 0.7 = 1.4 > 1), do not
+  // emit IB_AMO.
+  InitializeLpValues({18.0, 0.7, 0.7}, &model);
+  LinearConstraintManager manager2(&model);
+  processor->RecomputeCacheAndSeparateSomeImpliedBoundCuts({x, v1, v2},
+                                                           manager2.LpValues());
+  processor->AmoIbCutPool().TransferToManager(&manager2);
+  EXPECT_EQ(manager2.num_cuts(), 0);
+
+  // When an uncached literal view is fixed at level zero (e.g. via reduced-cost
+  // fixing with stale LP values), skip it without triggering a DCHECK in
+  // GetLiteralIndexForView / IntegerEncoder::Canonicalize.
+  const IntegerVariable v3 = model.Add(NewIntegerVariable(0, 1));
+  integer_encoder->AssociateToIntegerEqualValue(Literal(b3, true), v3,
+                                                IntegerValue(1));
+  implied_bounds->Add(Literal(b3, true),
+                      IntegerLiteral::GreaterOrEqual(x, IntegerValue(30)));
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  ASSERT_TRUE(integer_trail->Enqueue(
+      IntegerLiteral::LowerOrEqual(v3, IntegerValue(0)), {}, {}));
+  InitializeLpValues({18.0, 0.4, 0.5, 0.05}, &model);
+  LinearConstraintManager manager3(&model);
+  processor->RecomputeCacheAndSeparateSomeImpliedBoundCuts({x, v1, v2, v3},
+                                                           manager3.LpValues());
+  processor->AmoIbCutPool().TransferToManager(&manager3);
+  ASSERT_EQ(manager3.num_cuts(), 1);
+  EXPECT_EQ(manager3.AllConstraints().front().constraint.DebugString(),
+            "10 <= 1*I0 -10*I1 -15*I2 <= 100");
+}
+
+TEST(ImpliedBoundsProcessorTest,
+     SeparateAmoImpliedBoundCutNegatedViewsAndEquivDedup) {
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_use_implied_bounds(true);
+  auto* integer_encoder = model.GetOrCreate<IntegerEncoder>();
+  auto* implied_bounds = model.GetOrCreate<ImpliedBounds>();
+  auto* implications = model.GetOrCreate<BinaryImplicationGraph>();
+
+  // Target is -x (implied upper bounds on x <= 20).
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 20));
+  const BooleanVariable b1 = model.Add(NewBooleanVariable());
+  const BooleanVariable b1_dup = model.Add(NewBooleanVariable());
+  const BooleanVariable b2 = model.Add(NewBooleanVariable());
+  const BooleanVariable b3 = model.Add(NewBooleanVariable());
+  const BooleanVariable b4 = model.Add(NewBooleanVariable());
+  const IntegerVariable v1 = model.Add(NewIntegerVariable(0, 1));
+  const IntegerVariable v1_dup = model.Add(NewIntegerVariable(0, 1));
+  const IntegerVariable v2 = model.Add(NewIntegerVariable(0, 1));
+  integer_encoder->AssociateToIntegerEqualValue(Literal(b1, true), v1,
+                                                IntegerValue(1));
+  integer_encoder->AssociateToIntegerEqualValue(Literal(b1_dup, true), v1_dup,
+                                                IntegerValue(1));
+  integer_encoder->AssociateToIntegerEqualValue(Literal(b2, true), v2,
+                                                IntegerValue(1));
+
+  // b1 <=> b1_dup, and stored AMO(b1, ~b2, b3, b4).
+  ASSERT_TRUE(
+      implications->AddBinaryClause(Literal(b1, false), Literal(b1_dup, true)));
+  ASSERT_TRUE(
+      implications->AddBinaryClause(Literal(b1_dup, false), Literal(b1, true)));
+  ASSERT_TRUE(implications->DetectEquivalences());
+  ASSERT_TRUE(
+      implications->AddAtMostOne({Literal(b1, true), Literal(b2, false),
+                                  Literal(b3, true), Literal(b4, true)}));
+  ASSERT_TRUE(implications->HasAtMostOnes());
+
+  // b1 => x <= 14 (diff 6 on -x), b1_dup => x <= 10 (diff 10 on -x),
+  // ~b2 => x <= 12 (diff 8 on -x). Dedup keeps max diff 10 for {b1, b1_dup}.
+  implied_bounds->Add(Literal(b1, true),
+                      IntegerLiteral::LowerOrEqual(x, IntegerValue(14)));
+  implied_bounds->Add(Literal(b1_dup, true),
+                      IntegerLiteral::LowerOrEqual(x, IntegerValue(10)));
+  implied_bounds->Add(Literal(b2, false),
+                      IntegerLiteral::LowerOrEqual(x, IntegerValue(12)));
+
+  auto* processor = model.GetOrCreate<ImpliedBoundsProcessor>();
+  // x = 15 (-x = -15, slack = 5), v1 = v1_dup = 0.4, ~b2 = 1 - v2 = 0.5
+  // (v2 = 0.5). AMO cut: 10*b1 + 8*(1 - b2) - (-x) <= 20 => x + 10*b1 - 8*b2
+  // <= 12.
+  InitializeLpValues({15.0, 0.4, 0.4, 0.5}, &model);
+  auto* manager = model.GetOrCreate<LinearConstraintManager>();
+  processor->RecomputeCacheAndSeparateSomeImpliedBoundCuts({x, v1, v1_dup, v2},
+                                                           manager->LpValues());
+
+  processor->AmoIbCutPool().TransferToManager(manager);
+  ASSERT_EQ(manager->num_cuts(), 1);
+  EXPECT_EQ(manager->type_to_num_cuts().at("IB_AMO"), 1);
+  const LinearConstraint& cut = manager->AllConstraints().front().constraint;
+  // Verify validity on every feasible (b1, b2, x) assignment.
+  for (int b1_val : {0, 1}) {
+    for (int b2_val : {0, 1}) {
+      if (b1_val + (1 - b2_val) > 1) continue;
+      int max_x = 20;
+      if (b1_val == 1) max_x = std::min(max_x, 10);
+      if (b2_val == 0) max_x = std::min(max_x, 12);
+      int64_t lhs = 0;
+      for (int i = 0; i < cut.num_terms; ++i) {
+        const IntegerVariable v = cut.vars[i];
+        int64_t val = 0;
+        if (v == x)
+          val = max_x;
+        else if (v == v1 || v == v1_dup)
+          val = b1_val;
+        else if (v == v2)
+          val = b2_val;
+        lhs += cut.coeffs[i].value() * val;
+      }
+      EXPECT_LE(lhs, cut.ub.value());
+      EXPECT_GE(lhs, cut.lb.value());
+    }
+  }
+  // Verify violation at the LP point (x=15, b1=0.4, b2=0.5).
+  double lp_lhs = 0.0;
+  for (int i = 0; i < cut.num_terms; ++i) {
+    lp_lhs += static_cast<double>(cut.coeffs[i].value()) *
+              manager->LpValues()[cut.vars[i]];
+  }
+  EXPECT_GT(lp_lhs, static_cast<double>(cut.ub.value()) + 1.0);
+}
+
+TEST(ImpliedBoundsProcessorTest,
+     SeparateAmoImpliedBoundCutSkippedAtNonZeroLevel) {
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_use_implied_bounds(true);
+  auto* integer_encoder = model.GetOrCreate<IntegerEncoder>();
+  auto* implied_bounds = model.GetOrCreate<ImpliedBounds>();
+  auto* implications = model.GetOrCreate<BinaryImplicationGraph>();
+  auto* trail = model.GetOrCreate<Trail>();
+
+  const IntegerVariable x = model.Add(NewIntegerVariable(10, 100));
+  const BooleanVariable b1 = model.Add(NewBooleanVariable());
+  const BooleanVariable b2 = model.Add(NewBooleanVariable());
+  const BooleanVariable b3 = model.Add(NewBooleanVariable());
+  const BooleanVariable b4 = model.Add(NewBooleanVariable());
+  const BooleanVariable dec = model.Add(NewBooleanVariable());
+  const IntegerVariable v1 = model.Add(NewIntegerVariable(0, 1));
+  const IntegerVariable v2 = model.Add(NewIntegerVariable(0, 1));
+  integer_encoder->AssociateToIntegerEqualValue(Literal(b1, true), v1,
+                                                IntegerValue(1));
+  integer_encoder->AssociateToIntegerEqualValue(Literal(b2, true), v2,
+                                                IntegerValue(1));
+  ASSERT_TRUE(
+      implications->AddAtMostOne({Literal(b1, true), Literal(b2, true),
+                                  Literal(b3, true), Literal(b4, true)}));
+  ASSERT_TRUE(implications->HasAtMostOnes());
+  implied_bounds->Add(Literal(b1, true),
+                      IntegerLiteral::GreaterOrEqual(x, IntegerValue(20)));
+  implied_bounds->Add(Literal(b2, true),
+                      IntegerLiteral::GreaterOrEqual(x, IntegerValue(25)));
+
+  trail->EnqueueSearchDecision(Literal(dec, true));
+  ASSERT_GT(trail->CurrentDecisionLevel(), 0);
+
+  auto* processor = model.GetOrCreate<ImpliedBoundsProcessor>();
+  InitializeLpValues({18.0, 0.4, 0.5}, &model);
+  auto* manager = model.GetOrCreate<LinearConstraintManager>();
+  processor->RecomputeCacheAndSeparateSomeImpliedBoundCuts({x, v1, v2},
+                                                           manager->LpValues());
+  processor->AmoIbCutPool().TransferToManager(manager);
+  EXPECT_EQ(manager->num_cuts(), 0);
 }
 
 }  // namespace

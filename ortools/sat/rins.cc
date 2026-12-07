@@ -64,6 +64,19 @@ void RecordLPRelaxationValues(Model* model) {
       relaxation_values[proto_var] = (*lp_values)[var];
     }
   }
+  if (!lp_solutions->HasContinuousVariables()) {
+    if (const auto* continuous = model->Get<ContinuousVariables>();
+        continuous != nullptr && continuous->num_continuous > 0) {
+      std::vector<bool> is_continuous(mapping->NumProtoVariables(), false);
+      for (int v = 0; v < mapping->NumProtoVariables(); ++v) {
+        if (mapping->IsInteger(v) &&
+            continuous->IsContinuous(mapping->Integer(v))) {
+          is_continuous[v] = true;
+        }
+      }
+      lp_solutions->MaybeSetContinuousVariables(std::move(is_continuous));
+    }
+  }
 
   lp_solutions->NewLPSolution(std::move(relaxation_values));
 }
@@ -138,17 +151,43 @@ void FillRinsNeighborhood(absl::Span<const int64_t> solution,
 }
 
 void FillRensNeighborhood(absl::Span<const double> relaxation_values,
-                          double difficulty, absl::BitGenRef random,
+                          const std::vector<bool>& skip_vars, double difficulty,
+                          absl::BitGenRef random,
                           ReducedDomainNeighborhood& reduced_domains) {
-  std::vector<VarWeight> var_fractionality_pairs;
-  for (int model_var = 0; model_var < relaxation_values.size(); ++model_var) {
-    const double relaxation_value = relaxation_values[model_var];
-    if (relaxation_value == std::numeric_limits<double>::infinity()) continue;
+  // On continuous MIPs, fixing 0-valued setup/indicator variables to 0 often
+  // makes the subproblem infeasible, whereas fixing nonzero integer LP values
+  // before 0s is easier to complete. Alternate with standard tie-breaking on
+  // 50% of calls.
+  const bool prefer_fix_nonzero =
+      !skip_vars.empty() && absl::Bernoulli(random, 0.5);
+  auto collect_pairs = [&](bool apply_skip) {
+    std::vector<VarWeight> pairs;
+    for (int model_var = 0; model_var < relaxation_values.size(); ++model_var) {
+      if (apply_skip && model_var < skip_vars.size() && skip_vars[model_var]) {
+        continue;
+      }
+      const double relaxation_value = relaxation_values[model_var];
+      if (relaxation_value == std::numeric_limits<double>::infinity()) continue;
 
-    const double pertubation = absl::Uniform(random, -kEpsilon, kEpsilon);
-    var_fractionality_pairs.push_back(
-        {model_var, std::abs(std::round(relaxation_value) - relaxation_value) +
-                        pertubation});
+      const double pertubation = absl::Uniform(random, -kEpsilon, kEpsilon);
+      const double frac =
+          std::abs(std::round(relaxation_value) - relaxation_value);
+      double weight = frac + pertubation;
+      if (prefer_fix_nonzero) {
+        if (frac > 1e-4) {
+          weight += 2e-3;
+        } else if (std::abs(relaxation_value) < 0.5) {
+          weight += 1e-3;
+        }
+      }
+      pairs.push_back({model_var, weight});
+    }
+    return pairs;
+  };
+  std::vector<VarWeight> var_fractionality_pairs =
+      collect_pairs(/*apply_skip=*/!skip_vars.empty());
+  if (var_fractionality_pairs.empty() && !skip_vars.empty()) {
+    var_fractionality_pairs = collect_pairs(/*apply_skip=*/false);
   }
   std::sort(var_fractionality_pairs.begin(), var_fractionality_pairs.end());
   const int target_size = static_cast<int>(
@@ -206,9 +245,10 @@ ReducedDomainNeighborhood GetRinsRensNeighborhood(
                         : GetIncompleteSolutionValues(incomplete_solutions);
   if (relaxation_values.empty()) return reduced_domains;  // Not generated.
 
+  const bool has_feasible_solution =
+      response_manager != nullptr && response_manager->HasFeasibleSolution();
   std::bernoulli_distribution three_out_of_four(0.75);
-  if (response_manager != nullptr && response_manager->HasFeasibleSolution() &&
-      three_out_of_four(random)) {  // Rins.
+  if (has_feasible_solution && three_out_of_four(random)) {  // Rins.
     std::shared_ptr<const SharedSolutionRepository<int64_t>::Solution>
         solution =
             response_manager->SolutionPool().GetSolutionToImprove(random);
@@ -216,7 +256,13 @@ ReducedDomainNeighborhood GetRinsRensNeighborhood(
                          difficulty, random, reduced_domains);
     reduced_domains.source_info = "rins_";
   } else {  // Rens.
-    FillRensNeighborhood(relaxation_values, difficulty, random,
+    // Skip continuous variables in RENS so they remain free for LP completion
+    // instead of being fixed or narrowed to [floor, ceil]. Before a feasible
+    // solution exists on a continuous MIP, emphasize LP solving on the RENS
+    // subproblem; once a solution exists, keep fast level-0 RENS.
+    const std::vector<bool>& skip_vars = lp_solutions->ContinuousVariables();
+    reduced_domains.emphasis_lp = !has_feasible_solution && !skip_vars.empty();
+    FillRensNeighborhood(relaxation_values, skip_vars, difficulty, random,
                          reduced_domains);
     reduced_domains.source_info = "rens_";
   }

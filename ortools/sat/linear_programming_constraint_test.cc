@@ -1129,6 +1129,367 @@ TEST(LinearProgrammingConstraintTest,
   EXPECT_FALSE(incomplete_solutions->HasSolution());
 }
 
+TEST(LinearProgrammingConstraintTest,
+     ContinuousLpCompletionTightensInequalityAndFindsSolution) {
+  CpModelProto proto;
+  auto* y_proto = proto.add_variables();
+  y_proto->add_domain(0);
+  y_proto->add_domain(1);
+  auto* x1_proto = proto.add_variables();
+  x1_proto->add_domain(0);
+  x1_proto->add_domain(1000);
+  auto* x2_proto = proto.add_variables();
+  x2_proto->add_domain(0);
+  x2_proto->add_domain(1000);
+  // y + 2*x1 >= 4 (coprime coeffs) -> with y = 1, LP gives x1 = 1.5.
+  {
+    auto* lin = proto.add_constraints()->mutable_linear();
+    lin->add_vars(0);
+    lin->add_coeffs(1);
+    lin->add_vars(1);
+    lin->add_coeffs(2);
+    lin->add_domain(4);
+    lin->add_domain(100000);
+  }
+  // 3*x2 - 2*x1 >= -3 (coprime coeffs) -> at x1 = 1.5, x2 = 0; basic rounding
+  // (x1=2, x2=0) gives -4 < -3 (infeasible). Inward margin pushes x1 >= 2 and
+  // 3*x2 - 2*x1 >= -0.5, yielding a feasible completion (y=1, x1=2, x2=1).
+  {
+    auto* lin = proto.add_constraints()->mutable_linear();
+    lin->add_vars(2);
+    lin->add_coeffs(3);
+    lin->add_vars(1);
+    lin->add_coeffs(-2);
+    lin->add_domain(-3);
+    lin->add_domain(100000);
+  }
+  proto.mutable_objective()->add_vars(1);
+  proto.mutable_objective()->add_coeffs(1);
+  proto.mutable_objective()->add_vars(2);
+  proto.mutable_objective()->add_coeffs(10);
+
+  Model m;
+  auto* params = m.GetOrCreate<SatParameters>();
+  params->set_linearization_level(2);
+  params->set_add_lp_constraints_lazily(false);
+  params->set_cut_level(0);
+  auto* response_manager = m.GetOrCreate<SharedResponseManager>();
+  response_manager->InitializeObjective(proto);
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &m);
+  const auto* mapping = m.Get<CpModelMapping>();
+  const IntegerVariable y = mapping->Integer(0);
+  const IntegerVariable x1 = mapping->Integer(1);
+  const IntegerVariable x2 = mapping->Integer(2);
+  const IntegerVariable obj = m.Add(NewIntegerVariable(0, 100000));
+  auto* continuous = m.GetOrCreate<ContinuousVariables>();
+  continuous->MarkContinuous(x1);
+  continuous->MarkContinuous(x2);
+
+  std::vector<IntegerVariable> lp_vars = {y, x1, x2};
+  std::sort(lp_vars.begin(), lp_vars.end());
+  LinearProgrammingConstraint* lp =
+      new LinearProgrammingConstraint(&m, lp_vars);
+  m.TakeOwnership(lp);
+  {
+    LinearConstraintBuilder ct(IntegerValue(4), kMaxIntegerValue);
+    ct.AddTerm(y, IntegerValue(1));
+    ct.AddTerm(x1, IntegerValue(2));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  {
+    LinearConstraintBuilder ct(IntegerValue(-3), kMaxIntegerValue);
+    ct.AddTerm(x2, IntegerValue(3));
+    ct.AddTerm(x1, IntegerValue(-2));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  lp->SetObjectiveCoefficient(x1, IntegerValue(1));
+  lp->SetObjectiveCoefficient(x2, IntegerValue(10));
+  lp->SetMainObjectiveVariable(obj);
+  lp->RegisterWith(&m);
+
+  ASSERT_TRUE(lp->Propagate());
+  ASSERT_TRUE(lp->HasSolution());
+  EXPECT_NEAR(lp->GetSolutionValue(y), 1.0, 1e-6);
+  EXPECT_NEAR(lp->GetSolutionValue(x1), 1.5, 1e-6);
+  EXPECT_NEAR(lp->GetSolutionValue(x2), 0.0, 1e-6);
+  EXPECT_TRUE(response_manager->HasFeasibleSolution());
+}
+
+TEST(LinearProgrammingConstraintTest,
+     ContinuousLpCompletionFallsBackAndRestoresStateOnDualUnbounded) {
+  CpModelProto proto;
+  auto* y_proto = proto.add_variables();
+  y_proto->add_domain(0);
+  y_proto->add_domain(1);
+  auto* x1_proto = proto.add_variables();
+  x1_proto->add_domain(0);
+  x1_proto->add_domain(100);
+  auto* x2_proto = proto.add_variables();
+  x2_proto->add_domain(0);
+  x2_proto->add_domain(100);
+  {
+    auto* lin = proto.add_constraints()->mutable_linear();
+    lin->add_vars(0);
+    lin->add_coeffs(1);
+    lin->add_vars(1);
+    lin->add_coeffs(2);
+    lin->add_domain(4);
+    lin->add_domain(1000);
+  }
+  {
+    auto* lin = proto.add_constraints()->mutable_linear();
+    lin->add_vars(2);
+    lin->add_coeffs(3);
+    lin->add_vars(1);
+    lin->add_coeffs(-2);
+    lin->add_domain(-3);
+    lin->add_domain(1000);
+  }
+  // 2*x1 + x2 <= 5 -> inward margin 1.5 tightens to 2*x1 + x2 <= 3.5, which
+  // conflicts with 1-term tightened x1 >= 2 and triggers Pass 1 infeasibility
+  // -> Pass 2 retry without touching main LP state.
+  {
+    auto* lin = proto.add_constraints()->mutable_linear();
+    lin->add_vars(1);
+    lin->add_coeffs(2);
+    lin->add_vars(2);
+    lin->add_coeffs(1);
+    lin->add_domain(-1000);
+    lin->add_domain(5);
+  }
+  proto.mutable_objective()->add_vars(1);
+  proto.mutable_objective()->add_coeffs(1);
+  proto.mutable_objective()->add_vars(2);
+  proto.mutable_objective()->add_coeffs(10);
+
+  Model m;
+  auto* params = m.GetOrCreate<SatParameters>();
+  params->set_linearization_level(2);
+  params->set_add_lp_constraints_lazily(false);
+  params->set_cut_level(0);
+  auto* response_manager = m.GetOrCreate<SharedResponseManager>();
+  response_manager->InitializeObjective(proto);
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &m);
+  const auto* mapping = m.Get<CpModelMapping>();
+  const IntegerVariable y = mapping->Integer(0);
+  const IntegerVariable x1 = mapping->Integer(1);
+  const IntegerVariable x2 = mapping->Integer(2);
+  const IntegerVariable obj = m.Add(NewIntegerVariable(0, 10000));
+  auto* continuous = m.GetOrCreate<ContinuousVariables>();
+  continuous->MarkContinuous(x1);
+  continuous->MarkContinuous(x2);
+
+  std::vector<IntegerVariable> lp_vars = {y, x1, x2};
+  std::sort(lp_vars.begin(), lp_vars.end());
+  LinearProgrammingConstraint* lp =
+      new LinearProgrammingConstraint(&m, lp_vars);
+  m.TakeOwnership(lp);
+  {
+    LinearConstraintBuilder ct(IntegerValue(4), kMaxIntegerValue);
+    ct.AddTerm(y, IntegerValue(1));
+    ct.AddTerm(x1, IntegerValue(2));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  {
+    LinearConstraintBuilder ct(IntegerValue(-3), kMaxIntegerValue);
+    ct.AddTerm(x2, IntegerValue(3));
+    ct.AddTerm(x1, IntegerValue(-2));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  {
+    LinearConstraintBuilder ct(kMinIntegerValue, IntegerValue(5));
+    ct.AddTerm(x1, IntegerValue(2));
+    ct.AddTerm(x2, IntegerValue(1));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  lp->SetObjectiveCoefficient(x1, IntegerValue(1));
+  lp->SetObjectiveCoefficient(x2, IntegerValue(10));
+  lp->SetMainObjectiveVariable(obj);
+  lp->RegisterWith(&m);
+
+  ASSERT_TRUE(lp->Propagate());
+  ASSERT_TRUE(lp->HasSolution());
+  EXPECT_NEAR(lp->GetSolutionValue(x1), 1.5, 1e-6);
+  EXPECT_FALSE(response_manager->HasFeasibleSolution());
+
+  auto* integer_trail = m.GetOrCreate<IntegerTrail>();
+  ASSERT_TRUE(integer_trail->Enqueue(
+      IntegerLiteral::GreaterOrEqual(x1, IntegerValue(2)), {}, {}));
+  ASSERT_TRUE(integer_trail->Enqueue(
+      IntegerLiteral::GreaterOrEqual(x2, IntegerValue(1)), {}, {}));
+  ASSERT_TRUE(lp->Propagate());
+  EXPECT_NEAR(lp->GetSolutionValue(x1), 2.0, 1e-6);
+  EXPECT_NEAR(lp->GetSolutionValue(x2), 1.0, 1e-6);
+  EXPECT_TRUE(response_manager->HasFeasibleSolution());
+}
+
+TEST(LinearProgrammingConstraintTest,
+     ContinuousLpCompletionWorksWhenAllLpVarsAreContinuous) {
+  CpModelProto proto;
+  auto* x1_proto = proto.add_variables();
+  x1_proto->add_domain(0);
+  x1_proto->add_domain(1000);
+  auto* x2_proto = proto.add_variables();
+  x2_proto->add_domain(0);
+  x2_proto->add_domain(1000);
+  // 2*x1 - x2 >= 3 (coprime coeffs) -> LP gives x1 = 1.5, x2 = 0.
+  {
+    auto* lin = proto.add_constraints()->mutable_linear();
+    lin->add_vars(0);
+    lin->add_coeffs(2);
+    lin->add_vars(1);
+    lin->add_coeffs(-1);
+    lin->add_domain(3);
+    lin->add_domain(100000);
+  }
+  {
+    auto* lin = proto.add_constraints()->mutable_linear();
+    lin->add_vars(1);
+    lin->add_coeffs(3);
+    lin->add_vars(0);
+    lin->add_coeffs(-2);
+    lin->add_domain(-3);
+    lin->add_domain(100000);
+  }
+  proto.mutable_objective()->add_vars(0);
+  proto.mutable_objective()->add_coeffs(1);
+  proto.mutable_objective()->add_vars(1);
+  proto.mutable_objective()->add_coeffs(10);
+
+  Model m;
+  auto* params = m.GetOrCreate<SatParameters>();
+  params->set_linearization_level(2);
+  params->set_add_lp_constraints_lazily(false);
+  params->set_cut_level(0);
+  auto* response_manager = m.GetOrCreate<SharedResponseManager>();
+  response_manager->InitializeObjective(proto);
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &m);
+  const auto* mapping = m.Get<CpModelMapping>();
+  const IntegerVariable x1 = mapping->Integer(0);
+  const IntegerVariable x2 = mapping->Integer(1);
+  const IntegerVariable obj = m.Add(NewIntegerVariable(0, 100000));
+  auto* continuous = m.GetOrCreate<ContinuousVariables>();
+  continuous->MarkContinuous(x1);
+  continuous->MarkContinuous(x2);
+
+  std::vector<IntegerVariable> lp_vars = {x1, x2};
+  std::sort(lp_vars.begin(), lp_vars.end());
+  LinearProgrammingConstraint* lp =
+      new LinearProgrammingConstraint(&m, lp_vars);
+  m.TakeOwnership(lp);
+  {
+    LinearConstraintBuilder ct(IntegerValue(3), kMaxIntegerValue);
+    ct.AddTerm(x1, IntegerValue(2));
+    ct.AddTerm(x2, IntegerValue(-1));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  {
+    LinearConstraintBuilder ct(IntegerValue(-3), kMaxIntegerValue);
+    ct.AddTerm(x2, IntegerValue(3));
+    ct.AddTerm(x1, IntegerValue(-2));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  lp->SetObjectiveCoefficient(x1, IntegerValue(1));
+  lp->SetObjectiveCoefficient(x2, IntegerValue(10));
+  lp->SetMainObjectiveVariable(obj);
+  lp->RegisterWith(&m);
+
+  ASSERT_TRUE(lp->Propagate());
+  ASSERT_TRUE(lp->HasSolution());
+  EXPECT_NEAR(lp->GetSolutionValue(x1), 1.5, 1e-6);
+  EXPECT_NEAR(lp->GetSolutionValue(x2), 0.0, 1e-6);
+  EXPECT_FALSE(lp->SolutionIsInteger());
+  EXPECT_TRUE(response_manager->HasFeasibleSolution());
+}
+
+TEST(LinearProgrammingConstraintTest,
+     ContinuousLpCompletionUsesLazyNonDeletableConstraintsInManager) {
+  CpModelProto proto;
+  auto* y_proto = proto.add_variables();
+  y_proto->add_domain(0);
+  y_proto->add_domain(1);
+  auto* x1_proto = proto.add_variables();
+  x1_proto->add_domain(0);
+  x1_proto->add_domain(1000);
+  auto* x2_proto = proto.add_variables();
+  x2_proto->add_domain(0);
+  x2_proto->add_domain(1000);
+  // Constraint 0: y + 2*x1 >= 4 (violated at 0 -> added to LP on round 1).
+  {
+    auto* lin = proto.add_constraints()->mutable_linear();
+    lin->add_vars(0);
+    lin->add_coeffs(1);
+    lin->add_vars(1);
+    lin->add_coeffs(2);
+    lin->add_domain(4);
+    lin->add_domain(100000);
+  }
+  // Constraint 1: x2 - x1 >= -1 (satisfied at 0 -> stays lazy in
+  // constraint_manager_ during round 1; basic rounding (y=1, x1=2, x2=0)
+  // violates it, while lp_complete includes all non-deletable constraints).
+  {
+    auto* lin = proto.add_constraints()->mutable_linear();
+    lin->add_vars(2);
+    lin->add_coeffs(1);
+    lin->add_vars(1);
+    lin->add_coeffs(-1);
+    lin->add_domain(-1);
+    lin->add_domain(100000);
+  }
+  proto.mutable_objective()->add_vars(1);
+  proto.mutable_objective()->add_coeffs(1);
+  proto.mutable_objective()->add_vars(2);
+  proto.mutable_objective()->add_coeffs(10);
+
+  Model m;
+  auto* params = m.GetOrCreate<SatParameters>();
+  params->set_linearization_level(2);
+  params->set_add_lp_constraints_lazily(true);
+  params->set_max_cut_rounds_at_level_zero(1);
+  params->set_cut_level(0);
+  auto* response_manager = m.GetOrCreate<SharedResponseManager>();
+  response_manager->InitializeObjective(proto);
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &m);
+  const auto* mapping = m.Get<CpModelMapping>();
+  const IntegerVariable y = mapping->Integer(0);
+  const IntegerVariable x1 = mapping->Integer(1);
+  const IntegerVariable x2 = mapping->Integer(2);
+  const IntegerVariable obj = m.Add(NewIntegerVariable(0, 100000));
+  auto* continuous = m.GetOrCreate<ContinuousVariables>();
+  continuous->MarkContinuous(x1);
+  continuous->MarkContinuous(x2);
+
+  std::vector<IntegerVariable> lp_vars = {y, x1, x2};
+  std::sort(lp_vars.begin(), lp_vars.end());
+  LinearProgrammingConstraint* lp =
+      new LinearProgrammingConstraint(&m, lp_vars);
+  m.TakeOwnership(lp);
+  {
+    LinearConstraintBuilder ct(IntegerValue(4), kMaxIntegerValue);
+    ct.AddTerm(y, IntegerValue(1));
+    ct.AddTerm(x1, IntegerValue(2));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  {
+    LinearConstraintBuilder ct(IntegerValue(-1), kMaxIntegerValue);
+    ct.AddTerm(x2, IntegerValue(1));
+    ct.AddTerm(x1, IntegerValue(-1));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  lp->SetObjectiveCoefficient(x1, IntegerValue(1));
+  lp->SetObjectiveCoefficient(x2, IntegerValue(10));
+  lp->SetMainObjectiveVariable(obj);
+  lp->RegisterWith(&m);
+
+  ASSERT_TRUE(lp->Propagate());
+  ASSERT_TRUE(lp->HasSolution());
+  EXPECT_EQ(lp->constraint_manager().LpConstraints().size(), 1);
+  EXPECT_EQ(lp->constraint_manager().AllConstraints().size(), 2);
+  EXPECT_NEAR(lp->GetSolutionValue(x1), 1.5, 1e-6);
+  EXPECT_NEAR(lp->GetSolutionValue(x2), 0.0, 1e-6);
+  EXPECT_TRUE(response_manager->HasFeasibleSolution());
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

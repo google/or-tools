@@ -751,10 +751,8 @@ bool CanApplyToInt128Safely(IntegerValue divisor, IntegerValue f_divisor,
   if (value >= -absl::int128(kint64max) && value <= absl::int128(kint64max)) {
     return true;
   }
-  if (f_divisor <= divisor) {
-    return value >= -kMaxSafeCutInt128 && value <= kMaxSafeCutInt128;
-  }
-  if (value == absl::Int128Min()) return false;
+  if (value < -kMaxSafeCutInt128 || value > kMaxSafeCutInt128) return false;
+  if (f_divisor <= divisor) return true;
   const absl::int128 abs_val = value >= 0 ? value : -value;
   const absl::int128 max_q = abs_val / absl::int128(divisor.value()) + 2;
   return max_q <= kMaxSafeCutInt128 / absl::int128(f_divisor.value());
@@ -1519,6 +1517,20 @@ IntegerRoundingCutHelper::~IntegerRoundingCutHelper() {
   shared_stats_->AddStats(stats);
 }
 
+IntegerValue IntegerRoundingCutHelper::GetCachedUnscaledOrSafeScaling(
+    IntegerValue divisor, IntegerValue size, IntegerValue max_scaling) {
+  if (unscaled_terms_span_ < 0) {
+    ComputeUnscaledSafetyTerms(cut_, &unscaled_terms_max_mag_,
+                               &unscaled_terms_span_);
+  }
+  DCHECK_EQ(ComputeMaxSafeUnscaledScaling(cut_.rhs, unscaled_terms_max_mag_,
+                                          unscaled_terms_span_, divisor),
+            ComputeMaxSafeUnscaledScaling(cut_, divisor));
+  return GetUnscaledOrSafeScaling(cut_.rhs, unscaled_terms_max_mag_,
+                                  unscaled_terms_span_, divisor, size,
+                                  max_scaling);
+}
+
 double IntegerRoundingCutHelper::GetScaledViolation(
     IntegerValue divisor, IntegerValue max_scaling,
     IntegerValue remainder_threshold, bool unscaled_neg_slack,
@@ -1605,16 +1617,8 @@ double IntegerRoundingCutHelper::GetScaledViolation(
                             max_scaling, unscaled_neg_slack,
                             adjusted_coeffs_)) {
     DCHECK_EQ(&cut, &cut_);
-    if (unscaled_terms_span_ < 0) {
-      ComputeUnscaledSafetyTerms(cut, &unscaled_terms_max_mag_,
-                                 &unscaled_terms_span_);
-    }
-    DCHECK_EQ(ComputeMaxSafeUnscaledScaling(cut.rhs, unscaled_terms_max_mag_,
-                                            unscaled_terms_span_, divisor),
-              ComputeMaxSafeUnscaledScaling(cut, divisor));
-    effective_max_scaling = GetUnscaledOrSafeScaling(
-        cut.rhs, unscaled_terms_max_mag_, unscaled_terms_span_, divisor, size,
-        max_scaling);
+    effective_max_scaling =
+        GetCachedUnscaledOrSafeScaling(divisor, size, max_scaling);
   }
   if (effective_max_scaling <= 0) {
     effective_max_scaling = max_scaling;
@@ -1931,16 +1935,8 @@ bool IntegerRoundingCutHelper::ComputeCut(
   if (NeedsUnscaledRounding(cut_, large_domain_indices_, best_divisor,
                             rhs_remainder, options.max_scaling,
                             has_unscaled_neg_slack())) {
-    if (unscaled_terms_span_ < 0) {
-      ComputeUnscaledSafetyTerms(cut_, &unscaled_terms_max_mag_,
-                                 &unscaled_terms_span_);
-    }
-    DCHECK_EQ(ComputeMaxSafeUnscaledScaling(cut_.rhs, unscaled_terms_max_mag_,
-                                            unscaled_terms_span_, best_divisor),
-              ComputeMaxSafeUnscaledScaling(cut_, best_divisor));
-    best_scaling = GetUnscaledOrSafeScaling(cut_.rhs, unscaled_terms_max_mag_,
-                                            unscaled_terms_span_, best_divisor,
-                                            size, options.max_scaling);
+    best_scaling =
+        GetCachedUnscaledOrSafeScaling(best_divisor, size, options.max_scaling);
   }
   const bool use_unscaled = best_scaling > 0;
   if (!use_unscaled) {
@@ -2056,12 +2052,6 @@ double RelativeContrib(const CutTerm& term) {
   return (term.lp_value / static_cast<double>(term.bound_diff.value())) *
          static_cast<double>(term.coeff.value());
 }
-
-struct SmallContribFirst {
-  bool operator()(const CutTerm& a, const CutTerm& b) const {
-    return RelativeContrib(a) < RelativeContrib(b);
-  }
-};
 
 struct LargeContribFirst {
   bool operator()(const CutTerm& a, const CutTerm& b) const {
@@ -2601,7 +2591,7 @@ bool CoverCutHelper::TrySingleNodeFlow(const CutData& input_ct,
     if (CapProdI(3, min_magnitude) <= positive_rhs) {
       period = std::max(period, CapAddI(positive_rhs, 2 * min_magnitude - 2));
     } else {
-      period = std::max(period, CapProdI(2, positive_rhs) - 2);
+      period = std::max(period, CapAddI(positive_rhs, positive_rhs - 2));
     }
   }
   timer.Advance(2 * cover_size,
@@ -3193,6 +3183,166 @@ CutGenerator CreateSquareCutGenerator(AffineExpression y, AffineExpression x,
   return result;
 }
 
+LiteralIndex ImpliedBoundsProcessor::GetLiteralIndexForView(
+    IntegerVariable literal_view) {
+  if (integer_encoder_ == nullptr) return kNoLiteralIndex;
+  const IntegerVariable pos_var = PositiveVariable(literal_view);
+  DCHECK_EQ(integer_trail_->LevelZeroLowerBound(pos_var), IntegerValue(0));
+  DCHECK_EQ(integer_trail_->LevelZeroUpperBound(pos_var), IntegerValue(1));
+  const PositiveOnlyIndex index = GetPositiveOnlyIndex(literal_view);
+  if (index >= var_to_literal_index_.size()) {
+    var_to_literal_index_.resize(index.value() + 1, kNoLiteralIndex);
+  }
+  LiteralIndex li = var_to_literal_index_[index];
+  if (li == kNoLiteralIndex) {
+    li = integer_encoder_->GetAssociatedLiteral(
+        IntegerLiteral::GreaterOrEqual(pos_var, IntegerValue(1)));
+    var_to_literal_index_[index] = li;
+  }
+  if (li == kNoLiteralIndex) return kNoLiteralIndex;
+  return VariableIsPositive(literal_view) ? li : Literal(li).NegatedIndex();
+}
+
+void ImpliedBoundsProcessor::SeparateAmoImpliedBoundCuts(
+    IntegerVariable var, IntegerValue lb,
+    const util_intops::StrongVector<IntegerVariable, double>& lp_values) {
+  if (lb == kMinIntegerValue) return;
+  constexpr double kViolationTolerance = 1e-4;
+  constexpr double kCliqueSumTolerance = 1.0 + 1e-4;
+  constexpr int kMaxActiveEntries = 256;
+
+  auto& active = tmp_active_entries_;
+  // Keep only entries whose canonical literal belongs to at least one stored
+  // At-Most-One constraint, then deduplicate equivalence classes keeping
+  // max(diff) and the literal view with the largest bool_lp.
+  int resolved = 0;
+  for (ActiveIbEntry& e : active) {
+    const LiteralIndex li = GetLiteralIndexForView(e.literal_view);
+    if (li == kNoLiteralIndex) continue;
+    const Literal rep = implications_->RepresentativeOf(Literal(li));
+    if (implications_->AtMostOneIndices(rep).empty()) continue;
+    e.literal = rep;
+    active[resolved++] = e;
+  }
+  active.resize(resolved);
+  if (active.size() < 2) return;
+
+  std::sort(active.begin(), active.end(),
+            [](const ActiveIbEntry& a, const ActiveIbEntry& b) {
+              if (a.literal != b.literal) return a.literal < b.literal;
+              if (a.literal_view != b.literal_view) {
+                return a.literal_view < b.literal_view;
+              }
+              return a.diff > b.diff;
+            });
+  int new_size = 0;
+  for (const ActiveIbEntry& e : active) {
+    if (new_size > 0 && active[new_size - 1].literal == e.literal) {
+      ActiveIbEntry& prev = active[new_size - 1];
+      if (e.diff > prev.diff) prev.diff = e.diff;
+      if (e.bool_lp > prev.bool_lp) {
+        prev.bool_lp = e.bool_lp;
+        prev.literal_view = e.literal_view;
+      }
+    } else {
+      active[new_size++] = e;
+    }
+  }
+  active.resize(new_size);
+  if (active.size() < 2) return;
+
+  if (active.size() > kMaxActiveEntries) {
+    std::nth_element(
+        active.begin(), active.begin() + kMaxActiveEntries, active.end(),
+        [](const ActiveIbEntry& a, const ActiveIbEntry& b) {
+          return ToDouble(a.diff) * a.bool_lp > ToDouble(b.diff) * b.bool_lp;
+        });
+    active.resize(kMaxActiveEntries);
+  }
+
+  // Group active entries by stored AMO constraint index and find the most
+  // violated group whose AMO is respected by the current LP solution
+  // (sum bool_lp <= 1 + tol).
+  const int n = active.size();
+  int64_t work = n;
+  tmp_amo_entries_.clear();
+  for (int i = 0; i < n; ++i) {
+    const auto amo_indices = implications_->AtMostOneIndices(active[i].literal);
+    work += amo_indices.size() + 1;
+    for (const int amo_idx : amo_indices) {
+      tmp_amo_entries_.push_back({amo_idx, i});
+    }
+  }
+  amo_ib_work_in_call_ += work;
+  if (time_limit_ != nullptr) {
+    time_limit_->AdvanceDeterministicTime(work * 1e-8);
+  }
+  if (tmp_amo_entries_.size() < 2) return;
+
+  std::sort(tmp_amo_entries_.begin(), tmp_amo_entries_.end());
+  int best_start = -1;
+  int best_end = -1;
+  double best_rhs = 0.0;
+  for (int start = 0; start < tmp_amo_entries_.size();) {
+    int end = start + 1;
+    while (end < tmp_amo_entries_.size() &&
+           tmp_amo_entries_[end].first == tmp_amo_entries_[start].first) {
+      ++end;
+    }
+    if (end - start >= 2) {
+      double lp_sum = 0.0;
+      double rhs = 0.0;
+      for (int k = start; k < end; ++k) {
+        const ActiveIbEntry& e = active[tmp_amo_entries_[k].second];
+        lp_sum += e.bool_lp;
+        rhs += ToDouble(e.diff) * e.bool_lp;
+      }
+      if (lp_sum <= kCliqueSumTolerance && rhs > best_rhs) {
+        best_rhs = rhs;
+        best_start = start;
+        best_end = end;
+      }
+    }
+    start = end;
+  }
+
+  const double var_slack_base = lp_values[var] - ToDouble(lb);
+  if (best_start == -1 || var_slack_base - best_rhs >= -kViolationTolerance) {
+    return;
+  }
+
+  // Emit sum_{i in best_group} diff_i * l_i - var <= -lb.
+  absl::int128 ub = -absl::int128(lb.value());
+  tmp_cut_terms_.clear();
+  tmp_cut_terms_.push_back({PositiveVariable(var), VariableIsPositive(var)
+                                                       ? IntegerValue(-1)
+                                                       : IntegerValue(1)});
+  for (int k = best_start; k < best_end; ++k) {
+    const ActiveIbEntry& e = active[tmp_amo_entries_[k].second];
+    const IntegerVariable pos_var = PositiveVariable(e.literal_view);
+    if (VariableIsPositive(e.literal_view)) {
+      tmp_cut_terms_.push_back({pos_var, e.diff});
+    } else {
+      tmp_cut_terms_.push_back({pos_var, -e.diff});
+      ub -= absl::int128(e.diff.value());
+    }
+  }
+  if (ub < absl::int128(kMinIntegerValue.value()) ||
+      ub > absl::int128(kMaxIntegerValue.value())) {
+    return;
+  }
+  LinearConstraint ib_cut;
+  ib_cut.lb = kMinIntegerValue;
+  ib_cut.ub = IntegerValue(static_cast<int64_t>(ub));
+  if (!MergePositiveVariableTermsAndCheckForOverflow(&tmp_cut_terms_,
+                                                     &ib_cut)) {
+    return;
+  }
+  if (ib_cut.num_terms == 0) return;
+  if (PossibleOverflow(*integer_trail_, ib_cut)) return;
+  amo_ib_cut_pool_.AddCut(std::move(ib_cut), "IB_AMO", lp_values);
+}
+
 ImpliedBoundsProcessor::BestImpliedBoundInfo
 ImpliedBoundsProcessor::GetCachedImpliedBoundInfo(IntegerVariable var) const {
   if (var >= 0 && var < is_cached_.size() && is_cached_[var]) {
@@ -3216,6 +3366,18 @@ ImpliedBoundsProcessor::ComputeBestImpliedBound(
   const IntegerValue lb = integer_trail_->LevelZeroLowerBound(var);
   const IntegerVariable lp_vars_size = lp_vars_.size();
   const auto lp_vars_view = lp_vars_.const_view();
+  constexpr int64_t kMaxAmoIbWorkPerCall = 1'000'000;
+  const bool collect_for_amo =
+      implications_ != nullptr && implications_->HasAtMostOnes() &&
+      integer_encoder_ != nullptr &&
+      (trail_ == nullptr || trail_->CurrentDecisionLevel() == 0) &&
+      amo_ib_work_in_call_ < kMaxAmoIbWorkPerCall;
+  IntegerValue max_diff(0);
+  double sum_lp = 0.0;
+  double sum_diff_lp = 0.0;
+  if (collect_for_amo) {
+    tmp_active_entries_.clear();
+  }
   for (const ImpliedBoundEntry& entry :
        implied_bounds_->GetImpliedBounds(var)) {
     // Only process entries with a Boolean variable currently part of the LP
@@ -3227,6 +3389,7 @@ ImpliedBoundsProcessor::ComputeBestImpliedBound(
     if (pos_var >= lp_vars_size || !lp_vars_view[pos_var]) {
       continue;
     }
+    if (integer_trail_->IsFixedAtLevelZero(pos_var)) continue;
 
     // The equation is X = lb + diff * Bool + Slack where Bool is in [0, 1]
     // and slack in [0, ub - lb].
@@ -3237,6 +3400,14 @@ ImpliedBoundsProcessor::ComputeBestImpliedBound(
                                      : 1.0 - lp_values[pos_var];
     const double slack_lp_value =
         lp_values[var] - ToDouble(lb) - bool_lp_value * ToDouble(diff);
+
+    if (collect_for_amo && diff > 0 && bool_lp_value > 1e-6) {
+      if (diff > max_diff) max_diff = diff;
+      sum_lp += bool_lp_value;
+      sum_diff_lp += ToDouble(diff) * bool_lp_value;
+      tmp_active_entries_.push_back(
+          {Literal(kNoLiteralIndex), entry.literal_view, diff, bool_lp_value});
+    }
 
     // If the implied bound equation is not respected, we just add it
     // to implied_bound_cuts, and skip the entry for now.
@@ -3272,6 +3443,17 @@ ImpliedBoundsProcessor::ComputeBestImpliedBound(
       result.bool_var = entry.literal_view;
     }
   }
+  if (collect_for_amo && tmp_active_entries_.size() >= 2) {
+    // Any AMO subset G with sum_{i in G} lp(l_i) <= 1 + 1e-4 satisfies
+    // sum_{i in G} diff_i * lp(l_i) <= min(sum_diff_lp, max_diff * min(1+1e-4,
+    // sum_lp)). Skip AMO lookup if even this upper bound cannot violate var >=
+    // lb + rhs.
+    const double upper_bound = std::min(
+        sum_diff_lp, ToDouble(max_diff) * std::min(1.0 + 1e-4, sum_lp));
+    if (lp_values[var] - ToDouble(lb) - upper_bound < -1e-4) {
+      SeparateAmoImpliedBoundCuts(var, lb, lp_values);
+    }
+  }
   if (var >= cache_.size()) {
     cache_.resize(std::max<int>(var.value() + 1, 2 * cache_.size()));
   }
@@ -3287,7 +3469,9 @@ ImpliedBoundsProcessor::ComputeBestImpliedBound(
 void ImpliedBoundsProcessor::RecomputeCacheAndSeparateSomeImpliedBoundCuts(
     absl::Span<const IntegerVariable> lp_vars,
     const util_intops::StrongVector<IntegerVariable, double>& lp_values) {
+  amo_ib_work_in_call_ = 0;
   ib_cut_pool_.Clear();
+  amo_ib_cut_pool_.Clear();
   if (cache_.size() < lp_values.size()) {
     cache_.resize(lp_values.size());
   }

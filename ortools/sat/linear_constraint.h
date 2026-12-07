@@ -23,7 +23,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
@@ -274,13 +273,13 @@ class LinearConstraintBuilder {
   // exactly_one relation.
   // It returns false if one literal does not have an integer view, as it
   // actually calls AddLiteralTerm().
-  ABSL_MUST_USE_RESULT bool AddDecomposedProduct(
+  [[nodiscard]] bool AddDecomposedProduct(
       absl::Span<const LiteralValueValue> product);
 
   // Add literal * coeff to the constraint. Returns false and does nothing if
   // the given literal didn't have an integer view.
-  ABSL_MUST_USE_RESULT bool AddLiteralTerm(
-      Literal lit, IntegerValue coeff = IntegerValue(1));
+  [[nodiscard]] bool AddLiteralTerm(Literal lit,
+                                    IntegerValue coeff = IntegerValue(1));
 
   // Add an under linearization of the product of two affine expressions.
   // If at least one of them is fixed, then we add the exact product (which is

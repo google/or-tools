@@ -985,6 +985,11 @@ FeasibilityStatus DualBoundStrengthening::Strengthen(PresolveContext* context) {
               // another constraint. If not, because of the new affine relation
               // we could remove it right away.
               CannotMove({enf, positive_ref});
+              if (!PresolveContext::DomainBoundsCanBeAffineCanonicalized(
+                      std::min(bound, implied.FixedValue()),
+                      std::max(bound, implied.FixedValue()))) {
+                continue;
+              }
               context->UpdateRuleStats("dual: affine relation");
               // The new affine relation added below can break the hint if
               // hint(enf) is 0. In this case the only constraint blocking `ref`

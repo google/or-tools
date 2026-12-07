@@ -26,6 +26,7 @@
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_trail.h"
+#include "ortools/sat/synchronization.h"
 
 namespace operations_research {
 namespace sat {
@@ -268,6 +269,52 @@ TEST(SatDecisionPolicyTest, BumpVariableActivitiesWithFactorGuardsAndScaling) {
     sat_solver->Backtrack(0);
     EXPECT_EQ(decision->NextBranch(), l2);
   }
+}
+
+TEST(SatDecisionPolicyTest, ExploitLsHintsWithProtoMapping) {
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_polarity_exploit_ls_hints(true);
+  params->set_polarity_rephase_increment(1);
+  params->set_initial_polarity(SatParameters::POLARITY_FALSE);
+
+  Trail* trail = model.GetOrCreate<Trail>();
+  SatDecisionPolicy* decision = model.GetOrCreate<SatDecisionPolicy>();
+  // Use more SAT variables than proto variables to exercise explicit mapping.
+  const int num_sat_vars = 5;
+  trail->Resize(num_sat_vars);
+  decision->IncreaseNumVariables(num_sat_vars);
+  decision->ResetDecisionHeuristic();
+  // Proto var 0 -> +b1, proto var 1 -> -b3 (negated), proto var 2 -> +b4.
+  decision->SetProtoVarToLiteralMapping({
+      {0, Literal(BooleanVariable(1), true)},
+      {1, Literal(BooleanVariable(3), false)},
+      {2, Literal(BooleanVariable(4), true)},
+  });
+
+  auto* ls_hints = model.GetOrCreate<SharedLsSolutionRepository>();
+  // Proto values: v0=1 (+b1 -> true), v1=1 (-b3 -> b3=false), v2=0 (+b4 ->
+  // false).
+  ls_hints->AddSolution({1, 1, 0}, /*num_violations=*/1);
+  ls_hints->Synchronize();
+
+  // Drive RephaseIfNeeded() to polarity_phase_ == 7 (LS hint phase).
+  // Phase k triggers after k conflicts (increment=1), so total conflicts to
+  // reach phase 7 is 1 + 2 + 3 + 4 + 5 + 6 + 7 = 28.
+  for (int i = 0; i < 28; ++i) {
+    decision->BeforeConflict(0);
+  }
+
+  decision->SetStablePhase(false);
+  std::vector<int> chosen(num_sat_vars, -1);
+  for (int i = 0; i < num_sat_vars; ++i) {
+    const Literal lit = decision->NextBranch();
+    chosen[lit.Variable().value()] = lit.IsPositive() ? 1 : 0;
+    trail->EnqueueSearchDecision(lit);
+  }
+  EXPECT_EQ(chosen[1], 1);
+  EXPECT_EQ(chosen[3], 0);
+  EXPECT_EQ(chosen[4], 0);
 }
 }  // namespace
 }  // namespace sat

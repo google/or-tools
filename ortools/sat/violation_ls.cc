@@ -66,6 +66,10 @@ namespace operations_research::sat {
 namespace {
 // How much do we discount moves we might fix later.
 constexpr double kCompoundDiscount = 1. / 1024;
+
+// Before a first solution is found, probability that a restart starts from a
+// near-feasible assignment posted by another worker rather than a fresh point.
+constexpr double kNearFeasibleStartProbability = 0.5;
 }  // namespace
 
 void JumpTable::SetComputeFunction(
@@ -565,6 +569,7 @@ std::function<void()> ViolationLsSolver::GenerateTask(int64_t /*task_id*/) {
               shared_response_->SolutionPool().GetSolutionToImprove(random_);
           state_->input_solution = state_->base_solution->variable_values;
           state_->solution = dense_model_.MapSolution(state_->input_solution);
+          state_->start_info.clear();
           ++state_->num_solutions_imported;
         } else {
           if (!first_time) {
@@ -574,9 +579,31 @@ std::function<void()> ViolationLsSolver::GenerateTask(int64_t /*task_id*/) {
                 dense_model_.ReverseMapSolution(state_->solution),
                 num_violations);
           }
-          ResetCurrentSolution(/*use_hint=*/first_time,
-                               state_->options.use_objective,
-                               state_->options.perturbation_probability);
+
+          // Some of the time, start from a near-feasible assignment posted by
+          // another worker instead of a fresh point.
+          std::shared_ptr<const SharedSolutionRepository<int64_t>::Solution>
+              candidate;
+          if (near_feasible_ != nullptr && near_feasible_->NumSolutions() > 0 &&
+              absl::Bernoulli(random_, kNearFeasibleStartProbability)) {
+            candidate = near_feasible_->GetStartingPoint(random_);
+            if (candidate != nullptr &&
+                candidate->variable_values.size() !=
+                    input_model_proto_.variables_size()) {
+              candidate = nullptr;
+            }
+          }
+          if (candidate != nullptr) {
+            state_->base_solution = nullptr;
+            state_->input_solution = candidate->variable_values;
+            state_->solution = dense_model_.MapSolution(state_->input_solution);
+            state_->start_info = candidate->info;
+          } else {
+            state_->start_info.clear();
+            ResetCurrentSolution(/*use_hint=*/first_time,
+                                 state_->options.use_objective,
+                                 state_->options.perturbation_probability);
+          }
         }
       } else {
         PerturbateCurrentSolution(
@@ -702,8 +729,11 @@ std::function<void()> ViolationLsSolver::GenerateTask(int64_t /*task_id*/) {
       if (SolutionIsFeasible(input_model_proto_, input_solution)) {
         auto pointers = PushAndMaybeCombineSolution(
             shared_response_, input_model_proto_, input_solution,
-            absl::StrCat(name(), "_", state_->options.name(), " (",
-                         OneLineStats(), ")"),
+            absl::StrCat(
+                name(), "_", state_->options.name(), " (", OneLineStats(), ")",
+                state_->start_info.empty()
+                    ? ""
+                    : absl::StrCat(" [from ", state_->start_info, "]")),
             state_->base_solution);
         // If we pushed a new solution, we use it as a new "base" so that we
         // will have a smaller delta on the next solution we find.

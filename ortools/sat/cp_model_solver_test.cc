@@ -97,6 +97,16 @@ TEST(LoadCpModelTest, PureSatProblem) {
   LOG(INFO) << CpSolverResponseStats(response);
 }
 
+TEST(LoadCpModelTest, PureSatProblemWithLimit) {
+  const CpModelProto model_proto = Random3SatProblem(500);
+  LOG(INFO) << CpModelStats(model_proto);
+  SatParameters params;
+  params.set_max_deterministic_time(0.00001);
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::UNKNOWN);
+  LOG(INFO) << CpSolverResponseStats(response);
+}
+
 TEST(LoadCpModelTest, PureSatPresolveIgnoredWhenPresolveDisabled) {
   {
     CpModelProto model_proto;
@@ -130,16 +140,6 @@ TEST(LoadCpModelTest, PureSatPresolveIgnoredWhenPresolveDisabled) {
     ASSERT_EQ(response.solution_size(), 1);
     EXPECT_EQ(response.solution(0), 0);
   }
-}
-
-TEST(LoadCpModelTest, PureSatProblemWithLimit) {
-  const CpModelProto model_proto = Random3SatProblem(500);
-  LOG(INFO) << CpModelStats(model_proto);
-  SatParameters params;
-  params.set_max_deterministic_time(0.00001);
-  const CpSolverResponse response = SolveWithParameters(model_proto, params);
-  EXPECT_EQ(response.status(), CpSolverStatus::UNKNOWN);
-  LOG(INFO) << CpSolverResponseStats(response);
 }
 
 TEST(LoadCpModelTest, BooleanLinearOptimizationProblem) {
@@ -2302,6 +2302,255 @@ TEST(SolveCpModelTest, AssumptionsAndInfeasibility3) {
               testing::ElementsAre(2, 3, 5));
 }
 
+TEST(SolveCpModelTest, PureSatPresolveWithFixedAssumption) {
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 0 ] }  # 0: unused fixed var
+    variables { domain: [ 0, 0 ] }  # 1: fixed-false assumption
+    variables { domain: [ 0, 1 ] }  # 2: free var in clause
+    constraints { bool_or { literals: [ 2 ] } }
+    assumptions: [ 1 ]
+  )pb");
+
+  SatParameters params;
+  params.set_cp_model_pure_sat_presolve(true);
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
+  EXPECT_THAT(response.sufficient_assumptions_for_infeasibility(),
+              testing::ElementsAre(1));
+}
+
+TEST(SolveCpModelTest, FixedFalseAssumptionMergedWithFixedConstantVar) {
+  // var 0 is fixed to 0 and kept alive by a circuit constraint (NOT in
+  // assumptions). var 1 is fixed to 0 and IS in assumptions. Even though
+  // presolve's constant_to_index merges var 1 onto var 0, the unsat core must
+  // return original assumption 1 (not 0).
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 0 ] }  # 0: fixed arc in circuit
+    variables { domain: [ 0, 0 ] }  # 1: fixed-false assumption
+    variables { domain: [ 0, 1 ] }  # 2: free arc 0 -> 1
+    variables { domain: [ 0, 1 ] }  # 3: free arc 1 -> 0
+    variables { domain: [ 0, 1 ] }  # 4: self-loop 0 -> 0
+    variables { domain: [ 0, 1 ] }  # 5: self-loop 1 -> 1
+    constraints {
+      circuit {
+        tails: [ 0, 0, 1, 1, 0 ]
+        heads: [ 1, 0, 0, 1, 1 ]
+        literals: [ 2, 4, 3, 5, 0 ]
+      }
+    }
+    assumptions: [ 1 ]
+  )pb");
+
+  const CpSolverResponse response = Solve(model_proto);
+  EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
+  EXPECT_THAT(response.sufficient_assumptions_for_infeasibility(),
+              testing::ElementsAre(1));
+}
+
+TEST(SolveCpModelTest, AssumptionsMappedToAffineRepresentative) {
+  // Assumption var 1 is affine-equivalent to non-assumption rep var 0
+  // (var 1 == var 0). Unsat core must report original assumption 1 (not 0).
+  const CpModelProto positive_equiv = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }  # 0: rep (not in assumptions)
+    variables { domain: [ 0, 1 ] }  # 1: == 0 (in assumptions)
+    variables { domain: [ 0, 1 ] }  # 2: unrelated assumption
+    variables { domain: [ 0, 1 ] }  # 3: helper
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+        domain: [ 0, 0 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 0
+      bool_or { literals: [ 3 ] }
+    }
+    constraints {
+      enforcement_literal: 0
+      bool_or { literals: [ -4 ] }
+    }
+    assumptions: [ 2, 1 ]
+  )pb");
+
+  // Negated equivalence: var 1 == 1 - var 0, assumption is 1 (so rep lit is
+  // ~0). Unsat core must still report original assumption 1 (not -1).
+  const CpModelProto negated_equiv = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }  # 0: rep (not in assumptions)
+    variables { domain: [ 0, 1 ] }  # 1: == 1 - 0 (in assumptions)
+    variables { domain: [ 0, 1 ] }  # 2: helper
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 1, 1 ]
+      }
+    }
+    constraints {
+      enforcement_literal: -1
+      bool_or { literals: [ 2 ] }
+    }
+    constraints {
+      enforcement_literal: -1
+      bool_or { literals: [ -3 ] }
+    }
+    assumptions: [ 1 ]
+  )pb");
+
+  for (const bool permute : {false, true}) {
+    for (const bool presolve : {false, true}) {
+      SatParameters params;
+      params.set_cp_model_presolve(presolve);
+      params.set_permute_variable_randomly(permute);
+      params.set_random_seed(42);
+
+      const CpSolverResponse r1 = SolveWithParameters(positive_equiv, params);
+      EXPECT_EQ(r1.status(), CpSolverStatus::INFEASIBLE);
+      EXPECT_THAT(r1.sufficient_assumptions_for_infeasibility(),
+                  testing::ElementsAre(1));
+
+      const CpSolverResponse r2 = SolveWithParameters(negated_equiv, params);
+      EXPECT_EQ(r2.status(), CpSolverStatus::INFEASIBLE);
+      EXPECT_THAT(r2.sufficient_assumptions_for_infeasibility(),
+                  testing::ElementsAre(1));
+    }
+  }
+
+  // Feasible case with negated equivalence and debug_postsolve_with_full_solver
+  // verifies mapping_proto_.assumptions() is also satisfied during postsolve.
+  const CpModelProto feasible_negated = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }  # 0: rep
+    variables { domain: [ 0, 1 ] }  # 1: == 1 - 0
+    variables { domain: [ 0, 1 ] }  # 2: helper
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 1, 1 ]
+      }
+    }
+    constraints { bool_or { literals: [ 0, 2 ] } }
+    assumptions: [ 1 ]
+  )pb");
+  for (const bool full_postsolve : {false, true}) {
+    SatParameters params;
+    params.set_debug_postsolve_with_full_solver(full_postsolve);
+    const CpSolverResponse resp = SolveWithParameters(feasible_negated, params);
+    ASSERT_EQ(resp.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(resp.solution(0), 0);
+    EXPECT_EQ(resp.solution(1), 1);
+    EXPECT_EQ(resp.solution(2), 1);
+  }
+}
+
+TEST(SolveCpModelTest, AssumptionsContradictoryAndEquivalentViaAffine) {
+  // var 0 + var 1 == 1 and assumptions: [0, 1] -> both map to opposite
+  // polarities of rep var 0, and core must report both original assumptions.
+  const CpModelProto contradictory = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 1, 1 ]
+      }
+    }
+    constraints { bool_or { literals: [ 0, 2 ] } }
+    assumptions: [ 0, 1, 2 ]
+  )pb");
+
+  // var 0 == var 1 and assumptions: [1, 0] -> deduplicated; a single original
+  // assumption is sufficient because var 0 == var 1 is enforced by the model.
+  const CpModelProto equivalent = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+        domain: [ 0, 0 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 0
+      bool_or { literals: [ 2 ] }
+    }
+    constraints {
+      enforcement_literal: 0
+      bool_or { literals: [ -3 ] }
+    }
+    assumptions: [ 1, 0 ]
+  )pb");
+
+  for (const bool permute : {false, true}) {
+    SatParameters params;
+    params.set_permute_variable_randomly(permute);
+    params.set_random_seed(7);
+
+    const CpSolverResponse r1 = SolveWithParameters(contradictory, params);
+    EXPECT_EQ(r1.status(), CpSolverStatus::INFEASIBLE);
+    EXPECT_THAT(r1.sufficient_assumptions_for_infeasibility(),
+                testing::UnorderedElementsAre(0, 1));
+
+    const CpSolverResponse r2 = SolveWithParameters(equivalent, params);
+    EXPECT_EQ(r2.status(), CpSolverStatus::INFEASIBLE);
+    EXPECT_THAT(
+        r2.sufficient_assumptions_for_infeasibility(),
+        testing::AnyOf(testing::ElementsAre(0), testing::ElementsAre(1)));
+  }
+}
+
+TEST(SolveCpModelTest, AssumptionsWithEarlyFixedVariableRemoval) {
+  // Build a model with > 1000 fixed variables (> 50% fixed) so
+  // MaybeRemoveFixedVariables() runs before RegisterVariablesUsedInAssumptions,
+  // and verify affine-remapped assumptions still map back to original literals.
+  CpModelProto model_proto;
+  constexpr int kNumFixed = 1050;
+  for (int i = 0; i < kNumFixed; ++i) {
+    auto* v = model_proto.add_variables();
+    v->add_domain(0);
+    v->add_domain(0);
+  }
+  const int rep_var = model_proto.variables_size();
+  for (int i = 0; i < 3; ++i) {
+    auto* v = model_proto.add_variables();
+    v->add_domain(0);
+    v->add_domain(1);
+  }
+  const int assumed_var = rep_var + 1;
+  const int helper_var = rep_var + 2;
+
+  // rep_var == assumed_var.
+  auto* eq = model_proto.add_constraints()->mutable_linear();
+  eq->add_vars(rep_var);
+  eq->add_coeffs(1);
+  eq->add_vars(assumed_var);
+  eq->add_coeffs(-1);
+  eq->add_domain(0);
+  eq->add_domain(0);
+
+  // rep_var => helper_var and rep_var => ~helper_var.
+  auto* c1 = model_proto.add_constraints();
+  c1->add_enforcement_literal(rep_var);
+  c1->mutable_bool_or()->add_literals(helper_var);
+  auto* c2 = model_proto.add_constraints();
+  c2->add_enforcement_literal(rep_var);
+  c2->mutable_bool_or()->add_literals(NegatedRef(helper_var));
+
+  // Include both a fixed-true negated assumption (~0) and the affine assumption
+  // (assumed_var).
+  model_proto.add_assumptions(NegatedRef(0));
+  model_proto.add_assumptions(assumed_var);
+
+  const CpSolverResponse response = Solve(model_proto);
+  EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
+  EXPECT_THAT(response.sufficient_assumptions_for_infeasibility(),
+              testing::ElementsAre(assumed_var));
+}
+
 TEST(SolveCpModelTest, RegressionTest) {
   // This used to wrongly return UNSAT.
   const CpModelProto model_proto = ParseTestProto(R"pb(
@@ -3253,7 +3502,7 @@ TEST(PresolveCpModelTest, ModuloNotCanonical) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
         variables { domain: 0 domain: 10 }
-        variables { domain: -4299172082820395165 domain: 10 }
+        variables { domain: -2000000000000000000 domain: 10 }
         variables { domain: 0 domain: 10 }
         constraints {
           int_mod {
@@ -6597,6 +6846,10 @@ TEST(SolveCpModelTest, ViolationLsFindsAndImprovesSolutions) {
   params.set_use_ls_only(true);
   params.set_num_workers(1);
   params.set_random_seed(1);
+  // Keep the seed deterministic in tests; otherwise LS can find the global
+  // optimum (obj=5) as #1, leaving no improving solution #2 to assert on.
+  params.set_use_absl_random(false);
+  params.set_permute_variable_randomly(false);
   params.set_feasibility_jump_batch_dtime(0.005);
   params.set_max_deterministic_time(0.5);
   params.set_log_search_progress(true);
@@ -7424,16 +7677,16 @@ TEST(SolveCpModelTest, EnforcedLinMaxRelaxationOverflow) {
     lin_max->add_exprs()->set_offset(int64_t{4611686018427387903});
   }
 
-  ASSERT_EQ(ValidateCpModel(cp_model), "");
+  EXPECT_THAT(ValidateCpModel(cp_model),
+              ::testing::HasSubstr("Possible overflow in linear expression"));
   SatParameters params;
   params.set_num_workers(1);
   params.set_linearization_level(2);
-  const CpSolverResponse response = SolveWithParameters(cp_model, params);
-  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(SolveWithParameters(cp_model, params).status(),
+            CpSolverStatus::MODEL_INVALID);
   params.set_cp_model_presolve(false);
-  const CpSolverResponse response_no_presolve =
-      SolveWithParameters(cp_model, params);
-  EXPECT_EQ(response_no_presolve.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(SolveWithParameters(cp_model, params).status(),
+            CpSolverStatus::MODEL_INVALID);
 }
 
 TEST(SolveCpModelTest, EnforcedReservoirEncodingPostsolveNoOverflow) {
@@ -7545,7 +7798,7 @@ TEST(SolveCpModelTest, SchedulingUpperBoundsScalingOverflow) {
 
 TEST(SolveCpModelTest, LinMaxRelaxationLargeOffsets) {
   CpModelProto cp_model;
-  AddVariable(0, int64_t{3000000000000000000}, &cp_model);  // target
+  AddVariable(0, int64_t{1500000000000000000}, &cp_model);  // target
   AddVariable(0, 1, &cp_model);                             // b0
   AddVariable(0, 1, &cp_model);                             // b1
   AddVariable(0, 1, &cp_model);                             // b2
@@ -7557,13 +7810,13 @@ TEST(SolveCpModelTest, LinMaxRelaxationLargeOffsets) {
   {
     LinearExpressionProto* expr = lin_max->add_exprs();
     expr->add_vars(1);
-    expr->add_coeffs(int64_t{-1500000000000000000});
+    expr->add_coeffs(int64_t{-750000000000000000});
   }
   for (const int var : {2, 3, 4}) {
     LinearExpressionProto* expr = lin_max->add_exprs();
     expr->add_vars(var);
-    expr->add_coeffs(int64_t{-1500000000000000000});
-    expr->set_offset(int64_t{4000000000000000000});
+    expr->add_coeffs(int64_t{-750000000000000000});
+    expr->set_offset(int64_t{2000000000000000000});
   }
 
   ASSERT_EQ(ValidateCpModel(cp_model), "");

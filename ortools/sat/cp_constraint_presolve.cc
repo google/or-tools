@@ -92,6 +92,20 @@ LinearExpression2 GetLinearExpression2FromProto(int a, int64_t coeff_a, int b,
   return result;
 }
 
+bool PopulateLinearConstraint(
+    const PresolveContext& context, int64_t lb, int64_t ub,
+    absl::Span<const std::pair<const LinearExpressionProto*, int64_t>> terms,
+    LinearConstraintProto* lin) {
+  lin->add_domain(lb);
+  lin->add_domain(ub);
+  for (const auto& [expr, coeff] : terms) {
+    if (!SafeAddLinearExpressionToLinearConstraint(*expr, coeff, lin)) {
+      return false;
+    }
+  }
+  return !context.PossibleIntegerOverflow(lin->vars(), lin->coeffs());
+}
+
 }  // namespace
 
 FeasibilityStatus CpConstraintPresolver::PresolveEnforcementLiteral(int c) {
@@ -233,13 +247,21 @@ FeasibilityStatus CpConstraintPresolver::MarkConstraintAsEquivalentToLinear(
   if (intersection.IsEmpty()) {
     return MarkConstraintAsFalse(c, reason);
   }
+  Domain new_domain;
+  if (AtMinOrMaxInt64(expr.offset()) ||
+      !SafeAddDomains(intersection, Domain(-expr.offset()), &new_domain) ||
+      absl::c_any_of(expr.coeffs(), AtMinOrMaxInt64) ||
+      context_->PossibleIntegerOverflow(expr.vars(), expr.coeffs())) {
+    return kOk;
+  }
   // Note that `expr` might be a reference into constraint `c`.
   const LinearExpressionProto expr_copy = expr;
   context_->ModifyConstraint(c, [&](ConstraintProto* mutable_ct) {
     LinearConstraintProto* lin = mutable_ct->mutable_linear();
     lin->Clear();  // This clears the other one_of possibilities.
-    FillDomainInProto(intersection, lin);
-    AddLinearExpressionToLinearConstraint(expr_copy, 1, lin);
+    *lin->mutable_vars() = expr_copy.vars();
+    *lin->mutable_coeffs() = expr_copy.coeffs();
+    FillDomainInProto(new_domain, lin);
   });
   context_->UpdateRuleStats(reason);
   return kOk;
@@ -435,7 +457,6 @@ FeasibilityStatus CpConstraintPresolver::PresolveAtMostOrExactlyOne(int c) {
                                          : ConstraintProto::kExactlyOne,
                                      tmp_literals_);
     context_->UpdateRuleStats(absl::StrCat(name, "removed literals"));
-    return context_->CanonicalizeModifiedConstraint(c);
   }
   return kOk;
 }
@@ -797,26 +818,31 @@ FeasibilityStatus CpConstraintPresolver::PropagateAndReduceLinMax(int c) {
   return kOk;
 }
 
-FeasibilityStatus CpConstraintPresolver::AddLinear2ToModel(
+ChangeStatus CpConstraintPresolver::AddLinear2ToModel(
     const LinearExpression2& linear2, int64_t lb, int64_t ub) {
-  const int new_c = context_->AddConstraint([&](ConstraintProto* new_ct) {
-    auto* linear = new_ct->mutable_linear();
-    linear->add_domain(lb);
-    linear->add_domain(ub);
-    const absl::Span<const IntegerVariable> vars = linear2.non_zero_vars();
-    const absl::Span<const IntegerValue> coeffs = linear2.non_zero_coeffs();
-    linear->mutable_vars()->Reserve(vars.size());
-    linear->mutable_coeffs()->Reserve(vars.size());
-    for (int i = 0; i < vars.size(); ++i) {
-      linear->add_vars(GetPositiveOnlyIndex(vars[i]).value());
-      linear->add_coeffs(VariableIsPositive(vars[i]) ? coeffs[i].value()
-                                                     : -coeffs[i].value());
-    }
+  if (lb > ub || lb == kint64max || ub == kint64min) return kUnchanged;
+  LinearConstraintProto linear;
+  linear.add_domain(lb);
+  linear.add_domain(ub);
+  const absl::Span<const IntegerVariable> vars = linear2.non_zero_vars();
+  const absl::Span<const IntegerValue> coeffs = linear2.non_zero_coeffs();
+  linear.mutable_vars()->Reserve(vars.size());
+  linear.mutable_coeffs()->Reserve(vars.size());
+  for (int i = 0; i < vars.size(); ++i) {
+    const int64_t raw_coeff = coeffs[i].value();
+    if (AtMinOrMaxInt64(raw_coeff)) return kUnchanged;
+    linear.add_vars(GetPositiveOnlyIndex(vars[i]).value());
+    linear.add_coeffs(VariableIsPositive(vars[i]) ? raw_coeff : -raw_coeff);
+  }
+  if (context_->PossibleIntegerOverflow(linear.vars(), linear.coeffs())) {
+    return kUnchanged;
+  }
+  context_->AddConstraint([&linear](ConstraintProto* new_ct) {
+    *new_ct->mutable_linear() = std::move(linear);
   });
-  if (context_->CanonicalizeConstraint(new_c).unsat()) return kUnsat;
   context_->UpdateRuleStats("linear2: added to model");
   known_model_linear2_.Add(linear2, lb, ub);
-  return kOk;
+  return kModified;
 }
 
 FeasibilityStatus CpConstraintPresolver::PresolveLinMax(int c) {
@@ -834,15 +860,13 @@ FeasibilityStatus CpConstraintPresolver::PresolveLinMax(int c) {
       if (LinearExpressionProtosAreEqual(expr, target)) {
         for (const LinearExpressionProto& e : ct.lin_max().exprs()) {
           if (LinearExpressionProtosAreEqual(e, target)) continue;
-          const int new_c =
-              context_->AddConstraint([&](ConstraintProto* new_ct) {
-                LinearConstraintProto* prec = new_ct->mutable_linear();
-                prec->add_domain(0);
-                prec->add_domain(kint64max);
-                AddLinearExpressionToLinearConstraint(target, 1, prec);
-                AddLinearExpressionToLinearConstraint(e, -1, prec);
-              });
-          if (context_->CanonicalizeConstraint(new_c).unsat()) return kUnsat;
+          context_->AddConstraint([&](ConstraintProto* new_ct) {
+            LinearConstraintProto* prec = new_ct->mutable_linear();
+            prec->add_domain(0);
+            prec->add_domain(kint64max);
+            AddLinearExpressionToLinearConstraint(target, 1, prec);
+            AddLinearExpressionToLinearConstraint(e, -1, prec);
+          });
         }
         context_->UpdateRuleStats("lin_max: x = max(x, ...)");
         return context_->ClearConstraint(c);
@@ -914,9 +938,10 @@ FeasibilityStatus CpConstraintPresolver::PresolveLinMax(int c) {
             // have been assigned using clauses that are coming from this
             // lin_max during propagation. But since we know that those bounds
             // are always true, adding it to the model is safe.
-            if (AddLinear2ToModel(expr2, lb.value(), ub.value()).unsat()) {
-              return kUnsat;
-            }
+            const ChangeStatus add_status =
+                AddLinear2ToModel(expr2, lb.value(), ub.value());
+            if (add_status.unsat()) return kUnsat;
+            if (!add_status.modified()) continue;
           }
           simplified = true;
           can_be_removed[i] = true;
@@ -949,21 +974,15 @@ FeasibilityStatus CpConstraintPresolver::PresolveLinMax(int c) {
   // new constraint otherwise it might not be processed again.
   if (ct.lin_max().exprs().size() == 1) {
     context_->UpdateRuleStats("lin_max: converted to equality");
-    context_->AddConstraint([&ct](ConstraintProto* new_ct) {
-      *new_ct = ct;  // copy name and potential reification.
-      auto* arg = new_ct->mutable_linear();
-      const LinearExpressionProto& a = ct.lin_max().target();
-      const LinearExpressionProto& b = ct.lin_max().exprs(0);
-      for (int i = 0; i < a.vars().size(); ++i) {
-        arg->add_vars(a.vars(i));
-        arg->add_coeffs(a.coeffs(i));
-      }
-      for (int i = 0; i < b.vars().size(); ++i) {
-        arg->add_vars(b.vars(i));
-        arg->add_coeffs(-b.coeffs(i));
-      }
-      arg->add_domain(b.offset() - a.offset());
-      arg->add_domain(b.offset() - a.offset());
+    const LinearExpressionProto& a = ct.lin_max().target();
+    const LinearExpressionProto& b = ct.lin_max().exprs(0);
+    context_->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
+      new_ct->set_name(ct.name());
+      LinearConstraintProto* lin = new_ct->mutable_linear();
+      lin->add_domain(0);
+      lin->add_domain(0);
+      AddLinearExpressionToLinearConstraint(a, 1, lin);
+      AddLinearExpressionToLinearConstraint(b, -1, lin);
     });
     return context_->ClearConstraint(c);
   }
@@ -1108,7 +1127,6 @@ FeasibilityStatus CpConstraintPresolver::PresolveLinMax(int c) {
       // At least one true;
       context_->UpdateRuleStats("lin_max: fixed target and all booleans");
       context_->SetTypeAndBoolArgument(c, ConstraintProto::kBoolOr, literals);
-      return context_->CanonicalizeModifiedConstraint(c);
     }
     return kOk;
   }
@@ -1285,31 +1303,17 @@ FeasibilityStatus CpConstraintPresolver::PropagateAndReduceIntAbs(int c) {
   }
 
   // Convert to equality if the sign of expr is fixed.
-  if (context_->MinOf(expr) >= 0) {
+  if (context_->MinOf(expr) >= 0 || context_->MaxOf(expr) <= 0) {
+    const int64_t expr_factor = context_->MinOf(expr) >= 0 ? -1 : 1;
     context_->UpdateRuleStats("lin_max: converted abs to equality");
-    const int new_c = context_->AddConstraint([&](ConstraintProto* new_ct) {
+    context_->AddConstraint([&](ConstraintProto* new_ct) {
       new_ct->set_name(ct.name());
-      auto* arg = new_ct->mutable_linear();
+      LinearConstraintProto* arg = new_ct->mutable_linear();
       arg->add_domain(0);
       arg->add_domain(0);
       AddLinearExpressionToLinearConstraint(target_expr, 1, arg);
-      AddLinearExpressionToLinearConstraint(expr, -1, arg);
+      AddLinearExpressionToLinearConstraint(expr, expr_factor, arg);
     });
-    if (context_->CanonicalizeConstraint(new_c).unsat()) return kUnsat;
-    return context_->ClearConstraint(c);
-  }
-
-  if (context_->MaxOf(expr) <= 0) {
-    context_->UpdateRuleStats("lin_max: converted abs to equality");
-    const int new_c = context_->AddConstraint([&](ConstraintProto* new_ct) {
-      new_ct->set_name(ct.name());
-      auto* arg = new_ct->mutable_linear();
-      arg->add_domain(0);
-      arg->add_domain(0);
-      AddLinearExpressionToLinearConstraint(target_expr, 1, arg);
-      AddLinearExpressionToLinearConstraint(expr, 1, arg);
-    });
-    if (context_->CanonicalizeConstraint(new_c).unsat()) return kUnsat;
     return context_->ClearConstraint(c);
   }
 
@@ -1443,8 +1447,10 @@ FeasibilityStatus CpConstraintPresolver::PresolveIntProd(int c) {
       context_->UpdateRuleStats("int_prod: constant product");
     } else {
       // Replace ct with an enforced linear "target == constant_factor".
+      // DomainContains() above guarantees constant_factor - target.offset()
+      // fits within target's activity bounds and cannot overflow.
       context_->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
-        LinearConstraintProto* const lin = new_ct->mutable_linear();
+        LinearConstraintProto* lin = new_ct->mutable_linear();
         lin->add_domain(constant_factor);
         lin->add_domain(constant_factor);
         AddLinearExpressionToLinearConstraint(new_prod.target(), 1, lin);
@@ -1463,7 +1469,8 @@ FeasibilityStatus CpConstraintPresolver::PresolveIntProd(int c) {
 
   // In this case, the only possible value that fits in the domains is zero.
   // We will check for UNSAT if zero is not achievable by the rhs below.
-  if (!HasEnforcementLiteral(ct) && AtMinOrMaxInt64(constant_factor)) {
+  if (AtMinOrMaxInt64(constant_factor)) {
+    if (HasEnforcementLiteral(ct)) return kOk;
     context_->UpdateRuleStats("int_prod: overflow if non zero");
     if (context_->IntersectDomainWith(new_prod.target(), Domain(0)).unsat()) {
       return kUnsat;
@@ -1475,16 +1482,22 @@ FeasibilityStatus CpConstraintPresolver::PresolveIntProd(int c) {
   if (new_prod.exprs().size() == 1) {
     if (context_->IsFixed(new_prod.target())) {
       const int64_t target_value = context_->FixedValue(new_prod.target());
-      if (target_value % constant_factor != 0) {
+      if ((target_value == kint64min && constant_factor == -1) ||
+          target_value % constant_factor != 0) {
         return MarkConstraintAsFalse(
             c, "int_prod: product incompatible with fixed target");
       }
 
       // expression == target_value / constant_factor.
+      const int64_t rhs = target_value / constant_factor;
+      if (!context_->DomainContains(new_prod.exprs(0), rhs)) {
+        return MarkConstraintAsFalse(
+            c, "int_prod: product incompatible with fixed target");
+      }
       context_->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
-        LinearConstraintProto* const lin = new_ct->mutable_linear();
-        lin->add_domain(target_value / constant_factor);
-        lin->add_domain(target_value / constant_factor);
+        LinearConstraintProto* lin = new_ct->mutable_linear();
+        lin->add_domain(rhs);
+        lin->add_domain(rhs);
         AddLinearExpressionToLinearConstraint(new_prod.exprs(0), 1, lin);
       });
       context_->UpdateRuleStats("int_prod: expression is constant");
@@ -1504,20 +1517,13 @@ FeasibilityStatus CpConstraintPresolver::PresolveIntProd(int c) {
     }
 
     // expression * constant_factor = target.
-    LinearConstraintProto lin;
-    lin.add_domain(0);
-    lin.add_domain(0);
-    const bool overflow = !SafeAddLinearExpressionToLinearConstraint(
-                              new_prod.target(), 1, &lin) ||
-                          !SafeAddLinearExpressionToLinearConstraint(
-                              new_prod.exprs(0), -constant_factor, &lin);
-
     // Check for overflow. If there is one, the constant factor will be handled
     // by the creation of an affine relation below.
-    if (!overflow &&
-        !PossibleIntegerOverflow(context_->WorkingModel(), lin.vars(),
-                                 lin.coeffs(), lin.domain(0))) {
-      // Replace with a linear equation.
+    LinearConstraintProto lin;
+    if (PopulateLinearConstraint(
+            *context_, 0, 0,
+            {{&new_prod.target(), 1}, {&new_prod.exprs(0), -constant_factor}},
+            &lin)) {
       context_->AddEnforcedConstraint(ct, [&lin](ConstraintProto* new_ct) {
         *new_ct->mutable_linear() = std::move(lin);
       });
@@ -1540,6 +1546,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveIntProd(int c) {
       // affine relation or makes the model UNSAT. Both cases are invalid if
       // there are enforcement literals.
       if (HasEnforcementLiteral(ct) ||
+          !context_->CanCanonicalizeDomainWithoutOverflow(old_target.vars(0)) ||
           CapProd(constant_factor, std::max(context_->MaxOf(old_target),
                                             -context_->MinOf(old_target))) >=
               kint64max / 2) {
@@ -1561,6 +1568,16 @@ FeasibilityStatus CpConstraintPresolver::PresolveIntProd(int c) {
       }
       if (context_->IsFixed(var)) {
         needs_update = true;
+      }
+      // CanonicalizeAffineVariable() may have fixed `var` or replaced it with
+      // a new affine representative. Remap any occurrence of `var` in
+      // `new_prod.exprs()` so `new_prod` only references active
+      // representatives.
+      for (LinearExpressionProto& expr : *new_prod.mutable_exprs()) {
+        if (context_->CanonicalizeLinearExpression(/*enforcements=*/{}, &expr)
+                .modified()) {
+          needs_update = true;
+        }
       }
     }
 
@@ -1703,33 +1720,35 @@ FeasibilityStatus CpConstraintPresolver::PresolveIntProd(int c) {
       LinearConstraintProto* linear_for_false = ct_for_false.mutable_linear();
       linear_for_false->add_domain(0);
       linear_for_false->add_domain(0);
-      AddLinearExpressionToLinearConstraint(
-          *other_linear, boolean_linear->offset(), linear_for_false);
-      AddLinearExpressionToLinearConstraint(new_prod.target(), -1,
-                                            linear_for_false);
+      const int64_t false_factor = boolean_linear->offset();
+      const int64_t true_factor =
+          CapAdd(boolean_linear->offset(), boolean_linear->coeffs(0));
 
       LinearConstraintProto* linear_for_true = ct_for_true.mutable_linear();
       linear_for_true->add_domain(0);
       linear_for_true->add_domain(0);
-      AddLinearExpressionToLinearConstraint(
-          *other_linear, boolean_linear->offset() + boolean_linear->coeffs(0),
-          linear_for_true);
-      AddLinearExpressionToLinearConstraint(new_prod.target(), -1,
-                                            linear_for_true);
+      const bool overflow =
+          AtMinOrMaxInt64(false_factor) || AtMinOrMaxInt64(true_factor) ||
+          !SafeAddLinearExpressionToLinearConstraint(
+              *other_linear, false_factor, linear_for_false) ||
+          !SafeAddLinearExpressionToLinearConstraint(new_prod.target(), -1,
+                                                     linear_for_false) ||
+          !SafeAddLinearExpressionToLinearConstraint(*other_linear, true_factor,
+                                                     linear_for_true) ||
+          !SafeAddLinearExpressionToLinearConstraint(new_prod.target(), -1,
+                                                     linear_for_true) ||
+          context_->PossibleIntegerOverflow(linear_for_false->vars(),
+                                            linear_for_false->coeffs()) ||
+          context_->PossibleIntegerOverflow(linear_for_true->vars(),
+                                            linear_for_true->coeffs());
 
-      if (context_->CanonicalizeDetachedConstraint(&ct_for_false).unsat() ||
-          context_->CanonicalizeDetachedConstraint(&ct_for_true).unsat()) {
-        return kUnsat;
-      }
-
-      if (PossibleIntegerOverflow(context_->WorkingModel(),
-                                  ct_for_false.linear().vars(),
-                                  ct_for_false.linear().coeffs()) ||
-          PossibleIntegerOverflow(context_->WorkingModel(),
-                                  ct_for_true.linear().vars(),
-                                  ct_for_true.linear().coeffs())) {
+      if (overflow) {
         context_->UpdateRuleStats("TODO int_prod: boolean affine term");
       } else {
+        if (context_->CanonicalizeDetachedConstraint(&ct_for_false).unsat() ||
+            context_->CanonicalizeDetachedConstraint(&ct_for_true).unsat()) {
+          return kUnsat;
+        }
         context_->AddConstraint([&ct_for_false](ConstraintProto* new_ct) {
           *new_ct = std::move(ct_for_false);
         });
@@ -1838,7 +1857,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveIntDiv(int c) {
   // Trivial case one: target = expr / +/-1.
   if (divisor == 1 || divisor == -1) {
     context_->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
-      LinearConstraintProto* const lin = new_ct->mutable_linear();
+      LinearConstraintProto* lin = new_ct->mutable_linear();
       lin->add_domain(0);
       lin->add_domain(0);
       AddLinearExpressionToLinearConstraint(expr, 1, lin);
@@ -1896,17 +1915,16 @@ FeasibilityStatus CpConstraintPresolver::PresolveIntDiv(int c) {
   // sign. We can also deal with target = cte, div variable.
   if (context_->MinOf(target) >= 0 && context_->MinOf(expr) >= 0 &&
       divisor > 1 && CapProd(divisor, context_->MaxOf(target)) != kint64max) {
-    context_->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
-      LinearConstraintProto* const lin = new_ct->mutable_linear();
-      lin->add_domain(0);
-      lin->add_domain(divisor - 1);
-      AddLinearExpressionToLinearConstraint(expr, 1, lin);
-      AddLinearExpressionToLinearConstraint(target, -divisor, lin);
-    });
-    context_->UpdateRuleStats(
-        "int_div: linearize positive division with a constant divisor");
-
-    return context_->ClearConstraint(c);
+    LinearConstraintProto lin;
+    if (PopulateLinearConstraint(*context_, 0, divisor - 1,
+                                 {{&expr, 1}, {&target, -divisor}}, &lin)) {
+      context_->AddEnforcedConstraint(ct, [&lin](ConstraintProto* new_ct) {
+        *new_ct->mutable_linear() = std::move(lin);
+      });
+      context_->UpdateRuleStats(
+          "int_div: linearize positive division with a constant divisor");
+      return context_->ClearConstraint(c);
+    }
   }
 
   // TODO(user): reduce the domain of X by introducing an
@@ -2147,6 +2165,19 @@ FeasibilityStatus CpConstraintPresolver::RemoveSingletonInLinear(
         }
 
         // Each variable will take two values according to a single Boolean.
+        // Skip the rewrite if any affine relation would violate our linear
+        // overflow precondition.
+        for (int i = 0; i < num_vars; ++i) {
+          const int64_t best_value =
+              costs[i] > 0 ? domains[i].Min() : domains[i].Max();
+          const int64_t other_value = result.solution[i];
+          if (best_value == other_value) continue;
+          if (!PresolveContext::DomainBoundsCanBeAffineCanonicalized(
+                  std::min(best_value, other_value),
+                  std::max(best_value, other_value))) {
+            return kOk;
+          }
+        }
         int indicator;
         if (ct.enforcement_literal().size() == 1) {
           indicator = ct.enforcement_literal(0);
@@ -2382,6 +2413,7 @@ CpConstraintPresolver::AddVarAffineRepresentativeFromLinearEquality(
   // This should have been processed before by just dividing the whole
   // constraint by the gcd.
   if (coeff % gcd == 0) return kOk;
+  if (!context_->CanCanonicalizeDomainWithoutOverflow(var)) return kOk;
 
   if (context_->CanonicalizeAffineVariable(var, coeff, gcd, rhs).unsat()) {
     return kUnsat;
@@ -2494,6 +2526,25 @@ FeasibilityStatus CpConstraintPresolver::PresolveLinearEqualityWithModulo(
   return kOk;
 }
 
+FeasibilityStatus CpConstraintPresolver::SimplifyLinearRhsWithImpliedDomain(
+    int c, const Domain& implied_rhs) {
+  const ConstraintProto& ct = context_->Constraint(c);
+  const Domain old_rhs = ReadDomainFromProto(ct.linear());
+  if (implied_rhs.IsIncludedIn(old_rhs)) {
+    context_->UpdateRuleStats("linear: always true");
+    return context_->ClearConstraint(c);
+  }
+  const Domain rhs = old_rhs.SimplifyUsingImpliedDomain(implied_rhs);
+  if (rhs.IsEmpty()) {
+    return MarkConstraintAsFalse(c, "linear: infeasible");
+  }
+  if (rhs != old_rhs) {
+    context_->UpdateRuleStats("linear: simplified rhs");
+    context_->SetLinearDomain(c, rhs);
+  }
+  return kOk;
+}
+
 FeasibilityStatus CpConstraintPresolver::PresolveLinearOfSizeOne(int c) {
   const ConstraintProto& ct = context_->Constraint(c);
   DCHECK(context_->ConstraintIsCanonical(ct));
@@ -2517,9 +2568,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveLinearOfSizeOne(int c) {
       literal = NegatedRef(var);
     }
     context_->SetTypeAndBoolArgument(c, ConstraintProto::kBoolAnd, {literal});
-
-    // No var <-> constraint set changes, but this is no longer a linear1.
-    return context_->CanonicalizeModifiedConstraint(c);
+    return kOk;
   }
 
   // Detect encoding.
@@ -3179,11 +3228,29 @@ FeasibilityStatus CpConstraintPresolver::PresolveSmallLinear(int c) {
   if (ct.constraint_case() != ConstraintProto::kLinear) return kOk;
 
   if (ct.linear().vars().size() == 2) {
+    // PresolveSmallLinear() can be called without PropagateDomainsInLinear();
+    // tighten the RHS with min/max activity and handle trivial cases first.
+    const auto [min_activity, max_activity] =
+        context_->ComputeMinMaxActivity(ct.linear());
+    if (SimplifyLinearRhsWithImpliedDomain(c,
+                                           Domain(min_activity, max_activity))
+            .unsat()) {
+      return kUnsat;
+    }
+    if (ct.constraint_case() != ConstraintProto::kLinear) return kOk;
     if (PresolveLinearOfSizeTwo(c).unsat()) return kUnsat;
     if (ct.constraint_case() != ConstraintProto::kLinear) return kOk;
   }
 
   if (ct.linear().vars().size() == 1) {
+    // Simplify the RHS using the exact variable domain (covering both direct
+    // size-1 calls and size-2 constraints reduced to size 1 above).
+    if (SimplifyLinearRhsWithImpliedDomain(
+            c, context_->DomainOf(ct.linear().vars(0)))
+            .unsat()) {
+      return kUnsat;
+    }
+    if (ct.constraint_case() != ConstraintProto::kLinear) return kOk;
     return PresolveLinearOfSizeOne(c);
   }
   return kOk;
@@ -3897,22 +3964,12 @@ FeasibilityStatus CpConstraintPresolver::PropagateDomainsInLinear(
   const Domain& implied_rhs =
       slow_mode ? left_domains[num_vars] : Domain(min_activity, max_activity);
 
-  // Abort if trivial.
-  const Domain old_rhs = ReadDomainFromProto(ct.linear());
-  if (implied_rhs.IsIncludedIn(old_rhs)) {
-    context_->UpdateRuleStats("linear: always true");
-    return context_->ClearConstraint(ct_index);
+  // Abort if trivial or simplify the RHS using the implied domain.
+  if (SimplifyLinearRhsWithImpliedDomain(ct_index, implied_rhs).unsat()) {
+    return kUnsat;
   }
-
-  // Incorporate the implied rhs information.
-  Domain rhs = old_rhs.SimplifyUsingImpliedDomain(implied_rhs);
-  if (rhs.IsEmpty()) {
-    return MarkConstraintAsFalse(ct_index, "linear: infeasible");
-  }
-  if (rhs != old_rhs) {
-    context_->UpdateRuleStats("linear: simplified rhs");
-    context_->SetLinearDomain(ct_index, rhs);
-  }
+  if (ct.constraint_case() != ConstraintProto::kLinear) return kOk;
+  Domain rhs = ReadDomainFromProto(ct.linear());
 
   if (num_vars > 1 && rhs.IsFixed() &&
       (rhs.FixedValue() == implied_rhs.Min() ||
@@ -4330,9 +4387,9 @@ FeasibilityStatus CpConstraintPresolver::PropagateDomainsInLinear(
             break;
           }
 
-          if (PossibleIntegerOverflow(context_->WorkingModel(),
-                                      substituted_ct.linear().vars(),
-                                      substituted_ct.linear().coeffs())) {
+          if (context_->PossibleIntegerOverflow(
+                  substituted_ct.linear().vars(),
+                  substituted_ct.linear().coeffs())) {
             // Do not apply the change in this case.
             abort = true;
             break;
@@ -4423,7 +4480,13 @@ FeasibilityStatus CpConstraintPresolver::FixVariablesExceedingRhs(
     if (context_->CanonicalizeConstraint(c).unsat()) return kUnsat;
     if (ct.constraint_case() == ConstraintProto::kLinear) {
       *view = context_->BuildMergedLinearConstraintView(ct.linear());
-      DCHECK_LE(view->lb, view->ub);
+      if (view->lb > view->ub) {
+        return MarkConstraintAsFalse(c, "linear: trivially false");
+      }
+      if (view->lb <= 0 && view->ub >= view->max_variation) {
+        context_->UpdateRuleStats("linear: trivially true");
+        return context_->ClearConstraint(c);
+      }
       DCHECK(!view->terms.empty());
     }
   }
@@ -4503,41 +4566,48 @@ void RebuildLinearWithPartialAmo(
         absl::MakeConstSpan(view->terms).first(new_left_magnitudes->size());
   }
 
+  const LinearConstraintProto& linear = context->Constraint(c).linear();
+  const int num_vars = linear.vars_size();
+  std::vector<int64_t> new_coeffs(linear.coeffs().begin(),
+                                  linear.coeffs().end());
+  bool coeff_changed = false;
+  // Rewrite each unfixed term's coefficient magnitude in place while
+  // preserving its sign. Prefix terms map back to `new_left_magnitudes` or
+  // are skipped when `new_left_magnitudes` is `std::nullopt`.
+  for (int i = 0; i < num_vars; ++i) {
+    const int var = linear.vars(i);
+    if (context->IsFixed(var)) continue;
+    const int64_t orig_coeff = linear.coeffs(i);
+    const int64_t orig_mag = std::abs(orig_coeff);
+    int64_t new_mag;
+    if (orig_mag > rhs) {
+      new_mag = new_rhs + 1;
+    } else if (orig_mag > second_threshold) {
+      new_mag = new_rhs;
+    } else if (!new_left_magnitudes.has_value()) {
+      continue;
+    } else {
+      const auto it =
+          absl::c_lower_bound(left_terms, orig_mag,
+                              [](const PresolveContext::CanonicalTerm& term,
+                                 int64_t mag) { return term.magnitude < mag; });
+      DCHECK(it != left_terms.end() && it->magnitude == orig_mag);
+      new_mag = (*new_left_magnitudes)[it - left_terms.begin()];
+    }
+    DCHECK_GT(new_mag, 0);
+    if (new_mag != orig_mag) {
+      coeff_changed = true;
+      new_coeffs[i] = orig_coeff > 0 ? new_mag : -new_mag;
+    }
+  }
+  DCHECK(coeff_changed || new_rhs != rhs);
+  if (context->PossibleIntegerOverflow(linear.vars(), new_coeffs)) return;
+
   context->ModifyConstraint(c, [&](ConstraintProto* mutable_ct) {
     LinearConstraintProto* mutable_linear = mutable_ct->mutable_linear();
-    const int num_vars = mutable_linear->vars_size();
-    bool coeff_changed = false;
-    // Rewrite each unfixed term's coefficient magnitude in place while
-    // preserving its sign. Prefix terms map back to `new_left_magnitudes` or
-    // are skipped when `new_left_magnitudes` is `std::nullopt`.
     for (int i = 0; i < num_vars; ++i) {
-      const int var = mutable_linear->vars(i);
-      if (context->IsFixed(var)) continue;
-      const int64_t orig_coeff = mutable_linear->coeffs(i);
-      const int64_t orig_mag = std::abs(orig_coeff);
-      int64_t new_mag;
-      if (orig_mag > rhs) {
-        new_mag = new_rhs + 1;
-      } else if (orig_mag > second_threshold) {
-        new_mag = new_rhs;
-      } else if (!new_left_magnitudes.has_value()) {
-        continue;
-      } else {
-        const auto it = absl::c_lower_bound(
-            left_terms, orig_mag,
-            [](const PresolveContext::CanonicalTerm& term, int64_t mag) {
-              return term.magnitude < mag;
-            });
-        DCHECK(it != left_terms.end() && it->magnitude == orig_mag);
-        new_mag = (*new_left_magnitudes)[it - left_terms.begin()];
-      }
-      DCHECK_GT(new_mag, 0);
-      if (new_mag != orig_mag) {
-        coeff_changed = true;
-        mutable_linear->set_coeffs(i, orig_coeff > 0 ? new_mag : -new_mag);
-      }
+      mutable_linear->set_coeffs(i, new_coeffs[i]);
     }
-    DCHECK(coeff_changed || new_rhs != rhs);
 
     const auto [new_activity_min, new_activity_max] =
         context->ComputeMinMaxActivity(*mutable_linear);
@@ -5405,7 +5475,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveLinearOnBooleans(int c) {
     context_->UpdateRuleStats("linear: positive at most one");
     context_->SetTypeAndBoolArgument(c, ConstraintProto::kAtMostOne,
                                      get_literals(/*negate=*/false));
-    return context_->CanonicalizeModifiedConstraint(c);
+    return kOk;
   } else if (!HasEnforcementLiteral(ct) &&
              max_sum - max_coeff >= rhs_domain.Min() &&
              max_sum - 2 * min_coeff < rhs_domain.Min() &&
@@ -5415,7 +5485,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveLinearOnBooleans(int c) {
     context_->UpdateRuleStats("linear: negative at most one");
     context_->SetTypeAndBoolArgument(c, ConstraintProto::kAtMostOne,
                                      get_literals(/*negate=*/true));
-    return context_->CanonicalizeModifiedConstraint(c);
+    return kOk;
   } else if (!HasEnforcementLiteral(ct) && rhs_domain.NumIntervals() == 1 &&
              min_sum < rhs_domain.Min() &&
              min_sum + min_coeff >= rhs_domain.Min() &&
@@ -5578,7 +5648,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveInterval(int c) {
     if (context_->SetLiteralToFalse(ct.enforcement_literal(0)).unsat()) {
       return kUnsat;
     }
-    return FeasibilityStatus(context_->CanonicalizeConstraint(c));
+    return kOk;
   }
 
   bool domain_changed = false;
@@ -5601,14 +5671,6 @@ FeasibilityStatus CpConstraintPresolver::PresolveInterval(int c) {
   if (context_->IntervalUsage(c) == 0) {
     context_->UpdateRuleStats("intervals: removed unused interval");
     return context_->ClearConstraint(c);
-  }
-  if (!ct.enforcement_literal().empty() &&
-      context_->LiteralIsFalse(ct.enforcement_literal(0))) {
-    return kOk;
-  }
-
-  if (domain_changed) {
-    return FeasibilityStatus(context_->CanonicalizeConstraint(c));
   }
   return kOk;
 }
@@ -5890,7 +5952,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveElement(int c) {
       // If the index is fixed, this is an equality constraint.
       if (context_->IsFixed(index)) {
         const int64_t fixed_index = context_->FixedValue(index);
-        const int eq_c = context_->AddConstraint([&](ConstraintProto* new_ct) {
+        context_->AddConstraint([&](ConstraintProto* new_ct) {
           new_ct->mutable_linear()->add_domain(0);
           new_ct->mutable_linear()->add_domain(0);
           AddLinearExpressionToLinearConstraint(target, 1,
@@ -5898,7 +5960,6 @@ FeasibilityStatus CpConstraintPresolver::PresolveElement(int c) {
           AddLinearExpressionToLinearConstraint(ct.element().exprs(fixed_index),
                                                 -1, new_ct->mutable_linear());
         });
-        if (context_->CanonicalizeConstraint(eq_c).unsat()) return kUnsat;
         context_->UpdateRuleStats("element: fixed index");
         return context_->ClearConstraint(c);
       }
@@ -6009,30 +6070,38 @@ FeasibilityStatus CpConstraintPresolver::PresolveElement(int c) {
         d_index /= gcd;
         d_target /= gcd;
       } else {
-        const int64_t offset = CapSub(
-            CapProd(d_index, CapSub(target_var_value, first_target_var_value)),
-            CapProd(d_target, CapSub(index_var_value, first_index_var_value)));
-        if (offset != 0) {
+        const absl::int128 det =
+            absl::int128(d_index) *
+                (absl::int128(target_var_value) - first_target_var_value) -
+            absl::int128(d_target) *
+                (absl::int128(index_var_value) - first_index_var_value);
+        if (det != 0) {
           is_affine = false;
           break;
         }
       }
     }
-    if (is_affine) {
-      const int64_t offset = CapSub(CapProd(first_target_var_value, d_index),
-                                    CapProd(first_index_var_value, d_target));
-      if (!AtMinOrMaxInt64(offset)) {
-        const int lin_c = context_->AddConstraint([&](ConstraintProto* new_ct) {
-          new_ct->mutable_linear()->add_vars(target.vars(0));
-          new_ct->mutable_linear()->add_coeffs(d_index);
-          new_ct->mutable_linear()->add_vars(index_var);
-          new_ct->mutable_linear()->add_coeffs(-d_target);
-          new_ct->mutable_linear()->add_domain(offset);
-          new_ct->mutable_linear()->add_domain(offset);
-        });
-        if (context_->CanonicalizeConstraint(lin_c).unsat()) return kUnsat;
-        context_->UpdateRuleStats("element: rewrite as affine constraint");
-        return context_->ClearConstraint(c);
+    if (is_affine && !AtMinOrMaxInt64(d_index) && !AtMinOrMaxInt64(d_target)) {
+      const absl::int128 offset_128 =
+          absl::int128(first_target_var_value) * d_index -
+          absl::int128(first_index_var_value) * d_target;
+      if (offset_128 > absl::int128(kint64min) &&
+          offset_128 < absl::int128(kint64max)) {
+        const int64_t offset = static_cast<int64_t>(offset_128);
+        const int vars[2] = {target.vars(0), index_var};
+        const int64_t coeffs[2] = {d_index, -d_target};
+        if (!context_->PossibleIntegerOverflow(vars, coeffs)) {
+          context_->AddConstraint([&](ConstraintProto* new_ct) {
+            new_ct->mutable_linear()->add_vars(target.vars(0));
+            new_ct->mutable_linear()->add_coeffs(d_index);
+            new_ct->mutable_linear()->add_vars(index_var);
+            new_ct->mutable_linear()->add_coeffs(-d_target);
+            new_ct->mutable_linear()->add_domain(offset);
+            new_ct->mutable_linear()->add_domain(offset);
+          });
+          context_->UpdateRuleStats("element: rewrite as affine constraint");
+          return context_->ClearConstraint(c);
+        }
       }
     }
   }
@@ -7454,6 +7523,11 @@ FeasibilityStatus PresolveCumulativeIntervals(int64_t capacity_max,
       new_proto->clear_intervals();
       new_proto->clear_demands();
       for (const auto& [interval, demands] : interval_to_sizes) {
+        if (demands.size() == 1) {
+          new_proto->add_intervals(interval);
+          *new_proto->add_demands() = demands[0];
+          continue;
+        }
         terms.clear();
         int64_t offset = 0;
         for (const LinearExpressionProto& demand : demands) {
@@ -7462,41 +7536,36 @@ FeasibilityStatus PresolveCumulativeIntervals(int64_t capacity_max,
           }
           offset += demand.offset();
         }
+        absl::erase_if(terms, [](const auto& p) { return p.second == 0; });
+
         if (terms.size() <= 1) {
           new_proto->add_intervals(interval);
-          LinearExpressionProto* demand = new_proto->add_demands();
+          LinearExpressionProto* merged_demand = new_proto->add_demands();
           for (const auto& [var, coeff] : terms) {
-            demand->add_vars(var);
-            demand->add_coeffs(coeff);
+            merged_demand->add_vars(var);
+            merged_demand->add_coeffs(coeff);
           }
-          demand->set_offset(offset);
+          merged_demand->set_offset(offset);
           context->UpdateRuleStats(
               "cumulative: merged demands of identical interval");
         } else {
-          std::vector<int> vars;
-          vars.reserve(terms.size());
-          std::vector<int64_t> coeffs;
-          coeffs.reserve(terms.size());
+          std::vector<std::pair<int, int64_t>> definition;
+          definition.reserve(terms.size());
           Domain new_domain(0);
           for (const auto& [var, coeff] : terms) {
-            vars.push_back(var);
-            coeffs.push_back(coeff);
+            definition.push_back({var, coeff});
             new_domain = new_domain.AdditionWith(
                 context->DomainOf(var).ContinuousMultiplicationBy(coeff));
           }
-          const int variable_demand = context->NewIntVar(new_domain);
-          context->solution_crush().SetVarToLinearExpression(variable_demand,
-                                                             vars, coeffs);
-          context->AddConstraint([&](ConstraintProto* new_ct) {
-            LinearConstraintProto* sum_of_terms = new_ct->mutable_linear();
-            for (const auto& [var, coeff] : terms) {
-              sum_of_terms->add_vars(var);
-              sum_of_terms->add_coeffs(coeff);
+          const int variable_demand =
+              context->NewIntVarWithDefinition(new_domain, definition);
+          if (variable_demand == -1) {
+            for (const LinearExpressionProto& d : demands) {
+              new_proto->add_intervals(interval);
+              *new_proto->add_demands() = d;
             }
-            sum_of_terms->add_vars(variable_demand);
-            sum_of_terms->add_coeffs(-1);
-            FillDomainInProto(0, sum_of_terms);
-          });
+            continue;
+          }
 
           new_proto->add_intervals(interval);
           LinearExpressionProto* demand = new_proto->add_demands();
@@ -8072,15 +8141,13 @@ FeasibilityStatus CpConstraintPresolver::PresolveCumulative(int c) {
         const int64_t capacity_min = context_->MinOf(capacity_expr);
         for (const LinearExpressionProto& expr : proto.demands()) {
           if (capacity_min >= context_->MaxOf(expr)) continue;
-          const int fit_c =
-              context_->AddConstraint([&](ConstraintProto* new_ct) {
-                LinearConstraintProto* fit = new_ct->mutable_linear();
-                fit->add_domain(0);
-                fit->add_domain(kint64max);
-                AddLinearExpressionToLinearConstraint(capacity_expr, 1, fit);
-                AddLinearExpressionToLinearConstraint(expr, -1, fit);
-              });
-          if (context_->CanonicalizeConstraint(fit_c).unsat()) return kUnsat;
+          context_->AddConstraint([&](ConstraintProto* new_ct) {
+            LinearConstraintProto* fit = new_ct->mutable_linear();
+            fit->add_domain(0);
+            fit->add_domain(kint64max);
+            AddLinearExpressionToLinearConstraint(capacity_expr, 1, fit);
+            AddLinearExpressionToLinearConstraint(expr, -1, fit);
+          });
         }
       }
       return clear_and_return();
@@ -8093,7 +8160,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveCumulative(int c) {
         const int64_t demand_max = context_->MaxOf(demand_expr);
         if (demand_max > context_->MinOf(capacity_expr)) {
           const int interval_idx = proto.intervals(i);
-          const int cap_c = context_->AddEnforcedConstraint(
+          context_->AddEnforcedConstraint(
               context_->Constraint(interval_idx), [&](ConstraintProto* new_ct) {
                 new_ct->mutable_linear()->add_domain(0);
                 new_ct->mutable_linear()->add_domain(kint64max);
@@ -8102,7 +8169,6 @@ FeasibilityStatus CpConstraintPresolver::PresolveCumulative(int c) {
                 AddLinearExpressionToLinearConstraint(demand_expr, -1,
                                                       new_ct->mutable_linear());
               });
-          if (context_->CanonicalizeConstraint(cap_c).unsat()) return kUnsat;
         }
       }
 
@@ -8528,7 +8594,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveReservoir(int c) {
       (num_positives == 0 || num_negatives == 0)) {
     // If all level_changes have the same sign, and if the initial state is
     // always feasible, we do not care about the order, just the sum.
-    const int sum_c = context_->AddConstraint([&](ConstraintProto* new_ct) {
+    context_->AddConstraint([&](ConstraintProto* new_ct) {
       auto* const sum = new_ct->mutable_linear();
       int64_t fixed_contrib = 0;
       for (int i = 0; i < proto.level_changes_size(); ++i) {
@@ -8549,7 +8615,6 @@ FeasibilityStatus CpConstraintPresolver::PresolveReservoir(int c) {
       sum->add_domain(proto.max_level() - fixed_contrib);
     });
     context_->UpdateRuleStats("reservoir: converted to linear");
-    if (context_->CanonicalizeConstraint(sum_c).unsat()) return kUnsat;
     return context_->ClearConstraint(c);
   }
 
@@ -8626,7 +8691,8 @@ FeasibilityStatus CpConstraintPresolver::RunPropagatorsForConstraint(
   std::vector<int> variable_mapping;
   CreateValidModelWithSingleConstraint(ct, context_, &variable_mapping,
                                        &tmp_model_);
-  DCHECK_EQ(ValidateCpModel(tmp_model_, /*after_presolve=*/true), "");
+  DCHECK_EQ(ValidateCpModel(tmp_model_, CpModelValidationMode::kPresolvedModel),
+            "");
   // Count the deterministic time spent on the local model, on all exit paths.
   ScopedDeterministicTimeAccounting dtime_accounting(
       time_limit_, model.GetOrCreate<TimeLimit>());
@@ -8731,6 +8797,9 @@ FeasibilityStatus CpConstraintPresolver::PresolveOneConstraint(int c) {
       const auto still_linear = [&]() {
         return ct.constraint_case() == ConstraintProto::kLinear;
       };
+      // Tightens the RHS domain using variable domains (including min/max
+      // activity for long linear constraints), removes trivially true/false
+      // constraints, and propagates bounds/deductions.
       if (PropagateDomainsInLinear(c).unsat()) return kUnsat;
       if (PresolveSmallLinear(c).unsat()) return kUnsat;
       if (!still_linear()) return kOk;
@@ -8918,6 +8987,7 @@ FeasibilityStatus CpConstraintPresolver::TryToSimplifyDomain(int var) {
 
   // Only process discrete domain.
   const Domain& domain = context_->DomainOf(var);
+  if (!context_->CanCanonicalizeDomainWithoutOverflow(var)) return kOk;
 
   // Special case for non-Boolean domain of size 2.
   if (domain.Size() == 2 && (domain.Min() != 0 || domain.Max() != 1)) {

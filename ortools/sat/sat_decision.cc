@@ -215,21 +215,28 @@ void SatDecisionPolicy::UseLongestAssignmentAsInitialPolarity() {
 
 bool SatDecisionPolicy::UseLsSolutionAsInitialPolarity() {
   if (!parameters_.polarity_exploit_ls_hints()) return false;
-
   if (ls_hints_->NumSolutions() == 0) return false;
 
-  // This is in terms of proto variables.
-  // TODO(user): use cp_model_mapping. But this is not needed to experiment
-  // on pure sat problems.
   std::shared_ptr<const SharedLsSolutionRepository::Solution> solution =
       ls_hints_->GetRandomBiasedSolution(random_);
-  if (solution->variable_values.size() != var_polarity_.size()) return false;
+  if (solution == nullptr) return false;
 
+  if (!proto_var_to_literal_.empty()) {
+    for (const auto [proto_var, lit] : proto_var_to_literal_) {
+      if (proto_var < solution->variable_values.size() &&
+          lit.Variable() < var_polarity_.size()) {
+        const bool is_one = solution->variable_values[proto_var] == 1;
+        var_polarity_.Set(lit.Variable(), lit.IsPositive() ? is_one : !is_one);
+      }
+    }
+    return true;
+  }
+
+  if (solution->variable_values.size() != var_polarity_.size()) return false;
   for (int i = 0; i < solution->variable_values.size(); ++i) {
     var_polarity_.Set(BooleanVariable(i), solution->variable_values[i] == 1);
   }
-
-  return false;
+  return true;
 }
 
 void SatDecisionPolicy::FlipCurrentPolarity() {

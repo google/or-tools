@@ -2108,6 +2108,8 @@ bool IntegerSearchHelper::BeforeTakingDecision() {
   DCHECK_EQ(sat_solver_->CurrentDecisionLevel(), 0)
       << "Inprocessing left decisions on the trail ?";
 
+  if (time_limit_->LimitReached()) return true;
+
   // Finally, once all the root-level work has been done, if we have
   // assumptions, we re-add them on the first decision level and continue
   // from there.
@@ -2366,6 +2368,10 @@ SatSolver::Status ResetAndSolveIntegerProblem(
   DCHECK(sat_solver->PropagationIsDone());
   if (!helper->BeforeTakingDecision()) {
     return sat_solver->UnsatStatus();
+  }
+
+  if (model->GetOrCreate<TimeLimit>()->LimitReached()) {
+    return SatSolver::LIMIT_REACHED;
   }
 
   // Add the assumptions if any and solve.

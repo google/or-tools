@@ -23,7 +23,6 @@
 #include <string>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
@@ -202,8 +201,8 @@ class Trail {
   // already assigned to false, then MutableConflict() will be set appropriately
   // and this will return false otherwise this will enqueue the literal and
   // return true.
-  ABSL_MUST_USE_RESULT bool EnqueueWithStoredReason(Literal true_literal,
-                                                    ClausePtr reason_clause) {
+  [[nodiscard]] bool EnqueueWithStoredReason(Literal true_literal,
+                                             ClausePtr reason_clause) {
     if (assignment_.LiteralIsTrue(true_literal)) return true;
     if (assignment_.LiteralIsFalse(true_literal)) {
       *MutableConflict() = reasons_repository_[Index()];

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -249,6 +250,26 @@ bool PresolveContext::ConstraintVariableUsageIsConsistent() const {
     return false;
   }
 
+  if (graph_.AssumptionsAreRegistered()) {
+    absl::flat_hash_set<int> assumption_vars;
+    assumption_vars.reserve(working_model_->assumptions_size());
+    for (const int ref : working_model_->assumptions()) {
+      assumption_vars.insert(PositiveRef(ref));
+    }
+    for (int v = 0; v < num_vars; ++v) {
+      const bool has_marker =
+          graph_.VarToConstraints(v).contains(kAssumptionsConstraint);
+      const bool in_assumptions = assumption_vars.contains(v);
+      if (has_marker != in_assumptions) {
+        LOG(INFO) << "Variable " << v
+                  << " has inconsistent kAssumptionsConstraint marker (marker="
+                  << has_marker << ", in_assumptions=" << in_assumptions
+                  << ").";
+        return false;
+      }
+    }
+  }
+
   return true;
 }
 
@@ -402,13 +423,12 @@ void PresolveContext::AddImplyInDomain(int b, int x, const Domain& domain) {
 
 void PresolveContext::AddImplyInDomain(int b, const LinearExpressionProto& expr,
                                        const Domain& domain) {
-  const int new_c = AddConstraint([b, &expr, &domain](ConstraintProto* new_ct) {
+  AddConstraint([b, &expr, &domain](ConstraintProto* new_ct) {
     new_ct->mutable_enforcement_literal()->resize(1, b);
     LinearConstraintProto* mutable_linear = new_ct->mutable_linear();
     FillDomainInProto(domain, mutable_linear);
     AddLinearExpressionToLinearConstraint(expr, 1, mutable_linear);
   });
-  CanonicalizeLinearConstraint(MutableConstraintInternal(new_c));
 }
 
 bool PresolveContext::DomainIsEmpty(int var) const {
@@ -836,7 +856,6 @@ bool PresolveContext::VariableIsActiveRepresentative(int ref) const {
 
 bool PresolveContext::ConstraintVariablesAreActiveRepresentatives(
     const ConstraintProto& ct) const {
-  if (domains_.empty()) return true;
   const auto check_refs = [this](absl::Span<const int> refs) {
     for (const int ref : refs) {
       const int v = ref >= 0 ? ref : -ref - 1;
@@ -886,6 +905,21 @@ bool PresolveContext::ConstraintVariablesAreActiveRepresentatives(
   return true;
 }
 
+bool PresolveContext::LinearConstraintDoesNotOverflow(
+    const ConstraintProto& ct) const {
+  if (ct.constraint_case() != ConstraintProto::kLinear) return true;
+  const LinearConstraintProto& lin = ct.linear();
+  if (absl::c_any_of(lin.vars(),
+                     [this](int var) { return domains_[var].IsEmpty(); })) {
+    return true;
+  }
+  if (PossibleIntegerOverflow(lin.vars(), lin.coeffs())) {
+    LOG(ERROR) << "Possible integer overflow in linear constraint: " << ct;
+    return false;
+  }
+  return true;
+}
+
 void PresolveContext::ModifyConstraint(
     int c, absl::FunctionRef<void(ConstraintProto*)> callback) {
   DCHECK_GE(c, 0);
@@ -898,6 +932,7 @@ void PresolveContext::ModifyConstraint(
   canonicalization_.active_modified_constraint_index = -1;
 
   DCHECK(ConstraintVariablesAreActiveRepresentatives(Constraint(c)));
+  DCHECK(LinearConstraintDoesNotOverflow(Constraint(c)));
   MarkConstraintForCanonicalization(c);
 }
 
@@ -1161,6 +1196,8 @@ void PresolveContext::AddAffineRelationConstraint(
     int var, const AffineRelation::Relation& r) {
   DCHECK_GE(var, 0);
   DCHECK_NE(var, r.representative);
+  DCHECK(!PossibleIntegerOverflow({var, r.representative},
+                                  {int64_t{1}, -r.coeff}));
   // Flush any pending newly added constraints and
   // `vars_invalidating_canonicality_` before appending below and resizing
   // `constraints_to_canonicalize`.
@@ -1198,12 +1235,6 @@ void PresolveContext::AddAffineRelationConstraint(
 }
 
 void PresolveContext::RemoveNonRepresentativeAffineVariableIfUnused(int var) {
-  // Postsolve does not run on mapping_model when presolve is disabled, so
-  // unused non-representative variables must stay in affine_relations_ for
-  // EncodeAllAffineRelations() to emit into working_model_.
-  if (!params_.cp_model_presolve()) {
-    return;
-  }
   if (!VariableIsUnique(var)) {
     return;
   }
@@ -1213,6 +1244,8 @@ void PresolveContext::RemoveNonRepresentativeAffineVariableIfUnused(int var) {
   }
   DCHECK(VarToConstraints(var).contains(kAffineRelationConstraint));
   DCHECK(!VariableIsNotUsedAnymore(r.representative));
+  DCHECK(!PossibleIntegerOverflow({var, r.representative},
+                                  {int64_t{1}, -r.coeff}));
   // Add relation with current representative to the mapping model.
   ConstraintProto* ct = NewMappingConstraint(__FILE__, __LINE__);
   auto* arg = ct->mutable_linear();
@@ -1380,6 +1413,42 @@ FeasibilityStatus PresolveContext::CanonicalizeAffineVariable(int var,
   return kOk;
 }
 
+bool PresolveContext::DomainBoundsCanBeAffineCanonicalized(int64_t min_val,
+                                                           int64_t max_val) {
+  if (min_val > max_val) return false;
+  LinearOverflowChecker checker;
+  return checker.AddTerm(1, min_val, max_val) &&
+         checker.AddTerm(-1, 0, max_val - min_val);
+}
+
+bool PresolveContext::CanCanonicalizeDomainWithoutOverflow(int var) const {
+  DCHECK_GE(var, 0);
+  return !DomainIsEmpty(var) &&
+         DomainBoundsCanBeAffineCanonicalized(MinOf(var), MaxOf(var));
+}
+
+bool PresolveContext::CanStoreAffineRelationWithoutOverflow(
+    int var_x, int var_y, int64_t coeff) const {
+  DCHECK_GE(var_x, 0);
+  DCHECK_GE(var_y, 0);
+  if (coeff == 0 || coeff == std::numeric_limits<int64_t>::min()) return false;
+  const AffineRelation::Relation rx = GetAffineRelation(var_x);
+  const AffineRelation::Relation ry = GetAffineRelation(var_y);
+  if (rx.representative == ry.representative) return true;
+  if (rx.coeff == std::numeric_limits<int64_t>::min()) return false;
+  int64_t b = 0;
+  if (operations_research::MulIntoOverflow(-coeff, ry.coeff, &b) ||
+      b == std::numeric_limits<int64_t>::min()) {
+    return false;
+  }
+  int64_t a = rx.coeff;
+  const int64_t gcd = std::gcd(std::abs(a), std::abs(b));
+  a /= gcd;
+  b /= gcd;
+  return !PossibleIntegerOverflow({rx.representative, ry.representative},
+                                  {a, b});
+}
+
 FeasibilityStatus PresolveContext::StoreAffineRelation(
     int var_x, int var_y, int64_t coeff, int64_t offset,
     bool debug_no_recursion) {
@@ -1531,6 +1600,25 @@ FeasibilityStatus PresolveContext::StoreAffineRelation(
     return kOk;
   }
 
+  // When presolve is disabled, postsolve does not run on `mapping_model_`, so
+  // emit the linear equality directly into `working_model_` instead of storing
+  // an affine relation (after domain propagation above has already run).
+  if (!params_.cp_model_presolve()) {
+    DCHECK(!PossibleIntegerOverflow({x, y}, {int64_t{1}, -c}))
+        << "x=" << VarDebugString(x) << " y=" << VarDebugString(y) << " c=" << c
+        << " o=" << o;
+    AddConstraint([x, y, c, o](ConstraintProto* ct) {
+      auto* lin = ct->mutable_linear();
+      lin->add_vars(x);
+      lin->add_coeffs(1);
+      lin->add_vars(y);
+      lin->add_coeffs(-c);
+      lin->add_domain(o);
+      lin->add_domain(o);
+    });
+    return kOk;
+  }
+
   // To avoid corner cases where replacing x by y in a linear expression
   // can cause overflow, we might want to canonicalize y first to avoid
   // cases like x = c * [large_value, ...] - large_value.
@@ -1566,6 +1654,9 @@ FeasibilityStatus PresolveContext::StoreAffineRelation(
   }
 
   // TODO(user): can we force the rep and remove GetAffineRelation()?
+  DCHECK(!PossibleIntegerOverflow({x, y}, {int64_t{1}, -c}))
+      << "x=" << VarDebugString(x) << " y=" << VarDebugString(y) << " c=" << c
+      << " o=" << o;
   CHECK(AddRelation(x, y, c, o, &affine_relations_));
   DCHECK(!CanBeUsedAsLiteral(x) ||
          CanBeUsedAsLiteral(GetLiteralRepresentative(x)));
@@ -1760,6 +1851,7 @@ void PresolveContext::WriteHintToProto() {
 FeasibilityStatus PresolveContext::CanonicalizeDomainOfSizeTwo(int var) {
   CHECK_GE(var, 0);
   CHECK_EQ(DomainOf(var).Size(), 2);
+  DCHECK(CanCanonicalizeDomainWithoutOverflow(var));
   const int64_t var_min = MinOf(var);
   const int64_t var_max = MaxOf(var);
 
@@ -1890,25 +1982,26 @@ FeasibilityStatus PresolveContext::InsertVarValueEncodingInternal(
     return kOk;
   }
 
-  if (DomainOf(var).Size() == 2) {
-    if (!CanBeUsedAsLiteral(var)) {
-      // TODO(user): There is a bug here if the var == value was not in the
-      // domain, it will just be ignored.
-      if (CanonicalizeDomainOfSizeTwo(var).unsat()) return kUnsat;
+  if (params_.cp_model_presolve() && DomainOf(var).Size() == 2 &&
+      !CanBeUsedAsLiteral(var) && CanCanonicalizeDomainWithoutOverflow(var)) {
+    // TODO(user): There is a bug here if the var == value was not in the
+    // domain, it will just be ignored.
+    if (CanonicalizeDomainOfSizeTwo(var).unsat()) return kUnsat;
 
-      if (IsFixed(var)) {
-        if (FixedValue(var) == value) {
-          return SetLiteralToTrue(literal);
-        } else {
-          return SetLiteralToFalse(literal);
-        }
+    if (IsFixed(var)) {
+      if (FixedValue(var) == value) {
+        return SetLiteralToTrue(literal);
+      } else {
+        return SetLiteralToFalse(literal);
       }
-
-      // We should have a Boolean now.
-      CanonicalizeEncoding(&var, &value);
     }
 
+    // We should have a Boolean now.
+    CanonicalizeEncoding(&var, &value);
     CHECK(CanBeUsedAsLiteral(var));
+  }
+
+  if (DomainOf(var).Size() == 2 && CanBeUsedAsLiteral(var)) {
     if (value == 0) {
       if (StoreBooleanEqualityRelation(literal, NegatedRef(var)).unsat()) {
         return kUnsat;
@@ -1967,18 +2060,33 @@ ChangeStatus PresolveContext::InsertHalfVarValueEncoding(int literal, int var,
         }
       } else {
         const int64_t other_value = negated_encoding->second;
-        // b => var == value
-        // !b => var == other_value
-        // var = (value - other_value) * b + other_value
-        UpdateRuleStats(
-            "variables: both boolean and its negation fix the same variable");
-        const FeasibilityStatus status =
-            RefIsPositive(literal)
-                ? StoreAffineRelation(var, literal, value - other_value,
-                                      other_value)
-                : StoreAffineRelation(var, NegatedRef(literal),
-                                      other_value - value, value);
-        if (status.unsat()) return kUnsat;
+        const int64_t min_v = std::min(value, other_value);
+        const int64_t max_v = std::max(value, other_value);
+        if (DomainBoundsCanBeAffineCanonicalized(min_v, max_v)) {
+          // b => var == value
+          // !b => var == other_value
+          // var = (value - other_value) * b + other_value
+          UpdateRuleStats(
+              "variables: both boolean and its negation fix the same variable");
+          const FeasibilityStatus status =
+              RefIsPositive(literal)
+                  ? StoreAffineRelation(var, literal, value - other_value,
+                                        other_value)
+                  : StoreAffineRelation(var, NegatedRef(literal),
+                                        other_value - value, value);
+          if (status.unsat()) return kUnsat;
+        } else {
+          if (IntersectDomainWith(var, Domain::FromValues({min_v, max_v}))
+                  .unsat()) {
+            return kUnsat;
+          }
+          if (IsFixed(var)) {
+            const FeasibilityStatus status = FixedValue(var) == value
+                                                 ? SetLiteralToTrue(literal)
+                                                 : SetLiteralToFalse(literal);
+            if (status.unsat()) return kUnsat;
+          }
+        }
       }
     }
   }
@@ -2310,7 +2418,8 @@ bool PresolveContext::ComputeObjectiveOverflowSums(
       return false;
     }
   }
-  return LinearOverflowChecker::SumsAreValid(*sum_min, *sum_max);
+  return LinearOverflowChecker{.sum_min = *sum_min, .sum_max = *sum_max}
+      .SumsAreValid();
 }
 
 void PresolveContext::RecomputeObjectiveOverflowSums() {
@@ -2952,7 +3061,7 @@ int PresolveContext::GetOrCreateReifiedPrecedenceLiteral(
       (IsFixed(time_j) ? FixedValue(time_j) : time_j.offset());
   const bool time_i_fixed = IsFixed(time_i);
   const bool time_j_fixed = IsFixed(time_j);
-  const int lesseq_c = AddConstraint([&](ConstraintProto* new_ct) {
+  AddConstraint([&](ConstraintProto* new_ct) {
     new_ct->add_enforcement_literal(result);
     if (!time_i_fixed) {
       new_ct->mutable_linear()->add_vars(time_i.vars(0));
@@ -2965,7 +3074,6 @@ int PresolveContext::GetOrCreateReifiedPrecedenceLiteral(
     new_ct->mutable_linear()->add_domain(offset);
     new_ct->mutable_linear()->add_domain(kint64max);
   });
-  CanonicalizeLinearConstraint(MutableConstraintInternal(lesseq_c));
 
   if (!LiteralIsTrue(active_i)) {
     AddImplication(result, active_i);
@@ -2978,7 +3086,7 @@ int PresolveContext::GetOrCreateReifiedPrecedenceLiteral(
   {
     const bool active_i_true = LiteralIsTrue(active_i);
     const bool active_j_true = LiteralIsTrue(active_j);
-    const int greater_c = AddConstraint([&](ConstraintProto* new_ct) {
+    AddConstraint([&](ConstraintProto* new_ct) {
       if (!time_i_fixed) {
         new_ct->mutable_linear()->add_vars(time_i.vars(0));
         new_ct->mutable_linear()->add_coeffs(-time_i.coeffs(0));
@@ -2998,7 +3106,6 @@ int PresolveContext::GetOrCreateReifiedPrecedenceLiteral(
         new_ct->add_enforcement_literal(active_j);
       }
     });
-    CanonicalizeLinearConstraint(MutableConstraintInternal(greater_c));
   }
 
   // This is redundant but should improve performance.
@@ -3068,14 +3175,14 @@ PresolveContext::ComputeMinMaxActivityIfOverflowSafe(
 
 bool PresolveContext::PossibleIntegerOverflow(absl::Span<const int> vars,
                                               absl::Span<const int64_t> coeffs,
-                                              int64_t offset) const {
+                                              int64_t offset,
+                                              int64_t limit) const {
   const std::optional<std::pair<int64_t, int64_t>> activity =
       ComputeMinMaxActivityIfOverflowSafe(vars, coeffs);
   if (!activity.has_value()) return true;
-  LinearOverflowChecker checker;
-  checker.sum_min = activity->first;
-  checker.sum_max = activity->second;
-  return !checker.CheckOffset(offset);
+  LinearOverflowChecker checker{
+      .sum_min = activity->first, .sum_max = activity->second, .limit = limit};
+  return !checker.SumsAreValid() || !checker.CheckOffset(offset);
 }
 
 void PresolveContext::LogInfo() {
@@ -3340,37 +3447,6 @@ bool DomainMatchesProto(const Domain& domain,
 }
 }  // namespace
 
-ModificationStatus PresolveContext::CanonicalizeLinearConstraint(
-    ConstraintProto* ct, bool* is_impossible, bool* is_trivial) {
-  DCHECK_EQ(canonicalization_.active_modified_constraint_index, -1);
-  int64_t offset = 0;
-  if (is_impossible != nullptr) *is_impossible = false;
-  if (is_trivial != nullptr) *is_trivial = false;
-  ModificationStatus status = CanonicalizeLinearExpressionInternal(
-      ct->enforcement_literal(), ct->mutable_linear(), &offset, &tmp_terms_,
-      this);
-  const auto [min_activity, max_activity] = ComputeMinMaxActivity(ct->linear());
-  const Domain implied = Domain(min_activity, max_activity);
-  const Domain original_domain =
-      ReadDomainFromProto(ct->linear()).AdditionWith(Domain(-offset));
-  const Domain tight_domain = implied.IntersectionWith(original_domain);
-  if (tight_domain.IsEmpty()) {
-    if (is_impossible != nullptr) *is_impossible = true;
-    // Canonicalization is not the right place to handle unsat constraints.
-    // Let's just replace the domain by one that is overflow-safe.
-    const Domain bad_domain = Domain(implied.Max() + 1, implied.Max() + 2);
-    FillDomainInProto(bad_domain, ct->mutable_linear());
-    status = kModified;
-  } else if (!DomainMatchesProto(tight_domain, ct->linear())) {
-    FillDomainInProto(tight_domain, ct->mutable_linear());
-    status = kModified;
-  }
-  if (is_trivial != nullptr && implied.IsIncludedIn(original_domain)) {
-    *is_trivial = true;
-  }
-  return status;
-}
-
 ModificationStatus PresolveContext::CanonicalizeLinearExpression(
     absl::Span<const int> enforcements, LinearExpressionProto* expr) {
   DCHECK_EQ(canonicalization_.active_modified_constraint_index, -1);
@@ -3414,6 +3490,74 @@ void PresolveContext::CanonicalizeSearchStrategy() {
     strategy.mutable_exprs()->DeleteSubrange(new_size,
                                              strategy.exprs_size() - new_size);
   }
+}
+
+FeasibilityStatus PresolveContext::CanonicalizeAssumptions() {
+  if (!params_.cp_model_presolve()) return kOk;
+  if (working_model_->assumptions().empty()) return kOk;
+  DCHECK_EQ(canonicalization_.active_modified_constraint_index, -1);
+  DCHECK_EQ(working_model_->assumptions_size(), original_assumptions_.size());
+
+  auto* assumptions = working_model_->mutable_assumptions();
+  std::vector<int> old_vars;
+  absl::flat_hash_set<int> old_vars_set;
+  old_vars.reserve(assumptions->size());
+  old_vars_set.reserve(assumptions->size());
+
+  // First propagate any affine relations touching assumption variables so that
+  // fixed representatives (or conflicts) are reflected before filtering.
+  for (const int lit : *assumptions) {
+    const int var = PositiveRef(lit);
+    DCHECK(!VariableWasRemoved(var));
+    if (old_vars_set.insert(var).second) {
+      old_vars.push_back(var);
+    }
+    if (GetAffineRelation(var).representative != var) {
+      if (PropagateAffineRelation(var).unsat()) return kUnsat;
+    }
+  }
+
+  absl::flat_hash_set<int> new_vars;
+  absl::flat_hash_set<int> seen_lits;
+  new_vars.reserve(assumptions->size());
+  seen_lits.reserve(assumptions->size());
+
+  int new_size = 0;
+  for (int i = 0; i < assumptions->size(); ++i) {
+    const int lit = (*assumptions)[i];
+    const int rep_lit = GetLiteralRepresentative(lit);
+    const int rep_var = PositiveRef(rep_lit);
+    DCHECK(!VariableWasRemoved(rep_var));
+    if (LiteralIsTrue(rep_lit)) {
+      UpdateRuleStats("assumptions: true literal");
+      continue;
+    }
+    if (!seen_lits.insert(rep_lit).second) {
+      UpdateRuleStats("assumptions: duplicate literal");
+      continue;
+    }
+    if (rep_lit != lit) {
+      UpdateRuleStats("assumptions: remapped using affine relations");
+    }
+    (*assumptions)[new_size] = rep_lit;
+    original_assumptions_[new_size] = original_assumptions_[i];
+    if (new_vars.insert(rep_var).second && graph_.AssumptionsAreRegistered()) {
+      graph_.AddToAssumptions(rep_var);
+    }
+    ++new_size;
+  }
+  assumptions->Truncate(new_size);
+  original_assumptions_.resize(new_size);
+
+  if (graph_.AssumptionsAreRegistered()) {
+    for (const int var : old_vars) {
+      if (!new_vars.contains(var)) {
+        graph_.RemoveFromAssumptions(var);
+        modified_domains_.Set(var);
+      }
+    }
+  }
+  return kOk;
 }
 
 ChangeStatus PresolveContext::ConstraintCanonicalizer::Canonicalize() {
@@ -3546,26 +3690,42 @@ PresolveContext::ConstraintCanonicalizer::CanonicalizeLinear() {
     return MarkConstraintAsFalse("linear: no domain");
   }
 
-  bool is_impossible = false;
-  bool is_trivial = false;
-  changed_ |=
-      context_->CanonicalizeLinearConstraint(ct_, &is_impossible, &is_trivial)
-          .modified();
-  if (is_impossible) {
-    return MarkConstraintAsFalse("linear: never in domain");
-  }
-  if (is_trivial) {
+  int64_t offset = 0;
+  changed_ |= CanonicalizeLinearExpressionInternal(
+                  ct_->enforcement_literal(), ct_->mutable_linear(), &offset,
+                  &context_->tmp_terms_, context_)
+                  .modified();
+  const Domain shifted_domain =
+      ReadDomainFromProto(ct_->linear()).AdditionWith(Domain(-offset));
+  if (ct_->linear().vars().empty()) {
+    if (!shifted_domain.Contains(0)) {
+      return MarkConstraintAsFalse("linear: never in domain");
+    }
     context_->UpdateRuleStats("linear: always true");
     RemoveConstraint();
     return kOk;
+  }
+
+  // A valid linear constraint has min/max activity in this domain, so we
+  // shouldn't cut any solution here. This is required so we can safely compare
+  // bounds with activity min/max without any overflow.
+  DCHECK(!context_->PossibleIntegerOverflow(ct_->linear().vars(),
+                                            ct_->linear().coeffs()));
+  const Domain clamped_domain =
+      shifted_domain.IntersectionWith(Domain(-kint64max / 2, kint64max / 2));
+  if (clamped_domain.IsEmpty()) {
+    return MarkConstraintAsFalse("linear: never in domain");
+  }
+  if (!DomainMatchesProto(clamped_domain, ct_->linear())) {
+    FillDomainInProto(clamped_domain, ct_->mutable_linear());
+    changed_ = true;
   }
   if (DivideLinearByGcd().unsat()) return kUnsat;
   if (ct_->constraint_case() != ConstraintProto::kLinear) return kOk;
 
   // For duplicate detection, we always make the first coeff positive.
   //
-  // TODO(user): Move that to context_->CanonicalizeLinearConstraint(), and do
-  // the same for LinearExpressionProto.
+  // TODO(user): Do the same for LinearExpressionProto?
   if (!ct_->linear().coeffs().empty() && ct_->linear().coeffs(0) < 0) {
     for (int64_t& ref_coeff : *ct_->mutable_linear()->mutable_coeffs()) {
       ref_coeff = -ref_coeff;
@@ -3574,56 +3734,12 @@ PresolveContext::ConstraintCanonicalizer::CanonicalizeLinear() {
                       ct_->mutable_linear());
     changed_ = true;
   }
-  if (ct_->linear().vars().size() == 1) {
-    return CanonicalizeLinearOfSizeOne();
-  }
-  return kOk;
-}
-
-FeasibilityStatus
-PresolveContext::ConstraintCanonicalizer::CanonicalizeLinearOfSizeOne() {
-  CHECK_EQ(ct_->linear().vars().size(), 1);
-  CHECK_GE(ct_->linear().vars(0), 0);
-  DCHECK(context_->VariableIsAffineRepresentative(ct_->linear().vars(0)));
-  DeterministicTimer<{.scale = 0.0e+00, .offset = 7.0e-07}> timer(
-      context_->time_limit());
-
-  const int var = ct_->linear().vars(0);
-  const Domain var_domain = context_->DomainOf(var);
-  const Domain proto_rhs =
-      ReadDomainFromProto(ct_->linear())
-          .InverseMultiplicationBy(ct_->linear().coeffs(0));
-  const Domain rhs = proto_rhs.IntersectionWith(var_domain);
-  if (rhs.IsEmpty()) {
-    return MarkConstraintAsFalse("linear1: infeasible");
-  }
-  if (rhs == var_domain) {
-    context_->UpdateRuleStats("linear1: always true");
-    RemoveConstraint();
-    return kOk;
-  }
-
-  // We can always canonicalize the constraint to a coefficient of 1.
-  // Note that this should never trigger as we usually divide by gcd already.
-  if (ct_->linear().coeffs(0) != 1) {
-    context_->UpdateRuleStats("linear1: canonicalized");
-    ct_->mutable_linear()->set_coeffs(0, 1);
-    changed_ = true;
-  }
-
-  // Size one constraint with no enforcement?
-  if (!HasEnforcementLiteral(*ct_)) {
+  if (ct_->linear().vars().size() == 1 && !HasEnforcementLiteral(*ct_)) {
+    const int var = ct_->linear().vars(0);
+    const Domain rhs = ReadDomainFromProto(ct_->linear());
     context_->UpdateRuleStats("linear1: without enforcement");
     if (context_->IntersectDomainWith(var, rhs).unsat()) return kUnsat;
     RemoveConstraint();
-    return kOk;
-  }
-
-  const Domain simplified_rhs =
-      proto_rhs.SimplifyUsingImpliedDomain(var_domain);
-  if (!DomainMatchesProto(simplified_rhs, ct_->linear())) {
-    FillDomainInProto(simplified_rhs, ct_->mutable_linear());
-    changed_ = true;
   }
   return kOk;
 }
@@ -4423,6 +4539,7 @@ PresolveContext::ConstraintCanonicalizer::CanonicalizeReservoir() {
 ChangeStatus PresolveContext::CanonicalizeDetachedConstraint(
     ConstraintProto* ct) {
   DCHECK(ConstraintVariablesAreActiveRepresentatives(*ct));
+  DCHECK(LinearConstraintDoesNotOverflow(*ct));
   return CanonicalizeConstraint(ct);
 }
 
@@ -4435,12 +4552,15 @@ ChangeStatus PresolveContext::CanonicalizeConstraint(int c) {
   DCHECK_EQ(canonicalization_.active_modified_constraint_index, -1);
   DCHECK_GE(c, 0);
   DCHECK_LT(c, NumConstraints());
-  // Note that we cannot skip this today when !NeedsCanonicalization(): a domain
-  // reduction that does not fix a variable does not mark its constraints for
-  // re-canonicalization, but it can still make a constraint non-canonical (for
-  // instance, an enforced linear1 whose rhs no longer intersects the domain).
-  // TODO(user): return early when !NeedsCanonicalization(), when the
-  // constraints are always correctly flagged for canonicalization.
+  const int64_t work = PropagateDirtyStateToConstraints();
+  if (work > 0) {
+    DeterministicTimer<{.scale = 4.1e-08, .offset = 0.0}> timer(time_limit_,
+                                                                work);
+  }
+  if (!canonicalization_.constraints_to_canonicalize[c]) {
+    DCHECK(ConstraintIsCanonical(c));
+    return kUnchanged;
+  }
   return CanonicalizeConstraintInternal(c,
                                         /*force_variable_usage_update=*/false);
 }
@@ -4697,6 +4817,29 @@ void PresolveContext::MoveMappingConstraintsToWorkingModel() {
   }
   mapping_model_->clear_constraints();
   canonicalization_.constraints_to_canonicalize.Resize(NumConstraints());
+}
+
+void PresolveContext::FinalizeMappingModelAssumptions() {
+  DCHECK_EQ(working_model_->assumptions_size(), original_assumptions_.size());
+  if (!working_model_->assumptions().empty()) {
+    auto* assumptions = working_model_->mutable_assumptions();
+    absl::flat_hash_set<int> seen_lits;
+    seen_lits.reserve(assumptions->size());
+    int new_size = 0;
+    for (int i = 0; i < assumptions->size(); ++i) {
+      const int lit = (*assumptions)[i];
+      if (!seen_lits.insert(lit).second) continue;
+      (*assumptions)[new_size] = lit;
+      original_assumptions_[new_size] = original_assumptions_[i];
+      ++new_size;
+    }
+    assumptions->Truncate(new_size);
+    original_assumptions_.resize(new_size);
+  }
+  if (mapping_model_ != nullptr) {
+    mapping_model_->mutable_assumptions()->Assign(original_assumptions_.begin(),
+                                                  original_assumptions_.end());
+  }
 }
 
 ConstraintProto* PresolveContext::NewMappingConstraint(absl::string_view file,

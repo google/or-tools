@@ -247,6 +247,10 @@ struct LsState {
   // Used by LS to know the rank of the starting solution for this state.
   int64_t last_solution_rank = kint64max;
 
+  // If the current run started from a near-feasible candidate posted by another
+  // worker, this is the info of that candidate. Empty otherwise.
+  std::string start_info;
+
   // Tricky: If this changed since last time, we need to recompute the
   // compound moves as the objective constraint bound changed.
   IntegerValue saved_inner_objective_lb = 0;
@@ -391,17 +395,16 @@ class SharedLsStates {
 class ViolationLsSolver : public SubSolver {
  public:
   // TODO(user): Use an options struct for the constructor.
-  ViolationLsSolver(absl::string_view name, bool find_first_solution,
-                    bool improve_solutions,
-                    const CpModelProto& input_model_proto, SatParameters params,
-                    std::shared_ptr<SharedLsStates> ls_states,
-                    ModelSharedTimeLimit* shared_time_limit,
-                    SharedResponseManager* shared_response,
-                    SharedBoundsManager* shared_bounds,
-                    SharedClausesManager* shared_clauses,
-                    SharedLsSolutionRepository* shared_hints,
-                    SharedStatTables* stat_tables,
-                    std::function<bool(int)> active_constraints = nullptr)
+  ViolationLsSolver(
+      absl::string_view name, bool find_first_solution, bool improve_solutions,
+      const CpModelProto& input_model_proto, SatParameters params,
+      std::shared_ptr<SharedLsStates> ls_states,
+      ModelSharedTimeLimit* shared_time_limit,
+      SharedResponseManager* shared_response,
+      SharedBoundsManager* shared_bounds, SharedClausesManager* shared_clauses,
+      SharedLsSolutionRepository* shared_hints, SharedStatTables* stat_tables,
+      std::function<bool(int)> active_constraints = nullptr,
+      SharedNearFeasibleSolutionRepository* near_feasible = nullptr)
       : SubSolver(name, SubSolver::INCOMPLETE),
         find_first_solution_(find_first_solution),
         improve_solutions_(improve_solutions),
@@ -413,6 +416,7 @@ class ViolationLsSolver : public SubSolver {
         shared_time_limit_(shared_time_limit),
         shared_response_(shared_response),
         shared_hints_(shared_hints),
+        near_feasible_(near_feasible),
         stat_tables_(stat_tables),
         random_engine_(params_),
         random_(random_engine_.bit_gen_ref()) {
@@ -548,6 +552,7 @@ class ViolationLsSolver : public SubSolver {
   TimeLimit time_limit_;
   SharedResponseManager* const shared_response_;
   SharedLsSolutionRepository* const shared_hints_;
+  SharedNearFeasibleSolutionRepository* const near_feasible_;
   SharedStatTables* const stat_tables_;
 
   // We don't have a local Model* here, so we need to keep the underlying memory

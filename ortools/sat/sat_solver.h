@@ -29,7 +29,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/functional/function_ref.h"
@@ -116,7 +115,7 @@ class SatSolver {
   // solve a subproblem where some variables are fixed. Note that it is more
   // efficient to add such a unit clause before all the others.
   // Returns false if the problem is detected to be UNSAT.
-  ABSL_MUST_USE_RESULT bool AddUnitClause(Literal true_literal);
+  [[nodiscard]] bool AddUnitClause(Literal true_literal);
 
   // Same as AddProblemClause() below, but for small clauses.
   bool AddBinaryClause(Literal a, Literal b);
@@ -362,13 +361,13 @@ class SatSolver {
   // remove all fixed variables from our clause database. This can have
   // side-effects, so it can be disabled by setting
   // potentially_process_fixed_variables to false.
-  ABSL_MUST_USE_RESULT bool FinishPropagation(
+  [[nodiscard]] bool FinishPropagation(
       std::optional<ConflictCallback> callback = std::nullopt,
       bool potentially_process_fixed_variables = true);
 
   // Like Backtrack(0) but makes sure the propagation is finished and returns
   // false if unsat was detected. This also removes any assumption level.
-  ABSL_MUST_USE_RESULT bool ResetToLevelZero();
+  [[nodiscard]] bool ResetToLevelZero();
 
   // Changes the assumptions level and the current solver assumptions. Returns
   // false if the model is UNSAT or ASSUMPTION_UNSAT, true otherwise.
@@ -522,8 +521,7 @@ class SatSolver {
   // Performs propagation of the recently enqueued elements. If
   // potentially_process_fixed_variables is true, we might clean-up the clause
   // database by removing fixed literals. Mainly visible for testing.
-  ABSL_MUST_USE_RESULT bool Propagate(
-      bool potentially_process_fixed_variables = true);
+  [[nodiscard]] bool Propagate(bool potentially_process_fixed_variables = true);
 
   bool MinimizeByPropagation(double dtime,
                              bool minimize_new_clauses_only = false);

@@ -33,6 +33,7 @@
 #include "ortools/glop/parameters.pb.h"
 #include "ortools/glop/revised_simplex.h"
 #include "ortools/glop/variables_info.h"
+#include "ortools/lp_data/lp_data.h"
 #include "ortools/lp_data/lp_data_utils.h"
 #include "ortools/lp_data/lp_types.h"
 #include "ortools/sat/cp_model.pb.h"
@@ -482,6 +483,14 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   void ComputeIntegerLpScalingFactors();
   void FillLpData();
 
+  // When all discrete variables are integer in the LP solution but naive
+  // rounding of continuous variables is infeasible, solves a standalone
+  // continuous-only LP over all non-deletable constraints in
+  // constraint_manager_ (with discrete variables substituted out and
+  // inequalities nudged inward by half the continuous L1 norm without crossing
+  // 0) and rounds the result.
+  void MaybeTryCompleteContinuousLpSolution();
+
   // For debugging. Dump the current integer_lp as a MPModelProto in
   // "/tmp/integer_lp_i.pb".
   void DumpIntegerLp();
@@ -767,8 +776,79 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   int num_pushed_incomplete_solutions_ = 0;
   int num_infeasible_continuous_rounding_ = 0;
   std::optional<size_t> last_incomplete_solution_hash_;
+  bool pending_continuous_completion_ = false;
+  int num_continuous_completions_ = 0;
+  int num_continuous_completion_solutions_ = 0;
+  std::optional<size_t> last_completion_discrete_hash_;
+
+  int64_t num_trivial_infeasible_lp_constraints_ = 0;
+  int64_t num_exact_lp_reason_aborts_ = 0;
+  int64_t num_exact_dual_ray_reason_aborts_ = 0;
+  int64_t num_exact_dual_ray_not_infeasible_ = 0;
 
   int dump_index_ = 0;
+};
+
+// Solves a standalone continuous-only LP to complete an LP relaxation solution
+// whose discrete variables are already integer.
+//
+// Discrete/fixed columns are substituted out at their rounded values,
+// 1-continuous-term constraints tighten column bounds directly, and remaining
+// multi-term constraints are nudged inward by 0.5 * cont_l1 (without crossing
+// 0) so nearest-integer rounding of the continuous solution stays feasible,
+// with a single warm-started fallback pass to exact bounds if inward margins
+// cause infeasibility.
+class ContinuousLpCompleter {
+ public:
+  // Partitions `vars` into unfixed continuous columns (`is_continuous[c]` and
+  // current lb < ub) and fixed/discrete columns (clamped round(lp_values[c])).
+  // Returns false if there are no unfixed continuous columns or the discrete
+  // assignment matches `last_discrete_hash` (updated on return).
+  bool Init(absl::Span<const IntegerVariable> vars,
+            const std::vector<bool>& is_continuous,
+            absl::Span<const double> lp_values,
+            const IntegerTrail& integer_trail,
+            std::optional<size_t>& last_discrete_hash);
+
+  // Adds one linear constraint over column indices in [0, vars.size()).
+  // Returns false immediately if the discrete assignment violates the
+  // constraint or empties a continuous column's domain.
+  bool AddConstraint(
+      IntegerValue lb, IntegerValue ub, bool lb_is_trivial, bool ub_is_trivial,
+      absl::Span<const std::pair<glop::ColIndex, IntegerValue>> terms);
+
+  // Solves the continuous-only LP and writes all column values (discrete +
+  // completed continuous) into `col_values` (size vars.size()).
+  // Returns false if the LP cannot be solved to a primal-feasible point.
+  bool Solve(absl::Span<const std::pair<glop::ColIndex, IntegerValue>>
+                 integer_objective,
+             TimeLimit* time_limit, absl::BitGenRef random,
+             std::vector<int64_t>* col_values,
+             int64_t* num_simplex_iterations = nullptr);
+
+  bool IsContinuousCol(int col) const {
+    return col >= 0 && col < lp_col_of_col_.size() &&
+           lp_col_of_col_[col] != glop::kInvalidCol;
+  }
+
+  int num_continuous_cols() const { return col_lb_.size(); }
+  int num_lp_constraints() const { return lp_.num_constraints().value(); }
+
+ private:
+  struct NudgedRow {
+    glop::RowIndex row;
+    double orig_lb;
+    double orig_ub;
+  };
+
+  int num_cols_ = 0;
+  std::vector<glop::ColIndex> lp_col_of_col_;
+  std::vector<IntegerValue> discrete_val_;
+  std::vector<IntegerValue> col_lb_;
+  std::vector<IntegerValue> col_ub_;
+  std::vector<NudgedRow> nudged_rows_;
+  std::vector<std::pair<glop::ColIndex, IntegerValue>> cont_terms_;
+  glop::LinearProgram lp_;
 };
 
 // A class that stores which LP propagator is associated to each variable.

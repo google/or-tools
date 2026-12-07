@@ -1390,6 +1390,14 @@ class FeasibilityPumpSolver : public SubSolver {
       }
 
       auto* time_limit = local_model_->GetOrCreate<TimeLimit>();
+      // Clear idle time spent waiting between interleaved chunks so
+      // TimeLimit's running_max_ safety buffer does not prematurely trip.
+      time_limit->ResetHistory();
+      if (time_limit->LimitReached()) {
+        absl::MutexLock mutex_lock(mutex_);
+        is_done_ = true;
+        return;
+      }
       const double saved_dtime = time_limit->GetElapsedDeterministicTime();
       auto* feasibility_pump = local_model_->Mutable<FeasibilityPump>();
       if (!feasibility_pump->Solve()) {
@@ -1689,6 +1697,12 @@ class LnsSolver : public SubSolver {
           global_dtime_limit,
           data.presolve_deterministic_time + data.deterministic_limit));
       local_params.set_max_deterministic_time(data.deterministic_limit);
+      if (neighborhood.emphasis_lp) {
+        local_params.set_linearization_level(2);
+        if (lns_fragment.constraints_size() < 50'000) {
+          local_params.set_add_lp_constraints_lazily(false);
+        }
+      }
       *(local_model.GetOrCreate<SatParameters>()) = local_params;
 
       neighborhood.delta.Clear();
@@ -2210,6 +2224,7 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
       "synchronization_agent", [shared]() {
         shared->response->Synchronize();
         shared->ls_hints->Synchronize();
+        shared->near_feasible->Synchronize();
         if (shared->bounds != nullptr) {
           shared->bounds->Synchronize();
         }
@@ -2554,7 +2569,8 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
           ls_name, ls_find_first_solution, ls_improve_solutions,
           shared->model_proto, local_params, states, shared->time_limit,
           shared->response, shared->bounds.get(), shared->clauses.get(),
-          shared->ls_hints, shared->stat_tables, active_constraints));
+          shared->ls_hints, shared->stat_tables, active_constraints,
+          shared->near_feasible));
     }
   };
   add_ls_subsolvers(num_ls_default, "ls", /*linearization_level=*/0);
@@ -3628,12 +3644,27 @@ void CpModelSolver::AddSolutionPostsolveCallback() {
         });
     shared_response_manager_->AddResponsePostprocessor([&](CpSolverResponse*
                                                                response) {
-      // Map back the sufficient assumptions for infeasibility.
-      for (int& ref :
-           *(response->mutable_sufficient_assumptions_for_infeasibility())) {
-        ref = RefIsPositive(ref)
-                  ? postsolve_mapping_[ref]
-                  : NegatedRef(postsolve_mapping_[PositiveRef(ref)]);
+      // Map back the sufficient assumptions for infeasibility at the literal
+      // level using `mapping_proto_->assumptions()`, rather than through
+      // variable-level `postsolve_mapping_` (which breaks when multiple
+      // variables are merged onto one constant or representative).
+      if (!response->sufficient_assumptions_for_infeasibility().empty()) {
+        CHECK_EQ(presolved_model_proto_->assumptions_size(),
+                 mapping_proto_->assumptions_size());
+        absl::flat_hash_map<int, int> presolved_to_original_assumption;
+        presolved_to_original_assumption.reserve(
+            presolved_model_proto_->assumptions_size());
+        for (int i = 0; i < presolved_model_proto_->assumptions_size(); ++i) {
+          presolved_to_original_assumption.emplace(
+              presolved_model_proto_->assumptions(i),
+              mapping_proto_->assumptions(i));
+        }
+        for (int& ref :
+             *(response->mutable_sufficient_assumptions_for_infeasibility())) {
+          const auto it = presolved_to_original_assumption.find(ref);
+          CHECK(it != presolved_to_original_assumption.end());
+          ref = it->second;
+        }
       }
       if (!response->solution().empty() && model_proto_.has_objective()) {
         // Some postsolve transformation might "polish" the solution which

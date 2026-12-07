@@ -16,7 +16,6 @@
 
 #include <cstdint>
 
-#include "absl/base/attributes.h"
 #include "ortools/sat/clause.h"
 #include "ortools/sat/lrat_proof_handler.h"
 #include "ortools/sat/model.h"
@@ -53,7 +52,7 @@ class Vivifier {
 
   // Minimize a batch of clauses using propagation.
   // Returns false on UNSAT.
-  ABSL_MUST_USE_RESULT bool MinimizeByPropagation(
+  [[nodiscard]] bool MinimizeByPropagation(
       bool log_info, double dtime_budget,
       bool minimize_new_clauses_only = false);
 
@@ -80,7 +79,7 @@ class Vivifier {
   // to MinimizeCoreWithPropagation(). Note that because this does a small tree
   // search, it will impact the variable/clause activities and may add new
   // conflicts.
-  ABSL_MUST_USE_RESULT bool TryToMinimizeClause(SatClause* clause);
+  [[nodiscard]] bool TryToMinimizeClause(SatClause* clause);
 
   // Returns true if the variable is fixed in the current assignment due to
   // non-removable clauses, plus at most one removable clause with size <=
