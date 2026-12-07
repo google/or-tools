@@ -57,6 +57,7 @@ public final class RoutingIndexManagerTest {
     final long[] inputIndices = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
     final int[] expectedNodes = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 1, 1, 1, 1, 1, 1, 1, 1};
     assertArrayEquals(expectedNodes, manager.indicesToNodes(inputIndices));
+    assertArrayEquals(expectedNodes, manager.getIndexToNodeMap());
 
     for (int i = 0; i < manager.getNumberOfNodes(); ++i) {
       assertEquals(i, manager.nodeToIndex(i));
@@ -94,6 +95,7 @@ public final class RoutingIndexManagerTest {
 
     final long[] inputIndices = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14};
     assertArrayEquals(expectedNodes, manager.indicesToNodes(inputIndices));
+    assertArrayEquals(expectedNodes, manager.getIndexToNodeMap());
 
     final long unassigned = IndexManager.getKUnassigned();
     final long[] expectedIndices = {0, unassigned, 1, 2, 3, 4, 5, 6, 7, 8};

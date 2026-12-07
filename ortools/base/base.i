@@ -48,6 +48,34 @@ PRIMITIVE_TYPEMAP(unsigned long int, long long);
 #undef PRIMITIVE_TYPEMAP
 #endif // defined(SWIGWORDSIZE64)
 
+// Return std::vector<std::string> as String[].
+%typemap(jni) std::vector<std::string> "jobjectArray"
+%typemap(jtype) std::vector<std::string> "String[]"
+%typemap(jstype) std::vector<std::string> "String[]"
+%typemap(javaout) std::vector<std::string> {
+  return $jnicall;
+}
+%typemap(out) std::vector<std::string> %{
+  const std::vector<std::string>& vec = $1;
+  jclass string_class = jenv->FindClass("java/lang/String");
+  if (string_class == nullptr) return $null;
+  $result = jenv->NewObjectArray(static_cast<jsize>(vec.size()), string_class, nullptr);
+  if ($result == nullptr) {
+    jenv->DeleteLocalRef(string_class);
+    return $null;
+  }
+  for (size_t i = 0; i < vec.size(); ++i) {
+    jstring elem = jenv->NewStringUTF(vec[i].c_str());
+    if (elem == nullptr) {
+      jenv->DeleteLocalRef(string_class);
+      return $null;
+    }
+    jenv->SetObjectArrayElement($result, static_cast<jsize>(i), elem);
+    jenv->DeleteLocalRef(elem);
+  }
+  jenv->DeleteLocalRef(string_class);
+%}
+
 #endif // defined(SWIGJAVA)
 
 

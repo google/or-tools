@@ -38,6 +38,7 @@ namespace operations_research::routing {
 %rename (getNumberOfVehicles) IndexManager::num_vehicles;
 %rename (getNumberOfIndices) IndexManager::num_indices;
 %rename (getNumberOfUniqueDepots) IndexManager::num_unique_depots;
+%rename (getIndexToNodeMap) IndexManager::GetIndexToNodeMap;
 %rename (indexToNode) IndexManager::IndexToNode;
 %rename (nodeToIndex) IndexManager::NodeToIndex;
 %unignore IndexManager::indicesToNodes(const std::vector<int64_t>&);
