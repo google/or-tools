@@ -8624,6 +8624,53 @@ TEST(SolveCpModelTest, ViolationLsEnforcedCumulative) {
   EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
 }
 
+TEST(SolveCpModelTest, OptimizeWithCoreAndDynamicPrecedenceInCumulative) {
+  CpModelProto model_proto;
+  {
+    auto* x = model_proto.add_variables();
+    x->set_name("x");
+    x->add_domain(0);
+    x->add_domain(0);
+    x->add_domain(2);
+    x->add_domain(2);
+    auto* c = model_proto.add_variables();
+    c->set_name("c");
+    c->add_domain(1);
+    c->add_domain(2);
+  }
+  for (int i = 0; i < 2; ++i) {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(0);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(0);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+  }
+  {
+    auto* cumul = model_proto.add_constraints()->mutable_cumulative();
+    cumul->mutable_capacity()->add_vars(1);
+    cumul->mutable_capacity()->add_coeffs(1);
+    cumul->add_intervals(0);
+    cumul->add_intervals(1);
+    cumul->add_demands()->set_offset(1);
+    auto* d1 = cumul->add_demands();
+    d1->add_vars(1);
+    d1->add_coeffs(1);
+  }
+  auto* obj = model_proto.mutable_objective();
+  obj->add_vars(1);
+  obj->add_coeffs(1);
+
+  SatParameters params;
+  params.set_num_workers(1);
+  params.set_use_dynamic_precedence_in_cumulative(true);
+  params.set_optimize_with_core(true);
+  params.set_cp_model_presolve(false);
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
