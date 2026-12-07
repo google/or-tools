@@ -177,6 +177,72 @@ TEST(NonOverlappingRectanglesTest, CountSolutionsWithZeroAreaBoxes) {
   EXPECT_EQ(count, 2);
 }
 
+TEST(NonOverlappingRectanglesTest, ResetFixedBoxIndexOutOfBounds) {
+  CpModelProto model_proto;
+  {
+    auto* b = model_proto.add_variables();
+    b->set_name("b");
+    b->add_domain(0);
+    b->add_domain(1);
+    auto* z = model_proto.add_variables();
+    z->set_name("z");
+    z->add_domain(-1);
+    z->add_domain(0);
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(0);
+    auto* interval = ct->mutable_interval();
+    interval->mutable_start()->add_vars(1);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(1);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+  }
+  {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(1);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(1);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(-1);
+    auto* interval = ct->mutable_interval();
+    interval->mutable_start()->add_vars(1);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_start()->set_offset(1);
+    interval->mutable_end()->add_vars(1);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_size()->add_vars(1);
+    interval->mutable_size()->add_coeffs(1);
+  }
+  {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start();
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+  }
+  {
+    auto* diffn = model_proto.add_constraints()->mutable_no_overlap_2d();
+    diffn->add_x_intervals(0);
+    diffn->add_x_intervals(2);
+    diffn->add_x_intervals(1);
+    diffn->add_y_intervals(1);
+    diffn->add_y_intervals(3);
+    diffn->add_y_intervals(1);
+  }
+
+  Model model;
+  const CpSolverResponse response = SolveCpModel(model_proto, &model);
+  EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE)
+      << response.solution_info();
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

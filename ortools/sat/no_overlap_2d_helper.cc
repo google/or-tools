@@ -276,7 +276,7 @@ void NoOverlap2DConstraintHelper::Reset(
       const auto [box_idx, is_fixed] = active_box_indexes[idx];
       int new_index;
       if (is_fixed) {
-        new_index = add_fixed_box(fixed_boxes[box_idx]);
+        new_index = add_fixed_box(active_bounding_boxes[idx]);
       } else {
         new_index = add_non_fixed_box(box_idx);
       }
