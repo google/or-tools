@@ -3398,7 +3398,7 @@ RevisedSimplex::PendingStatus RevisedSimplex::PrimalMinimize(
         if (phase_ == Phase::FEASIBILITY) {
           const Fractional primal_infeasibility =
               variable_values_.ComputeMaximumPrimalInfeasibility();
-          if (primal_infeasibility <
+          if (primal_infeasibility <=
               parameters_.primal_feasibility_tolerance()) {
             return FeasibilityStatus::kPrimal;
           }
