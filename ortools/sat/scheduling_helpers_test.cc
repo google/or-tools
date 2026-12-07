@@ -257,6 +257,58 @@ TEST(SchedulingDemandHelperTest, FilteredDecomposedEnergyWithFalseLiteral) {
   EXPECT_EQ(0, model.GetOrCreate<SatSolver>()->CurrentDecisionLevel());
 }
 
+TEST(SchedulingConstraintHelperTest,
+     AddReasonForBeingBeforeWithNonIdenticalFixedSizeInterval) {
+  // Regression test for b/558769779: when `start` and `end` share the same
+  // variable and `size` is constant, `start + size == end` may still not hold
+  // identically (different constants or coefficients), so `StartMax(before)`
+  // can be strictly tighter than `UpperBound(starts_[before])`.
+  {
+    // Different constants: start = var + 1, end = var - 3, size = 0.
+    Model model;
+    const IntegerVariable var = model.Add(NewIntegerVariable(0, 6));
+    auto* repo = model.GetOrCreate<IntervalsRepository>();
+    const IntervalVariable inter0 = repo->CreateInterval(
+        AffineExpression(var, 1, 1), AffineExpression(var, 1, -3),
+        AffineExpression(0), kNoLiteralIndex, /*add_linear_relation=*/false);
+    const IntervalVariable inter1 = repo->CreateInterval(
+        AffineExpression(1), AffineExpression(4), AffineExpression(3),
+        kNoLiteralIndex, /*add_linear_relation=*/false);
+
+    SchedulingConstraintHelper* helper =
+        repo->GetOrCreateHelper(/*enforcement_literals=*/{}, {inter0, inter1});
+    ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+    EXPECT_EQ(helper->StartMax(0), 3);
+    EXPECT_EQ(helper->EndMin(1), 4);
+    helper->ResetReason();
+    helper->AddReasonForBeingBeforeAssumingNoOverlap(0, 1);
+    EXPECT_TRUE(helper->PushTaskOrderWhenPresent(0, 1));
+    EXPECT_EQ(model.GetOrCreate<IntegerTrail>()->UpperBound(var), 4);
+  }
+  {
+    // Different coefficients: start = 2 * var + 1, end = var + 2, size = 0.
+    Model model;
+    const IntegerVariable var = model.Add(NewIntegerVariable(0, 6));
+    auto* repo = model.GetOrCreate<IntervalsRepository>();
+    const IntervalVariable inter0 = repo->CreateInterval(
+        AffineExpression(var, 2, 1), AffineExpression(var, 1, 2),
+        AffineExpression(0), kNoLiteralIndex, /*add_linear_relation=*/false);
+    const IntervalVariable inter1 = repo->CreateInterval(
+        AffineExpression(2), AffineExpression(9), AffineExpression(7),
+        kNoLiteralIndex, /*add_linear_relation=*/false);
+
+    SchedulingConstraintHelper* helper =
+        repo->GetOrCreateHelper(/*enforcement_literals=*/{}, {inter0, inter1});
+    ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+    EXPECT_EQ(helper->StartMax(0), 8);
+    EXPECT_EQ(helper->EndMin(1), 9);
+    helper->ResetReason();
+    helper->AddReasonForBeingBeforeAssumingNoOverlap(0, 1);
+    EXPECT_TRUE(helper->PushTaskOrderWhenPresent(0, 1));
+    EXPECT_EQ(model.GetOrCreate<IntegerTrail>()->UpperBound(var), 0);
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
