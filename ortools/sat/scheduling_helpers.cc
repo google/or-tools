@@ -573,11 +573,15 @@ void SchedulingConstraintHelper::AddReasonForBeingBeforeAssumingNoOverlap(
   FlagItemAsUsedInReason(after);
 
   // We compute this as an optimization, since for fixed sizes all linear2
-  // options are equivalent.
-  const bool fixed_size = sizes_[before].var == kNoIntegerVariable &&
-                          sizes_[after].var == kNoIntegerVariable &&
-                          starts_[before].var == ends_[before].var &&
-                          starts_[after].var == ends_[after].var;
+  // options are equivalent, provided `start + size == end` holds identically.
+  const auto is_trivially_fixed_size = [this](int t) {
+    return sizes_[t].var == kNoIntegerVariable &&
+           starts_[t].var == ends_[t].var &&
+           starts_[t].coeff == ends_[t].coeff &&
+           starts_[t].constant + sizes_[t].constant == ends_[t].constant;
+  };
+  const bool fixed_size =
+      is_trivially_fixed_size(before) && is_trivially_fixed_size(after);
 
   if (fixed_size && sizes_[after].constant == 0 &&
       sizes_[before].constant == 0) {
