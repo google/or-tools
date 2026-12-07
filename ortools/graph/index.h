@@ -14,7 +14,6 @@
 #ifndef ORTOOLS_GRAPH_INDEX_H_
 #define ORTOOLS_GRAPH_INDEX_H_
 
-#include <concepts>
 #include <cstddef>
 #include <cstring>
 #include <functional>
@@ -99,11 +98,6 @@ class Index {
 
 // Internal helpers.
 namespace internal {
-template <typename H, typename ValueT>
-concept LooksLikeHasher = requires(const H& h, const ValueT& v) {
-  { h(v) } -> std::integral;
-};
-
 // To print a T object in the OrDie() variants's CHECK message, we try to use
 // AbslStringify(), else <<, else we just print the pointer.
 template <typename T>

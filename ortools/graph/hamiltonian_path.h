@@ -188,9 +188,8 @@ class Set {
   // Returns the number of elements in the set.
   int Cardinality() const { return std::popcount(value_); }
 
-  // Returns the index of the smallest element in the set. Uses the 32-bit
-  // version for types that have 32-bits or less. Specialized for uint64_t.
-  int SmallestElement() const { return LeastSignificantBitPosition32(value_); }
+  // Returns the index of the smallest element in the set.
+  int SmallestElement() const { return std::countr_zero(value_); }
 
   // Returns a set equal to the calling object, with its smallest
   // element removed.
@@ -223,11 +222,6 @@ class Set {
   // The Integer representing the set.
   Integer value_;
 };
-
-template <>
-inline int Set<uint64_t>::SmallestElement() const {
-  return std::countr_zero(value_);
-}
 
 // An iterator for sets of increasing corresponding values that have the same
 // cardinality. For example, the sets with cardinality 3 will be listed as
