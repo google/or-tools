@@ -72,12 +72,12 @@ template <Side side>
 constexpr double kSideInf = side == Side::kLower ? -kInf : kInf;
 
 template <Side side>
-inline double StepToTighter(const double v) {
+inline double UlpStepToTighter(const double v) {
   return side == Side::kLower ? FastStepUp(v) : FastStepDown(v);
 }
 
 template <Side side>
-inline double StepToLooser(const double v) {
+inline double UlpStepToLooser(const double v) {
   return side == Side::kLower ? FastStepDown(v) : FastStepUp(v);
 }
 
@@ -85,7 +85,7 @@ inline double StepToLooser(const double v) {
 template <Side side>
 inline double FastDivToTighter(const double num, const double denom) {
   DCHECK_NE(denom, 0.0);
-  if (std::isfinite(num)) return StepToTighter<side>(num / denom);
+  if (std::isfinite(num)) return UlpStepToTighter<side>(num / denom);
   return denom > 0.0 ? num : -num;
 }
 
@@ -93,7 +93,7 @@ inline double FastDivToTighter(const double num, const double denom) {
 template <Side side>
 inline double FastDivToLooser(const double num, const double denom) {
   DCHECK_NE(denom, 0.0);
-  if (std::isfinite(num)) return StepToLooser<side>(num / denom);
+  if (std::isfinite(num)) return UlpStepToLooser<side>(num / denom);
   return denom > 0.0 ? num : -num;
 }
 
@@ -102,6 +102,21 @@ template <Side side>
 inline double BestLooserQuotient(const double num, const double denom) {
   return side == Side::kLower ? ExactQuotientLb(num, denom)
                               : ExactQuotientUb(num, denom);
+}
+
+// Returns an outward-rounded double bound on the exact integer rounding
+// (`ceil` for Side::kLower, `floor` for Side::kUpper) of `num / denom`.
+template <Side side>
+inline double BestLooserIntQuotient(const double num, const double denom) {
+  const auto [q_floor, q_ceil] = QuotientFloorCeil(num, denom);
+  if (q_floor.has_value() && q_ceil.has_value()) {
+    if constexpr (side == Side::kLower) {
+      return Int64DoubleBounds(*q_ceil).first;
+    } else {
+      return Int64DoubleBounds(*q_floor).second;
+    }
+  }
+  return BestLooserQuotient<side>(num, denom);
 }
 
 template <Side side, BoundKind kind>
@@ -123,28 +138,31 @@ inline bool IsTighterThan(const double a, const double b) {
 }
 
 template <Side side>
-inline double StepToTighter(const double bound, const double delta) {
+inline double ShiftToTighter(const double bound, const double delta) {
   return side == Side::kLower ? bound + delta : bound - delta;
 }
 
 template <Side side>
-inline double StepToLooser(const double bound, const double delta) {
+inline double ShiftToLooser(const double bound, const double delta) {
   return side == Side::kLower ? bound - delta : bound + delta;
 }
 
 template <Side side>
 inline double Loosest(const double a, const double b) {
-  return side == Side::kLower ? std::min(a, b) : std::max(a, b);
+  const double r = side == Side::kLower ? std::min(a, b) : std::max(a, b);
+  return r == 0.0 ? 0.0 : r;
 }
 
 template <Side side>
 inline double RoundToTighter(const double bound) {
-  return side == Side::kLower ? std::ceil(bound) : std::floor(bound);
+  const double r = side == Side::kLower ? std::ceil(bound) : std::floor(bound);
+  return r == 0.0 ? 0.0 : r;
 }
 
 template <Side side>
 inline double RoundToLooser(const double bound) {
-  return side == Side::kLower ? std::floor(bound) : std::ceil(bound);
+  const double r = side == Side::kLower ? std::floor(bound) : std::ceil(bound);
+  return r == 0.0 ? 0.0 : r;
 }
 
 template <Side side>
@@ -159,7 +177,7 @@ inline double OptimisticRelaxedBound(const double bound, const double tol) {
   DCHECK(std::isfinite(bound));
   DCHECK_GE(tol, 0.0);
   DCHECK(std::isfinite(tol));
-  return tol > 0.0 ? StepToTighter<side>(StepToLooser<side>(bound, tol))
+  return tol > 0.0 ? UlpStepToTighter<side>(ShiftToLooser<side>(bound, tol))
                    : bound;
 }
 
@@ -342,12 +360,14 @@ class BoundPropagator {
     return side_data<side>().var_blocking_cst_cursor_index[v];
   }
 
-  // Clamps a candidate dual bound to its opposite bound and rounds for integer
-  // variables.
+  // Clamps a candidate dual bound to its opposite bound and rounds outward to
+  // an integer for integer and near-integer continuous variables.
   template <Side side>
   double ClampDualBound(const int v, double bound) const {
     bound = Loosest<side>(bound, var_bound<kOp<side>>(v));
-    if (var_is_integer_[v]) bound = RoundToLooser<side>(bound);
+    if (var_is_integer_[v] || var_is_near_integer_[v]) {
+      bound = RoundToLooser<side>(bound);
+    }
     return bound;
   }
 
@@ -357,19 +377,23 @@ class BoundPropagator {
   bool CanDualTighten(const int v) const {
     return IsTighterThan<side>(
         var_tightest_dual_bound<side>(v),
-        StepToTighter<side>(var_bound<side>(v),
-                            parameters_.propagation_update_threshold));
+        ShiftToTighter<side>(var_bound<side>(v),
+                             parameters_.propagation_update_threshold));
   }
 
   // Returns true if dual reasoning needs constraint `ct`'s activity on `side`.
   template <Side side>
   bool NeedsActivityForDual(const EnforcedLinearConstraintProto& ct) const;
 
+  // Returns true iff every enforcement literal of `ct` is fixed to its
+  // enforcement value by the current variable bounds.
+  bool IsAlwaysEnforced(const EnforcedLinearConstraintProto& ct) const;
+
   // Constructor helpers for per-side constraint initialization and span bounds.
   void UpdateMaxTermSpan(double& max_span, int v, double coeff) const;
   template <Side side>
   SideInitAccumulator StartConstraintSideInit(
-      const EnforcedLinearConstraintProto& ct) const;
+      const EnforcedLinearConstraintProto& ct, bool always_enforced) const;
   template <Side side>
   void FinishConstraintSideInit(int c, const SideInitAccumulator& acc);
 
@@ -483,6 +507,7 @@ class BoundPropagator {
   // Cached integrality flags per variable to avoid random pointer chases into
   // MipVariableProto in hot propagation loops. Fixed size: num_variables.
   std::unique_ptr<bool[]> var_is_integer_;
+  std::unique_ptr<bool[]> var_is_near_integer_;
 
   // Lower and upper bounds of the variables. Modified during propagation.
   const std::array<absl::Span<double>, 2> var_bounds_;
@@ -501,6 +526,11 @@ class BoundPropagator {
 
   // Per-side (Side::kLower / Side::kUpper) activity, queue, and dual state.
   std::array<SideData, 2> side_data_;
+
+  // Whether each constraint (including `obj_constraint_`) had all of its
+  // enforcement literals fixed to their enforcement values at initialization.
+  // Fixed size: num_constraints + 1.
+  std::unique_ptr<bool[]> cst_is_always_enforced_;
 
   // Conservative upper bound on max_i |coeff_i| * (ub_i - lb_i) over terms of
   // each constraint, or +inf if any term had an infinite bound at
@@ -522,6 +552,7 @@ BoundPropagator::BoundPropagator(const MPModelProtoWrapper& mp_model,
     : mp_model_(mp_model),
       parameters_(parameters),
       var_is_integer_(std::make_unique<bool[]>(mp_model.num_variables())),
+      var_is_near_integer_(std::make_unique<bool[]>(mp_model.num_variables())),
       var_bounds_({var_lbs, var_ubs}),
       obj_cst_idx_(mp_model.num_constraints()),
       time_limit_(time_limit),
@@ -530,6 +561,8 @@ BoundPropagator::BoundPropagator(const MPModelProtoWrapper& mp_model,
                    parameters.enable_dual_reasoning),
           SideData(mp_model.num_variables(), mp_model.num_constraints() + 1,
                    parameters.enable_dual_reasoning)},
+      cst_is_always_enforced_(
+          std::make_unique<bool[]>(mp_model.num_constraints() + 1)),
       cst_max_term_span_ub_(
           std::make_unique<double[]>(mp_model.num_constraints() + 1)) {
   std::fill_n(cst_max_term_span_ub_.get(), mp_model.num_constraints() + 1,
@@ -539,6 +572,7 @@ BoundPropagator::BoundPropagator(const MPModelProtoWrapper& mp_model,
   for (int v = 0; v < mp_model.num_variables(); ++v) {
     const MipVariableProto& var_proto = mp_model.variables(v);
     var_is_integer_[v] = var_proto.is_integer();
+    var_is_near_integer_[v] = var_proto.maximum_distance_to_integer() < 0.5;
     const double coeff = var_proto.objective_coefficient();
     if (parameters_.enable_dual_reasoning) {
       // Never worsen the objective; tighten in the favorable direction (or both
@@ -547,9 +581,13 @@ BoundPropagator::BoundPropagator(const MPModelProtoWrapper& mp_model,
           coeff == 0.0 ? parameters_.non_objective_var_tightening_limit
                        : parameters_.favorable_direction_tightening_limit;
       var_tightest_dual_bound<Side::kLower>(v) =
-          coeff > 0.0 ? -kInf : std::min(limit, var_bound<Side::kUpper>(v));
+          coeff > 0.0
+              ? -kInf
+              : Loosest<Side::kLower>(limit, var_bound<Side::kUpper>(v));
       var_tightest_dual_bound<Side::kUpper>(v) =
-          coeff < 0.0 ? kInf : std::max(-limit, var_bound<Side::kLower>(v));
+          coeff < 0.0
+              ? kInf
+              : Loosest<Side::kUpper>(-limit, var_bound<Side::kLower>(v));
     }
     if (coeff != 0.0) {
       obj_constraint_.add_vars(v);
@@ -558,21 +596,30 @@ BoundPropagator::BoundPropagator(const MPModelProtoWrapper& mp_model,
   }
 
   if (parameters_.enable_dual_reasoning) {
-    // Enforcement variables cannot freely move toward their enforcement values,
-    // since activating an enforced constraint could invalidate a solution.
+    // Enforcement variables cannot move onto (or cross) their enforcement
+    // values, since activating an enforced constraint could invalidate a
+    // solution. Clamp each direction strictly before `value` (`value - 1` for
+    // lower bounds, `value + 1` for upper bounds, rounded outward when
+    // `|value +- 1| > 2^53`).
     for (int c = 0; c < mp_model.num_constraints(); ++c) {
       const EnforcedLinearConstraintProto& ct = mp_model.constraints(c);
       for (int i = 0; i < ct.enforcement_vars_size(); ++i) {
-        // TODO(user): Determine what can logically be done for enforcements.
-        // Here we are very conservative.
         const int v = ct.enforcement_vars(i);
-        const auto [value_down, value_up] =
-            Int64DoubleBounds(ct.enforcement_values(i));
+        const int64_t value = ct.enforcement_values(i);
+        const auto [value_down, value_up] = Int64DoubleBounds(value);
         if (value_down < var_bound<Side::kUpper>(v)) {
-          var_tightest_dual_bound<Side::kUpper>(v) = kInf;
+          const double min_safe_ub = value < std::numeric_limits<int64_t>::max()
+                                         ? Int64DoubleBounds(value + 1).second
+                                         : value_up;
+          var_tightest_dual_bound<Side::kUpper>(v) = Loosest<Side::kUpper>(
+              var_tightest_dual_bound<Side::kUpper>(v), min_safe_ub);
         }
         if (value_up > var_bound<Side::kLower>(v)) {
-          var_tightest_dual_bound<Side::kLower>(v) = -kInf;
+          const double max_safe_lb = value > std::numeric_limits<int64_t>::min()
+                                         ? Int64DoubleBounds(value - 1).first
+                                         : FastStepDown(value_down);
+          var_tightest_dual_bound<Side::kLower>(v) = Loosest<Side::kLower>(
+              var_tightest_dual_bound<Side::kLower>(v), max_safe_lb);
         }
       }
     }
@@ -585,8 +632,12 @@ BoundPropagator::BoundPropagator(const MPModelProtoWrapper& mp_model,
   // happens in O(1) on pop inside Propagate()).
   for (int c = 0; c <= obj_cst_idx_; ++c) {
     const EnforcedLinearConstraintProto& ct = constraint(c);
-    SideInitAccumulator lower_acc = StartConstraintSideInit<Side::kLower>(ct);
-    SideInitAccumulator upper_acc = StartConstraintSideInit<Side::kUpper>(ct);
+    const bool always_enforced = IsAlwaysEnforced(ct);
+    cst_is_always_enforced_[c] = always_enforced;
+    SideInitAccumulator lower_acc =
+        StartConstraintSideInit<Side::kLower>(ct, always_enforced);
+    SideInitAccumulator upper_acc =
+        StartConstraintSideInit<Side::kUpper>(ct, always_enforced);
     const bool track_span =
         c == obj_cst_idx_ || lower_acc.init_primal || upper_acc.init_primal;
     double max_term_span_ub = 0.0;
@@ -638,14 +689,27 @@ void BoundPropagator::UpdateMaxTermSpan(double& max_span, const int v,
   }
 }
 
+bool BoundPropagator::IsAlwaysEnforced(
+    const EnforcedLinearConstraintProto& ct) const {
+  DCHECK_EQ(ct.enforcement_vars_size(), ct.enforcement_values_size());
+  for (int i = 0; i < ct.enforcement_vars_size(); ++i) {
+    const int v = ct.enforcement_vars(i);
+    const auto [value_down, value_up] =
+        Int64DoubleBounds(ct.enforcement_values(i));
+    if (value_down != value_up || var_bound<Side::kLower>(v) != value_down ||
+        var_bound<Side::kUpper>(v) != value_up) {
+      return false;
+    }
+  }
+  return true;
+}
+
 template <Side side>
 BoundPropagator::SideInitAccumulator BoundPropagator::StartConstraintSideInit(
-    const EnforcedLinearConstraintProto& ct) const {
+    const EnforcedLinearConstraintProto& ct, const bool always_enforced) const {
   SideInitAccumulator acc;
-  // TODO(user): Determine what can logically be done for enforcements.
-  // Here we are very conservative.
-  acc.init_primal = ct.enforcement_vars().empty() &&
-                    std::isfinite(ConstraintBound<kOp<side>>(ct));
+  acc.init_primal =
+      always_enforced && std::isfinite(ConstraintBound<kOp<side>>(ct));
   acc.init_activity = acc.init_primal || NeedsActivityForDual<side>(ct);
   return acc;
 }
@@ -797,8 +861,8 @@ void BoundPropagator::UpdateVarBound(const int v, const double bound) {
   // Do not propagate too small progress.
   if (!IsTighterThan<side>(
           bound,
-          StepToTighter<side>(var_bound<side>(v),
-                              parameters_.propagation_update_threshold))) {
+          ShiftToTighter<side>(var_bound<side>(v),
+                               parameters_.propagation_update_threshold))) {
     return;
   }
 
@@ -819,8 +883,8 @@ bool BoundPropagator::InitDualSearchState(const int v) {
       ClampDualBound<side>(v, var_tightest_dual_bound<side>(v));
   if (!IsTighterThan<side>(
           limit_bound,
-          StepToTighter<side>(var_bound<side>(v),
-                              parameters_.propagation_update_threshold))) {
+          ShiftToTighter<side>(var_bound<side>(v),
+                               parameters_.propagation_update_threshold))) {
     var_blocking_cst<side>(v) = kNoConstraint;
     return false;
   }
@@ -837,7 +901,7 @@ inline bool BoundPropagator::TryFindInitialBlockingConstraint(
                          : ConstraintBound<side>(mp_model_.constraints(c)))) {
     return false;
   }
-  const double threshold = StepToTighter<side>(
+  const double threshold = ShiftToTighter<side>(
       var_bound<side>(v), parameters_.propagation_update_threshold);
   if (!IsTighterThan<side>(
           CurrentBoundBarrier<side, BoundKind::kOptimistic>(c, v, coeff),
@@ -940,7 +1004,7 @@ void BoundPropagator::TryDualTighten(const int v) {
   int& blocking_cst = var_blocking_cst<side>(v);
   int& blocking_cst_cursor_index = var_blocking_cst_cursor_index<side>(v);
   const double current_bound = var_bound<side>(v);
-  const double progress_threshold = StepToTighter<side>(
+  const double progress_threshold = ShiftToTighter<side>(
       current_bound, parameters_.propagation_update_threshold);
 
   const double limit_bound =
@@ -1067,10 +1131,10 @@ inline double BoundPropagator::TermBound(const int c, const int v,
     double others_bound =
         EnclosureValue<dir>(*op_activity.cst_activity_bound_enclosure[c]);
     if (std::isfinite(op_bound) && op_bound != 0.0) {
-      others_bound = StepToLooser<dir>(others_bound -
-                                       StepToTighter<dir>(coeff * op_bound));
+      others_bound = UlpStepToLooser<dir>(
+          others_bound - UlpStepToTighter<dir>(coeff * op_bound));
     }
-    return StepToTighter<dir>(bound - others_bound);
+    return UlpStepToTighter<dir>(bound - others_bound);
   }
 }
 
@@ -1088,6 +1152,11 @@ inline double BoundPropagator::CurrentPrimalImpliedBound(const int c,
                                           parameters_.constraint_tolerance)
                   : TermBound<kOp<side>, kind>(
                         c, v, coeff, bound, parameters_.constraint_tolerance);
+  if constexpr (kind == BoundKind::kExact) {
+    if (var_is_integer_[v]) {
+      return BestLooserIntQuotient<side>(term_bound, coeff);
+    }
+  }
   double implied_bound = DivideTermBound<side, kind>(term_bound, coeff);
   if (var_is_integer_[v]) implied_bound = RoundToTighter<side>(implied_bound);
   return implied_bound;
@@ -1146,8 +1215,8 @@ inline bool BoundPropagator::PropagatePrimalTerm(const int c, const int v,
   if (optimistic_bound == kSideInf<var_side>) return true;
   if (IsTighterThan<var_side>(
           optimistic_bound,
-          StepToTighter<var_side>(var_bound<var_side>(v),
-                                  parameters_.propagation_update_threshold)) ||
+          ShiftToTighter<var_side>(var_bound<var_side>(v),
+                                   parameters_.propagation_update_threshold)) ||
       IsTighterThan<var_side>(optimistic_bound, var_bound<kOp<var_side>>(v))) {
     const double exact_bound =
         CurrentPrimalImpliedBound<var_side, BoundKind::kExact>(c, v, coeff);
@@ -1173,22 +1242,38 @@ bool BoundPropagator::PropagateConstraintSide(const int c) {
   const int num_terms = ct.vars_size();
 
   // Primal reasoning.
-  // TODO(user): Determine what can logically be done for enforcements.
-  // Here we are very conservative.
-  if (ct.enforcement_vars().empty() &&
+  if (cst_is_always_enforced_[c] &&
       std::isfinite(ConstraintBound<kOp<side>>(ct)) &&
       !CanSkipPrimalConstraint<side>(c)) {
     DeterministicTimer<{.scale = 1.0e-8, .offset = 1.0e-8}> timer(time_limit_,
                                                                   num_terms);
+    bool only_zero_terms = true;
     for (int i = 0; i < num_terms; ++i) {
       const int v = ct.vars(i);
       const double coeff = ct.coeffs(i);
       if (coeff == 0.0) continue;
+      only_zero_terms = false;
 
       const bool feasible = coeff > 0.0
                                 ? PropagatePrimalTerm<kOp<side>>(c, v, coeff)
                                 : PropagatePrimalTerm<side>(c, v, coeff);
       if (!feasible) return false;
+    }
+    if (only_zero_terms) {
+      const double offset =
+          c == obj_cst_idx_ ? mp_model_.objective_offset() : 0.0;
+      const double bound = ConstraintBound<kOp<side>>(ct);
+      if (parameters_.constraint_tolerance == 0.0) {
+        if (IsTighterThan<kOp<side>>(bound, offset)) return false;
+      } else if (side == Side::kUpper) {
+        if (ExactSumUb(offset, parameters_.constraint_tolerance) < bound) {
+          return false;
+        }
+      } else {
+        if (ExactSumLb(offset, -parameters_.constraint_tolerance) > bound) {
+          return false;
+        }
+      }
     }
   }
 

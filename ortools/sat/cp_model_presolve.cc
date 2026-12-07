@@ -169,7 +169,6 @@ FeasibilityStatus CpModelPresolver::ProcessAtMostOneAndLinear() {
 
     // We loop if the constraint changed.
     for (int i = 0; i < 5; ++i) {
-      if (context_->CanonicalizeConstraintsLazily().unsat()) return kUnsat;
       const ConstraintProto& ct = context_->Constraint(c);
       if (ct.constraint_case() != ConstraintProto::kLinear) break;
       const int old_size = ct.linear().vars().size();
@@ -177,6 +176,7 @@ FeasibilityStatus CpModelPresolver::ProcessAtMostOneAndLinear() {
       if (ProcessOneLinearWithAmo(c, &amo_in_linear).unsat()) {
         return kUnsat;
       }
+      if (context_->CanonicalizeConstraintsLazily().unsat()) return kUnsat;
       if (ct.constraint_case() != ConstraintProto::kLinear) break;
       if (ct.linear().vars().size() == old_size &&
           ct.enforcement_literal().size() == old_enf_size) {
@@ -362,7 +362,7 @@ FeasibilityStatus CpModelPresolver::ProcessOneLinearWithAmo(
     for (const int lit : must_be_true) {
       if (context_->SetLiteralToTrue(lit).unsat()) return kUnsat;
     }
-    return FeasibilityStatus(context_->CanonicalizeConstraint(ct_index));
+    return kOk;
   }
 
   tmp_enforcement_.assign(ct.enforcement_literal().begin(),
@@ -540,28 +540,43 @@ std::string Plural(int n, std::string_view s) {
                 : absl::StrCat(FormatCounter(n), " ", s, "s");
 };
 
-// Add the constraint (lhs => rhs) to the given proto. The hash map lhs ->
-// bool_and constraint index is used to merge implications with the same lhs.
-void AddImplicationWithMerging(int lhs, int rhs, PresolveContext* context,
-                               absl::flat_hash_map<int, int>* ref_to_bool_and) {
-  if (ref_to_bool_and->contains(lhs)) {
-    const int ct_index = (*ref_to_bool_and)[lhs];
-    context->ModifyConstraint(ct_index, [rhs](ConstraintProto* mutable_ct) {
-      mutable_ct->mutable_bool_and()->add_literals(rhs);
-    });
-  } else if (ref_to_bool_and->contains(NegatedRef(rhs))) {
-    const int ct_index = (*ref_to_bool_and)[NegatedRef(rhs)];
-    context->ModifyConstraint(ct_index, [lhs](ConstraintProto* mutable_ct) {
-      mutable_ct->mutable_bool_and()->add_literals(NegatedRef(lhs));
-    });
-  } else {
-    (*ref_to_bool_and)[lhs] =
-        context->AddConstraint([lhs, rhs](ConstraintProto* new_ct) {
-          new_ct->add_enforcement_literal(lhs);
-          new_ct->mutable_bool_and()->add_literals(rhs);
-        });
+// Buffers implications (lhs => rhs) merged by common lhs and flushes each
+// merged bool_and to PresolveContext once, avoiding repeated ModifyConstraint()
+// calls (and their O(size) debug validation checks).
+class ImplicationMerger {
+ public:
+  ~ImplicationMerger() { CHECK(bool_ands_.empty()); }
+
+  void Add(int lhs, int rhs) {
+    if (const auto lhs_it = ref_to_index_.find(lhs);
+        lhs_it != ref_to_index_.end()) {
+      bool_ands_[lhs_it->second].second.push_back(rhs);
+    } else if (const auto neg_rhs_it = ref_to_index_.find(NegatedRef(rhs));
+               neg_rhs_it != ref_to_index_.end()) {
+      bool_ands_[neg_rhs_it->second].second.push_back(NegatedRef(lhs));
+    } else {
+      ref_to_index_[lhs] = bool_ands_.size();
+      bool_ands_.push_back({lhs, {rhs}});
+    }
   }
-}
+
+  void Flush(PresolveContext* context) {
+    for (const auto& [lhs, rhs_literals] : bool_ands_) {
+      context->AddConstraint([lhs, &rhs_literals](ConstraintProto* new_ct) {
+        new_ct->add_enforcement_literal(lhs);
+        new_ct->mutable_bool_and()->mutable_literals()->Assign(
+            rhs_literals.begin(), rhs_literals.end());
+      });
+    }
+    bool_ands_.clear();
+    ref_to_index_.clear();
+  }
+
+ private:
+  // Preserves deterministic insertion order.
+  std::vector<std::pair<int, std::vector<int>>> bool_ands_;
+  absl::flat_hash_map<int, int> ref_to_index_;
+};
 
 class SimpleDuplicateImplicationDetector {
  public:
@@ -637,7 +652,7 @@ void ExtractClausesToContext(
   // Important: however, we do not do that for the model used during postsolving
   // since the order of the constraints might be important there depending on
   // how we perform the postsolve.
-  absl::flat_hash_map<int, int> ref_to_bool_and;
+  ImplicationMerger implications;
   DeterministicTimer2<{.scale1 = 3.7e-08, .scale2 = 6.6e-08, .offset = 1.1e-07}>
       timer(context->time_limit());
   auto literal_to_ref = [index_mapping](Literal l) {
@@ -654,8 +669,7 @@ void ExtractClausesToContext(
         context->UpdateRuleStats("bool_and: remove since already in amo");
         return;
       }
-      AddImplicationWithMerging(NegatedRef(ref_a), ref_b, context,
-                                &ref_to_bool_and);
+      implications.Add(NegatedRef(ref_a), ref_b);
       return;
     }
     context->AddConstraint([&proto_clause](ConstraintProto* new_ct) {
@@ -683,6 +697,7 @@ void ExtractClausesToContext(
     ++num_non_empty_clauses;
     add_proto_clause(extra_clause);
   }
+  implications.Flush(context);
   for (const ReconstructedBoolAnd& reconstructed : reconstructed_bool_ands) {
     ++num_non_empty_clauses;
     context->AddEnforcedConstraint(
@@ -758,7 +773,7 @@ FeasibilityStatus CpModelPresolver::ConvertToBoolAnd() {
   if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
   DeterministicTimer2<{.scale1 = 1.6e-08, .scale2 = 1.1e-07, .offset = 3.4e-08}>
       timer(time_limit_);
-  absl::flat_hash_map<int, int> ref_to_bool_and;
+  ImplicationMerger implications;
   const int num_constraints = context_->NumConstraints();
   std::vector<int> to_remove;
   for (int c = 0; c < num_constraints; ++c) {
@@ -767,22 +782,21 @@ FeasibilityStatus CpModelPresolver::ConvertToBoolAnd() {
 
     if (ct.constraint_case() == ConstraintProto::kBoolOr &&
         ct.bool_or().literals().size() == 2) {
-      AddImplicationWithMerging(NegatedRef(ct.bool_or().literals(0)),
-                                ct.bool_or().literals(1), context_,
-                                &ref_to_bool_and);
+      implications.Add(NegatedRef(ct.bool_or().literals(0)),
+                       ct.bool_or().literals(1));
       to_remove.push_back(c);
       continue;
     }
 
     if (ct.constraint_case() == ConstraintProto::kAtMostOne &&
         ct.at_most_one().literals().size() == 2) {
-      AddImplicationWithMerging(ct.at_most_one().literals(0),
-                                NegatedRef(ct.at_most_one().literals(1)),
-                                context_, &ref_to_bool_and);
+      implications.Add(ct.at_most_one().literals(0),
+                       NegatedRef(ct.at_most_one().literals(1)));
       to_remove.push_back(c);
       continue;
     }
   }
+  implications.Flush(context_);
   timer.Advance(num_constraints, to_remove.size());
 
   DCHECK(context_->ConstraintVariableUsageIsConsistent());
@@ -1811,7 +1825,8 @@ class BasicClauseContainer {
 }  // namespace
 
 FeasibilityStatus CpModelPresolver::PresolvePureSatProblem() {
-  if (context_->params().keep_all_feasible_solutions_in_presolve()) {
+  if (context_->params().keep_all_feasible_solutions_in_presolve() ||
+      !context_->WorkingModel().assumptions().empty()) {
     return kOk;
   }
   const auto unsat = [this]() {
@@ -2267,6 +2282,7 @@ FeasibilityStatus CpModelPresolver::ExpandObjective() {
 
       const int rep_var = compo[0] / 2;
       const bool rep_to_lp = (compo[0] % 2) == 0;
+      int num_added = 0;
       for (int i = 1; i < compo.size(); ++i) {
         const int var = compo[i] / 2;
         const bool to_lb = (compo[i] % 2) == 0;
@@ -2275,6 +2291,10 @@ FeasibilityStatus CpModelPresolver::ExpandObjective() {
         // +/- rep = +/- var + offset.
         const int64_t rep_coeff = rep_to_lp ? 1 : -1;
         const int64_t var_coeff = to_lb ? 1 : -1;
+        if (!context_->CanStoreAffineRelationWithoutOverflow(
+                rep_var, var, rep_coeff * var_coeff)) {
+          continue;
+        }
         const int64_t offset =
             (to_lb ? -var_min[var] : var_max[var]) -
             (rep_to_lp ? -var_min[rep_var] : var_max[rep_var]);
@@ -2284,9 +2304,11 @@ FeasibilityStatus CpModelPresolver::ExpandObjective() {
                 .unsat()) {
           return kUnsat;
         }
+        ++num_added;
       }
-      context_->UpdateRuleStats("objective: detected equivalence",
-                                compo.size() - 1);
+      if (num_added > 0) {
+        context_->UpdateRuleStats("objective: detected equivalence", num_added);
+      }
     }
     return kOk;
   }
@@ -3229,6 +3251,10 @@ FeasibilityStatus CpModelPresolver::ProcessSetPPCSubset(
         int64_t coeff = new_ct.coeffs(i);
         if (tmp_set->contains(var)) {
           if (coeff == best) continue;  // delete term.
+          // Both `coeff` and `best` are coefficients of Booleans in
+          // `superset_ct`, which satisfies LinearOverflowChecker
+          // (sum_max - sum_min <= kint64max / 2), so |coeff - best| <=
+          // kint64max / 2 cannot overflow.
           coeff -= best;
         }
         new_ct.set_vars(new_size, var);
@@ -3238,10 +3264,11 @@ FeasibilityStatus CpModelPresolver::ProcessSetPPCSubset(
 
       new_ct.mutable_vars()->Truncate(new_size);
       new_ct.mutable_coeffs()->Truncate(new_size);
-      FillDomainInProto(ReadDomainFromProto(new_ct).AdditionWith(Domain(-best)),
-                        &new_ct);
-      if (!PossibleIntegerOverflow(context_->WorkingModel(), new_ct.vars(),
-                                   new_ct.coeffs())) {
+      Domain new_rhs;
+      if (SafeAddDomains(ReadDomainFromProto(new_ct), Domain(-best),
+                         &new_rhs) &&
+          !context_->PossibleIntegerOverflow(new_ct.vars(), new_ct.coeffs())) {
+        FillDomainInProto(new_rhs, &new_ct);
         context_->ModifyConstraint(
             superset_c, [&](ConstraintProto* mutable_ct) {
               *mutable_ct->mutable_linear() = std::move(new_ct);
@@ -4101,13 +4128,17 @@ FeasibilityStatus CpModelPresolver::DetectDuplicateConstraints() {
         // TODO(user): Do substitution right away? that would require some
         // refactoring as our code to handle complex u X + v Y = rhs is not so
         // easy to use.
+        LinearConstraintProto linear;
+        linear.add_domain(0);
+        linear.add_domain(0);
+        if (!SafeAddLinearExpressionToLinearConstraint(*a, 1, &linear) ||
+            !SafeAddLinearExpressionToLinearConstraint(*b, -1, &linear) ||
+            context_->PossibleIntegerOverflow(linear.vars(), linear.coeffs())) {
+          continue;
+        }
         const int new_ct_index =
-            context_->AddConstraint([&](ConstraintProto* new_ct) {
-              auto* linear = new_ct->mutable_linear();
-              linear->add_domain(0);
-              linear->add_domain(0);
-              AddLinearExpressionToLinearConstraint(*a, 1, linear);
-              AddLinearExpressionToLinearConstraint(*b, -1, linear);
+            context_->AddConstraint([&linear](ConstraintProto* new_ct) {
+              *new_ct->mutable_linear() = std::move(linear);
             });
 
         // Note that we clear the duplicate constraint below.
@@ -4236,16 +4267,12 @@ FeasibilityStatus CpModelPresolver::DetectComplementaryLinMaxConstraints() {
                                 rep_ct.lin_max().exprs(1), -1, lin);
       // Note that we must not canonicalize (which can have side effects on the
       // model) a constraint whose construction overflowed.
-      if (overflow) continue;
+      if (overflow ||
+          context_->PossibleIntegerOverflow(lin->vars(), lin->coeffs())) {
+        continue;
+      }
       if (context_->CanonicalizeDetachedConstraint(&candidate_ct).unsat()) {
         return kUnsat;
-      }
-      if (candidate_ct.constraint_case() == ConstraintProto::kLinear &&
-          PossibleIntegerOverflow(context_->WorkingModel(),
-                                  candidate_ct.linear().vars(),
-                                  candidate_ct.linear().coeffs(),
-                                  candidate_ct.linear().domain(0))) {
-        continue;
       }
       const int new_ct_index =
           context_->AddConstraint([&candidate_ct](ConstraintProto* new_ct) {
@@ -4791,37 +4818,6 @@ FeasibilityStatus CpModelPresolver::DetectDifferentVariables() {
   return kOk;
 }
 
-namespace {
-
-// Add factor * subset_ct to the given superset_ct.
-void Substitute(int64_t factor,
-                const absl::flat_hash_map<int, int64_t>& subset_coeff_map,
-                const Domain& subset_rhs, const Domain& superset_rhs,
-                LinearConstraintProto* mutable_linear) {
-  int new_size = 0;
-  const int old_size = mutable_linear->vars().size();
-  for (int i = 0; i < old_size; ++i) {
-    const int var = mutable_linear->vars(i);
-    int64_t coeff = mutable_linear->coeffs(i);
-    const auto it = subset_coeff_map.find(var);
-    if (it != subset_coeff_map.end()) {
-      coeff += factor * it->second;
-      if (coeff == 0) continue;
-    }
-
-    mutable_linear->set_vars(new_size, var);
-    mutable_linear->set_coeffs(new_size, coeff);
-    ++new_size;
-  }
-  mutable_linear->mutable_vars()->Truncate(new_size);
-  mutable_linear->mutable_coeffs()->Truncate(new_size);
-  FillDomainInProto(
-      superset_rhs.AdditionWith(subset_rhs.MultiplicationBy(factor)),
-      mutable_linear);
-}
-
-}  // namespace
-
 FeasibilityStatus CpModelPresolver::DetectDominatedLinearConstraints() {
   if (time_limit_->LimitReached()) return kOk;
   if (context_->params().presolve_inclusion_work_limit() == 0) return kOk;
@@ -5013,33 +5009,51 @@ FeasibilityStatus CpModelPresolver::DetectDominatedLinearConstraints() {
           if (it == coeff_map.end()) continue;
 
           const int64_t coeff_before = superset_lin.coeffs(i);
-          const int64_t coeff_after = coeff_before - best_factor * it->second;
+          int64_t prod = 0;
+          int64_t coeff_after = coeff_before;
+          if (MulIntoOverflow(best_factor, it->second, &prod) ||
+              AddIntoOverflow(-prod, &coeff_after) ||
+              AtMinOrMaxInt64(coeff_after)) {
+            is_tigher = false;
+            break;
+          }
           context_->CappedUpdateMinMaxActivity(var, coeff_before, &min_before,
                                                &max_before);
           context_->CappedUpdateMinMaxActivity(var, coeff_after, &min_after,
                                                &max_after);
         }
-        is_tigher = min_after >= min_before && max_after <= max_before;
+        is_tigher =
+            is_tigher && min_after >= min_before && max_after <= max_before;
       }
-      if (is_tigher) {
-        context_->UpdateRuleStats("linear inclusion: sparsify superset");
+      if (is_tigher && !AtMinOrMaxInt64(best_factor) && best_factor != 0) {
         detector.IncreaseWorkDone(superset_lin.vars().size());
-        context_->ModifyConstraint(
-            superset_c, [&](ConstraintProto* mutable_ct) {
-              Substitute(-best_factor, coeff_map, subset_rhs, superset_rhs,
-                         mutable_ct->mutable_linear());
-            });
-        ++num_redundant;
-        detector.StopProcessingCurrentSuperset();
-        return;
+        ConstraintProto candidate = superset_ct;
+        if (AddLinearConstraintMultiple(-best_factor, subset_ct, &candidate) &&
+            !context_->PossibleIntegerOverflow(candidate.linear().vars(),
+                                               candidate.linear().coeffs())) {
+          context_->UpdateRuleStats("linear inclusion: sparsify superset");
+          context_->ReplaceConstraint(superset_c, candidate);
+          ++num_redundant;
+          detector.StopProcessingCurrentSuperset();
+          return;
+        }
       }
     }
 
     // We do a bit more if we have an exact match and factor * subset is exactly
     // a subpart of the superset constraint.
     if (perfect_match && subset_ct.enforcement_literal().empty() &&
-        superset_ct.enforcement_literal().empty()) {
+        superset_ct.enforcement_literal().empty() && !AtMinOrMaxInt64(factor)) {
       CHECK_NE(factor, 0);
+
+      bool exact = false;
+      const Domain scaled_subset_rhs =
+          subset_rhs.MultiplicationBy(-factor, &exact);
+      Domain new_rhs;
+      if (!exact ||
+          !SafeAddDomains(superset_rhs, scaled_subset_rhs, &new_rhs)) {
+        return;
+      }
 
       // Propagate domain on the superset - subset variables.
       // TODO(user): We can probably still do that if the inclusion is not
@@ -5056,9 +5070,7 @@ FeasibilityStatus CpModelPresolver::DetectDominatedLinearConstraints() {
         mutable_linear->add_vars(var);
         mutable_linear->add_coeffs(coeff);
       }
-      FillDomainInProto(
-          superset_rhs.AdditionWith(subset_rhs.MultiplicationBy(-factor)),
-          mutable_linear);
+      FillDomainInProto(new_rhs, mutable_linear);
       if (constraint_presolver_->PropagateDomainsInLinear(&temp_ct_).unsat()) {
         unsat = true;
         detector.Stop();
@@ -5549,6 +5561,25 @@ bool CpModelPresolver::RemoveCommonPart(
   int64_t gcd = 0;
   int64_t offset = 0;
 
+  // Compute the activity bounds of `common_var_coeff_map`. Since it is a
+  // sub-expression of an existing valid linear constraint (scaled by 1 /
+  // |multiple| <= 1), its terms satisfy LinearOverflowChecker and these sums
+  // cannot overflow.
+  auto compute_common_activity = [&]() -> std::pair<int64_t, int64_t> {
+    int64_t min_act = 0;
+    int64_t max_act = 0;
+    for (const auto [var, coeff] : common_var_coeff_map) {
+      if (coeff > 0) {
+        min_act += coeff * context_->MinOf(var);
+        max_act += coeff * context_->MaxOf(var);
+      } else {
+        min_act += coeff * context_->MaxOf(var);
+        max_act += coeff * context_->MinOf(var);
+      }
+    }
+    return {min_act, max_act};
+  };
+
   // If the common part is expressable via one of the constraint in the block as
   // == gcd * X + offset, we can just use this variable instead of creating a
   // new variable.
@@ -5559,31 +5590,105 @@ bool CpModelPresolver::RemoveCommonPart(
     if (!IsLinearEqualityConstraint(ct)) continue;
     if (ct.linear().vars().size() != common_var_coeff_map.size() + 1) continue;
 
-    context_->UpdateRuleStats(
-        "linear matrix: defining equation for common rectangle");
-    definiting_equation = c;
-
     // Find the missing term and its coefficient.
+    int candidate_var = -1;
     int64_t coeff = 0;
     const int num_terms = ct.linear().vars().size();
     for (int k = 0; k < num_terms; ++k) {
       if (common_var_coeff_map.contains(ct.linear().vars(k))) continue;
-      new_var = ct.linear().vars(k);
+      candidate_var = ct.linear().vars(k);
       coeff = ct.linear().coeffs(k);
       break;
     }
     CHECK_NE(coeff, 0);
+    if (AtMinOrMaxInt64(coeff) || AtMinOrMaxInt64(ct.linear().domain(0))) {
+      continue;
+    }
 
     // We have multiple * common + coeff * X = constant.
     // So common = multiple^-1 * constant - multiple^-1 * coeff * X;
-    gcd = -multiple * coeff;
-    offset = multiple * ct.linear().domain(0);
+    const int64_t candidate_gcd = -multiple * coeff;
+    const int64_t candidate_offset = multiple * ct.linear().domain(0);
+
+    // Tighten candidate_var's domain using common_part's activity bounds.
+    const auto [common_min, common_max] = compute_common_activity();
+    Domain shifted_common;
+    if (SafeAddDomains(Domain(common_min, common_max),
+                       Domain(-candidate_offset), &shifted_common)) {
+      const Domain implied =
+          shifted_common.InverseMultiplicationBy(candidate_gcd);
+      if (context_->IntersectDomainWith(candidate_var, implied).unsat()) {
+        return false;
+      }
+    }
+
+    // When candidate_offset == 0, candidate_gcd * candidate_var now lies within
+    // [common_min, common_max], so substituting it into every constraint of
+    // `block` can only preserve or shrink LinearOverflowChecker bounds. When
+    // candidate_offset != 0, verify the substitution won't overflow (breaking
+    // on failure to keep worst-case complexity O(block nonzeros)).
+    if (candidate_offset != 0) {
+      bool can_substitute = true;
+      for (const auto [other_c, other_multiple] : block) {
+        if (other_c == c) continue;
+        int64_t added_coeff = 0;
+        int64_t rhs_shift = 0;
+        const LinearConstraintProto& lin =
+            context_->Constraint(other_c).linear();
+        if (MulIntoOverflow(candidate_gcd, other_multiple, &added_coeff) ||
+            AtMinOrMaxInt64(added_coeff) ||
+            MulIntoOverflow(-candidate_offset, other_multiple, &rhs_shift) ||
+            AtMinOrMaxInt64(rhs_shift) ||
+            !SafeAddDomains(ReadDomainFromProto(lin), Domain(rhs_shift),
+                            nullptr)) {
+          can_substitute = false;
+          break;
+        }
+        LinearOverflowChecker checker;
+        bool seen_candidate_var = false;
+        for (int k = 0; k < lin.vars_size(); ++k) {
+          const int var = lin.vars(k);
+          if (common_var_coeff_map.contains(var)) continue;
+          int64_t new_coeff = lin.coeffs(k);
+          if (var == candidate_var) {
+            seen_candidate_var = true;
+            if (AddIntoOverflow(added_coeff, &new_coeff) ||
+                AtMinOrMaxInt64(new_coeff)) {
+              can_substitute = false;
+              break;
+            }
+            if (new_coeff == 0) continue;
+          }
+          if (!checker.AddTerm(new_coeff, context_->MinOf(var),
+                               context_->MaxOf(var))) {
+            can_substitute = false;
+            break;
+          }
+        }
+        if (!can_substitute) break;
+        if (!seen_candidate_var && added_coeff != 0 &&
+            !checker.AddTerm(added_coeff, context_->MinOf(candidate_var),
+                             context_->MaxOf(candidate_var))) {
+          can_substitute = false;
+          break;
+        }
+      }
+      if (!can_substitute) break;
+    }
+
+    context_->UpdateRuleStats(
+        "linear matrix: defining equation for common rectangle");
+    definiting_equation = c;
+    new_var = candidate_var;
+    gcd = candidate_gcd;
+    offset = candidate_offset;
     break;
   }
 
   // We need a new variable and defining equation.
   if (definiting_equation == -1) {
     offset = 0;
+    gcd = 0;
     int64_t min_activity = 0;
     int64_t max_activity = 0;
     tmp_terms_.clear();
@@ -5633,10 +5738,14 @@ bool CpModelPresolver::RemoveCommonPart(
       return false;
     }
 
-    // Create new variable.
+    // Create new variable. Replacing `multiple * common_part` with
+    // `(gcd * multiple) * new_var` can only preserve or shrink each
+    // constraint's LinearOverflowChecker bounds since `new_domain` is bounded
+    // by `common_part`'s activity; NewIntVarWithDefinition() checks the
+    // defining equation itself.
+    const Domain new_domain(min_activity, max_activity);
     std::sort(common_part.begin(), common_part.end());
-    new_var = context_->NewIntVarWithDefinition(
-        Domain(min_activity, max_activity), common_part);
+    new_var = context_->NewIntVarWithDefinition(new_domain, common_part);
     if (new_var == -1) return false;
   }
 
@@ -6588,84 +6697,53 @@ FeasibilityStatus CpModelPresolver::FindAlmostIdenticalLinearConstraints() {
     // different. So only with a probability (1/3)^2. Since we call this more
     // than once per presolve, we should be mostly good. For larger constraint,
     // we shouldn't miss much.
+    const auto canonicalize_and_get_equality =
+        [this, length](int c,
+                       const LinearConstraintProto** lin) -> FeasibilityStatus {
+      *lin = nullptr;
+      if (context_->CanonicalizeConstraint(c).unsat()) return kUnsat;
+      const ConstraintProto& ct = context_->Constraint(c);
+      if (IsLinearEqualityConstraint(ct) &&
+          ct.linear().vars().size() == length) {
+        *lin = &ct.linear();
+      }
+      return kOk;
+    };
     for (int i1 = start; i1 < end; ++i1) {
       if (logger.WorkLimitIsReached()) break;
       const int c1 = to_sort[i1].second;
-      const ConstraintProto& ct1 = context_->Constraint(c1);
-      if (!IsLinearEqualityConstraint(ct1) ||
-          ct1.linear().vars().size() != length) {
-        continue;
-      }
-      const LinearConstraintProto& lin1 = ct1.linear();
+      const LinearConstraintProto* lin1 = nullptr;
+      if (canonicalize_and_get_equality(c1, &lin1).unsat()) return kUnsat;
+      if (lin1 == nullptr) continue;
       bool skip = false;
-      for (int i = 0; !skip && i < lin1.vars().size(); ++i) {
-        const int var = lin1.vars(i);
+      for (int i = 0; !skip && i < lin1->vars().size(); ++i) {
+        const int var = lin1->vars(i);
         if (var >= var_to_ct_coeffs_.size()) continue;
         for (const auto [c2, coeff2] : var_to_ct_coeffs_[var]) {
           if (c2 == c1) continue;
 
           // TODO(user): we could easily deal with * -1 or other multiples.
-          if (coeff2 != lin1.coeffs(i)) continue;
+          if (coeff2 != lin1->coeffs(i)) continue;
           if (logger.WorkLimitIsReached()) break;
 
           // Skip if we processed this earlier and deleted or modified it.
-          const ConstraintProto& ct2 = context_->Constraint(c2);
-          if (!IsLinearEqualityConstraint(ct2) ||
-              ct2.linear().vars().size() != length) {
-            continue;
-          }
+          const LinearConstraintProto* lin2 = nullptr;
+          if (canonicalize_and_get_equality(c2, &lin2).unsat()) return kUnsat;
+          if (lin2 == nullptr) continue;
 
           ++num_tested_pairs;
-          if (LinearsDifferAtOneTerm(lin1, ct2.linear(), time_limit_)) {
-            // Canonicalize both constraints lazily only on a matching pair, in
-            // case an earlier PresolveSmallLinear() fixed or demoted a
-            // variable.
-            // TODO(user): Once CanonicalizeConstraint(int c) returns early
-            // in O(1) for clean constraints via per-constraint dirty checks,
-            // revert this to a `canonicalize_and_get_equality` helper called
-            // before LinearsDifferAtOneTerm() for both c1 and c2.
-            bool c1_modified = false;
-            if (context_->NeedsCanonicalization()) {
-              const ChangeStatus status1 = context_->CanonicalizeConstraint(c1);
-              if (status1.unsat()) return kUnsat;
-              c1_modified = status1.modified();
-              const ChangeStatus status2 = context_->CanonicalizeConstraint(c2);
-              if (status2.unsat()) return kUnsat;
-              const ConstraintProto& new_ct1 = context_->Constraint(c1);
-              const ConstraintProto& new_ct2 = context_->Constraint(c2);
-              if (!IsLinearEqualityConstraint(new_ct1) ||
-                  new_ct1.linear().vars().size() != length) {
-                skip = true;
-                break;
-              }
-              if (!IsLinearEqualityConstraint(new_ct2) ||
-                  new_ct2.linear().vars().size() != length ||
-                  ((c1_modified || status2.modified()) &&
-                   !LinearsDifferAtOneTerm(new_ct1.linear(), new_ct2.linear(),
-                                           time_limit_))) {
-                if (c1_modified) {
-                  skip = true;
-                  break;
-                }
-                continue;
-              }
-            }
-
+          if (LinearsDifferAtOneTerm(*lin1, *lin2, time_limit_)) {
             // The two equalities only differ at one term !
             // do c1 -= c2 and presolve c1 right away.
             // We should detect new affine relation and remove it.
-            bool added = false;
-            context_->ModifyConstraint(c1, [&](ConstraintProto* mutable_c1) {
-              added = AddLinearConstraintMultiple(-1, context_->Constraint(c2),
-                                                  mutable_c1);
-            });
-            if (!added) {
-              if (c1_modified) {
-                skip = true;
-                break;
-              }
+            ConstraintProto candidate = context_->Constraint(c1);
+            if (!AddLinearConstraintMultiple(-1, context_->Constraint(c2),
+                                             &candidate) ||
+                context_->PossibleIntegerOverflow(
+                    candidate.linear().vars(), candidate.linear().coeffs())) {
               continue;
             }
+            context_->ReplaceConstraint(c1, candidate);
 
             // Affine will be of size 2, but we might also have the same
             // variable with different coeffs in both constraints, in which case
@@ -7208,45 +7286,87 @@ FeasibilityStatus CpModelPresolver::PresolveVarOnlyInLinMaxAndLinear(
     }
   }
   const int64_t equality_rhs = linear.domain(0);
-  context_->ModifyConstraint(
-      lin_max_ct_index, [&](ConstraintProto* mutable_ct) {
-        LinearArgumentProto* mutable_lin_max = mutable_ct->mutable_lin_max();
-        for (int i = 0; i < mutable_lin_max->exprs().size(); ++i) {
-          LinearExpressionProto* expr = mutable_lin_max->mutable_exprs(i);
-          int64_t var_coeff = 0;
-          int new_size = 0;
-          for (int j = 0; j < expr->vars_size(); ++j) {
-            if (expr->vars(j) == var) {
-              var_coeff = expr->coeffs(j);
-            } else {
-              expr->set_vars(new_size, expr->vars(j));
-              expr->set_coeffs(new_size, expr->coeffs(j));
-              ++new_size;
-            }
-          }
-          if (new_size != expr->vars_size()) {
-            expr->mutable_vars()->Truncate(new_size);
-            expr->mutable_coeffs()->Truncate(new_size);
-          }
-          if (var_coeff != 0) {
-            const int64_t multiplier = -var_coeff * equality_coeff;
-            for (const auto [rep_var, rep_coeff] : tmp_replacement_terms_) {
-              expr->add_vars(rep_var);
-              expr->add_coeffs(rep_coeff * multiplier);
-            }
-            expr->set_offset(expr->offset() - equality_rhs * multiplier);
-          }
+  bool exact = false;
+  const Domain neg_var_domain =
+      context_->DomainOf(var).MultiplicationBy(-equality_coeff, &exact);
+  Domain linear_domain;
+  if (!exact || AtMinOrMaxInt64(neg_var_domain.Min()) ||
+      AtMinOrMaxInt64(neg_var_domain.Max()) ||
+      !SafeAddDomains(neg_var_domain, Domain(equality_rhs), &linear_domain)) {
+    return kOk;
+  }
+
+  std::vector<std::pair<int, LinearExpressionProto>> updated_exprs;
+  for (int i = 0; i < lin_max.exprs().size(); ++i) {
+    const LinearExpressionProto& orig_expr = lin_max.exprs(i);
+    if (!absl::c_linear_search(orig_expr.vars(), var)) continue;
+
+    int64_t var_coeff = 0;
+    absl::btree_map<int, int64_t> merged_terms;
+    for (int j = 0; j < orig_expr.vars_size(); ++j) {
+      if (orig_expr.vars(j) == var) {
+        if (AddIntoOverflow(orig_expr.coeffs(j), &var_coeff) ||
+            AtMinOrMaxInt64(var_coeff)) {
+          return kOk;
         }
-      });
+      } else {
+        int64_t& coeff = merged_terms[orig_expr.vars(j)];
+        if (AddIntoOverflow(orig_expr.coeffs(j), &coeff) ||
+            AtMinOrMaxInt64(coeff)) {
+          return kOk;
+        }
+      }
+    }
+    if (var_coeff == 0) continue;
+    const int64_t multiplier = -var_coeff * equality_coeff;
+    for (const auto [rep_var, rep_coeff] : tmp_replacement_terms_) {
+      int64_t added = 0;
+      if (MulIntoOverflow(rep_coeff, multiplier, &added) ||
+          AtMinOrMaxInt64(added)) {
+        return kOk;
+      }
+      int64_t& coeff = merged_terms[rep_var];
+      if (AddIntoOverflow(added, &coeff) || AtMinOrMaxInt64(coeff)) {
+        return kOk;
+      }
+    }
+    int64_t offset_shift = 0;
+    int64_t new_offset = orig_expr.offset();
+    if (MulIntoOverflow(equality_rhs, multiplier, &offset_shift) ||
+        AddIntoOverflow(-offset_shift, &new_offset) ||
+        AtMinOrMaxInt64(new_offset)) {
+      return kOk;
+    }
+
+    LinearExpressionProto new_expr;
+    for (const auto [merged_var, merged_coeff] : merged_terms) {
+      if (merged_coeff == 0) continue;
+      new_expr.add_vars(merged_var);
+      new_expr.add_coeffs(merged_coeff);
+    }
+    new_expr.set_offset(new_offset);
+    if (context_->PossibleIntegerOverflow(new_expr.vars(), new_expr.coeffs(),
+                                          new_expr.offset(), kint64max / 4)) {
+      return kOk;
+    }
+    updated_exprs.push_back({i, std::move(new_expr)});
+  }
+
+  if (!updated_exprs.empty()) {
+    context_->ModifyConstraint(
+        lin_max_ct_index, [&](ConstraintProto* mutable_ct) {
+          LinearArgumentProto* mutable_lin_max = mutable_ct->mutable_lin_max();
+          for (auto& [index, expr] : updated_exprs) {
+            *mutable_lin_max->mutable_exprs(index) = std::move(expr);
+          }
+        });
+  }
   if (context_->CanonicalizeModifiedConstraint(lin_max_ct_index).unsat()) {
     return kUnsat;
   }
   context_->NewMappingConstraint(context_->Constraint(linear_ct_index),
                                  __FILE__, __LINE__);
 
-  const Domain linear_domain = context_->DomainOf(var)
-                                   .MultiplicationBy(-equality_coeff)
-                                   .AdditionWith(Domain(equality_rhs));
   context_->ModifyConstraint(linear_ct_index, [&](ConstraintProto* mutable_ct) {
     LinearConstraintProto* mut_lin = mutable_ct->mutable_linear();
     int new_size = 0;
@@ -7625,105 +7745,49 @@ FeasibilityStatus CpModelPresolver::ProcessVariablesOnlyUsedInEncoding() {
   return kOk;
 }
 
-// Adds all affine relations to our model for the variables that are still used.
-FeasibilityStatus CpModelPresolver::EncodeAllAffineRelations() {
+// Moves all remaining unused non-representative affine variables to
+// `mapping_model_`, and emits explicit equalities only for variables still
+// pinned by test-only `kDummyConstraint`.
+FeasibilityStatus CpModelPresolver::FinalizeAffineRelations() {
   if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
-
-  // Collect all active non-representative affine variables once, grouped by
-  // representative, and drive propagation to a fixed point via
-  // `ModifiedDomains()` and `VarsWithReducedSmallDegree()` so we never
-  // rescan all model variables across rounds.
-  std::vector<int> affine_vars;
-  absl::flat_hash_map<int, std::vector<int>> rep_to_vars;
-  {
-    DeterministicTimer2<{.scale1 = 0.0, .scale2 = 0.0}> fixed_point_timer(
-        time_limit_);
-    int64_t num_reprocessed_vars = 0;
-    for (int var = 0; var < context_->NumVariables(); ++var) {
-      if (context_->IsFixed(var) || context_->VariableIsNotUsedAnymore(var)) {
-        continue;
-      }
-      const AffineRelation::Relation r = context_->GetAffineRelation(var);
-      if (r.representative == var) continue;
-      affine_vars.push_back(var);
-      rep_to_vars[r.representative].push_back(var);
-    }
-
-    context_->ResetModifiedDomains();
-    context_->ResetVarsWithReducedSmallDegree();
-
-    for (const int var : affine_vars) {
-      if (constraint_presolver_->PresolveAffineRelationIfAny(var).unsat()) {
-        return kUnsat;
-      }
-    }
-
-    SparseBitset<int> to_process(context_->NumVariables());
-    std::vector<int> vars_to_process;
-    while (true) {
-      if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
-
-      to_process.ResetAllToFalse();
-      auto enqueue = [&](int var) {
-        if (context_->IsFixed(var) || context_->VariableIsNotUsedAnymore(var)) {
-          return;
-        }
-        if (context_->GetAffineRelation(var).representative != var) {
-          to_process.Set(var);
-        }
-      };
-
-      for (const int u : context_->ModifiedDomains()) {
-        enqueue(u);
-        if (const auto it = rep_to_vars.find(u); it != rep_to_vars.end()) {
-          for (const int var : it->second) enqueue(var);
-        }
-      }
-      context_->ResetModifiedDomains();
-
-      for (const int u : context_->VarsWithReducedSmallDegree()) {
-        enqueue(u);
-      }
-      context_->ResetVarsWithReducedSmallDegree();
-
-      if (to_process.PositionsSetAtLeastOnce().empty()) break;
-
-      vars_to_process.assign(to_process.PositionsSetAtLeastOnce().begin(),
-                             to_process.PositionsSetAtLeastOnce().end());
-      absl::c_sort(vars_to_process);
-      num_reprocessed_vars += vars_to_process.size();
-      for (const int var : vars_to_process) {
-        if (constraint_presolver_->PresolveAffineRelationIfAny(var).unsat()) {
-          return kUnsat;
-        }
-      }
-    }
-    fixed_point_timer.Advance(context_->NumVariables(),
-                              affine_vars.size() + num_reprocessed_vars);
+  if (context_->WorkingModel().has_objective()) {
+    if (context_->CanonicalizeObjective().unsat()) return kUnsat;
   }
+  if (context_->CanonicalizeAssumptions().unsat()) return kUnsat;
 
   int64_t num_added = 0;
-  {
-    DeterministicTimer2<{
-        .scale1 = 1.1e-08, .scale2 = 1.1e-06, .offset = 9.8e-07}>
-        timer(time_limit_);
-    for (const int var : affine_vars) {
-      if (context_->IsFixed(var)) continue;
-      const AffineRelation::Relation r = context_->GetAffineRelation(var);
-      if (r.representative == var) continue;
-      if (context_->VariableIsNotUsedAnymore(var)) continue;
-      DCHECK(!context_->IsFixed(r.representative));
-
-      ++num_added;
-      context_->AddAffineRelationConstraint(var, r);
+  for (int var = 0; var < context_->NumVariables(); ++var) {
+    if (context_->IsFixed(var) || context_->VariableIsNotUsedAnymore(var)) {
+      continue;
     }
-    timer.Advance(affine_vars.size(), num_added);
+    const AffineRelation::Relation r = context_->GetAffineRelation(var);
+    if (r.representative == var) continue;
+    if (context_->PropagateAffineRelation(var).unsat()) return kUnsat;
+    if (context_->IsFixed(var)) continue;
+    context_->RemoveNonRepresentativeAffineVariableIfUnused(var);
+    if (context_->VariableIsNotUsedAnymore(var)) continue;
+
+    // Only test-only dummy constraints can pin a non-representative affine
+    // variable after canonicalization (assumptions are already mapped to their
+    // affine representatives).
+    DCHECK(absl::c_all_of(context_->VarToConstraints(var),
+                          [this](int c) {
+                            return c == kAffineRelationConstraint ||
+                                   (c >= 0 &&
+                                    context_->Constraint(c).constraint_case() ==
+                                        ConstraintProto::kDummyConstraint);
+                          }))
+        << "Unexpected constraint still referencing non-representative var "
+        << var;
+    DCHECK(!context_->IsFixed(r.representative));
+    ++num_added;
+    context_->AddAffineRelationConstraint(var, r);
   }
 
-  // Now that we encoded all remaining affine relation with constraints, we
-  // remove the special marker to have a proper constraint variable graph.
+  // Now that all non-representative affine variables have been moved to
+  // `mapping_model_` (or emitted for test-only dummy constraints), remove the
+  // special marker to have a proper constraint variable graph.
   context_->RemoveAllVariablesFromAffineRelationConstraint();
-
   if (num_added > 0) {
     SOLVER_LOG(logger_, num_added, " affine relations still in the model.");
   }
@@ -7945,6 +8009,7 @@ FeasibilityStatus CpModelPresolver::PresolveToFixPoint() {
     // Deal with integer variable only appearing in an encoding.
     if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
     if (context_->CanonicalizeObjective().unsat()) return kUnsat;
+    if (context_->CanonicalizeAssumptions().unsat()) return kUnsat;
     if (ProcessVariablesOnlyUsedInEncoding().unsat()) return kUnsat;
     if (ProcessChangedVariables(&in_queue, &queue).unsat()) return kUnsat;
     if (!queue.empty()) continue;
@@ -8343,9 +8408,11 @@ CpSolverStatus CpModelPresolver::Presolve() {
   // This is important since initializing the constraint <-> variable graph can
   // be costly, so better to remove trivially feasible constraint for instance.
   if (context_->InitializeNewDomains().unsat()) return InfeasibleStatus();
+  context_->InitializeOriginalAssumptions();
 
   if (context_->params().cp_model_presolve() &&
       context_->params().cp_model_pure_sat_presolve()) {
+    context_->RegisterVariablesUsedInAssumptions();
     if (PresolvePureSatProblem().unsat()) return InfeasibleStatus();
     if (context_->lrat_proof_handler() == nullptr &&
         CanonicalizeConstraintsLazily().unsat()) {
@@ -8397,6 +8464,7 @@ CpSolverStatus CpModelPresolver::Presolve() {
     context_->RemapVariablesAndReset(absl::MakeSpan(mapping),
                                      postsolve_mapping_);
     CHECK_EQ(old_size, postsolve_mapping_->size());
+    context_->FinalizeMappingModelAssumptions();
     if (context_->lrat_proof_handler() != nullptr) {
       context_->lrat_proof_handler()->RemapBooleanVariables(
           absl::MakeSpan(*postsolve_mapping_));
@@ -8465,11 +8533,9 @@ CpSolverStatus CpModelPresolver::Presolve() {
     // We don't want to run postsolve when the presolve is disabled, but the
     // expansion might have added some constraints to the mapping model. To
     // restore correctness, we merge them with the working model before final
-    // canonicalization and affine encoding.
+    // canonicalization.
     context_->MoveMappingConstraintsToWorkingModel();
-
-    // We need to append all the variable equivalence that are still used!
-    if (EncodeAllAffineRelations().unsat()) return InfeasibleStatus();
+    if (CanonicalizeConstraintsLazily().unsat()) return InfeasibleStatus();
     DCHECK(context_->MappingModel().constraints().empty());
 
     context_->WriteHintToProto();
@@ -8487,6 +8553,7 @@ CpSolverStatus CpModelPresolver::Presolve() {
     // might do more.
     context_->WriteVariableDomainsToProto();
     context_->InitializeMappingModelVariables(&fixed_postsolve_mapping);
+    context_->FinalizeMappingModelAssumptions();
 
     context_->RemoveEmptyConstraints();
     return LogAndValidatePresolvedModel();
@@ -8512,6 +8579,7 @@ CpSolverStatus CpModelPresolver::Presolve() {
     }
   }
   if (context_->CanonicalizeObjective().unsat()) return InfeasibleStatus();
+  if (context_->CanonicalizeAssumptions().unsat()) return InfeasibleStatus();
 
   // Main propagation loop.
   for (int iter = 0; iter < context_->params().max_presolve_iterations();
@@ -8771,8 +8839,8 @@ CpSolverStatus CpModelPresolver::Presolve() {
   // Take care of linear constraints with a complex rhs.
   FinalExpansionForLinearConstraint(context_);
 
-  // Adds all needed affine relations to working_model.
-  if (EncodeAllAffineRelations().unsat()) return InfeasibleStatus();
+  // Finalize any remaining unused non-representative affine variables.
+  if (FinalizeAffineRelations().unsat()) return InfeasibleStatus();
 
   // If we have symmetry information, let's filter it.
   if (context_->WorkingModel().has_symmetry()) {
@@ -8871,6 +8939,7 @@ CpSolverStatus CpModelPresolver::Presolve() {
   const int old_size = postsolve_mapping_->size();
   context_->RemapVariablesAndReset(absl::MakeSpan(mapping), postsolve_mapping_);
   CHECK_EQ(old_size, postsolve_mapping_->size());
+  context_->FinalizeMappingModelAssumptions();
 
   // Compact all non-empty constraint at the beginning.
   context_->RemoveEmptyConstraints();
@@ -8909,16 +8978,16 @@ CpSolverStatus CpModelPresolver::LogAndValidatePresolvedModel() {
   // INVALID model. But for our no-overflow preconditions, we might run into bad
   // situation that causes the final model to be invalid.
   {
-    const std::string error =
-        ValidateCpModel(context_->WorkingModel(), /*after_presolve=*/true);
+    const std::string error = ValidateCpModel(
+        context_->WorkingModel(), CpModelValidationMode::kPresolvedModel);
     if (!error.empty()) {
       SOLVER_LOG(logger_, "Error while validating postsolved model: ", error);
       return CpSolverStatus::MODEL_INVALID;
     }
   }
   {
-    const std::string error =
-        ValidateCpModel(context_->MappingModel(), /*after_presolve=*/true);
+    const std::string error = ValidateCpModel(
+        context_->MappingModel(), CpModelValidationMode::kMappingModel);
     if (!error.empty()) {
       SOLVER_LOG(logger_,
                  "Error while validating mapping_model model: ", error);
@@ -8929,6 +8998,8 @@ CpSolverStatus CpModelPresolver::LogAndValidatePresolvedModel() {
                          (!context_->params().cp_model_presolve() ||
                           context_->params().cp_model_pure_sat_presolve());
   DCHECK(ModelProtoIsCanonical(context_->WorkingModel(), lrat_mode));
+  DCHECK_EQ(context_->WorkingModel().assumptions_size(),
+            context_->MappingModel().assumptions_size());
 
   return CpSolverStatus::UNKNOWN;
 }

@@ -23,7 +23,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
@@ -146,8 +145,8 @@ class SchedulingConstraintHelper : public PropagatorInterface {
 
   // Resets the class to the same state as if it was constructed with
   // the given subset of tasks from other (and the same enforcement literals).
-  ABSL_MUST_USE_RESULT bool ResetFromSubset(
-      const SchedulingConstraintHelper& other, absl::Span<const int> tasks);
+  [[nodiscard]] bool ResetFromSubset(const SchedulingConstraintHelper& other,
+                                     absl::Span<const int> tasks);
 
   // Returns the number of tasks.
   int NumTasks() const { return starts_.size(); }
@@ -158,7 +157,7 @@ class SchedulingConstraintHelper : public PropagatorInterface {
   // helper.
   void SetTimeDirection(bool is_forward);
   bool CurrentTimeIsForward() const { return current_time_direction_; }
-  ABSL_MUST_USE_RESULT bool SynchronizeAndSetTimeDirection(bool is_forward);
+  [[nodiscard]] bool SynchronizeAndSetTimeDirection(bool is_forward);
 
   // Helpers for the current bounds on the current task time window.
   //      [  (size-min)         ...        (size-min)  ]
@@ -352,21 +351,20 @@ class SchedulingConstraintHelper : public PropagatorInterface {
   // conditioned on its presence. The functions will do the correct thing
   // depending on whether or not the start_min/end_max are optional variables
   // whose presence implies the interval presence.
-  ABSL_MUST_USE_RESULT bool IncreaseStartMin(int t, IntegerValue value);
-  ABSL_MUST_USE_RESULT bool IncreaseEndMin(int t, IntegerValue value);
-  ABSL_MUST_USE_RESULT bool DecreaseEndMax(int t, IntegerValue value);
-  ABSL_MUST_USE_RESULT bool PushLiteral(Literal l);
-  ABSL_MUST_USE_RESULT bool PushTaskAbsence(int t);
-  ABSL_MUST_USE_RESULT bool PushTaskPresence(int t);
-  ABSL_MUST_USE_RESULT bool PushIntegerLiteral(IntegerLiteral lit);
-  ABSL_MUST_USE_RESULT bool ReportConflict();
-  ABSL_MUST_USE_RESULT bool PushIntegerLiteralIfTaskPresent(int t,
-                                                            IntegerLiteral lit);
+  [[nodiscard]] bool IncreaseStartMin(int t, IntegerValue value);
+  [[nodiscard]] bool IncreaseEndMin(int t, IntegerValue value);
+  [[nodiscard]] bool DecreaseEndMax(int t, IntegerValue value);
+  [[nodiscard]] bool PushLiteral(Literal l);
+  [[nodiscard]] bool PushTaskAbsence(int t);
+  [[nodiscard]] bool PushTaskPresence(int t);
+  [[nodiscard]] bool PushIntegerLiteral(IntegerLiteral lit);
+  [[nodiscard]] bool ReportConflict();
+  [[nodiscard]] bool PushIntegerLiteralIfTaskPresent(int t, IntegerLiteral lit);
 
   // Push that t_before must end at the same time or before t_after starts.
   // This function does the correct thing if t_before or t_after are optional
   // and their presence is unknown. Returns false on conflict.
-  ABSL_MUST_USE_RESULT bool PushTaskOrderWhenPresent(int t_before, int t_after);
+  [[nodiscard]] bool PushTaskOrderWhenPresent(int t_before, int t_after);
 
   absl::Span<const AffineExpression> Starts() const { return starts_; }
   absl::Span<const AffineExpression> Ends() const { return ends_; }
@@ -483,7 +481,7 @@ class SchedulingConstraintHelper : public PropagatorInterface {
                         const AffineExpression& b, const AffineExpression& c);
 
   void InitSortedVectors();
-  ABSL_MUST_USE_RESULT bool UpdateCachedValues(int t);
+  [[nodiscard]] bool UpdateCachedValues(int t);
 
   // Internal function for IncreaseStartMin()/DecreaseEndMax().
   bool PushIntervalBound(int t, IntegerLiteral lit);
@@ -620,7 +618,7 @@ class SchedulingDemandHelper {
   // demand part of the decomposed energy if present) to the builder.
   // It returns false and does not add any term to the builder if any literal
   // involved has no integer view.
-  ABSL_MUST_USE_RESULT bool AddLinearizedDemand(
+  [[nodiscard]] bool AddLinearizedDemand(
       int t, LinearConstraintBuilder* builder) const;
 
   // The "energy" is usually size * demand, but in some non-conventional usage
@@ -655,7 +653,7 @@ class SchedulingDemandHelper {
 
   // Important: This might not do anything depending on the representation of
   // the energy we have.
-  ABSL_MUST_USE_RESULT bool DecreaseEnergyMax(int t, IntegerValue value);
+  [[nodiscard]] bool DecreaseEnergyMax(int t, IntegerValue value);
 
   // Different optional representation of the energy of an interval.
   //

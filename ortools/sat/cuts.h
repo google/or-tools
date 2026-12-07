@@ -47,6 +47,7 @@
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_parameters.pb.h"
+#include "ortools/sat/sat_trail.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/util/bitset.h"
 #include "ortools/util/strong_integers.h"
@@ -216,7 +217,11 @@ class ImpliedBoundsProcessor {
  public:
   explicit ImpliedBoundsProcessor(Model* model)
       : integer_trail_(model->GetOrCreate<IntegerTrail>()),
-        implied_bounds_(model->GetOrCreate<ImpliedBounds>()) {}
+        implied_bounds_(model->GetOrCreate<ImpliedBounds>()),
+        integer_encoder_(model->GetOrCreate<IntegerEncoder>()),
+        implications_(model->GetOrCreate<BinaryImplicationGraph>()),
+        trail_(model->GetOrCreate<Trail>()),
+        time_limit_(model->GetOrCreate<TimeLimit>()) {}
 
   // Convenience constructor for tests with a fixed set of LP variables.
   ImpliedBoundsProcessor(absl::Span<const IntegerVariable> lp_vars,
@@ -324,13 +329,48 @@ class ImpliedBoundsProcessor {
   BestImpliedBoundInfo GetCachedImpliedBoundInfo(IntegerVariable var) const;
 
   // As we compute the best implied bounds for each variable, we add violated
-  // cuts here.
+  // single-literal ("IB") and AMO-combined ("IB_AMO") implied-bound cuts into
+  // separate pools so they do not compete for Top-N slots.
   TopNCuts& IbCutPool() { return ib_cut_pool_; }
+  TopNCuts& AmoIbCutPool() { return amo_ib_cut_pool_; }
 
  private:
+  struct ActiveIbEntry {
+    Literal literal = Literal(kNoLiteralIndex);
+    IntegerVariable literal_view = kNoIntegerVariable;
+    IntegerValue diff = IntegerValue(0);
+    double bool_lp = 0.0;
+  };
+
   bool HasLpVariable(IntegerVariable var) const {
     return var >= 0 && var < lp_vars_.size() && lp_vars_[var];
   }
+
+  // Must only be called on an unfixed [0, 1] literal view at level zero.
+  LiteralIndex GetLiteralIndexForView(IntegerVariable literal_view);
+
+  // Separates AMO-combined implied-bound cuts ("IB_AMO") for `var` at decision
+  // level zero using the active entries in `tmp_active_entries_`.
+  //
+  // Given level-zero bound `var >= lb` and implied lower bounds
+  // `l_i => var >= lb + diff_i` (diff_i > 0) for literals {l_1, ..., l_k}
+  // belonging to a stored At-Most-One constraint (sum_i l_i <= 1):
+  //   - If all l_i == 0, then var >= lb.
+  //   - If l_j == 1 (all other l_i == 0), then var >= lb + diff_j.
+  // Hence the combined inequality
+  //   var >= lb + sum_{i=1..k} diff_i * l_i   (sum_i diff_i * l_i - var <= -lb)
+  // is valid for all integer solutions and strictly dominates each individual
+  // implied-bound cut `var >= lb + diff_i * l_i` whenever multiple l_i are
+  // positive in the LP. Passing `var = NegationOf(x)` covers implied upper
+  // bounds on `x` identically.
+  //
+  // We only emit a cut when the AMO itself is respected by the current LP
+  // solution (`sum_i lp(l_i) <= 1 + tol`), so that LP violations of the AMO
+  // itself are left to clique/AMO cuts rather than turned into weak IB_AMO
+  // cuts.
+  void SeparateAmoImpliedBoundCuts(
+      IntegerVariable var, IntegerValue lb,
+      const util_intops::StrongVector<IntegerVariable, double>& lp_values);
 
   BestImpliedBoundInfo ComputeBestImpliedBound(
       IntegerVariable var,
@@ -347,10 +387,24 @@ class ImpliedBoundsProcessor {
   std::vector<BestImpliedBoundInfo> cached_data_;
 
   TopNCuts ib_cut_pool_ = TopNCuts(50);
+  TopNCuts amo_ib_cut_pool_ = TopNCuts(50);
+
+  // Cached PositiveOnlyIndex -> LiteralIndex mapping and reusable scratch
+  // buffers for SeparateAmoImpliedBoundCuts().
+  util_intops::StrongVector<PositiveOnlyIndex, LiteralIndex>
+      var_to_literal_index_;
+  std::vector<ActiveIbEntry> tmp_active_entries_;
+  std::vector<std::pair<int, int>> tmp_amo_entries_;
+  std::vector<std::pair<IntegerVariable, IntegerValue>> tmp_cut_terms_;
+  int64_t amo_ib_work_in_call_ = 0;
 
   // Data from the constructor.
   IntegerTrail* integer_trail_;
   ImpliedBounds* implied_bounds_;
+  IntegerEncoder* integer_encoder_ = nullptr;
+  BinaryImplicationGraph* implications_ = nullptr;
+  Trail* trail_ = nullptr;
+  TimeLimit* time_limit_ = nullptr;
 };
 
 // Visible for testing. Returns a function f on integers such that:
@@ -623,6 +677,12 @@ class IntegerRoundingCutHelper {
   std::string Info() const { return absl::StrCat("ib_lift=", num_ib_used_); }
 
  private:
+  // Lazily caches unscaled safety terms for `cut_` and returns the largest safe
+  // unscaled scaling in [1, size], or 0 when none exceeds `max_scaling`.
+  IntegerValue GetCachedUnscaledOrSafeScaling(IntegerValue divisor,
+                                              IntegerValue size,
+                                              IntegerValue max_scaling);
+
   double GetScaledViolation(IntegerValue divisor, IntegerValue max_scaling,
                             IntegerValue remainder_threshold,
                             bool unscaled_neg_slack, const CutData& cut);

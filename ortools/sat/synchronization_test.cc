@@ -204,6 +204,46 @@ TEST(SharedSolutionRepository, NumSelectedUpdatesEagerlyByDefault) {
   EXPECT_GT(repository.GetSolution(0)->num_selected_at_last_sync, 100);
 }
 
+TEST(SharedNearFeasibleSolutionRepository, PrefersLowestViolationCount) {
+  SharedNearFeasibleSolutionRepository repository;
+  repository.AddSolution({1, 2, 3}, /*num_violations=*/7, "producer_a");
+  repository.AddSolution({4, 5, 6}, /*num_violations=*/2, "producer_b");
+
+  // Like the other repositories, nothing is visible before Synchronize().
+  EXPECT_EQ(repository.NumSolutions(), 0);
+  repository.Synchronize();
+  ASSERT_EQ(repository.NumSolutions(), 2);
+
+  random_engine_t random(0);
+  const auto best = repository.GetRandomBiasedSolution(random);
+  ASSERT_NE(best, nullptr);
+  EXPECT_EQ(best->rank, 2);
+  EXPECT_EQ(best->info, "producer_b");
+  EXPECT_EQ(best->variable_values, std::vector<int64_t>({4, 5, 6}));
+}
+
+TEST(SharedNearFeasibleSolutionRepository, StopsHandingOutExhaustedSolutions) {
+  SharedNearFeasibleSolutionRepository repository;
+  random_engine_t random(0);
+  EXPECT_EQ(repository.GetStartingPoint(random), nullptr);
+
+  repository.AddSolution({1}, /*num_violations=*/3, "first");
+  repository.Synchronize();
+  int num_starts = 0;
+  for (int i = 0; i < 1000; ++i) {
+    if (repository.GetStartingPoint(random) != nullptr) ++num_starts;
+  }
+  EXPECT_EQ(num_starts, 100);
+
+  // A new solution is handed out, even if it violates more constraints than
+  // the exhausted one.
+  repository.AddSolution({2}, /*num_violations=*/5, "second");
+  repository.Synchronize();
+  const auto solution = repository.GetStartingPoint(random);
+  ASSERT_NE(solution, nullptr);
+  EXPECT_EQ(solution->info, "second");
+}
+
 TEST(SharedLPSolutionRepository, NewLPSolution) {
   SharedLPSolutionRepository lp_solutions(1);
 

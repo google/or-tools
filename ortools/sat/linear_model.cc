@@ -229,11 +229,11 @@ LinearModel::LinearModel(const CpModelProto& model_proto)
     }
   }
 
-  VLOG(1) << "Linear model created:";
-  VLOG(1) << "  #model constraints: " << model_proto_.constraints_size();
-  VLOG(1) << "  #full encodings detected: " << num_full_encodings_;
-  VLOG(1) << "  #exactly_ones added: " << num_exactly_ones_;
-  VLOG(1) << "  #constraints ignored: " << num_ignored_constraints_;
+  VLOG(2) << "Linear model created:";
+  VLOG(2) << "  #model constraints: " << model_proto_.constraints_size();
+  VLOG(2) << "  #full encodings detected: " << num_full_encodings_;
+  VLOG(2) << "  #exactly_ones added: " << num_exactly_ones_;
+  VLOG(2) << "  #constraints ignored: " << num_ignored_constraints_;
 }
 
 }  // namespace sat

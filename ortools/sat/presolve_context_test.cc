@@ -1532,10 +1532,30 @@ TEST(PresolveContextTest, CanonicalizeLinearConstraint) {
     linear {
       vars: [ 0, 1, 2 ]
       coeffs: [ 1, -1, 1 ]
-      domain: [ -8, 0 ]
+      domain: [ -500, 0 ]
     }
   )pb");
   EXPECT_THAT(working_model.constraints(0), testing::EqualsProto(expected));
+}
+
+TEST(PresolveContextTest, CanonicalizeLinearConstraintEmptyDomainReturnsUnsat) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 8 ] }
+    variables { domain: [ 0, 8 ] }
+    variables { domain: [ 10, 10 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 1, 10 ]
+        domain: [ -4611686018427387900, -4611686018427387890 ]
+      }
+    }
+  )pb");
+  PresolveContext context(&model, &working_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+
+  EXPECT_EQ(context.CanonicalizeConstraint(0), kUnsat);
 }
 
 TEST(PresolveContextTest, LoadAndClampSolutionHint) {
@@ -2263,7 +2283,7 @@ TEST(PresolveContextTest,
 }
 
 TEST(PresolveContextTest,
-     CanonicalizeLinearOfSizeOneSimplifiesHolesUsingVarDomain) {
+     CanonicalizeLinearOfSizeOneIgnoresNonFixedVarDomainChanges) {
   Model model;
   CpModelProto working_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 1 ] }
@@ -2280,18 +2300,15 @@ TEST(PresolveContextTest,
   PresolveContext context(&model, &working_model, nullptr);
   EXPECT_EQ(context.InitializeNewDomains(), kOk);
 
+  // Canonicalization does not depend on non-fixed variable domains.
   EXPECT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
   EXPECT_TRUE(context.ModelProtoIsCanonical());
-  EXPECT_THAT(working_model.constraints(0).linear(), testing::EqualsProto(R"pb(
-                vars: [ 1 ]
-                coeffs: [ 1 ]
-                domain: [ 0, 0, 4, 8 ]
-              )pb"));
-
-  // Re-canonicalizing is a no-op and preserves the simplified 2-interval RHS.
-  EXPECT_EQ(kUnchanged, context.CanonicalizeConstraint(0));
   EXPECT_THAT(working_model.constraints(0).linear().domain(),
-              testing::ElementsAre(0, 0, 4, 8));
+              testing::ElementsAre(0, 0, 4, 4, 6, 6, 8, 8));
+
+  EXPECT_EQ(context.IntersectDomainWith(1, Domain(0, 6)), kOk);
+  EXPECT_FALSE(context.NeedsCanonicalization());
+  EXPECT_EQ(kUnchanged, context.CanonicalizeConstraint(0));
 }
 
 TEST(PresolveContextTest,
@@ -3142,7 +3159,7 @@ TEST(PresolveContextTest,
   // representative would give the canonical form z + 2k * y with a magnitude
   // of 20k + 1 > kint64max / 2. Since -10 is not in [min(0, 6), max(0, 10)], y
   // is first replaced by y' = y - 8 in [0, 2] (var 3), and the canonical form
-  // z + 2k * y' in [0, 3k] has a magnitude of 4k + 1.
+  // z + 2k * y' in [-6k, 3k] has a magnitude of 4k + 1.
   Model model;
   CpModelProto working_model = ParseTestProto(R"pb(
     variables { domain: [ 5, 10 ] }
@@ -3171,7 +3188,7 @@ TEST(PresolveContextTest,
     linear {
       vars: [ 2, 3 ]
       coeffs: [ 1, 922337203685477580 ]
-      domain: [ 0, 1383505805528216370 ]
+      domain: [ -2767011611056432740, 1383505805528216370 ]
     }
   )pb");
   EXPECT_THAT(context.Constraint(0), testing::EqualsProto(expected));
@@ -3277,20 +3294,23 @@ TEST(PresolveContextTest,
 
 TEST(PresolveContextTest,
      CanonicalizingShiftedVariableInExpressionPreservesOverflowPrecondition) {
-  // x (var 0) is in [-k, 1 - k] with k = kint64max / 2, and y (var 1) is a
-  // Boolean. The expression x passes PossibleIntegerOverflow(). With the
-  // affine relation x = y - k, so does its canonical form y - k: the magnitude
-  // of its terms is 1, and its partial sums are in [-k, 1] (whose width is
-  // larger than kint64max / 2).
+  // With k = kint64max / 2 and half_k = k / 2, x (var 0) is in
+  // [-half_k - 1, -half_k], y (var 1) is a Boolean, and z (var 2) is in
+  // [0, half_k]. Both the expression x + z (width 2 * half_k + 1 = k) and the
+  // affine relation x = y - (half_k + 1) pass PossibleIntegerOverflow(). Its
+  // canonical form y + z - (half_k + 1) also passes: the magnitude of its terms
+  // is half_k + 1 <= k, and its partial sums are in [-half_k - 1, half_k + 1]
+  // (whose width is k + 1 > kint64max / 2).
   Model model;
   CpModelProto working_model = ParseTestProto(R"pb(
-    variables { domain: [ -4611686018427387903, -4611686018427387902 ] }
+    variables { domain: [ -2305843009213693952, -2305843009213693951 ] }
     variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 2305843009213693951 ] }
     constraints {
       all_diff {
         exprs {
-          vars: [ 0 ]
-          coeffs: [ 1 ]
+          vars: [ 0, 2 ]
+          coeffs: [ 1, 1 ]
         }
         exprs {
           vars: [ 1 ]
@@ -3302,7 +3322,7 @@ TEST(PresolveContextTest,
   ASSERT_EQ(ValidateCpModel(working_model), "");
   PresolveContext context(&model, &working_model, nullptr);
   EXPECT_EQ(context.InitializeNewDomains(), kOk);
-  ASSERT_EQ(context.StoreAffineRelation(0, 1, 1, -4611686018427387903), kOk);
+  ASSERT_EQ(context.StoreAffineRelation(0, 1, 1, -2305843009213693952), kOk);
   EXPECT_EQ(context.GetAffineRelation(0).representative, 1);
   EXPECT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
   ASSERT_TRUE(context.ModelProtoIsCanonical());
@@ -3312,11 +3332,11 @@ TEST(PresolveContextTest,
       exprs {
         vars: [ 1 ]
         coeffs: [ 1 ]
-        offset: -4611686018427387903
       }
       exprs {
-        vars: [ 1 ]
-        coeffs: [ 1 ]
+        vars: [ 1, 2 ]
+        coeffs: [ 1, 1 ]
+        offset: -2305843009213693952
       }
     }
   )pb");
@@ -3847,27 +3867,28 @@ TEST(PresolveContextTest,
   EXPECT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
 }
 
-TEST(PresolveContextTest, AddAffineRelationConstraintEmitsCanonicalEquality) {
+TEST(PresolveContextTest,
+     StoreAffineRelationEmitsEqualityWhenPresolveDisabled) {
   Model model;
+  model.GetOrCreate<SatParameters>()->set_cp_model_presolve(false);
   CpModelProto working_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 10 ] }
     variables { domain: [ 3, 23 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 100, 110 ] }
   )pb");
   PresolveContext context(&model, &working_model, nullptr);
   ASSERT_EQ(context.InitializeNewDomains(), kOk);
   ASSERT_EQ(context.StoreAffineRelation(1, 0, 2, 3), kOk);
-  ASSERT_FALSE(context.VariableIsUnfixedRepresentative(1));
-
-  context.AddAffineRelationConstraint(1, context.GetAffineRelation(1));
-  EXPECT_FALSE(context.NeedsCanonicalization());
-  ASSERT_EQ(context.NumConstraints(), 1);
-  EXPECT_THAT(context.Constraint(0), testing::EqualsProto(R"pb(
-                linear {
-                  vars: [ 0, 1 ]
-                  coeffs: [ 2, -1 ]
-                  domain: [ -3, -3 ]
-                }
-              )pb"));
+  // Also cover the `canonicalize_y == true` case (|offset| > max(|x|)), which
+  // must emit the linear equality directly without recursing into
+  // CanonicalizeVariable().
+  ASSERT_EQ(context.StoreAffineRelation(2, 3, 1, -100), kOk);
+  EXPECT_TRUE(context.VariableIsUnfixedRepresentative(1));
+  EXPECT_TRUE(context.VariableIsUnfixedRepresentative(2));
+  EXPECT_TRUE(context.VariableIsUnfixedRepresentative(3));
+  EXPECT_EQ(context.NumVariables(), 4);
+  EXPECT_EQ(context.NumConstraints(), 2);
 }
 
 TEST(PresolveContextTest, AddEnforcedConstraintMapsLiteralsToRepresentatives) {
@@ -3947,6 +3968,279 @@ TEST(PresolveContextTest,
   EXPECT_FALSE(
       PossibleIntegerOverflow(working_model, lin.vars(), lin.coeffs()));
 }
+
+#ifndef NDEBUG
+TEST(PresolveContextTest, LinearConstraintCreationDebugChecksOverflow) {
+  constexpr int64_t kHalfMax = std::numeric_limits<int64_t>::max() / 2;
+  Model model;
+  CpModelProto working_model;
+  FillDomainInProto(Domain(0, kHalfMax), working_model.add_variables());
+  FillDomainInProto(Domain(0, kHalfMax), working_model.add_variables());
+
+  PresolveContext context(&model, &working_model, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+
+  // A valid linear constraint passes without triggering the overflow DCHECK.
+  const int c = context.AddConstraint([](ConstraintProto* new_ct) {
+    new_ct->mutable_linear()->add_vars(0);
+    new_ct->mutable_linear()->add_coeffs(1);
+    FillDomainInProto(Domain(0, kHalfMax), new_ct->mutable_linear());
+  });
+
+  // Creating, modifying, or canonicalizing a detached overflowing linear
+  // constraint fails immediately at the choke point.
+  EXPECT_DEATH(context.AddConstraint([](ConstraintProto* new_ct) {
+    new_ct->mutable_linear()->add_vars(0);
+    new_ct->mutable_linear()->add_coeffs(1);
+    new_ct->mutable_linear()->add_vars(1);
+    new_ct->mutable_linear()->add_coeffs(1);
+    FillDomainInProto(Domain(0, kHalfMax), new_ct->mutable_linear());
+  }),
+               "Possible integer overflow in linear constraint");
+  EXPECT_DEATH(
+      context.ModifyConstraint(c,
+                               [](ConstraintProto* bad_ct) {
+                                 bad_ct->mutable_linear()->add_vars(1);
+                                 bad_ct->mutable_linear()->add_coeffs(1);
+                               }),
+      "Possible integer overflow in linear constraint");
+
+  ConstraintProto detached;
+  detached.mutable_linear()->add_vars(0);
+  detached.mutable_linear()->add_coeffs(1);
+  detached.mutable_linear()->add_vars(1);
+  detached.mutable_linear()->add_coeffs(1);
+  FillDomainInProto(Domain(0, kHalfMax), detached.mutable_linear());
+  EXPECT_DEATH(
+      static_cast<void>(context.CanonicalizeDetachedConstraint(&detached)),
+      "Possible integer overflow in linear constraint");
+}
+#endif
+
+TEST(PresolveContextTest,
+     CanonicalizeConstraintSkipsCleanConstraintWhenAnotherIsDirty) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 5, 10 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 2, 3 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 5, 10 ]
+      }
+    }
+  )pb");
+  PresolveContext context(&model, &working_model, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+  ASSERT_FALSE(context.NeedsCanonicalization());
+
+  // Fixing var 2 dirties constraint 1, leaving constraint 0 clean.
+  ASSERT_EQ(context.IntersectDomainWith(2, Domain(3, 3)), kOk);
+  ASSERT_TRUE(context.NeedsCanonicalization());
+  EXPECT_EQ(context.CanonicalizeConstraint(0), kUnchanged);
+  EXPECT_TRUE(context.NeedsCanonicalization());
+  EXPECT_EQ(context.CanonicalizeConstraint(1), kModified);
+  EXPECT_FALSE(context.NeedsCanonicalization());
+  EXPECT_EQ(context.Constraint(1).constraint_case(),
+            ConstraintProto::CONSTRAINT_NOT_SET);
+  EXPECT_EQ(context.DomainOf(3), Domain(2, 7));
+
+  // Storing an affine relation on var 0 dirties constraint 0.
+  ASSERT_EQ(context.StoreAffineRelation(0, 1, 1, 0), kOk);
+  EXPECT_EQ(context.CanonicalizeConstraint(0), kModified);
+}
+
+TEST(PresolveContextTest, AffineOverflowPreconditionHelpersAndFallbacks) {
+  constexpr int64_t kHalfMax = std::numeric_limits<int64_t>::max() / 2;
+  constexpr int64_t kLarge = kHalfMax - 100;
+
+  // Boundary cases for DomainBoundsCanBeAffineCanonicalized().
+  EXPECT_TRUE(
+      PresolveContext::DomainBoundsCanBeAffineCanonicalized(0, kHalfMax / 2));
+  EXPECT_TRUE(PresolveContext::DomainBoundsCanBeAffineCanonicalized(
+      -kHalfMax / 4, kHalfMax / 4));
+  EXPECT_FALSE(
+      PresolveContext::DomainBoundsCanBeAffineCanonicalized(0, kLarge));
+  EXPECT_FALSE(PresolveContext::DomainBoundsCanBeAffineCanonicalized(
+      kHalfMax - 10, kHalfMax));
+  EXPECT_FALSE(PresolveContext::DomainBoundsCanBeAffineCanonicalized(
+      -kHalfMax, -kHalfMax + 10));
+
+  // InsertVarValueEncoding() skips CanonicalizeDomainOfSizeTwo() and falls back
+  // to AddImplyInDomain() when the affine relation would overflow.
+  {
+    Model model;
+    CpModelProto working_model;
+    FillDomainInProto(Domain::FromValues({0, kLarge}),
+                      working_model.add_variables());
+    FillDomainInProto(Domain(0, 1), working_model.add_variables());
+    PresolveContext context(&model, &working_model, nullptr);
+    ASSERT_EQ(context.InitializeNewDomains(), kOk);
+    ASSERT_EQ(context.InsertVarValueEncoding(/*literal=*/1, /*var=*/0,
+                                             /*value=*/kLarge),
+              kOk);
+    EXPECT_TRUE(context.VariableIsUnfixedRepresentative(0));
+    EXPECT_EQ(context.NumConstraints(), 2);
+  }
+
+  // StoreLiteralImpliesVarEqValue() still tightens the variable domain to {0,
+  // kLarge} without storing an overflowing affine relation.
+  {
+    Model model;
+    CpModelProto working_model;
+    FillDomainInProto(Domain(0, kLarge), working_model.add_variables());
+    FillDomainInProto(Domain(0, 1), working_model.add_variables());
+    PresolveContext context(&model, &working_model, nullptr);
+    ASSERT_EQ(context.InitializeNewDomains(), kOk);
+    ASSERT_NE(context.StoreLiteralImpliesVarEqValue(/*literal=*/1, /*var=*/0,
+                                                    /*value=*/kLarge),
+              kUnsat);
+    ASSERT_NE(context.StoreLiteralImpliesVarEqValue(/*literal=*/NegatedRef(1),
+                                                    /*var=*/0, /*value=*/0),
+              kUnsat);
+    EXPECT_TRUE(context.VariableIsUnfixedRepresentative(0));
+    EXPECT_EQ(context.DomainOf(0), Domain::FromValues({0, kLarge}));
+  }
+}
+
+TEST(PresolveContextTest, FinalizeMappingModelAssumptions) {
+  // Deduplicates merged presolved assumption literals while keeping the
+  // parallel original literals in `mapping_model.assumptions()`.
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 0 ] }
+    variables { domain: [ 0, 0 ] }
+    variables { domain: [ 0, 1 ] }
+    assumptions: [ 0, 1, 2, -3, 2 ]
+  )pb");
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &working_model, &mapping_model);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  context.InitializeOriginalAssumptions();
+
+  // Simulate constant_to_index merging var 1 onto var 0 during remapping.
+  std::vector<int> mapping = {0, 0, 1};
+  std::vector<int> reverse_mapping = {0, 2};
+  context.RemapVariablesAndReset(absl::MakeSpan(mapping), &reverse_mapping);
+  EXPECT_THAT(context.WorkingModel().assumptions(),
+              testing::ElementsAre(0, 0, 1, -2, 1));
+
+  context.FinalizeMappingModelAssumptions();
+  EXPECT_THAT(context.WorkingModel().assumptions(),
+              testing::ElementsAre(0, 1, -2));
+  EXPECT_THAT(mapping_model.assumptions(), testing::ElementsAre(0, 2, -3));
+}
+
+TEST(PresolveContextTest, CanonicalizeAssumptions) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }  # 0: rep of 1 and 2
+    variables { domain: [ 0, 1 ] }  # 1: == 0 (positive assumption)
+    variables { domain: [ 0, 1 ] }  # 2: == 1 - 0 (contradicts 1)
+    variables { domain: [ 0, 1 ] }  # 3: rep of 4, fixed to 1
+    variables { domain: [ 0, 1 ] }  # 4: == 3 (becomes fixed-true -> dropped)
+    variables { domain: [ 0, 0 ] }  # 5: fixed-false -> preserved
+    variables { domain: [ 0, 1 ] }  # 6: == 0 (duplicate of 1 -> dropped)
+    assumptions: [ 1, 2, 4, 5, 6 ]
+  )pb");
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &working_model, &mapping_model);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  context.InitializeOriginalAssumptions();
+  context.RegisterVariablesUsedInAssumptions();
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+
+  // 1 == 0, 2 == ~0, 4 == 3, 6 == 0.
+  ASSERT_EQ(context.StoreAffineRelation(1, 0, 1, 0), kOk);
+  ASSERT_EQ(context.StoreAffineRelation(2, 0, -1, 1), kOk);
+  ASSERT_EQ(context.StoreAffineRelation(4, 3, 1, 0), kOk);
+  ASSERT_EQ(context.StoreAffineRelation(6, 0, 1, 0), kOk);
+  // Fix representative 3 = 1 without directly touching 4.
+  ASSERT_EQ(context.SetLiteralToTrue(3), kOk);
+
+  ASSERT_EQ(context.CanonicalizeAssumptions(), kOk);
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+  // 1 -> 0, 2 -> ~0 (-1), 4 -> fixed-true (dropped), 5 -> 5, 6 -> dup 0.
+  EXPECT_THAT(context.WorkingModel().assumptions(),
+              testing::ElementsAre(0, -1, 5));
+  EXPECT_TRUE(context.VarToConstraints(0).contains(kAssumptionsConstraint));
+  EXPECT_TRUE(context.VarToConstraints(5).contains(kAssumptionsConstraint));
+  EXPECT_FALSE(context.VarToConstraints(1).contains(kAssumptionsConstraint));
+  EXPECT_FALSE(context.VarToConstraints(2).contains(kAssumptionsConstraint));
+  EXPECT_FALSE(context.VarToConstraints(3).contains(kAssumptionsConstraint));
+  EXPECT_FALSE(context.VarToConstraints(4).contains(kAssumptionsConstraint));
+  EXPECT_FALSE(context.VarToConstraints(6).contains(kAssumptionsConstraint));
+  // Propagating var 4's affine relation fixed it to 1.
+  EXPECT_TRUE(context.LiteralIsTrue(4));
+
+  context.FinalizeMappingModelAssumptions();
+  EXPECT_THAT(mapping_model.assumptions(), testing::ElementsAre(1, 2, 5));
+}
+
+TEST(PresolveContextTest, CanonicalizeAssumptionsFixedFalseRepresentative) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }  # 0: rep, later fixed to 0
+    variables { domain: [ 0, 1 ] }  # 1: == 0 (in assumptions)
+    assumptions: [ 1 ]
+  )pb");
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &working_model, &mapping_model);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  context.InitializeOriginalAssumptions();
+  context.RegisterVariablesUsedInAssumptions();
+
+  ASSERT_EQ(context.StoreAffineRelation(1, 0, 1, 0), kOk);
+  // Fix representative 0 = 0 without directly touching var 1.
+  ASSERT_EQ(context.SetLiteralToFalse(0), kOk);
+  EXPECT_FALSE(context.IsFixed(1));
+
+  ASSERT_EQ(context.CanonicalizeAssumptions(), kOk);
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+  // Propagating var 1's affine relation fixed it to 0, and assumptions now
+  // reference fixed-false representative 0 while mapping_model preserves 1.
+  EXPECT_TRUE(context.LiteralIsFalse(1));
+  EXPECT_THAT(context.WorkingModel().assumptions(), testing::ElementsAre(0));
+  EXPECT_TRUE(context.VarToConstraints(0).contains(kAssumptionsConstraint));
+  EXPECT_FALSE(context.VarToConstraints(1).contains(kAssumptionsConstraint));
+
+  context.FinalizeMappingModelAssumptions();
+  EXPECT_THAT(mapping_model.assumptions(), testing::ElementsAre(1));
+}
+
+TEST(PresolveContextTest, CanonicalizeAssumptionsNoOpWhenPresolveDisabled) {
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_cp_model_presolve(false);
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 1, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    assumptions: [ 0, 1, 1 ]
+  )pb");
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &working_model, &mapping_model);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  context.InitializeOriginalAssumptions();
+  context.RegisterVariablesUsedInAssumptions();
+
+  ASSERT_EQ(context.CanonicalizeAssumptions(), kOk);
+  EXPECT_THAT(context.WorkingModel().assumptions(),
+              testing::ElementsAre(0, 1, 1));
+  context.FinalizeMappingModelAssumptions();
+  EXPECT_THAT(context.WorkingModel().assumptions(), testing::ElementsAre(0, 1));
+  EXPECT_THAT(mapping_model.assumptions(), testing::ElementsAre(0, 1));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

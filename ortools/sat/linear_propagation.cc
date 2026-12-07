@@ -124,6 +124,12 @@ void LinearPropagator::SetLevel(int level) {
     }
     unenforced_constraints_.resize(rev_unenforced_size_);
   } else if (level > previous_level_) {
+    if (previous_level_ == 0 &&
+        (!propagation_queue_.empty() ||
+         !modified_vars_.PositionsSetAtLeastOnce().empty() ||
+         !order_.IsEmpty())) {
+      level_zero_propagation_aborted_ = true;
+    }
     rev_unenforced_size_ = unenforced_constraints_.size();
     rev_int_repository_->SaveState(&rev_unenforced_size_);
   }
@@ -133,7 +139,8 @@ void LinearPropagator::SetLevel(int level) {
   // one of the watched variable changed. With this, it is guaranteed to call
   // it again if it wasn't in the queue already.
   if (!propagation_queue_.empty() ||
-      !modified_vars_.PositionsSetAtLeastOnce().empty() || !order_.IsEmpty()) {
+      !modified_vars_.PositionsSetAtLeastOnce().empty() || !order_.IsEmpty() ||
+      (level == 0 && level_zero_propagation_aborted_)) {
     watcher_->CallOnNextPropagate(watcher_id_);
   }
 
@@ -242,6 +249,14 @@ bool LinearPropagator::Propagate() {
 
   // Reset the set of linear3 that might activate lin2 affine bounds
   lin3_ids_.ResetAllToFalse();
+
+  if (trail_->CurrentDecisionLevel() == 0 && level_zero_propagation_aborted_ &&
+      !time_limit_->LimitReached()) {
+    level_zero_propagation_aborted_ = false;
+    for (int i = 0; i < infos_.size(); ++i) {
+      AddToQueueIfNeeded(i);
+    }
+  }
 
   // We abort this propagator as soon as a Boolean is propagated, so that we
   // always finish the Boolean propagation first. This can happen when we push a
@@ -360,6 +375,15 @@ bool LinearPropagator::Propagate() {
     // these rather than go back to pure-binary propagation.
     if (trail_->Index() > saved_index) {
       return handle_bool_abort();
+    }
+  }
+  if (!propagation_queue_.empty() || !order_.IsEmpty()) {
+    // We exited the loop early due to time_limit_check.LimitReached().
+    integer_trail_->NotifyThatPropagationWasAborted();
+    watcher_->CallAgainDuringThisPropagation();
+    watcher_->CallOnNextPropagate(watcher_id_);
+    if (trail_->CurrentDecisionLevel() == 0) {
+      level_zero_propagation_aborted_ = true;
     }
   }
   PushPendingLin2Bounds();

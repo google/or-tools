@@ -507,71 +507,8 @@ bool MakeBoundsOfIntegerVariablesInteger(const SatParameters& params,
                                          MPModelProtoWrapper* mp_model,
                                          SolverLogger* logger);
 
-// Utility useful for RestrictBoundsWithDualReasoning() but also the
-// PropagateBounds() MIP presolve.
-struct LeftRightActivityBounds {
-  // Fills the struct from the given constraint.
-  //
-  // If exact is true, then min_activity_of_others/max_activity_of_others will
-  // contains EXACT bounds. Otherwise, the computation will just be down with
-  // double arithmetic (a lot faster).
-  template <bool exact = true, bool fill_min = true, bool fill_max = true>
-  void FillFromConstraint(absl::Span<const double> var_lbs,
-                          absl::Span<const double> var_ubs,
-                          const EnforcedLinearConstraintProto& ct);
-
-  template <bool exact = true>
-  void FillFromConstraint(absl::Span<const double> var_lbs,
-                          absl::Span<const double> var_ubs,
-                          const EnforcedLinearConstraintProto& ct,
-                          bool fill_min, bool fill_max) {
-    if (fill_min && fill_max) {
-      FillFromConstraint<exact, true, true>(var_lbs, var_ubs, ct);
-    } else if (fill_min) {
-      FillFromConstraint<exact, true, false>(var_lbs, var_ubs, ct);
-    } else if (fill_max) {
-      FillFromConstraint<exact, false, true>(var_lbs, var_ubs, ct);
-    }
-  }
-
-  // User facing data. Contains for each position i, the min/max activity of the
-  // other term. This does not include the constraint bounds.
-  std::vector<double> min_activity_of_others;
-  std::vector<double> max_activity_of_others;
-
-  // Internal data. Contains for each position i in a constraint, the min/max
-  // activities of the terms to the right (resp. left) of i (i is NOT included).
-  std::vector<double> min_left_activity;
-  std::vector<double> min_right_activity;
-  std::vector<double> max_left_activity;
-  std::vector<double> max_right_activity;
-
-  // Temporary data to compute the exact bound. Here to be reused.
-  TightSum tmp_min_sum;
-  TightSum tmp_max_sum;
-};
-
-// If a variable only appears in >= constraints (resp. <=) it is sometimes
-// possible to compute a bound such that any value above it will just always
-// satisfy all constraints, so there is no point looking for such a high value.
-//
-// Doing this before scaling can reduce the domain of variables and help.
-//
-// TODO(user): This should probably be done within a fixed-point loop and
-// mixed with bound propagation. Doing a single pass can still help remove
-// all [0, infinity) variables on models like uccase7.mps for instance.
-// Returns true if at least one bound was restricted by more than
-// params.mip_tight_precision().
-bool RestrictBoundsWithDualReasoning(const SatParameters& params,
-                                     const MPModelProtoWrapper& mp_model,
-                                     absl::Span<double> var_lbs,
-                                     absl::Span<double> var_ubs,
-                                     SolverLogger* logger);
-
 // Prints a single-line with variable stats and whether the problem is a MIP or
 // a pure IP.
-void DisplayVariableStatistics(const MPModelProto& mp_model,
-                               SolverLogger* logger);
 void DisplayVariableStatistics(absl::Span<const MipVariableState> states,
                                SolverLogger* logger);
 
@@ -580,6 +517,12 @@ void DisplayVariableStatistics(absl::Span<const MipVariableState> states,
 void ChangeLargeBoundsToInfinity(double max_magnitude,
                                  MPModelProtoWrapper* mp_model,
                                  SolverLogger* logger);
+
+// Subtracts `amount` from `ct->tolerance()`, rounding the remaining tolerance
+// budget down via ExactSumLb so it is never overestimated. Requires `amount`
+// and `ct->tolerance()` to be finite and non-negative, and CHECK-fails if
+// `amount` exceeds `ct->tolerance()` in exact arithmetic.
+void SpendConstraintTolerance(double amount, EnforcedLinearConstraintProto* ct);
 
 // Performs some extra tests on the given model and returns false if one is not
 // satisfied. These are needed before trying to convert it to the native CP-SAT

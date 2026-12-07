@@ -83,6 +83,10 @@ struct Neighborhood {
   // Overwrites the name of the neighborhood generator in the logs.
   std::string source_info = "";
 
+  // When true, the LNS subproblem emphasizes LP relaxation solving (e.g. RENS
+  // subproblems with unfixed continuous variables).
+  bool emphasis_lp = false;
+
   // Statistics, only filled when is_simple is true.
   int num_relaxed_variables = 0;
   int num_relaxed_variables_in_objective = 0;

@@ -22,7 +22,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
@@ -59,8 +58,8 @@ class OpbReader {
 
   // Loads the given opb filename into the given problem.
   // Returns true on success.
-  ABSL_MUST_USE_RESULT bool LoadAndValidate(const std::string& filename,
-                                            CpModelProto* model) {
+  [[nodiscard]] bool LoadAndValidate(const std::string& filename,
+                                     CpModelProto* model) {
     model->Clear();
     model->set_name(ExtractProblemName(filename));
 

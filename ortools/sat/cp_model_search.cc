@@ -1199,6 +1199,7 @@ std::vector<SatParameters> GetFirstSolutionBaseParams(
     if (i % 2 == 0) {
       new_params.set_name("fs_random_no_lp");
       new_params.set_linearization_level(0);
+      new_params.set_polarity_exploit_ls_hints(true);
     } else {
       new_params.set_name("fs_random");
     }

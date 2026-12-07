@@ -809,13 +809,14 @@ TEST(ExactBoundPropagatorTest,
     EXPECT_THAT(ubs, ElementsAre(10.0, -2.0, 1.0, 1.0));
   }
 
-  // 2) Enforcement variables with obj = 0 and
-  //    non_objective_var_tightening_limit = 10:
+  // 2) Enforcement variables with obj = 0:
   //    e0 in [0, 5] enforces e0 == 3 => x2 >= 0 (interior enforcement value):
-  //      must remain [0, 5].
+  //      LB is clamped at 3 - 1 = 2 and UB at 3 + 1 = 4, so with limit = 0 it
+  //      tightens to [0, 4] and with limit = 10 to [2, 4].
   //    e1 in [0, 5] enforces e1 == 0 => x2 >= 0 (at lower bound):
-  //      moving up only deactivates the constraint, so with limit = 10, e1
-  //      fixes to [5, 5] (whereas with limit = 0 it stays [0, 5]).
+  //      UB is clamped at 0 + 1 = 1 and LB is unclamped, so with limit = 0 it
+  //      tightens to [0, 1] and with limit = 10 it fixes to [1, 1] (UB moves
+  //      toward 0 first to 1, then LB catches up to 1).
   {
     const MPModelProtoWrapper model(ParseTestProto(R"pb(
       variable {
@@ -863,7 +864,7 @@ TEST(ExactBoundPropagatorTest,
           PrimalDualParams(/*favorable_direction_tightening_limit=*/100.0,
                            /*non_objective_var_tightening_limit=*/0.0)));
       EXPECT_THAT(lbs, ElementsAre(0.0, 0.0, 0.0));
-      EXPECT_THAT(ubs, ElementsAre(5.0, 5.0, 0.0));
+      EXPECT_THAT(ubs, ElementsAre(4.0, 1.0, 0.0));
     }
     {
       auto [lbs, ubs] = ExtractBounds(model);
@@ -871,8 +872,8 @@ TEST(ExactBoundPropagatorTest,
           model, absl::MakeSpan(lbs), absl::MakeSpan(ubs),
           PrimalDualParams(/*favorable_direction_tightening_limit=*/100.0,
                            /*non_objective_var_tightening_limit=*/10.0)));
-      EXPECT_THAT(lbs, ElementsAre(0.0, 5.0, 0.0));
-      EXPECT_THAT(ubs, ElementsAre(5.0, 5.0, 0.0));
+      EXPECT_THAT(lbs, ElementsAre(2.0, 1.0, 0.0));
+      EXPECT_THAT(ubs, ElementsAre(4.0, 1.0, 0.0));
     }
   }
 
@@ -2078,6 +2079,355 @@ TEST(ExactBoundPropagatorTest,
                                  /*obj_ub=*/std::nextafter(7.0, 6.0)));
   EXPECT_THAT(lbs, ElementsAre(3.0, 1.0));
   EXPECT_THAT(ubs, ElementsAre(6.0, 1.0));
+}
+
+TEST(ExactBoundPropagatorTest, PrimalIntegerExactQuotientRounding) {
+  // In IEEE-754 double, 0.1 > 1/10 so exact 0.5 / 0.1 = 4.9999999999999997...
+  // even though 0.5 / 0.1 rounds to 5.0.
+  ASSERT_EQ(0.5 / 0.1, 5.0);
+  const double two_53 = std::ldexp(1.0, 53);
+  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    variable { lower_bound: 0 upper_bound: 5 is_integer: true }
+    variable { lower_bound: 0 upper_bound: 10 is_integer: true }
+    variable { lower_bound: -10 upper_bound: 0 is_integer: true }
+    variable { lower_bound: 0 upper_bound: 10 is_integer: false }
+    variable { lower_bound: 0 upper_bound: inf is_integer: true }
+    variable { lower_bound: -inf upper_bound: inf is_integer: true }
+    constraint {
+      var_index: [ 0 ]
+      coefficient: [ 0.1 ]
+      lower_bound: -inf
+      upper_bound: 0.5
+    }
+    constraint {
+      var_index: [ 1 ]
+      coefficient: [ -0.1 ]
+      lower_bound: -0.5
+      upper_bound: inf
+    }
+    constraint {
+      var_index: [ 2 ]
+      coefficient: [ 0.1 ]
+      lower_bound: -0.5
+      upper_bound: inf
+    }
+    constraint {
+      var_index: [ 3 ]
+      coefficient: [ 0.1 ]
+      lower_bound: -inf
+      upper_bound: 0.5
+    }
+    constraint {
+      var_index: [ 4 ]
+      coefficient: [ 3.0 ]
+      lower_bound: -inf
+      upper_bound: 27021597764222984.0
+    }
+    constraint {
+      var_index: [ 5 ]
+      coefficient: [ 3.0 ]
+      lower_bound: 27021597764222980.0
+      upper_bound: inf
+    }
+  )pb"));
+  // 3 * 2^53 = 27021597764222976.
+  ASSERT_EQ(model.constraints(4).upper_bound(), 3.0 * two_53 + 8.0);
+  ASSERT_EQ(model.constraints(5).lower_bound(), 3.0 * two_53 + 4.0);
+  auto [lbs, ubs] = ExtractBounds(model);
+
+  EXPECT_TRUE(RunPropagateBounds(model, absl::MakeSpan(lbs),
+                                 absl::MakeSpan(ubs), PrimalOnlyParams()));
+  EXPECT_THAT(lbs, ElementsAre(0.0, 0.0, -4.0, 0.0, 0.0, two_53 + 2.0));
+  EXPECT_THAT(ubs, ElementsAre(4.0, 4.0, 0.0, 5.0, two_53 + 2.0, kInf));
+}
+
+TEST(ExactBoundPropagatorTest, DualClampingRoundsNearIntegerContinuousVars) {
+  // Continuous variables with `maximum_distance_to_integer < 0.5` must have
+  // dual bounds rounded outward to integers so near-integer feasibility is
+  // preserved, while default `maximum_distance_to_integer == 0.5` stays exact:
+  // - x0 (d = 0.25, obj = +1, x0 in [0, 10], x0 >= 2.3): primal lb = 2.3,
+  //   dual ub rounds up to ceil(2.3) = 3.0 (not 2.3).
+  // - x1 (d = 0.25, obj = -1, x1 in [0, 10], x1 <= 2.7): primal ub = 2.7,
+  //   dual lb rounds down to floor(2.7) = 2.0 (not 2.7).
+  // - x2 (d = 0.0, obj = 0, x2 in [0.4, 10], unconstrained): dual ub rounds up
+  //   to ceil(0.4) = 1.0, then dual lb raises to floor(1.0) = 1.0, fixing x2 at
+  //   the integer 1.0 (not 0.4, which violates d = 0.0).
+  // - x3 (d = 0.5, obj = +1, x3 in [0, 10], x3 >= 2.3): dual ub stays 2.3.
+  const MPModelProtoWrapper model =
+      MPModelProtoWrapper::FromMipModelProto(ParseTestProto(R"pb(
+        variables {
+          lower_bound: 0
+          upper_bound: 10
+          objective_coefficient: 1
+          maximum_distance_to_integer: 0.25
+        }
+        variables {
+          lower_bound: 0
+          upper_bound: 10
+          objective_coefficient: -1
+          maximum_distance_to_integer: 0.25
+        }
+        variables {
+          lower_bound: 0.4
+          upper_bound: 10
+          objective_coefficient: 0
+          maximum_distance_to_integer: 0.0
+        }
+        variables {
+          lower_bound: 0
+          upper_bound: 10
+          objective_coefficient: 1
+          maximum_distance_to_integer: 0.5
+        }
+        constraints {
+          vars: [ 0 ]
+          coeffs: [ 1 ]
+          lower_bound: 2.3
+        }
+        constraints {
+          vars: [ 1 ]
+          coeffs: [ 1 ]
+          upper_bound: 2.7
+        }
+        constraints {
+          vars: [ 3 ]
+          coeffs: [ 1 ]
+          lower_bound: 2.3
+        }
+      )pb"));
+  auto [lbs, ubs] = ExtractBounds(model);
+
+  EXPECT_TRUE(RunPropagateBounds(
+      model, absl::MakeSpan(lbs), absl::MakeSpan(ubs),
+      PrimalDualParams(/*favorable_direction_tightening_limit=*/100.0,
+                       /*non_objective_var_tightening_limit=*/100.0)));
+  EXPECT_THAT(lbs, ElementsAre(2.3, 2.0, 1.0, 2.3));
+  EXPECT_THAT(ubs, ElementsAre(3.0, 2.7, 1.0, 2.3));
+}
+
+TEST(ExactBoundPropagatorTest, DetectsEmptyAndAllZeroInfeasibleRows) {
+  // Empty row: 0 >= 1.
+  {
+    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+      constraint { lower_bound: 1.0 upper_bound: inf }
+    )pb"));
+    auto [lbs, ubs] = ExtractBounds(model);
+    EXPECT_FALSE(RunPropagateBounds(model, absl::MakeSpan(lbs),
+                                    absl::MakeSpan(ubs), PrimalOnlyParams()));
+  }
+  // All-zero row: 0 * x <= -1.
+  {
+    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+      variable { lower_bound: -inf upper_bound: inf }
+      constraint {
+        var_index: [ 0 ]
+        coefficient: [ 0.0 ]
+        lower_bound: -inf
+        upper_bound: -1.0
+      }
+    )pb"));
+    auto [lbs, ubs] = ExtractBounds(model);
+    EXPECT_FALSE(RunPropagateBounds(model, absl::MakeSpan(lbs),
+                                    absl::MakeSpan(ubs), PrimalOnlyParams()));
+  }
+  // Empty row within constraint tolerance: 0 >= 0.5 with tol = 0.5 is feasible.
+  {
+    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+      constraint { lower_bound: 0.5 upper_bound: inf }
+    )pb"));
+    auto [lbs, ubs] = ExtractBounds(model);
+    BoundPropagatorParameters params = PrimalOnlyParams();
+    params.constraint_tolerance = 0.5;
+    EXPECT_TRUE(RunPropagateBounds(model, absl::MakeSpan(lbs),
+                                   absl::MakeSpan(ubs), params));
+    params.constraint_tolerance = std::nextafter(0.5, 0.0);
+    EXPECT_FALSE(RunPropagateBounds(model, absl::MakeSpan(lbs),
+                                    absl::MakeSpan(ubs), params));
+  }
+  // Enforced empty row: e == 1 => 0 >= 1 is still feasible when e can be 0.
+  {
+    MPModelProtoWrapper model(ParseTestProto(R"pb(
+      variable { lower_bound: 0 upper_bound: 1 is_integer: true }
+      constraint { lower_bound: 1.0 upper_bound: inf }
+    )pb"));
+    model.mutable_constraints(0)->add_enforcement_vars(0);
+    model.mutable_constraints(0)->add_enforcement_values(1);
+    auto [lbs, ubs] = ExtractBounds(model);
+    EXPECT_TRUE(RunPropagateBounds(model, absl::MakeSpan(lbs),
+                                   absl::MakeSpan(ubs), PrimalOnlyParams()));
+  }
+  // Constant objective violating obj_ub: offset 5.0 <= 3.0.
+  {
+    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+      objective_offset: 5.0
+    )pb"));
+    auto [lbs, ubs] = ExtractBounds(model);
+    EXPECT_FALSE(RunPropagateBounds(model, absl::MakeSpan(lbs),
+                                    absl::MakeSpan(ubs), PrimalOnlyParams(),
+                                    /*obj_lb=*/-kInf, /*obj_ub=*/3.0));
+  }
+}
+
+TEST(ExactBoundPropagatorTest, TighterEnforcementDualClampAndAlwaysEnforced) {
+  // Dual clamping stops at `value - 1` (for LB) and `value + 1` (for UB),
+  // intersecting multiple enforcement values via `Loosest`.
+  {
+    MPModelProtoWrapper model(ParseTestProto(R"pb(
+      variable {
+        lower_bound: 0
+        upper_bound: 10
+        objective_coefficient: -1
+        is_integer: true
+      }
+      variable {
+        lower_bound: 0
+        upper_bound: 10
+        objective_coefficient: 1
+        is_integer: true
+      }
+      variable { lower_bound: 0 upper_bound: 10 is_integer: true }
+      constraint {
+        var_index: [ 2 ]
+        coefficient: [ 1.0 ]
+        lower_bound: 9.0
+        upper_bound: inf
+      }
+      constraint {
+        var_index: [ 2 ]
+        coefficient: [ 1.0 ]
+        lower_bound: 9.0
+        upper_bound: inf
+      }
+    )pb"));
+    // v0 enforced at 7 and 5 => LB dual-tightens from 0 up to min(6, 4) = 4.
+    model.mutable_constraints(0)->add_enforcement_vars(0);
+    model.mutable_constraints(0)->add_enforcement_values(7);
+    model.mutable_constraints(1)->add_enforcement_vars(0);
+    model.mutable_constraints(1)->add_enforcement_values(5);
+    // v1 enforced at 3 and 6 => UB dual-tightens from 10 down to max(4, 7) = 7.
+    model.mutable_constraints(0)->add_enforcement_vars(1);
+    model.mutable_constraints(0)->add_enforcement_values(3);
+    model.mutable_constraints(1)->add_enforcement_vars(1);
+    model.mutable_constraints(1)->add_enforcement_values(6);
+
+    auto [lbs, ubs] = ExtractBounds(model);
+    BoundPropagatorParameters params = PrimalOnlyParams();
+    params.enable_dual_reasoning = true;
+    params.favorable_direction_tightening_limit = 100.0;
+    EXPECT_TRUE(RunPropagateBounds(model, absl::MakeSpan(lbs),
+                                   absl::MakeSpan(ubs), params));
+    EXPECT_EQ(lbs[0], 4.0);
+    EXPECT_EQ(ubs[0], 10.0);
+    EXPECT_EQ(lbs[1], 0.0);
+    EXPECT_EQ(ubs[1], 7.0);
+  }
+  // Int64 boundary enforcement values do not overflow `value +- 1`.
+  {
+    MPModelProtoWrapper model(ParseTestProto(R"pb(
+      variable {
+        lower_bound: -1e20
+        upper_bound: 1e20
+        objective_coefficient: -1
+        is_integer: true
+      }
+      variable {
+        lower_bound: -1e20
+        upper_bound: 1e20
+        objective_coefficient: 1
+        is_integer: true
+      }
+      constraint { lower_bound: 1.0 upper_bound: inf }
+    )pb"));
+    model.mutable_constraints(0)->add_enforcement_vars(0);
+    model.mutable_constraints(0)->add_enforcement_values(
+        std::numeric_limits<int64_t>::min());
+    model.mutable_constraints(0)->add_enforcement_vars(1);
+    model.mutable_constraints(0)->add_enforcement_values(
+        std::numeric_limits<int64_t>::max());
+    auto [lbs, ubs] = ExtractBounds(model);
+    BoundPropagatorParameters params = PrimalOnlyParams();
+    params.enable_dual_reasoning = true;
+    params.favorable_direction_tightening_limit = 1e20;
+    EXPECT_TRUE(RunPropagateBounds(model, absl::MakeSpan(lbs),
+                                   absl::MakeSpan(ubs), params));
+    EXPECT_EQ(lbs[0], std::nextafter(-std::ldexp(1.0, 63), -kInf));
+    EXPECT_EQ(ubs[1], std::ldexp(1.0, 63));
+  }
+  // Enforced row whose enforcement literals are all fixed to their values
+  // participates in primal propagation.
+  {
+    MPModelProtoWrapper model(ParseTestProto(R"pb(
+      variable { lower_bound: 1 upper_bound: 1 is_integer: true }
+      variable { lower_bound: 0 upper_bound: 10 is_integer: true }
+      constraint {
+        var_index: [ 1 ]
+        coefficient: [ 1.0 ]
+        lower_bound: 4.0
+        upper_bound: 6.0
+      }
+    )pb"));
+    model.mutable_constraints(0)->add_enforcement_vars(0);
+    model.mutable_constraints(0)->add_enforcement_values(1);
+    auto [lbs, ubs] = ExtractBounds(model);
+    EXPECT_TRUE(RunPropagateBounds(model, absl::MakeSpan(lbs),
+                                   absl::MakeSpan(ubs), PrimalOnlyParams()));
+    EXPECT_EQ(lbs[1], 4.0);
+    EXPECT_EQ(ubs[1], 6.0);
+  }
+}
+
+TEST(ExactBoundPropagatorTest, CanonicalizesNegativeZeroBounds) {
+  // Dual tightening with limit = 0.0 computes `-limit = -0.0`; `Loosest()`
+  // must canonicalize `-0.0` vs `+0.0` ties to `+0.0`.
+  {
+    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+      variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 0 }
+    )pb"));
+    auto [lbs, ubs] = ExtractBounds(model);
+    EXPECT_TRUE(RunPropagateBounds(
+        model, absl::MakeSpan(lbs), absl::MakeSpan(ubs),
+        PrimalDualParams(/*favorable_direction_tightening_limit=*/100.0,
+                         /*non_objective_var_tightening_limit=*/0.0)));
+    EXPECT_EQ(ubs[0], 0.0);
+    EXPECT_FALSE(std::signbit(ubs[0]));
+  }
+  // `RoundToTighter<kLower>(-0.5)` and `RoundToLooser<kUpper>(-0.5)` must
+  // return `+0.0` rather than `-0.0` (note `std::ceil(-0.5) == -0.0`).
+  {
+    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+      variable {
+        lower_bound: -10
+        upper_bound: 10
+        objective_coefficient: 1
+        is_integer: true
+      }
+      variable { lower_bound: -10 upper_bound: 10 is_integer: true }
+      variable { lower_bound: 1 upper_bound: 1 }
+      constraint {
+        var_index: [ 0 ]
+        coefficient: [ 2.0 ]
+        lower_bound: -1.0
+        upper_bound: inf
+      }
+      constraint {
+        var_index: [ 1, 2 ]
+        coefficient: [ 1.0, 1.0 ]
+        lower_bound: 0.9999999999999999
+        upper_bound: inf
+      }
+    )pb"));
+    auto [lbs, ubs] = ExtractBounds(model);
+    EXPECT_TRUE(RunPropagateBounds(
+        model, absl::MakeSpan(lbs), absl::MakeSpan(ubs),
+        PrimalDualParams(/*favorable_direction_tightening_limit=*/100.0,
+                         /*non_objective_var_tightening_limit=*/0.0)));
+    EXPECT_EQ(lbs[0], 0.0);
+    EXPECT_FALSE(std::signbit(lbs[0]));
+    EXPECT_EQ(ubs[0], 0.0);
+    EXPECT_FALSE(std::signbit(ubs[0]));
+    EXPECT_EQ(lbs[1], 0.0);
+    EXPECT_FALSE(std::signbit(lbs[1]));
+  }
 }
 
 }  // namespace

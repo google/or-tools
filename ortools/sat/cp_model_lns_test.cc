@@ -664,6 +664,48 @@ TEST(RelaxationInducedNeighborhoodGeneratorTest, ValueOutOfDomain) {
   EXPECT_TRUE(generator.Generate({}, data, random).is_generated);
 }
 
+TEST(RelaxationInducedNeighborhoodGeneratorTest, RensNarrowsNonBinaryDomain) {
+  CpModelProto proto;
+  // Variable 0: [0, 10], LP value 3.4 -> narrowed to [3, 4].
+  auto* var0 = proto.add_variables();
+  var0->add_domain(0);
+  var0->add_domain(10);
+  // Variable 1: [0, 2] U [5, 7], LP value 3.4 -> closest values {2, 5}.
+  auto* var1 = proto.add_variables();
+  var1->add_domain(0);
+  var1->add_domain(2);
+  var1->add_domain(5);
+  var1->add_domain(7);
+  proto.mutable_objective()->add_vars(0);
+  proto.mutable_objective()->add_coeffs(1);
+
+  SharedLPSolutionRepository lp_solutions(/*num_solutions_to_keep=*/1);
+  SharedIncompleteSolutionManager incomplete_solutions;
+  lp_solutions.NewLPSolution({3.4, 3.4});
+  lp_solutions.Synchronize();
+
+  SatParameters params;
+  Model main_model;
+  auto* shared_response_manager =
+      main_model.GetOrCreate<SharedResponseManager>();
+  ModelSharedTimeLimit time_limit(&main_model);
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit);
+  RelaxationInducedNeighborhoodGenerator generator(
+      &helper, /*response_manager=*/nullptr, &lp_solutions,
+      &incomplete_solutions, "rens");
+
+  random_engine_t random;
+  NeighborhoodGenerator::SolveData data;
+  data.difficulty = 1.0;
+  const Neighborhood neighborhood = generator.Generate({}, data, random);
+  ASSERT_TRUE(neighborhood.is_generated);
+  EXPECT_TRUE(neighborhood.is_reduced);
+  EXPECT_EQ(ReadDomainFromProto(neighborhood.delta.variables(0)), Domain(3, 4));
+  EXPECT_EQ(ReadDomainFromProto(neighborhood.delta.variables(1)),
+            Domain::FromValues({2, 5}));
+}
+
 TEST(LocalBranchingNeighborhoodGeneratorTest,
      SimpleLocalBranchingNeighborhood) {
   // max 2x + 2y + 3z

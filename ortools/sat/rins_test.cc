@@ -24,6 +24,7 @@
 #include "ortools/sat/cp_model_loader.h"
 #include "ortools/sat/cp_model_mapping.h"
 #include "ortools/sat/integer_base.h"
+#include "ortools/sat/linear_constraint.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/util/random_engine.h"
@@ -174,6 +175,86 @@ TEST(GetRinsRensNeighborhoodTest, GetRinsRensNeighborhoodLP) {
   EXPECT_EQ(rins_neighborhood.fixed_vars.size(), 1);
   EXPECT_EQ(rins_neighborhood.fixed_vars[0].first, 1);
   EXPECT_EQ(rins_neighborhood.fixed_vars[0].second, 5);
+}
+
+TEST(GetRinsRensNeighborhoodTest, GetRENSNeighborhoodSkipsContinuousVariables) {
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables {
+      name: 'y0'
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: 'y1'
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: 'x_cont'
+      domain: [ 0, 10000 ]
+    }
+  )pb");
+
+  Model model;
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &model);
+  const auto* mapping = model.Get<CpModelMapping>();
+  model.GetOrCreate<ContinuousVariables>()->MarkContinuous(mapping->Integer(2));
+
+  auto* lp_solutions = new SharedLPSolutionRepository(1);
+  model.Register<SharedLPSolutionRepository>(lp_solutions);
+  model.TakeOwnership(lp_solutions);
+  auto* lp_values = model.GetOrCreate<ModelLpValues>();
+  lp_values->resize(mapping->NumProtoVariables() * 2 + 2, 0.0);
+  (*lp_values)[mapping->Integer(0)] = 1.0;
+  (*lp_values)[mapping->Integer(1)] = 0.4;
+  (*lp_values)[mapping->Integer(2)] = 0.0;
+  RecordLPRelaxationValues(&model);
+  lp_solutions->Synchronize();
+
+  ASSERT_TRUE(lp_solutions->HasContinuousVariables());
+  SharedIncompleteSolutionManager incomplete_solutions;
+  random_engine_t random;
+  const ReducedDomainNeighborhood rens_neighborhood = GetRinsRensNeighborhood(
+      /*response_manager=*/nullptr, lp_solutions, &incomplete_solutions,
+      /*difficulty=*/0.5, random);
+
+  // Continuous variable 2 must be left completely free (neither fixed nor
+  // domain-clamped), even though its LP value 0.0 is integral.
+  EXPECT_TRUE(rens_neighborhood.emphasis_lp);
+  for (const auto& [var, val] : rens_neighborhood.fixed_vars) {
+    EXPECT_NE(var, 2);
+  }
+  for (const auto& [var, dom] : rens_neighborhood.reduced_domain_vars) {
+    EXPECT_NE(var, 2);
+  }
+  ASSERT_EQ(rens_neighborhood.fixed_vars.size(), 1);
+  EXPECT_EQ(rens_neighborhood.fixed_vars[0].first, 0);
+  EXPECT_EQ(rens_neighborhood.fixed_vars[0].second, 1);
+  ASSERT_EQ(rens_neighborhood.reduced_domain_vars.size(), 1);
+  EXPECT_EQ(rens_neighborhood.reduced_domain_vars[0].first, 1);
+
+  // Once a feasible solution exists, RENS should revert to fast level-0 mode
+  // without emphasis_lp.
+  auto* response_manager = model.GetOrCreate<SharedResponseManager>();
+  response_manager->InitializeObjective(proto);
+  response_manager->NewSolution({1, 0, 0}, "init", &model);
+  response_manager->Synchronize();
+  bool saw_rens = false;
+  for (int i = 0; i < 100; ++i) {
+    const ReducedDomainNeighborhood post_sol = GetRinsRensNeighborhood(
+        response_manager, lp_solutions, &incomplete_solutions,
+        /*difficulty=*/0.5, random);
+    if (absl::StartsWith(post_sol.source_info, "rens")) {
+      saw_rens = true;
+      EXPECT_FALSE(post_sol.emphasis_lp);
+      for (const auto& [var, val] : post_sol.fixed_vars) {
+        EXPECT_NE(var, 2);
+      }
+      for (const auto& [var, dom] : post_sol.reduced_domain_vars) {
+        EXPECT_NE(var, 2);
+      }
+      break;
+    }
+  }
+  EXPECT_TRUE(saw_rens);
 }
 
 TEST(DetectContinuousVariablesTest, ClassifiesLinearOnlyLargeDomainVars) {

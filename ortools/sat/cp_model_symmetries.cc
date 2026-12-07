@@ -1394,17 +1394,15 @@ FeasibilityStatus DetectAndExploitSymmetriesInPresolve(
         const auto& obj = context->WorkingModel().objective();
         CHECK_EQ(num_objective_terms, obj.vars().size());
         for (int i = 1; i < num_objective_terms; ++i) {
-          const int new_c =
-              context->AddConstraint([&](ConstraintProto* new_ct) {
-                auto* linear = new_ct->mutable_linear();
-                linear->add_vars(obj.vars(i - 1));
-                linear->add_vars(obj.vars(i));
-                linear->add_coeffs(1);
-                linear->add_coeffs(-1);
-                linear->add_domain(0);
-                linear->add_domain(kint64max);
-              });
-          if (context->CanonicalizeConstraint(new_c).unsat()) return kUnsat;
+          context->AddConstraint([&](ConstraintProto* new_ct) {
+            auto* linear = new_ct->mutable_linear();
+            linear->add_vars(obj.vars(i - 1));
+            linear->add_vars(obj.vars(i));
+            linear->add_coeffs(1);
+            linear->add_coeffs(-1);
+            linear->add_domain(0);
+            linear->add_domain(kint64max);
+          });
         }
         context->UpdateRuleStats("symmetry: objective is one orbitope row.");
         context->solution_crush().SortOrbitopeColumns(orbitope, objective_row);
@@ -1793,7 +1791,7 @@ FeasibilityStatus DetectAndExploitSymmetriesInPresolve(
       const int64_t coeffs[2] = {1, -1};
       if (context->PossibleIntegerOverflow(vars, coeffs)) continue;
 
-      const int new_c = context->AddConstraint([&](ConstraintProto* new_ct) {
+      context->AddConstraint([&](ConstraintProto* new_ct) {
         new_ct->mutable_linear()->add_coeffs(1);
         new_ct->mutable_linear()->add_vars(orbitope[0][i]);
         new_ct->mutable_linear()->add_coeffs(-1);
@@ -1801,7 +1799,6 @@ FeasibilityStatus DetectAndExploitSymmetriesInPresolve(
         new_ct->mutable_linear()->add_domain(0);
         new_ct->mutable_linear()->add_domain(kint64max);
       });
-      if (context->CanonicalizeConstraint(new_c).unsat()) return kUnsat;
       context->UpdateRuleStats("symmetry: added symmetry breaking inequality");
     }
   } else if (orbitope.size() > 1) {
@@ -1819,7 +1816,7 @@ FeasibilityStatus DetectAndExploitSymmetriesInPresolve(
       return kOk;
     }
     for (int i = 0; i + 1 < orbitope[0].size(); ++i) {
-      const int new_c = context->AddConstraint([&](ConstraintProto* new_ct) {
+      context->AddConstraint([&](ConstraintProto* new_ct) {
         auto* arg = new_ct->mutable_linear();
         for (int j = 0; j < orbitope.size(); ++j) {
           const int64_t coeff = coeffs[j];
@@ -1836,9 +1833,6 @@ FeasibilityStatus DetectAndExploitSymmetriesInPresolve(
         arg->add_domain(0);
         arg->add_domain(kint64max);
       });
-      if (context->CanonicalizeConstraint(new_c).unsat()) return kUnsat;
-      const LinearConstraintProto& arg = context->Constraint(new_c).linear();
-      DCHECK(!context->PossibleIntegerOverflow(arg.vars(), arg.coeffs()));
     }
     context->UpdateRuleStats(
         absl::StrCat("symmetry: added linear ",

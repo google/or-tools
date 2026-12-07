@@ -263,6 +263,28 @@ class SharedLPSolutionRepository : public SharedSolutionRepository<double> {
                                          "lp solutions") {}
 
   void NewLPSolution(std::vector<double> lp_solution);
+
+  // Records which proto variables are continuous-like so RENS can leave them
+  // free for LP completion rather than fixing or clamping their domains.
+  void MaybeSetContinuousVariables(std::vector<bool> is_continuous) {
+    absl::MutexLock mutex_lock(mutex_);
+    if (continuous_variables_.empty()) {
+      continuous_variables_ = std::move(is_continuous);
+    }
+  }
+
+  bool HasContinuousVariables() const {
+    absl::MutexLock mutex_lock(mutex_);
+    return !continuous_variables_.empty();
+  }
+
+  std::vector<bool> ContinuousVariables() const {
+    absl::MutexLock mutex_lock(mutex_);
+    return continuous_variables_;
+  }
+
+ private:
+  std::vector<bool> continuous_variables_ ABSL_GUARDED_BY(mutex_);
 };
 
 // This stores all the feasible solutions the solver knows about.
@@ -363,6 +385,34 @@ class SharedLsSolutionRepository : public SharedSolutionRepository<int64_t> {
     sol.variable_values = std::move(solution);
     Add(sol);
   }
+};
+
+// Complete assignments that violate only a few constraints, posted by workers
+// that could not repair them themselves (e.g. a failed continuous LP completion
+// in the feasibility pump). The violation LS workers pick them as starting
+// points before a first solution is found.
+//
+// The rank is the number of constraints violated as seen by the producer, so
+// only producers with comparable counts should post here.
+class SharedNearFeasibleSolutionRepository
+    : public SharedSolutionRepository<int64_t> {
+ public:
+  SharedNearFeasibleSolutionRepository()
+      : SharedSolutionRepository<int64_t>(10, "near feasible") {}
+
+  void AddSolution(std::vector<int64_t> solution, int64_t num_violations,
+                   absl::string_view info);
+
+  // Returns one of the stored assignments to start a repair from, or nullptr if
+  // there is none. Each assignment is handed out at most kMaxStartsPerSolution
+  // times, since some of them cannot be repaired and should not be retried
+  // forever. The choice is uniform among the remaining ones: the number of
+  // violations decides what is kept, but is a poor predictor of what can be
+  // repaired.
+  std::shared_ptr<const Solution> GetStartingPoint(absl::BitGenRef random);
+
+ private:
+  static constexpr int kMaxStartsPerSolution = 100;
 };
 
 // Set of partly filled solutions. They are meant to be finished by some lns

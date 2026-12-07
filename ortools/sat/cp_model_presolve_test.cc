@@ -15,9 +15,11 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -2792,6 +2794,38 @@ TEST(PresolveCpModelTest, IntProdWithXEqualTwoX) {
   EXPECT_THAT(expected_mapping_model, testing::EqualsProto(mapping_model));
 }
 
+TEST(PresolveCpModelTest, IntProdSquareWithConstantFactor) {
+  // Regression test for https://github.com/google/or-tools/issues/5700.
+  const auto solve = [](int64_t lb, int64_t ub, int64_t constant) {
+    CpModelProto model;
+    IntegerVariableProto* var = model.add_variables();
+    var->add_domain(lb);
+    var->add_domain(ub);
+    ConstraintProto* ct = model.add_constraints();
+    LinearArgumentProto* prod = ct->mutable_int_prod();
+    prod->mutable_target()->add_vars(0);
+    prod->mutable_target()->add_coeffs(1);
+    prod->add_exprs()->set_offset(constant);
+    LinearExpressionProto* e1 = prod->add_exprs();
+    e1->add_vars(0);
+    e1->add_coeffs(1);
+    LinearExpressionProto* e2 = prod->add_exprs();
+    e2->add_vars(0);
+    e2->add_coeffs(1);
+    Model m;
+    const CpSolverResponse response = SolveCpModel(model, &m);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    ASSERT_EQ(response.solution_size(), 1);
+    EXPECT_EQ(response.solution(0), 0);
+  };
+  solve(0, 3, 3);
+  solve(-3, 0, -3);
+  solve(-2, 0, -2);
+  solve(-4, 0, -4);
+  solve(0, 6, 3);
+  solve(-3, 3, 3);
+}
+
 TEST(PresolveCpModelTest, IntProdWithConstantProduct) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 2000 ] }
@@ -3734,7 +3768,7 @@ TEST(PresolveCpModelTest, ExpandMinimizeObjective) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ -10, 10 ] }
     variables { domain: [ -10, 10 ] }
-    variables { domain: [ -4611686018427387903, 4611686018427387903 ] }
+    variables { domain: [ -1152921504606846975, 1152921504606846975 ] }
     constraints { dummy_constraint { vars: [ 0, 1 ] } }
     constraints {
       linear { vars: 0 vars: 1 coeffs: 1 coeffs: 2 domain: -10 domain: 10 }
@@ -3824,7 +3858,7 @@ TEST(PresolveCpModelTest, ExpandMaximizeObjective) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ -10, 10 ] }
     variables { domain: [ -10, 10 ] }
-    variables { domain: [ -4611686018427387903, 4611686018427387903 ] }
+    variables { domain: [ -1152921504606846975, 1152921504606846975 ] }
     constraints {
       all_diff {
         exprs { vars: 0 coeffs: 1 }
@@ -3859,7 +3893,7 @@ TEST(PresolveCpModelTest, ExpandMaximizeObjectiveWithOppositeCoeff) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ -10, 10 ] }
     variables { domain: [ -10, 10 ] }
-    variables { domain: [ -4611686018427387903, 4611686018427387903 ] }
+    variables { domain: [ -1152921504606846975, 1152921504606846975 ] }
     constraints {
       all_diff {
         exprs { vars: 0 coeffs: 1 }
@@ -8115,7 +8149,8 @@ TEST(PresolveCpModelTest,
   SatParameters params;
   params.set_keep_all_feasible_solutions_in_presolve(true);
   const CpModelProto presolved = PresolveForTest(initial_model, params);
-  EXPECT_EQ(ValidateCpModel(presolved, /*after_presolve=*/true), "");
+  EXPECT_EQ(ValidateCpModel(presolved, CpModelValidationMode::kPresolvedModel),
+            "");
 
   Model no_presolve_model;
   SatParameters no_presolve_params = params;
@@ -8567,7 +8602,7 @@ TEST(PresolveCpModelTest, DuplicateColumns) {
       linear {
         vars: [ 0, 4 ]
         coeffs: [ 1, 2 ]
-        domain: [ 1, 5 ]
+        domain: [ 1, 10 ]
       }
     }
   )pb");
@@ -10675,7 +10710,9 @@ TEST(PresolveTest,
   no_presolve_params.set_cp_model_presolve(false);
   const CpModelProto no_presolve_model =
       PresolveForTest(initial_model, no_presolve_params);
-  EXPECT_EQ(ValidateCpModel(no_presolve_model, /*after_presolve=*/true), "");
+  EXPECT_EQ(ValidateCpModel(no_presolve_model,
+                            CpModelValidationMode::kPresolvedModel),
+            "");
   EXPECT_TRUE(ModelProtoIsCanonical(no_presolve_model));
 
   SatParameters permuted_params;
@@ -10683,7 +10720,9 @@ TEST(PresolveTest,
   permuted_params.set_keep_all_feasible_solutions_in_presolve(true);
   const CpModelProto permuted_model =
       PresolveForTest(initial_model, permuted_params);
-  EXPECT_EQ(ValidateCpModel(permuted_model, /*after_presolve=*/true), "");
+  EXPECT_EQ(
+      ValidateCpModel(permuted_model, CpModelValidationMode::kPresolvedModel),
+      "");
   EXPECT_TRUE(ModelProtoIsCanonical(permuted_model));
 }
 
@@ -10730,7 +10769,8 @@ TEST(PresolveCpModelTest, RemovesUnperformedIntervalStubsWhenPresolveDisabled) {
   SatParameters params;
   params.set_cp_model_presolve(false);
   const CpModelProto presolved = PresolveForTest(initial_model, params);
-  EXPECT_EQ(ValidateCpModel(presolved, /*after_presolve=*/true), "");
+  EXPECT_EQ(ValidateCpModel(presolved, CpModelValidationMode::kPresolvedModel),
+            "");
   EXPECT_TRUE(ModelProtoIsCanonical(presolved));
   for (const ConstraintProto& ct : presolved.constraints()) {
     if (ct.constraint_case() == ConstraintProto::kInterval) {
@@ -10746,7 +10786,9 @@ TEST(PresolveCpModelTest, RemovesUnperformedIntervalStubsWhenPresolveDisabled) {
   presolve_params.set_cp_model_presolve(true);
   const CpModelProto presolved_enabled =
       PresolveForTest(initial_model, presolve_params);
-  EXPECT_EQ(ValidateCpModel(presolved_enabled, /*after_presolve=*/true), "");
+  EXPECT_EQ(ValidateCpModel(presolved_enabled,
+                            CpModelValidationMode::kPresolvedModel),
+            "");
   EXPECT_TRUE(ModelProtoIsCanonical(presolved_enabled));
   for (const ConstraintProto& ct : presolved_enabled.constraints()) {
     if (ct.constraint_case() == ConstraintProto::kInterval) {
@@ -10789,7 +10831,8 @@ TEST(PresolveCpModelTest,
   SatParameters params;
   params.set_cp_model_presolve(false);
   const CpModelProto presolved = PresolveForTest(initial_model, params);
-  EXPECT_EQ(ValidateCpModel(presolved, /*after_presolve=*/true), "");
+  EXPECT_EQ(ValidateCpModel(presolved, CpModelValidationMode::kPresolvedModel),
+            "");
   EXPECT_TRUE(ModelProtoIsCanonical(presolved));
 
   Model model;
@@ -10870,7 +10913,8 @@ TEST(PresolveCpModelTest,
     SatParameters params;
     params.set_cp_model_presolve(enable_presolve);
     const CpModelProto presolved = PresolveForTest(initial_model, params);
-    EXPECT_EQ(ValidateCpModel(presolved, /*after_presolve=*/true), "");
+    EXPECT_EQ(
+        ValidateCpModel(presolved, CpModelValidationMode::kPresolvedModel), "");
     EXPECT_TRUE(ModelProtoIsCanonical(presolved));
 
     Model model;
@@ -11392,6 +11436,366 @@ TEST(PresolveCpModelTest,
   const CpSolverResponse response = Solve(initial_model);
   ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
   EXPECT_TRUE(SolutionIsFeasible(initial_model, response.solution()));
+}
+
+TEST(PresolveCpModelTest,
+     DuplicateAndAlmostIdenticalLinearGuardsSkipOverflowingDifferences) {
+  constexpr int64_t kLarge = std::numeric_limits<int64_t>::max() / 3;
+
+  // Two duplicate int_prod constraints with distinct targets in [0, kLarge]:
+  // creating target_a - target_b == 0 would have span 2 * kLarge > kint64max/2,
+  // so DetectDuplicateConstraints must keep both constraints and solve cleanly.
+  CpModelProto dup_model;
+  for (int i = 0; i < 4; ++i) {
+    FillDomainInProto(Domain(0, i < 2 ? kLarge : 100),
+                      dup_model.add_variables());
+  }
+  for (int t = 0; t < 2; ++t) {
+    auto* prod = dup_model.add_constraints()->mutable_int_prod();
+    prod->mutable_target()->add_vars(t);
+    prod->mutable_target()->add_coeffs(1);
+    for (int v : {2, 3}) {
+      auto* e = prod->add_exprs();
+      e->add_vars(v);
+      e->add_coeffs(1);
+    }
+  }
+  ASSERT_EQ(ValidateCpModel(dup_model), "");
+  const CpSolverResponse dup_response = Solve(dup_model);
+  ASSERT_EQ(dup_response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(dup_model, dup_response.solution()));
+
+  // Almost-identical linear equalities: x0 + x1 + x2 == 10 and
+  // x0 + x1 + x3 == 10 with x2, x3 in [0, kLarge]: c1 - c2 = x2 - x3 == 0 has
+  // span 2 * kLarge > kint64max / 2 and must be skipped without overflow.
+  CpModelProto almost_model;
+  FillDomainInProto(Domain(0, 10), almost_model.add_variables());
+  FillDomainInProto(Domain(0, 10), almost_model.add_variables());
+  FillDomainInProto(Domain(0, kLarge), almost_model.add_variables());
+  FillDomainInProto(Domain(0, kLarge), almost_model.add_variables());
+  for (int extra_var : {2, 3}) {
+    auto* lin = almost_model.add_constraints()->mutable_linear();
+    for (int v : {0, 1, extra_var}) {
+      lin->add_vars(v);
+      lin->add_coeffs(1);
+    }
+    lin->add_domain(10);
+    lin->add_domain(10);
+  }
+  ASSERT_EQ(ValidateCpModel(almost_model), "");
+  const CpSolverResponse almost_response = Solve(almost_model);
+  ASSERT_EQ(almost_response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(almost_model, almost_response.solution()));
+
+  // PresolveVarOnlyInLinMaxAndLinear: var0 appears only in t = max(3 * var0,
+  // x3) and var0 + x1 - x2 == 0 with x1, x2 in [0, kSpan]. Substituting
+  // var0 = -x1 + x2 into 3 * var0 would produce -3 * x1 + 3 * x2 with span
+  // 6 * kSpan > kint64max / 2, so the substitution must be skipped cleanly.
+  constexpr int64_t kSpan = std::numeric_limits<int64_t>::max() / 5;
+  CpModelProto lin_max_sub_model;
+  FillDomainInProto(Domain(0, 10), lin_max_sub_model.add_variables());     // 0
+  FillDomainInProto(Domain(0, kSpan), lin_max_sub_model.add_variables());  // 1
+  FillDomainInProto(Domain(0, kSpan), lin_max_sub_model.add_variables());  // 2
+  FillDomainInProto(Domain(0, 30), lin_max_sub_model.add_variables());     // 3
+  FillDomainInProto(Domain(0, 10), lin_max_sub_model.add_variables());     // 4
+  FillDomainInProto(Domain(0, 1), lin_max_sub_model.add_variables());      // 5
+  auto* lm = lin_max_sub_model.add_constraints()->mutable_lin_max();
+  lm->mutable_target()->add_vars(3);
+  lm->mutable_target()->add_coeffs(1);
+  auto* lm_e0 = lm->add_exprs();
+  lm_e0->add_vars(0);
+  lm_e0->add_coeffs(3);
+  auto* lm_e1 = lm->add_exprs();
+  lm_e1->add_vars(4);
+  lm_e1->add_coeffs(1);
+  auto* eq = lin_max_sub_model.add_constraints()->mutable_linear();
+  const std::pair<int, int64_t> eq_terms[] = {{0, 1}, {1, 1}, {2, -1}};
+  for (const auto [v, c] : eq_terms) {
+    eq->add_vars(v);
+    eq->add_coeffs(c);
+  }
+  eq->add_domain(0);
+  eq->add_domain(0);
+  // Keep x1 and x2 from being eliminated by free-variable / domination rules.
+  for (int v : {1, 2}) {
+    ConstraintProto* enf = lin_max_sub_model.add_constraints();
+    enf->add_enforcement_literal(5);
+    enf->mutable_linear()->add_vars(v);
+    enf->mutable_linear()->add_coeffs(1);
+    enf->mutable_linear()->add_domain(1);
+    enf->mutable_linear()->add_domain(kSpan);
+  }
+  for (int v : {3, 4, 5}) {
+    lin_max_sub_model.mutable_objective()->add_vars(v);
+    lin_max_sub_model.mutable_objective()->add_coeffs(1);
+  }
+  ASSERT_EQ(ValidateCpModel(lin_max_sub_model), "");
+  const CpSolverResponse sub_response = Solve(lin_max_sub_model);
+  ASSERT_EQ(sub_response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(lin_max_sub_model, sub_response.solution()));
+}
+
+TEST(PresolveCpModelTest, LargeDomainModelsAvoidOverflowingAffineRelations) {
+  constexpr int64_t kHalfMax = std::numeric_limits<int64_t>::max() / 2;
+  constexpr int64_t kLarge = kHalfMax - 100;
+
+  // Subcase 1: 2-value encodings on large domains (`var 0` in {0, kLarge},
+  // `var 1` in {10, kLarge + 10}) must not emit overflowing affine relations
+  // into `mapping_model_`, so both `presolved_model` and `mapping_model` pass
+  // strict kPresolvedModel validation and solve cleanly under both postsolve
+  // paths.
+  {
+    CpModelProto initial_model;
+    FillDomainInProto(Domain::FromValues({0, kLarge}),
+                      initial_model.add_variables());  // 0
+    FillDomainInProto(Domain::FromValues({10, kLarge + 10}),
+                      initial_model.add_variables());                // 1
+    FillDomainInProto(Domain(0, 1), initial_model.add_variables());  // 2
+    FillDomainInProto(Domain(0, 1), initial_model.add_variables());  // 3
+    FillDomainInProto(Domain(0, 1), initial_model.add_variables());  // 4
+
+    auto add_enforced_eq = [&](int lit, int var, int64_t value) {
+      ConstraintProto* ct = initial_model.add_constraints();
+      ct->add_enforcement_literal(lit);
+      auto* lin = ct->mutable_linear();
+      lin->add_vars(var);
+      lin->add_coeffs(1);
+      lin->add_domain(value);
+      lin->add_domain(value);
+    };
+    add_enforced_eq(2, 0, kLarge);
+    add_enforced_eq(NegatedRef(2), 0, 0);
+    add_enforced_eq(2, 1, kLarge + 10);
+    add_enforced_eq(NegatedRef(2), 1, 10);
+    auto* xor_ct = initial_model.add_constraints()->mutable_bool_xor();
+    xor_ct->add_literals(2);
+    xor_ct->add_literals(3);
+    xor_ct->add_literals(4);
+    ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+    CpModelProto presolved_model = initial_model;
+    CpModelProto mapping_model;
+    std::vector<int> postsolve_mapping;
+    Model presolve_env;
+    PresolveContext context(&presolve_env, &presolved_model, &mapping_model);
+    CpModelPresolver presolver(&context, &postsolve_mapping);
+    ASSERT_EQ(presolver.Presolve(), CpSolverStatus::UNKNOWN);
+    EXPECT_EQ(ValidateCpModel(presolved_model,
+                              CpModelValidationMode::kPresolvedModel),
+              "");
+    EXPECT_EQ(
+        ValidateCpModel(mapping_model, CpModelValidationMode::kPresolvedModel),
+        "");
+    EXPECT_EQ(
+        ValidateCpModel(mapping_model, CpModelValidationMode::kMappingModel),
+        "");
+
+    for (const bool full_solver_postsolve : {false, true}) {
+      Model model;
+      SatParameters params;
+      params.set_debug_postsolve_with_full_solver(full_solver_postsolve);
+      model.Add(NewSatParameters(params));
+      const CpSolverResponse response = SolveCpModel(initial_model, &model);
+      ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+      EXPECT_TRUE(SolutionIsFeasible(initial_model, response.solution()));
+      EXPECT_EQ(response.solution(0), kLarge * response.solution(2));
+      EXPECT_EQ(response.solution(1), kLarge * response.solution(2) + 10);
+    }
+  }
+
+  // Subcase 2: Shifted small-span discrete domains near kHalfMax
+  // (`TryToSimplifyDomain` 2-value and gcd) and dual affine relation
+  // (`var_domination`) on a large domain must also preserve strict overflow
+  // preconditions.
+  for (const auto& [domain, target_value, with_objective] :
+       std::vector<std::tuple<Domain, int64_t, bool>>{
+           {Domain::FromValues({kHalfMax - 10, kHalfMax}), kHalfMax, false},
+           {Domain::FromValues({kHalfMax - 20, kHalfMax - 10, kHalfMax}),
+            kHalfMax, false},
+           {Domain(0, kLarge), kLarge, true},
+       }) {
+    CpModelProto initial_model;
+    FillDomainInProto(domain, initial_model.add_variables());        // 0
+    FillDomainInProto(Domain(0, 1), initial_model.add_variables());  // 1 (enf)
+    FillDomainInProto(Domain(0, 1), initial_model.add_variables());  // 2 (aux)
+
+    ConstraintProto* ct = initial_model.add_constraints();
+    ct->add_enforcement_literal(1);
+    auto* lin = ct->mutable_linear();
+    lin->add_vars(0);
+    lin->add_coeffs(1);
+    lin->add_domain(target_value);
+    lin->add_domain(target_value);
+
+    auto* clause = initial_model.add_constraints()->mutable_bool_or();
+    clause->add_literals(1);
+    clause->add_literals(2);
+
+    if (with_objective) {
+      initial_model.mutable_objective()->add_vars(0);
+      initial_model.mutable_objective()->add_coeffs(1);
+      initial_model.mutable_objective()->add_vars(2);
+      initial_model.mutable_objective()->add_coeffs(10);
+    }
+    ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+    const CpSolverResponse response = Solve(initial_model);
+    ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_TRUE(SolutionIsFeasible(initial_model, response.solution()));
+  }
+}
+
+TEST(PresolveCpModelTest,
+     PureSatPresolvePreservesFixedAndUnreferencedAssumptions) {
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }  # 0: used in clause
+    variables { domain: [ 0, 0 ] }  # 1: fixed unreferenced assumption
+    variables { domain: [ 0, 1 ] }  # 2: unfixed unreferenced assumption
+    constraints { bool_or { literals: [ 0, 2 ] } }
+    assumptions: [ 1, 2 ]
+  )pb");
+  ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+  for (const bool keep_all : {false, true}) {
+    CpModelProto presolved_model = initial_model;
+    CpModelProto mapping_model;
+    std::vector<int> postsolve_mapping;
+    Model presolve_env;
+    auto* params = presolve_env.GetOrCreate<SatParameters>();
+    params->set_cp_model_pure_sat_presolve(true);
+    params->set_keep_all_feasible_solutions_in_presolve(keep_all);
+    PresolveContext context(&presolve_env, &presolved_model, &mapping_model);
+    CpModelPresolver presolver(&context, &postsolve_mapping);
+    ASSERT_EQ(presolver.Presolve(), CpSolverStatus::UNKNOWN);
+    EXPECT_EQ(presolved_model.assumptions_size(), 2);
+    EXPECT_THAT(mapping_model.assumptions(), testing::ElementsAre(1, 2));
+  }
+}
+
+TEST(PresolveCpModelTest,
+     FinalizeAffineRelationsPropagatesFixedRepresentativeToPinnedVar) {
+  // var 1 is pinned by a test-only dummy_constraint and becomes
+  // affine-equivalent to var 0. After expansion, probing/clause merging fixes
+  // var 0 = 1 without touching var 1 (since upward-only domain propagation
+  // leaves var 1 unfixed and its degree stays 2). FinalizeAffineRelations()
+  // must propagate var 0's fixed value down to var 1 instead of crashing on a
+  // fixed representative.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+        domain: [ 0, 0 ]
+      }
+    }
+    constraints { bool_or { literals: [ 0, 2 ] } }
+    constraints { bool_or { literals: [ 0, -3 ] } }
+    constraints { dummy_constraint { vars: [ 1 ] } }
+  )pb");
+
+  CpModelProto presolved_model = initial_model;
+  CpModelProto mapping_model;
+  std::vector<int> postsolve_mapping;
+  Model presolve_env;
+  presolve_env.GetOrCreate<SatParameters>()->set_cp_model_probing_level(0);
+  PresolveContext context(&presolve_env, &presolved_model, &mapping_model);
+  CpModelPresolver presolver(&context, &postsolve_mapping);
+  ASSERT_EQ(presolver.Presolve(), CpSolverStatus::UNKNOWN);
+  EXPECT_EQ(presolved_model.constraints_size(), 0);
+  ASSERT_EQ(presolved_model.variables_size(), 1);
+  EXPECT_EQ(ReadDomainFromProto(presolved_model.variables(0)), Domain(1));
+}
+
+TEST(PresolveCpModelTest, PresolveMapsAssumptionsToAffineRepresentatives) {
+  // Unfixed affine-equivalent assumptions (positive and negated) are remapped
+  // onto their representative without emitting extra affine equality
+  // constraints, while `mapping_model.assumptions()` tracks original literals.
+  {
+    const CpModelProto initial_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }  # 0: representative
+      variables { domain: [ 0, 1 ] }  # 1: == 0
+      variables { domain: [ 0, 1 ] }  # 2: == 1 - 0
+      variables { domain: [ 0, 1 ] }  # 3: used in clause with 0
+      constraints {
+        linear {
+          vars: [ 0, 1 ]
+          coeffs: [ 1, -1 ]
+          domain: [ 0, 0 ]
+        }
+      }
+      constraints {
+        linear {
+          vars: [ 0, 2 ]
+          coeffs: [ 1, 1 ]
+          domain: [ 1, 1 ]
+        }
+      }
+      constraints { bool_or { literals: [ 0, 3 ] } }
+      assumptions: [ 1, 2 ]
+    )pb");
+    ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+    CpModelProto presolved_model = initial_model;
+    CpModelProto mapping_model;
+    std::vector<int> postsolve_mapping;
+    Model presolve_env;
+    presolve_env.GetOrCreate<SatParameters>()
+        ->set_keep_all_feasible_solutions_in_presolve(true);
+    PresolveContext context(&presolve_env, &presolved_model, &mapping_model);
+    CpModelPresolver presolver(&context, &postsolve_mapping);
+    ASSERT_EQ(presolver.Presolve(), CpSolverStatus::UNKNOWN);
+
+    // No linear equalities should remain; only the clause (converted to
+    // bool_and) survives.
+    ASSERT_EQ(presolved_model.constraints_size(), 1);
+    EXPECT_EQ(presolved_model.constraints(0).constraint_case(),
+              ConstraintProto::kBoolAnd);
+    EXPECT_EQ(presolved_model.variables_size(), 2);
+    ASSERT_EQ(presolved_model.assumptions_size(), 2);
+    EXPECT_EQ(presolved_model.assumptions(1),
+              NegatedRef(presolved_model.assumptions(0)));
+    EXPECT_THAT(mapping_model.assumptions(), testing::ElementsAre(1, 2));
+  }
+
+  // When an assumption's affine representative becomes fixed to true during
+  // presolve, the assumption is dropped cleanly and postsolve recovers it.
+  {
+    const CpModelProto initial_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        linear {
+          vars: [ 0, 1 ]
+          coeffs: [ 1, -1 ]
+          domain: [ 0, 0 ]
+        }
+      }
+      constraints { bool_or { literals: [ 0, 2 ] } }
+      constraints { bool_or { literals: [ 0, -3 ] } }
+      assumptions: [ 1 ]
+    )pb");
+    ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+    CpModelProto presolved_model = initial_model;
+    CpModelProto mapping_model;
+    std::vector<int> postsolve_mapping;
+    Model presolve_env;
+    PresolveContext context(&presolve_env, &presolved_model, &mapping_model);
+    CpModelPresolver presolver(&context, &postsolve_mapping);
+    ASSERT_EQ(presolver.Presolve(), CpSolverStatus::UNKNOWN);
+    EXPECT_THAT(presolved_model.assumptions(), testing::IsEmpty());
+    EXPECT_THAT(mapping_model.assumptions(), testing::IsEmpty());
+
+    const CpSolverResponse response = Solve(initial_model);
+    ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_TRUE(SolutionIsFeasible(initial_model, response.solution()));
+    EXPECT_EQ(response.solution(0), 1);
+    EXPECT_EQ(response.solution(1), 1);
+  }
 }
 
 }  // namespace

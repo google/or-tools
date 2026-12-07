@@ -204,10 +204,12 @@ class LazyConstraintVariableGraph {
   }
 
   void RegisterVariablesUsedInAssumptions() {
+    assumptions_registered_ = true;
     for (const int ref : cp_model_.assumptions()) {
       var_to_constraints_[PositiveRef(ref)].insert(kAssumptionsConstraint);
     }
   }
+  bool AssumptionsAreRegistered() const { return assumptions_registered_; }
 
   // Special constraints are still handled by the PresolveContext directly.
   void AddToAffineRelation(int var) {
@@ -221,6 +223,12 @@ class LazyConstraintVariableGraph {
   }
   void RemoveFromObjective(int var) {
     EraseFromVarToConstraint(var, kObjectiveConstraint);
+  }
+  void AddToAssumptions(int var) {
+    var_to_constraints_[var].insert(kAssumptionsConstraint);
+  }
+  void RemoveFromAssumptions(int var) {
+    EraseFromVarToConstraint(var, kAssumptionsConstraint);
   }
 
   // TODO(user): This is a bit hacky, fix.
@@ -242,6 +250,7 @@ class LazyConstraintVariableGraph {
     var_to_constraints_.clear();
     var_to_num_linear1_.clear();
     var_was_removed_.clear();
+    assumptions_registered_ = false;
   }
 
   // Clears constraint-indexed graph structures after constraint compaction
@@ -310,6 +319,8 @@ class LazyConstraintVariableGraph {
   // Each time the constraint <-> variable graph is updated, we update this.
   // A variable is added here iff its usage decreased and is now one or two.
   SparseBitset<int> var_with_reduced_small_degree_;
+
+  bool assumptions_registered_ = false;
 };
 
 // Dirty-tracking and Arena-matched scratch state for lazy constraint
@@ -506,9 +517,10 @@ class PresolveContext {
   // Same as sat::PossibleIntegerOverflow(), but uses the live variable domains
   // in `domains_` rather than the potentially stale domains in
   // `working_model_`.
-  bool PossibleIntegerOverflow(absl::Span<const int> vars,
-                               absl::Span<const int64_t> coeffs,
-                               int64_t offset = 0) const;
+  bool PossibleIntegerOverflow(
+      absl::Span<const int> vars, absl::Span<const int64_t> coeffs,
+      int64_t offset = 0,
+      int64_t limit = std::numeric_limits<int64_t>::max() / 2) const;
 
   struct LinearStats {
     int64_t min_activity = 0;
@@ -594,6 +606,8 @@ class PresolveContext {
     }
   }
 
+  // Canonicalizes a linear expression using affine relations, enforcement
+  // literals, and fixed/duplicate term merging.
   ModificationStatus CanonicalizeLinearExpression(
       absl::Span<const int> enforcements, LinearExpressionProto* expr);
 
@@ -614,6 +628,12 @@ class PresolveContext {
   // representatives, removes fixed expressions, and deduplicates variables
   // across strategies.
   void CanonicalizeSearchStrategy();
+
+  // Rewrites literals in `working_model_->assumptions()` using affine
+  // representatives, removes fixed-true assumptions, deduplicates equivalent
+  // literals, and updates `kAssumptionsConstraint` markers and
+  // `original_assumptions_` in lockstep.
+  FeasibilityStatus CanonicalizeAssumptions();
 
   // Lazy pass-entry canonicalization of all dirty constraints, cascading until
   // quiescence or UNSAT.
@@ -802,6 +822,19 @@ class PresolveContext {
   // relation simplifies. Returns `kUnsat` if the model is infeasible.
   FeasibilityStatus CanonicalizeAffineVariable(int var, int64_t coeff,
                                                int64_t mod, int64_t rhs);
+
+  // Returns true iff expressing a variable with bounds [min_val, max_val] as
+  // `coeff * new_var + offset` (where `new_var` starts at 0, so `coeff *
+  // new_var` has span `max_val - min_val`) satisfies PossibleIntegerOverflow()
+  // for `1 * var - coeff * new_var == offset`.
+  static bool DomainBoundsCanBeAffineCanonicalized(int64_t min_val,
+                                                   int64_t max_val);
+  bool CanCanonicalizeDomainWithoutOverflow(int var) const;
+
+  // Returns true iff `StoreAffineRelation(var_x, var_y, coeff, offset)` will
+  // preserve the PossibleIntegerOverflow() invariant on `affine_relations_`.
+  bool CanStoreAffineRelationWithoutOverflow(int var_x, int var_y,
+                                             int64_t coeff) const;
 
   // Adds the relation (var_x = coeff * var_y + offset) to the repository.
   // Returns `kUnsat` if we detect infeasibility because of this.
@@ -1064,11 +1097,8 @@ class PresolveContext {
   void RemoveAllVariablesFromAffineRelationConstraint();
 
   // Appends the canonical 2-variable equality `var - r.coeff * r.representative
-  // == r.offset` to `working_model_` during `EncodeAllAffineRelations()`.
-  //
-  // TODO(user): Remove this and `EncodeAllAffineRelations()` once
-  // `!cp_model_presolve()`, `assumptions`, and late objective affine relations
-  // remap non-representative variables directly.
+  // == r.offset` to `working_model_` during `FinalizeAffineRelations()` for
+  // variables pinned by test-only `kDummyConstraint`.
   void AddAffineRelationConstraint(int var, const AffineRelation::Relation& r);
 
   // Variable <-> constraint graph.
@@ -1093,9 +1123,20 @@ class PresolveContext {
   // no enforcement literals set to false.
   bool ConstraintIsOptional(int ct_ref) const;
 
+  // Snapshots the initial (pre-presolve) literals of
+  // `working_model_->assumptions()` so they can be written to
+  // `mapping_model_->assumptions()` in lockstep with presolved assumptions.
+  // Must be called before any variable remapping (such as
+  // `MaybeRemoveFixedVariables()`).
+  void InitializeOriginalAssumptions() {
+    original_assumptions_.assign(working_model_->assumptions().begin(),
+                                 working_model_->assumptions().end());
+  }
+
   // Make sure we never delete an "assumption" literal by using a special
   // constraint for that.
   void RegisterVariablesUsedInAssumptions() {
+    CHECK_EQ(original_assumptions_.size(), working_model_->assumptions_size());
     graph_.RegisterVariablesUsedInAssumptions();
   }
 
@@ -1262,6 +1303,13 @@ class PresolveContext {
   void SnapshotVariablesToMappingModel();
   void MoveMappingConstraintsToWorkingModel();
 
+  // Deduplicates `working_model_->assumptions()` in lockstep with
+  // `original_assumptions_` (e.g. if fixed-false assumption variables were
+  // merged by constant deduplication during final remapping or duplicated in
+  // the input) and writes the parallel original literals to
+  // `mapping_model_->assumptions()`.
+  void FinalizeMappingModelAssumptions();
+
   // Adds a new constraint to the mapping proto. The version with the base
   // constraint will copy that constraint to the new constraint.
   //
@@ -1282,7 +1330,6 @@ class PresolveContext {
    private:
     FeasibilityStatus DivideLinearByGcd();
     FeasibilityStatus CanonicalizeLinear();
-    FeasibilityStatus CanonicalizeLinearOfSizeOne();
     FeasibilityStatus CanonicalizeBoolOr();
     FeasibilityStatus CanonicalizeBoolAnd();
     FeasibilityStatus CanonicalizeAtMostOrExactlyOne();
@@ -1338,9 +1385,6 @@ class PresolveContext {
   // Graph-free structural canonicalization of a single constraint using
   // current domains and affine relations. Returns `kModified` if `*ct` was
   // mutated in a way that may change its variable usage or structure.
-  ModificationStatus CanonicalizeLinearConstraint(ConstraintProto* ct,
-                                                  bool* is_impossible = nullptr,
-                                                  bool* is_trivial = nullptr);
   ChangeStatus CanonicalizeConstraint(ConstraintProto* ct);
   ChangeStatus CanonicalizeConstraintInternal(int c,
                                               bool force_variable_usage_update);
@@ -1356,6 +1400,7 @@ class PresolveContext {
   bool VariableIsActiveRepresentative(int ref) const;
   bool ConstraintVariablesAreActiveRepresentatives(
       const ConstraintProto& ct) const;
+  bool LinearConstraintDoesNotOverflow(const ConstraintProto& ct) const;
 
   // Updates *sum_min and *sum_max, which must be objective overflow sums (see
   // objective_overflow_sum_min_), for a change of the objective coefficient of
@@ -1524,6 +1569,12 @@ class PresolveContext {
   // Advanced presolve: literal-implied variable domain deductions.
   DomainDeductions deductions_;
 
+  // Original (pre-presolve) literal reference corresponding to each entry of
+  // `working_model_->assumptions()`. Maintained in lockstep as assumptions are
+  // canonicalized, deduplicated, or dropped, and written to
+  // `mapping_model_->assumptions()` at the end of presolve so
+  // `sufficient_assumptions_for_infeasibility` can be mapped back accurately.
+  std::vector<int> original_assumptions_;
   bool model_is_expanded_ = false;
 
   CanonicalizationChecker canonical_checker_;

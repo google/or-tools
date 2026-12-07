@@ -1078,6 +1078,31 @@ class CpModelTest(absltest.TestCase):
         self.assertLen(model.proto.constraints, 1)
         self.assertEqual(cp_model.OPTIMAL, cp_model.CpSolver().solve(model))
 
+        model_with_active = cp_model.CpModel()
+        actives = [model_with_active.new_bool_var(f"a{i}") for i in range(2)]
+        model_with_active.add_reservoir_constraint_with_active(
+            times, [1, -1], actives, -1, 1
+        )
+        self.assertLen(model_with_active.proto.constraints, 1)
+        self.assertEqual(cp_model.OPTIMAL, cp_model.CpSolver().solve(model_with_active))
+
+    def test_element_and_automaton_numpy_arrays(self) -> None:
+        model = cp_model.CpModel()
+        index = model.new_int_var(0, 2, "index")
+        target = model.new_int_var(0, 10, "target")
+        values = np.array([3, 7, 9], dtype=np.int64)
+        model.add_element(index, values, target)
+        model.add(index == 1)
+        solver = cp_model.CpSolver()
+        self.assertEqual(cp_model.OPTIMAL, solver.solve(model))
+        self.assertEqual(7, solver.value(target))
+
+        model2 = cp_model.CpModel()
+        x = [model2.new_int_var(0, 1, f"x{i}") for i in range(2)]
+        final_states = np.array([1, 2], dtype=np.int64)
+        model2.add_automaton(x, 0, final_states, [(0, 0, 1), (1, 1, 2)])
+        self.assertEqual(cp_model.OPTIMAL, cp_model.CpSolver().solve(model2))
+
     def test_max_equality(self) -> None:
         model = cp_model.CpModel()
         x = model.new_int_var(0, 4, "x")
@@ -2670,6 +2695,91 @@ TRFM"""
         self.assertEqual(e3.int_offset, 0)
         self.assertEqual(e3.double_offset, 1.5)
         self.assertEqual(e3.num_exprs, 5)
+
+    def test_iadd_does_not_mutate_shared_expressions(self) -> None:
+        model = cp_model.CpModel()
+        x = [model.new_int_var(0, 10, f"x{i}") for i in range(5)]
+
+        # C++ sharing: expr holds a shared_ptr to expr1.
+        expr1 = x[0] + x[1]
+        expr2 = x[2] + x[3]
+        expr = expr1 + expr2
+        expr_str = str(cp_model.FlatIntExpr(expr))
+        expr1 += 3 * x[4]
+        self.assertEqual(str(cp_model.FlatIntExpr(expr)), expr_str)
+        self.assertEqual(str(cp_model.FlatIntExpr(expr1)), "(x0 + x1 + 3 * x4)")
+
+        # Same for -= and float +=.
+        expr3 = expr1 + x[2]
+        expr3_str = str(cp_model.FlatIntExpr(expr3))
+        expr1 -= 2 * x[4]
+        self.assertEqual(str(cp_model.FlatIntExpr(expr3)), expr3_str)
+        self.assertEqual(str(cp_model.FlatIntExpr(expr1)), "(x0 + x1 + x4)")
+
+        expr4 = expr1 + x[3]
+        expr4_str = str(cp_model.FlatIntExpr(expr4))
+        expr1 += 1.5
+        self.assertEqual(str(cp_model.FlatIntExpr(expr4)), expr4_str)
+        self.assertEqual(str(cp_model.FlatFloatExpr(expr1)), "(x0 + x1 + x4 + 1.5)")
+
+        # Non-in-place addition on a named variable must not mutate it.
+        base = x[0] + x[1]
+        derived = base + x[2]
+        self.assertIsNot(derived, base)
+        self.assertEqual(str(cp_model.FlatIntExpr(base)), "(x0 + x1)")
+        self.assertEqual(str(cp_model.FlatIntExpr(derived)), "(x0 + x1 + x2)")
+
+        # Python aliasing: alias and a point to the same PyObject.
+        a = x[0] + x[1]
+        alias = a
+        a += 3 * x[2]
+        self.assertIsNot(a, alias)
+        self.assertEqual(str(cp_model.FlatIntExpr(alias)), "(x0 + x1)")
+        self.assertEqual(str(cp_model.FlatIntExpr(a)), "(x0 + x1 + 3 * x2)")
+
+        # Container aliasing.
+        arr = [x[0] + x[1]]
+        arr_id = id(arr[0])
+        arr[0] += x[2]
+        self.assertEqual(id(arr[0]), arr_id)
+        self.assertEqual(str(cp_model.FlatIntExpr(arr[0])), "(x0 + x1 + x2)")
+        arr_alias = arr[0]
+        arr[0] += x[3]
+        self.assertEqual(str(cp_model.FlatIntExpr(arr_alias)), "(x0 + x1 + x2)")
+        self.assertEqual(str(cp_model.FlatIntExpr(arr[0])), "(x0 + x1 + x2 + x3)")
+
+        # Exclusive ownership: += mutates in place.
+        exclusive = x[0] + x[1]
+        exclusive_id = id(exclusive)
+        exclusive += 3 * x[2]
+        self.assertEqual(id(exclusive), exclusive_id)
+        self.assertEqual(str(cp_model.FlatIntExpr(exclusive)), "(x0 + x1 + 3 * x2)")
+
+    def test_sum_in_for_loop(self) -> None:
+        model = cp_model.CpModel()
+        x = [model.new_int_var(0, 10, f"x{i}") for i in range(5)]
+        e1 = sum(x)
+        e1_str = str(e1)
+        for v in x:
+            s = sum(z for z in x)
+            self.assertEqual(str(s), e1_str)
+            _ = e1 + v
+            _ = 1 + e1
+            _ = e1 - v
+        self.assertEqual(str(e1), e1_str)
+
+    def test_sum_in_exception(self) -> None:
+        model = cp_model.CpModel()
+        x = [model.new_int_var(0, 10, f"x{i}") for i in range(5)]
+        e1 = sum(x)
+        e1_str = str(e1)
+        try:
+            raise ValueError("test")
+        except ValueError:
+            s_in_except = str(sum(z for z in x))
+            _ = e1 + x[0]
+        self.assertEqual(s_in_except, e1_str)
+        self.assertEqual(str(e1), e1_str)
 
     def test_large_sum(self) -> None:
         model = cp_model.CpModel()

@@ -112,7 +112,7 @@ or_cc_binary(
 genrule(
     name = "run_gen_proto_builder_pybind11",
     outs = ["proto_builder_pybind11.h"],
-    cmd = "$(location :gen_proto_builder_pybind11) > $@",
+    cmd = "$(execpath :gen_proto_builder_pybind11) > $@",
     tools = [":gen_proto_builder_pybind11"],
 )
 

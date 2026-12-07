@@ -108,7 +108,7 @@ class LinearExpr : public std::enable_shared_from_this<LinearExpr> {
   /// Returns (this) + (cst).
   std::shared_ptr<LinearExpr> AddFloat(double cst);
   /// Returns (this) - (expr).
-  std::shared_ptr<LinearExpr> Sub(std::shared_ptr<LinearExpr> other);
+  std::shared_ptr<LinearExpr> Sub(const std::shared_ptr<LinearExpr>& other);
   /// Returns (this) - (cst).
   virtual std::shared_ptr<LinearExpr> SubInt(int64_t cst);
   /// Returns (this) - (cst).
@@ -127,43 +127,49 @@ class LinearExpr : public std::enable_shared_from_this<LinearExpr> {
   virtual std::shared_ptr<LinearExpr> Neg();
 
   /// Returns (this) == (rhs).
-  std::shared_ptr<BoundedLinearExpression> Eq(std::shared_ptr<LinearExpr> rhs);
+  std::shared_ptr<BoundedLinearExpression> Eq(
+      const std::shared_ptr<LinearExpr>& rhs);
   /// Returns (this) == (rhs).
   std::shared_ptr<BoundedLinearExpression> EqCst(int64_t rhs);
   /// Returns (this) != (rhs).
-  std::shared_ptr<BoundedLinearExpression> Ne(std::shared_ptr<LinearExpr> rhs);
+  std::shared_ptr<BoundedLinearExpression> Ne(
+      const std::shared_ptr<LinearExpr>& rhs);
   /// Returns (this) != (rhs).
   std::shared_ptr<BoundedLinearExpression> NeCst(int64_t rhs);
   /// Returns (this) >= (rhs).
-  std::shared_ptr<BoundedLinearExpression> Ge(std::shared_ptr<LinearExpr> rhs);
+  std::shared_ptr<BoundedLinearExpression> Ge(
+      const std::shared_ptr<LinearExpr>& rhs);
   /// Returns (this) >= (rhs).
   std::shared_ptr<BoundedLinearExpression> GeCst(int64_t rhs);
   /// Returns (this) <= (rhs).
-  std::shared_ptr<BoundedLinearExpression> Le(std::shared_ptr<LinearExpr> rhs);
+  std::shared_ptr<BoundedLinearExpression> Le(
+      const std::shared_ptr<LinearExpr>& rhs);
   /// Returns (this) <= (rhs).
   std::shared_ptr<BoundedLinearExpression> LeCst(int64_t rhs);
   /// Returns (this) < (rhs).
-  std::shared_ptr<BoundedLinearExpression> Lt(std::shared_ptr<LinearExpr> rhs);
+  std::shared_ptr<BoundedLinearExpression> Lt(
+      const std::shared_ptr<LinearExpr>& rhs);
   /// Returns (this) < (rhs).
   std::shared_ptr<BoundedLinearExpression> LtCst(int64_t rhs);
   /// Returns (this) > (rhs).
-  std::shared_ptr<BoundedLinearExpression> Gt(std::shared_ptr<LinearExpr> rhs);
+  std::shared_ptr<BoundedLinearExpression> Gt(
+      const std::shared_ptr<LinearExpr>& rhs);
   /// Returns (this) > (rhs).
   std::shared_ptr<BoundedLinearExpression> GtCst(int64_t rhs);
 };
 
 /// Compare the indices of variables.
 struct IntVarComparator {
-  bool operator()(std::shared_ptr<IntVar> lhs,
-                  std::shared_ptr<IntVar> rhs) const;
+  bool operator()(const std::shared_ptr<IntVar>& lhs,
+                  const std::shared_ptr<IntVar>& rhs) const;
 };
 
 /// A visitor class to process a floating point linear expression.
 class FloatExprVisitor {
  public:
-  void AddToProcess(std::shared_ptr<LinearExpr> expr, double coeff);
+  void AddToProcess(const std::shared_ptr<LinearExpr>& expr, double coeff);
   void AddConstant(double constant);
-  void AddVarCoeff(std::shared_ptr<IntVar> var, double coeff);
+  void AddVarCoeff(const std::shared_ptr<IntVar>& var, double coeff);
   void ProcessAll();
   double Process(std::vector<std::shared_ptr<IntVar>>* vars,
                  std::vector<double>* coeffs);
@@ -187,7 +193,7 @@ class FlatFloatExpr : public LinearExpr {
  public:
   /// Builds a flattened floating point linear expression from the given
   /// expression.
-  explicit FlatFloatExpr(std::shared_ptr<LinearExpr> expr);
+  explicit FlatFloatExpr(const std::shared_ptr<LinearExpr>& expr);
   /// Returns the array of variables of the flattened expression.
   const std::vector<std::shared_ptr<IntVar>>& vars() const { return vars_; }
   /// Returns the array of coefficients of the flattened expression.
@@ -211,9 +217,9 @@ class FlatFloatExpr : public LinearExpr {
 /// A visitor class to process an integer linear expression.
 class IntExprVisitor {
  public:
-  void AddToProcess(std::shared_ptr<LinearExpr> expr, int64_t coeff);
+  void AddToProcess(const std::shared_ptr<LinearExpr>& expr, int64_t coeff);
   void AddConstant(int64_t constant);
-  void AddVarCoeff(std::shared_ptr<IntVar> var, int64_t coeff);
+  void AddVarCoeff(const std::shared_ptr<IntVar>& var, int64_t coeff);
   bool ProcessAll();
   bool Process(std::vector<std::shared_ptr<IntVar>>* vars,
                std::vector<int64_t>* coeffs, int64_t* offset);
@@ -237,7 +243,7 @@ class FlatIntExpr : public LinearExpr {
  public:
   /// Builds a flattened integer linear expression from the given
   /// expression.
-  explicit FlatIntExpr(std::shared_ptr<LinearExpr> expr);
+  explicit FlatIntExpr(const std::shared_ptr<LinearExpr>& expr);
   /// Returns the array of variables of the flattened expression.
   const std::vector<std::shared_ptr<IntVar>>& vars() const { return vars_; }
   /// Returns the array of coefficients of the flattened expression.
@@ -607,12 +613,12 @@ class NotBooleanVariable : public Literal {
 class BoundedLinearExpression {
  public:
   /// Creates a BoundedLinearExpression representing `expr in domain`.
-  BoundedLinearExpression(std::shared_ptr<LinearExpr> expr,
+  BoundedLinearExpression(const std::shared_ptr<LinearExpr>& expr,
                           const Domain& bounds);
 
   /// Creates a BoundedLinearExpression representing `pos - neg in domain`.
-  BoundedLinearExpression(std::shared_ptr<LinearExpr> pos,
-                          std::shared_ptr<LinearExpr> neg,
+  BoundedLinearExpression(const std::shared_ptr<LinearExpr>& pos,
+                          const std::shared_ptr<LinearExpr>& neg,
                           const Domain& bounds);
 
   ~BoundedLinearExpression() = default;

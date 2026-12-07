@@ -2681,11 +2681,56 @@ void GenericLiteralWatcher::UpdateCallingNeeds(Trail* trail) {
   modified_vars_.ClearAndResize(integer_trail_->NumIntegerVariables());
 }
 
+void GenericLiteralWatcher::SavePendingLevelZeroPropagators() {
+  aborted_level_zero_propagators_.Resize(watchers_.size());
+  if (aborted_level_zero_watch_indices_.size() < watchers_.size()) {
+    aborted_level_zero_watch_indices_.resize(watchers_.size());
+  }
+  for (std::deque<int>& queue : queue_by_priority_) {
+    for (const int id : queue) {
+      aborted_level_zero_propagators_.Set(id);
+      in_queue_[id] = false;
+      if (!id_to_watch_indices_[id].empty()) {
+        std::vector<int>& saved = aborted_level_zero_watch_indices_[id];
+        saved.insert(saved.end(), id_to_watch_indices_[id].begin(),
+                     id_to_watch_indices_[id].end());
+        id_to_watch_indices_[id].clear();
+      }
+    }
+    queue.clear();
+  }
+}
+
 bool GenericLiteralWatcher::Propagate(Trail* trail) {
   // Only once per call to Propagate(), if we are at level zero, we might want
   // to call propagators even if the bounds didn't change.
   const int level = trail->CurrentDecisionLevel();
   if (level == 0) {
+    if (!aborted_level_zero_propagators_.PositionsSetAtLeastOnce().empty()) {
+      if (time_limit_->LimitReached()) {
+        // Avoid running propagators while the limit is still reached (which
+        // could invoke IncrementalPropagate() with only newer watch indices).
+        // Capture any newly triggered level-zero propagators/watch indices too.
+        UpdateCallingNeeds(trail);
+        SavePendingLevelZeroPropagators();
+        return true;
+      }
+      for (const int id :
+           aborted_level_zero_propagators_.PositionsSetAtLeastOnce()) {
+        CallOnNextPropagate(id);
+        std::vector<int>& saved = aborted_level_zero_watch_indices_[id];
+        if (!saved.empty()) {
+          std::vector<int>& current = id_to_watch_indices_[id];
+          if (current.empty()) {
+            current.swap(saved);
+          } else {
+            current.insert(current.end(), saved.begin(), saved.end());
+            saved.clear();
+          }
+        }
+      }
+      aborted_level_zero_propagators_.ResetAllToFalse();
+    }
     for (const int id : propagator_ids_to_call_at_level_zero_) {
       CallOnNextPropagate(id);
     }
@@ -2699,14 +2744,15 @@ bool GenericLiteralWatcher::Propagate(Trail* trail) {
   for (int priority = 0; priority < queue_by_priority_.size(); ++priority) {
     // We test the time limit from time to time. This is in order to return in
     // case of slow propagation.
-    //
-    // TODO(user): The queue will not be emptied, but I am not sure the solver
-    // will be left in a usable state. Fix if it becomes needed to resume
-    // the solve from the last time it was interrupted. In particular, we might
-    // want to call UpdateCallingNeeds()?
     if (test_limit > 100) {
       test_limit = 0;
-      if (time_limit_->LimitReached()) break;
+      if (time_limit_->LimitReached()) {
+        integer_trail_->NotifyThatPropagationWasAborted();
+        if (level == 0) {
+          SavePendingLevelZeroPropagators();
+        }
+        return true;
+      }
     }
     if (stop_propagation_callback_ != nullptr && stop_propagation_callback_()) {
       integer_trail_->NotifyThatPropagationWasAborted();
@@ -2778,6 +2824,13 @@ bool GenericLiteralWatcher::Propagate(Trail* trail) {
 
       if (call_again_) {
         CallOnNextPropagate(current_id_);
+        if (time_limit_->LimitReached()) {
+          integer_trail_->NotifyThatPropagationWasAborted();
+          if (level == 0) {
+            SavePendingLevelZeroPropagators();
+          }
+          return true;
+        }
       }
 
       // If the propagator pushed a literal, we exit in order to rerun all SAT

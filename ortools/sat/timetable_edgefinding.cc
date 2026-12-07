@@ -368,11 +368,16 @@ bool TimeTableEdgeFinding::TimeTableEdgeFindingPass() {
                      std::min(window_max, helper_->EndMin(max_task)) -
                          std::max(window_min, helper_->StartMax(max_task)));
 
-        // Compute the new minimum start time of max_task.
+        // Compute the new minimum start time of max_task. Clamp to
+        // StartMax(max_task) + 1 so that we trigger a conflict without
+        // overflowing AffineExpression::GreaterOrEqual() when the window is
+        // overloaded and available_energy is very negative.
         const IntegerValue max_free_size_that_fit =
             available_energy / demands_->DemandMin(max_task);
-        const IntegerValue new_start = CapSubI(
-            window_max - mandatory_size_in_window, max_free_size_that_fit);
+        const IntegerValue new_start =
+            std::min(CapSubI(window_max - mandatory_size_in_window,
+                             max_free_size_that_fit),
+                     helper_->StartMax(max_task) + 1);
 
         // Push and explain only if the new start is bigger than the current
         // one.

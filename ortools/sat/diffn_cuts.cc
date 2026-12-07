@@ -20,7 +20,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
@@ -98,7 +97,7 @@ struct DiffnEnergyEvent : DiffnBaseEvent {
 
   // This method expects all the other fields to have been filled before.
   // It must be called before the EnergyEvent is used.
-  ABSL_MUST_USE_RESULT bool FillEnergyLp(
+  [[nodiscard]] bool FillEnergyLp(
       AffineExpression x_size,
       const util_intops::StrongVector<IntegerVariable, double>& lp_values,
       Model* model) {

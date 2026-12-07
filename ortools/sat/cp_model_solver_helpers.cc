@@ -1586,6 +1586,17 @@ void LoadCpModel(const CpModelProto& model_proto, Model* model) {
              "Initial num_bool: ", sat_solver->NumVariables());
   if (!sat_solver->FinishPropagation()) return unsat();
 
+  if (parameters.polarity_exploit_ls_hints()) {
+    std::vector<std::pair<int, Literal>> proto_to_lit;
+    for (int p = 0; p < mapping->NumProtoVariables(); ++p) {
+      if (mapping->IsBoolean(p)) {
+        proto_to_lit.push_back({p, mapping->Literal(p)});
+      }
+    }
+    model->GetOrCreate<SatDecisionPolicy>()->SetProtoVarToLiteralMapping(
+        std::move(proto_to_lit));
+  }
+
   if (model_proto.has_objective()) {
     // Report the initial objective variable bounds.
     auto* integer_trail = model->GetOrCreate<IntegerTrail>();
@@ -2249,6 +2260,8 @@ SharedClasses::SharedClasses(const CpModelProto* proto, Model* global_model)
       stat_tables(global_model->GetOrCreate<SharedStatTables>()),
       response(global_model->GetOrCreate<SharedResponseManager>()),
       ls_hints(global_model->GetOrCreate<SharedLsSolutionRepository>()),
+      near_feasible(
+          global_model->GetOrCreate<SharedNearFeasibleSolutionRepository>()),
       progress_logger(global_model->GetOrCreate<SolverProgressLogger>()),
       lrat_proof_status(global_model->GetOrCreate<SharedLratProofStatus>()) {
   const SatParameters& params = *global_model->GetOrCreate<SatParameters>();
@@ -2294,6 +2307,7 @@ SharedClasses::SharedClasses(const CpModelProto* proto, Model* global_model)
       !params.interleave_search() || params.num_workers() <= 1;
   response->SetSynchronizationMode(always_synchronize);
   ls_hints->SetSynchronizationMode(always_synchronize);
+  near_feasible->SetSynchronizationMode(always_synchronize);
   if (lp_solutions != nullptr) {
     lp_solutions->SetSynchronizationMode(always_synchronize);
   }
@@ -2311,6 +2325,7 @@ void SharedClasses::RegisterSharedClassesInLocalModel(Model* local_model) {
   // Note that we do not register the logger which is not a shared class.
   local_model->Register<SharedResponseManager>(response);
   local_model->Register<SharedLsSolutionRepository>(ls_hints);
+  local_model->Register<SharedNearFeasibleSolutionRepository>(near_feasible);
   if (shared_tree_manager != nullptr) {
     local_model->Register<SharedTreeManager>(shared_tree_manager.get());
   }
@@ -2361,6 +2376,7 @@ void SharedClasses::LogFinalStatistics() {
   table.push_back({"Solution repositories", "Added", "Queried", "Synchro"});
   response->SolutionPool().AddTableStats(&table);
   table.push_back(ls_hints->TableLineStats());
+  table.push_back(near_feasible->TableLineStats());
   if (lp_solutions != nullptr) {
     table.push_back(lp_solutions->TableLineStats());
   }

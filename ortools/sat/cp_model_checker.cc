@@ -169,7 +169,7 @@ std::string ValidateVariablesUsedInConstraint(const CpModelProto& model,
   return "";
 }
 
-std::string ValidateIntervalsUsedInConstraint(bool after_presolve,
+std::string ValidateIntervalsUsedInConstraint(CpModelValidationMode mode,
                                               const CpModelProto& model,
                                               int c) {
   const ConstraintProto& ct = model.constraints(c);
@@ -178,7 +178,7 @@ std::string ValidateIntervalsUsedInConstraint(bool after_presolve,
       return absl::StrCat("Out of bound interval ", i, " in constraint #", c,
                           " : ", ProtobufShortDebugString(ct));
     }
-    if (after_presolve && i >= c) {
+    if (mode != CpModelValidationMode::kInputModel && i >= c) {
       return absl::StrCat("Interval ", i, " in constraint #", c,
                           " must appear before in the list of constraints :",
                           ProtobufShortDebugString(ct));
@@ -255,8 +255,10 @@ Domain DomainOfRef(const CpModelProto& model, int ref) {
   return RefIsPositive(ref) ? domain : domain.Negation();
 }
 
-std::string ValidateLinearExpression(const CpModelProto& model,
-                                     const LinearExpressionProto& expr) {
+std::string ValidateLinearExpression(
+    const CpModelProto& model, const LinearExpressionProto& expr,
+    int64_t limit = kint64max / 2,
+    std::pair<int64_t, int64_t>* implied_domain = nullptr) {
   if (expr.coeffs_size() != expr.vars_size()) {
     return absl::StrCat("coeffs_size() != vars_size() in linear expression: ",
                         ProtobufShortDebugString(expr));
@@ -267,8 +269,8 @@ std::string ValidateLinearExpression(const CpModelProto& model,
                           ProtobufShortDebugString(expr));
     }
   }
-  if (PossibleIntegerOverflow(model, expr.vars(), expr.coeffs(),
-                              expr.offset())) {
+  if (PossibleIntegerOverflow(model, expr.vars(), expr.coeffs(), expr.offset(),
+                              implied_domain, limit)) {
     return absl::StrCat("Possible overflow in linear expression: ",
                         ProtobufShortDebugString(expr));
   }
@@ -304,7 +306,7 @@ bool AppendToOverflowValidator(const LinearExpressionProto& input,
 
 std::string ValidateLinearConstraint(const CpModelProto& model,
                                      const ConstraintProto& ct,
-                                     bool after_presolve) {
+                                     CpModelValidationMode mode) {
   if (!DomainInProtoIsValid(ct.linear())) {
     return absl::StrCat("Invalid domain in constraint : ",
                         ProtobufShortDebugString(ct));
@@ -325,7 +327,7 @@ std::string ValidateLinearConstraint(const CpModelProto& model,
            ProtobufDebugString(ct);
   }
 
-  if (after_presolve) {
+  if (mode != CpModelValidationMode::kInputModel) {
     // To avoid the need to check for overflow each time we do things like
     // (max|min_rhs) (+|-) (max|min_activity), we assume that the constraints
     // bounds can always be capped by the same bounds as the min/max activity of
@@ -362,9 +364,10 @@ std::string ValidateIntModConstraint(const CpModelProto& model,
   const LinearExpressionProto& expr = ct.int_mod().exprs(0);
   const LinearExpressionProto& mod_expr = ct.int_mod().exprs(1);
   const LinearExpressionProto& target_expr = ct.int_mod().target();
-  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, expr));
-  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, mod_expr));
-  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, target_expr));
+  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, expr, kint64max / 4));
+  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, mod_expr, kint64max / 4));
+  RETURN_IF_NOT_EMPTY(
+      ValidateLinearExpression(model, target_expr, kint64max / 4));
 
   if (MinOfExpression(model, mod_expr) <= 0) {
     return absl::StrCat(
@@ -468,9 +471,12 @@ std::string ValidateIntDivConstraint(const CpModelProto& model,
                         ProtobufShortDebugString(ct));
   }
 
-  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, ct.int_div().exprs(0)));
-  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, ct.int_div().exprs(1)));
-  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, ct.int_div().target()));
+  RETURN_IF_NOT_EMPTY(
+      ValidateLinearExpression(model, ct.int_div().exprs(0), kint64max / 4));
+  RETURN_IF_NOT_EMPTY(
+      ValidateLinearExpression(model, ct.int_div().exprs(1), kint64max / 4));
+  RETURN_IF_NOT_EMPTY(
+      ValidateLinearExpression(model, ct.int_div().target(), kint64max / 4));
 
   // Canonicalize the divisor: merge repeated variables and fold fixed
   // variables into the offset, so that the checks below see the expression
@@ -565,22 +571,24 @@ std::string ValidateElementConstraint(const CpModelProto& model,
     }
   }
 
-  // We need to be able to manipulate expressions like "target - var" without
-  // integer overflow.
+  // We require each expression in an element constraint to fit in
+  // [-kint64max / 4, kint64max / 4] so that pairwise combinations such as
+  // "target - expr" cannot overflow.
   if (!element.vars().empty()) {
-    LinearExpressionProto overflow_detection;
-    overflow_detection.add_vars(element.target());
-    overflow_detection.add_coeffs(1);
-    overflow_detection.add_vars(/*dummy*/ 0);
-    overflow_detection.add_coeffs(-1);
+    if (PossibleIntegerOverflow(model, {element.target()}, {1}, /*offset=*/0,
+                                /*implied_domain=*/nullptr, kint64max / 4)) {
+      return absl::StrCat(
+          "Domain of the variables involved in element constraint may cause "
+          "overflow",
+          ProtobufShortDebugString(ct));
+    }
     for (const int ref : element.vars()) {
       if (!VariableIndexIsValid(model, ref)) {
         return absl::StrCat("Element vars must be valid variables: ",
                             ProtobufShortDebugString(ct));
       }
-      overflow_detection.set_vars(1, ref);
-      if (PossibleIntegerOverflow(model, overflow_detection.vars(),
-                                  overflow_detection.coeffs())) {
+      if (PossibleIntegerOverflow(model, {ref}, {1}, /*offset=*/0,
+                                  /*implied_domain=*/nullptr, kint64max / 4)) {
         return absl::StrCat(
             "Domain of the variables involved in element constraint may cause "
             "overflow",
@@ -592,19 +600,10 @@ std::string ValidateElementConstraint(const CpModelProto& model,
   if (in_linear_format) {
     RETURN_IF_NOT_EMPTY(
         ValidateLinearExpression(model, element.linear_index()));
-    RETURN_IF_NOT_EMPTY(
-        ValidateLinearExpression(model, element.linear_target()));
+    RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, element.linear_target(),
+                                                 kint64max / 4));
     for (const LinearExpressionProto& expr : element.exprs()) {
-      RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, expr));
-      LinearExpressionProto overflow_detection = ct.element().linear_target();
-      if (!AppendToOverflowValidator(expr, &overflow_detection, -1) ||
-          PossibleIntegerOverflow(model, overflow_detection.vars(),
-                                  overflow_detection.coeffs(),
-                                  overflow_detection.offset())) {
-        return absl::StrCat(
-            "Domain of the variables involved in element constraint may cause "
-            "overflow");
-      }
+      RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, expr, kint64max / 4));
     }
   }
 
@@ -862,13 +861,34 @@ std::string ValidateCumulativeConstraint(const CpModelProto& model,
                         ProtobufShortDebugString(ct));
   }
 
-  RETURN_IF_NOT_EMPTY(
-      ValidateLinearExpression(model, ct.cumulative().capacity()));
-  for (const LinearExpressionProto& demand : ct.cumulative().demands()) {
-    RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, demand));
+  const LinearExpressionProto& capacity = ct.cumulative().capacity();
+  RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, capacity));
+  if (capacity.vars_size() > 1) {
+    return absl::StrCat(
+        "capacity ", ProtobufDebugString(capacity),
+        " must be affine or constant in constraint: ", ProtobufDebugString(ct));
   }
 
+  // Check that the linear expression `sum_i demands[i] - capacity` satisfies
+  // the LinearExpressionProto overflow precondition with limit kint64max / 2.
+  LinearOverflowChecker checker;
+  auto add_expr_terms = [&](const LinearExpressionProto& expr, int64_t sign) {
+    for (int i = 0; i < expr.vars_size(); ++i) {
+      const auto& var_proto = model.variables(expr.vars(i));
+      const int64_t min_domain = var_proto.domain(0);
+      const int64_t max_domain = var_proto.domain(var_proto.domain_size() - 1);
+      int64_t coeff;
+      if (operations_research::MulIntoOverflow(expr.coeffs(i), sign, &coeff) ||
+          !checker.AddTerm(coeff, min_domain, max_domain)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  bool overflow = !add_expr_terms(capacity, -1);
+  int64_t total_offset = -capacity.offset();
   for (const LinearExpressionProto& demand_expr : ct.cumulative().demands()) {
+    RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, demand_expr));
     if (MinOfExpression(model, demand_expr) < 0) {
       return absl::StrCat(
           "Demand ", ProtobufDebugString(demand_expr),
@@ -879,23 +899,15 @@ std::string ValidateCumulativeConstraint(const CpModelProto& model,
                           " must be affine or constant in constraint: ",
                           ProtobufDebugString(ct));
     }
-  }
-  if (ct.cumulative().capacity().vars_size() > 1) {
-    return absl::StrCat(
-        "capacity ", ProtobufDebugString(ct.cumulative().capacity()),
-        " must be affine or constant in constraint: ", ProtobufDebugString(ct));
-  }
-
-  int64_t sum_max_demands = 0;
-  for (const LinearExpressionProto& demand_expr : ct.cumulative().demands()) {
-    const int64_t demand_max = MaxOfExpression(model, demand_expr);
-    DCHECK_GE(demand_max, 0);
-    sum_max_demands = CapAdd(sum_max_demands, demand_max);
-    if (sum_max_demands == kint64max) {
-      return absl::StrCat(
-          "The sum of max demands does not fit on an int64_t in constraint: ",
-          ProtobufDebugString(ct));
+    if (!overflow) {
+      overflow = !add_expr_terms(demand_expr, 1) ||
+                 AddIntoOverflow(demand_expr.offset(), &total_offset);
     }
+  }
+  if (overflow || !checker.CheckOffset(total_offset)) {
+    return absl::StrCat(
+        "Possible overflow in sum(demands) - capacity in constraint: ",
+        ProtobufDebugString(ct));
   }
 
   return "";
@@ -936,20 +948,9 @@ std::string ValidateReservoirConstraint(const CpModelProto& model,
         ProtobufShortDebugString(ct));
   }
   for (const LinearExpressionProto& expr : ct.reservoir().time_exprs()) {
-    RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, expr));
-    // We want to be able to safely put time_exprs[i]-time_exprs[j] in a linear.
-    // This requires the sum_max - sum_min value of PossibleIntegerOverflow() to
-    // be less than kint64max / 4 for the terms of each expression.
-    std::pair<int64_t, int64_t> terms_bounds;
-    if (MinOfExpression(model, expr) <= -kint64max / 4 ||
-        MaxOfExpression(model, expr) >= kint64max / 4 ||
-        PossibleIntegerOverflow(model, expr.vars(), expr.coeffs(), 0,
-                                &terms_bounds) ||
-        terms_bounds.second - terms_bounds.first >= kint64max / 4) {
-      return absl::StrCat(
-          "Potential integer overflow on time_expr of a reservoir: ",
-          ProtobufShortDebugString(ct));
-    }
+    // We want to be able to safely put time_exprs[i] - time_exprs[j] in a
+    // linear constraint.
+    RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, expr, kint64max / 4));
   }
   for (const LinearExpressionProto& expr : ct.reservoir().level_changes()) {
     RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, expr));
@@ -1204,15 +1205,14 @@ LinearOverflowChecker::TermContributions(int64_t coeff, int64_t min_domain,
                         std::max(int64_t{0}, std::max(prod1, prod2)));
 }
 
-bool LinearOverflowChecker::SumsAreValid(int64_t sum_min, int64_t sum_max) {
+bool LinearOverflowChecker::SumsAreValid() const {
   // In addition to computing the min/max possible sum, we also often compare
   // it with the constraint bounds, so we do not want max - min to overflow.
   // We might also create an intermediate variable to represent the sum.
   //
   // Note that it is important to be symmetric here, as we do not want expr to
   // pass but not -expr!
-  return sum_min >= -kint64max / 2 && sum_max <= kint64max / 2 &&
-         sum_max - sum_min <= kint64max / 2;
+  return sum_min >= -limit && sum_max <= limit && sum_max - sum_min <= limit;
 }
 
 bool LinearOverflowChecker::AddTerm(int64_t coeff, int64_t min_domain,
@@ -1221,7 +1221,7 @@ bool LinearOverflowChecker::AddTerm(int64_t coeff, int64_t min_domain,
   if (!contributions.has_value()) return false;
   sum_min = CapAdd(sum_min, contributions->first);
   sum_max = CapAdd(sum_max, contributions->second);
-  return SumsAreValid(sum_min, sum_max);
+  return SumsAreValid();
 }
 
 bool LinearOverflowChecker::CheckOffset(int64_t offset) const {
@@ -1229,27 +1229,28 @@ bool LinearOverflowChecker::CheckOffset(int64_t offset) const {
   int64_t max_with_offset = sum_max;
   if (offset > 0) {
     return !AddIntoOverflow(offset, &max_with_offset) &&
-           max_with_offset <= kint64max / 2;
+           max_with_offset <= limit;
   }
   return !AddIntoOverflow(offset, &min_with_offset) &&
-         min_with_offset >= -kint64max / 2;
+         min_with_offset >= -limit;
 }
 
 bool PossibleIntegerOverflow(const CpModelProto& model,
                              absl::Span<const int> vars,
                              absl::Span<const int64_t> coeffs, int64_t offset,
-                             std::pair<int64_t, int64_t>* implied_domain) {
+                             std::pair<int64_t, int64_t>* implied_domain,
+                             int64_t limit) {
   // The terms, without the offset, must satisfy the same preconditions as the
   // terms of a linear constraint. In addition, the sum of the offset and of any
-  // subset of the terms must be in [-kint64max / 2, kint64max / 2]. Note that
-  // the width of this range of partial sums is not bounded by kint64max / 2,
-  // unlike the width of the range of partial sums of the terms.
+  // subset of the terms must be in [-limit, limit]. Note that the width of this
+  // range of partial sums is not bounded by `limit`, unlike the width of the
+  // range of partial sums of the terms.
   //
   // Unlike a bound on this width, these preconditions are preserved when a term
   // is replaced with an affine relation, provided that the representative is
   // chosen as in PresolveContext::StoreAffineRelation(). They are also
   // preserved when a fixed term is moved to the offset.
-  LinearOverflowChecker checker;
+  LinearOverflowChecker checker{.limit = limit};
   for (int i = 0; i < vars.size(); ++i) {
     const int ref = vars[i];
     CHECK(RefIsPositive(ref));
@@ -1270,22 +1271,26 @@ bool PossibleIntegerOverflow(const CpModelProto& model,
   return false;
 }
 
-std::string ValidateCpModel(const CpModelProto& model, bool after_presolve) {
+std::string ValidateCpModel(const CpModelProto& model,
+                            CpModelValidationMode mode) {
   int64_t int128_overflow = 0;
   for (int v = 0; v < model.variables_size(); ++v) {
     RETURN_IF_NOT_EMPTY(ValidateIntegerVariable(model, v));
 
-    const auto& domain = model.variables(v).domain();
-    const int64_t min = domain[0];
-    const int64_t max = domain[domain.size() - 1];
-    int128_overflow = CapAdd(
-        int128_overflow, std::max({std::abs(min), std::abs(max), max - min}));
+    if (mode != CpModelValidationMode::kMappingModel) {
+      const auto& domain = model.variables(v).domain();
+      const int64_t min = domain[0];
+      const int64_t max = domain[domain.size() - 1];
+      int128_overflow = CapAdd(
+          int128_overflow, std::max({std::abs(min), std::abs(max), max - min}));
+    }
   }
 
   // We require this precondition so that we can take any linear combination of
   // variables with coefficients in int64_t and compute the activity on an
   // int128 with no overflow. This is useful during cut computation.
-  if (int128_overflow == kint64max) {
+  if (mode != CpModelValidationMode::kMappingModel &&
+      int128_overflow == kint64max) {
     return "The sum of all variable domains does not fit on an int64_t. This "
            "is needed to prevent overflows.";
   }
@@ -1307,17 +1312,16 @@ std::string ValidateCpModel(const CpModelProto& model, bool after_presolve) {
       case ConstraintProto::ConstraintCase::kBoolXor:
         break;
       case ConstraintProto::ConstraintCase::kLinear:
-        RETURN_IF_NOT_EMPTY(
-            ValidateLinearConstraint(model, ct, after_presolve));
+        RETURN_IF_NOT_EMPTY(ValidateLinearConstraint(model, ct, mode));
         break;
-      case ConstraintProto::ConstraintCase::kLinMax: {
-        RETURN_IF_NOT_EMPTY(
-            ValidateLinearExpression(model, ct.lin_max().target()));
+      case ConstraintProto::ConstraintCase::kLinMax:
+        RETURN_IF_NOT_EMPTY(ValidateLinearExpression(
+            model, ct.lin_max().target(), kint64max / 4));
         for (const LinearExpressionProto& expr : ct.lin_max().exprs()) {
-          RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, expr));
+          RETURN_IF_NOT_EMPTY(
+              ValidateLinearExpression(model, expr, kint64max / 4));
         }
         break;
-      }
       case ConstraintProto::ConstraintCase::kIntProd:
         RETURN_IF_NOT_EMPTY(ValidateIntProdConstraint(model, ct));
         break;
@@ -1375,8 +1379,7 @@ std::string ValidateCpModel(const CpModelProto& model, bool after_presolve) {
 
   // Extra validation for constraints using intervals.
   for (const int c : constraints_using_intervals) {
-    RETURN_IF_NOT_EMPTY(
-        ValidateIntervalsUsedInConstraint(after_presolve, model, c));
+    RETURN_IF_NOT_EMPTY(ValidateIntervalsUsedInConstraint(mode, model, c));
 
     const ConstraintProto& ct = model.constraints(c);
     switch (ct.constraint_case()) {
@@ -1393,7 +1396,7 @@ std::string ValidateCpModel(const CpModelProto& model, bool after_presolve) {
     }
   }
 
-  if (!after_presolve && model.has_objective() &&
+  if (mode == CpModelValidationMode::kInputModel && model.has_objective() &&
       model.has_floating_point_objective()) {
     return "A model cannot have both an objective and a floating point "
            "objective.";

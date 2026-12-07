@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -438,6 +439,46 @@ TEST(PresolveCpModelTest, IntProdCoeffDividesTarget) {
   const CpModelProto presolved_model =
       PresolveOneConstraint(initial_model, /*constraint_index=*/0);
   EXPECT_THAT(presolved_model, testing::EqualsProto(expected_presolved_model));
+}
+
+TEST(PresolveCpModelTest, IntProdTargetAlsoInExprsWithConstantFactor) {
+  struct TestCase {
+    int64_t lb;
+    int64_t ub;
+    int64_t factor;
+  };
+  for (const TestCase& tc : std::vector<TestCase>{
+           {0, 3, 3},
+           {-3, 0, -3},
+           {-2, 0, -2},
+           {-4, 0, -4},
+           {0, 6, 3},
+           {-3, 3, 3},
+       }) {
+    CpModelProto working_model;
+    FillDomainInProto(Domain(tc.lb, tc.ub), working_model.add_variables());
+    auto* int_prod = working_model.add_constraints()->mutable_int_prod();
+    int_prod->mutable_target()->add_vars(0);
+    int_prod->mutable_target()->add_coeffs(1);
+    auto* expr1 = int_prod->add_exprs();
+    expr1->add_vars(0);
+    expr1->add_coeffs(tc.factor);
+    auto* expr2 = int_prod->add_exprs();
+    expr2->add_vars(0);
+    expr2->add_coeffs(1);
+
+    CpModelProto mapping_model;
+    Model model;
+    PresolveContext context(&model, &working_model, &mapping_model);
+    CpConstraintPresolver presolver(&context);
+    ASSERT_EQ(context.InitializeNewDomains(), kOk);
+    ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+    ASSERT_EQ(presolver.PresolveOneConstraint(0), kOk);
+    ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+    const AffineRelation::Relation r = context.GetAffineRelation(0);
+    ASSERT_TRUE(context.IsFixed(r.representative));
+    EXPECT_EQ(r.coeff * context.FixedValue(r.representative) + r.offset, 0);
+  }
 }
 
 TEST(PresolveCpModelTest, RemoveNonUsefulTerms) {
@@ -1944,6 +1985,63 @@ TEST(PresolveCpModelTest,
   EXPECT_FALSE(has_cumulative);
 }
 
+TEST(PresolveCpModelTest, CumulativeWithNewlyAbsentOptionalInterval) {
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 2 ] }
+    constraints {
+      enforcement_literal: 0
+      interval {
+        start {}
+        size { offset: 1 }
+        end { offset: 1 }
+      }
+    }
+    constraints {
+      enforcement_literal: 0
+      interval {
+        start { offset: 1 }
+        size { offset: 1 }
+        end { offset: 2 }
+      }
+    }
+    constraints {
+      interval {
+        start {}
+        size { offset: 1 }
+        end { offset: 1 }
+      }
+    }
+    constraints {
+      cumulative {
+        capacity {}
+        intervals: [ 0, 1 ]
+        demands { vars: 1 coeffs: 1 }
+        demands { offset: 1 }
+      }
+    }
+    constraints {
+      cumulative {
+        capacity { vars: 1 coeffs: 1 }
+        intervals: [ 2 ]
+        demands { offset: 2 }
+      }
+    }
+  )pb");
+
+  CpModelProto mapping_model;
+  Model model;
+  PresolveContext context(&model, &working_model, &mapping_model);
+  CpConstraintPresolver presolver(&context);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+  EXPECT_EQ(presolver.PresolveOneConstraint(/*c=*/3), kOk);
+  EXPECT_EQ(presolver.PresolveOneConstraint(/*c=*/4), kOk);
+  EXPECT_TRUE(context.IsFixed(0));
+  EXPECT_EQ(context.FixedValue(0), 0);
+  EXPECT_EQ(context.DomainOf(1), Domain(2));
+}
+
 TEST(PresolveCpModelTest,
      PropagateDomainsInLinearKeepsMultiEnforcedNonBooleansUnsplit) {
   // Minimum activity of 2*b0 - 3*b1 + 4*y0 - 5*y1 with b_j in [0, 1] and y_j in
@@ -2197,6 +2295,76 @@ TEST(PresolveCpModelTest, FixVariablesExceedingRhsFixesVariableToBound) {
   EXPECT_THAT(presolved.variables(9).domain(), ElementsAre(3, 4));
 }
 
+TEST(PresolveCpModelTest, FixVariablesExceedingRhsDetectsInfeasible) {
+  // PropagateDomainsInLinear narrows x9 from {0, 10, 11} to [10, 11], raising
+  // min_activity from 0 to 100 and reducing the upper-bound slack to 28.
+  // FixVariablesExceedingRhs fixes x7 = x8 = 0 (coeff 30 > 28), leaving
+  // 2*(x0+...+x5) + 3*x6 + 10*x9 in [126, 128], whose max_activity is 125 < 126
+  // (infeasible, with gcd == 1 so CanonicalizeConstraint keeps the constraint).
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 0, 10, 11 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 ]
+        coeffs: [ 2, 2, 2, 2, 2, 2, 3, 30, 30, 10 ]
+        domain: [ 126, 128 ]
+      }
+    }
+  )pb");
+
+  CpModelProto working_model = initial_model;
+  CpModelProto mapping_model;
+  Model model;
+  model.GetOrCreate<SatParameters>()
+      ->set_keep_all_feasible_solutions_in_presolve(true);
+  PresolveContext context(&model, &working_model, &mapping_model);
+  CpConstraintPresolver presolver(&context);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(presolver.PresolveOneConstraint(0), kUnsat);
+}
+
+TEST(PresolveCpModelTest, FixVariablesExceedingRhsClearsTriviallyTrue) {
+  // PropagateDomainsInLinear narrows x9 from {0, 1, 10} to [0, 1], raising
+  // min_activity from -100 to -10 and reducing the upper-bound slack to 28.
+  // FixVariablesExceedingRhs fixes x7 = x8 = 0 (coeff 30 > 28), leaving
+  // 2*(x0+...+x5) + 3*x6 - 10*x9 in [-24, 18], which is trivially true since
+  // its activity lies in [-10, 15].
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1, 10, 10 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 ]
+        coeffs: [ 2, 2, 2, 2, 2, 2, 3, 30, 30, -10 ]
+        domain: [ -24, 18 ]
+      }
+    }
+  )pb");
+
+  const CpModelProto presolved = PresolveOneConstraint(initial_model, 0);
+  EXPECT_THAT(presolved.variables(7).domain(), ElementsAre(0, 0));
+  EXPECT_THAT(presolved.variables(8).domain(), ElementsAre(0, 0));
+  EXPECT_THAT(presolved.variables(9).domain(), ElementsAre(0, 1));
+  EXPECT_EQ(presolved.constraints_size(), 0);
+}
+
 TEST(PresolveCpModelTest, LowerThanCoeffStrengtheningPhaseBUpperAndLowerBound) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 1, 2 ] }
@@ -2362,7 +2530,7 @@ TEST(PresolveCpModelTest,
       linear {
         vars: [ 1 ]
         coeffs: [ 1 ]
-        domain: [ 0, 0, 4, 8 ]
+        domain: [ 0, 0, 4, 4, 6, 6, 8, 8 ]
       }
     }
     constraints {
@@ -3143,7 +3311,6 @@ TEST(PresolveCpModelTest,
                 domain: [ 10, 10 ]
               )pb"));
 }
-
 TEST(PresolveCpModelTest,
      PropagateDomainsInLinearCanonicalizesOtherConstraintsBeforeSubstitution) {
   // v0 is implied free in c0 (v0 + v1 + v2 == 10 with v0 in [0, 10] and v1, v2
@@ -3290,63 +3457,75 @@ TEST(PresolveCpModelTest,
               )pb"));
 }
 
-TEST(PresolveCpModelTest, CumulativeWithNewlyAbsentOptionalInterval) {
-  CpModelProto working_model = ParseTestProto(R"pb(
-    variables { domain: [ 0, 1 ] }
-    variables { domain: [ 0, 2 ] }
-    constraints {
-      enforcement_literal: 0
-      interval {
-        start {}
-        size { offset: 1 }
-        end { offset: 1 }
-      }
-    }
-    constraints {
-      enforcement_literal: 0
-      interval {
-        start { offset: 1 }
-        size { offset: 1 }
-        end { offset: 2 }
-      }
-    }
-    constraints {
-      interval {
-        start {}
-        size { offset: 1 }
-        end { offset: 1 }
-      }
-    }
-    constraints {
-      cumulative {
-        capacity {}
-        intervals: [ 0, 1 ]
-        demands { vars: 1 coeffs: 1 }
-        demands { offset: 1 }
-      }
-    }
-    constraints {
-      cumulative {
-        capacity { vars: 1 coeffs: 1 }
-        intervals: [ 2 ]
-        demands { offset: 2 }
-      }
-    }
-  )pb");
+TEST(PresolveCpModelTest, SkipsLinearConversionsThatWouldOverflow) {
+  // 1. Enforced PresolveIntProd with saturated constant_factor (kint64min via
+  // two fixed factors -2^31 * 2^32) must not trigger UB or unsound rewrite.
+  {
+    CpModelProto working_model;
+    FillDomainInProto(Domain(0, 1), working_model.add_variables());
+    FillDomainInProto(Domain(0, 10), working_model.add_variables());
+    FillDomainInProto(Domain(-10, 10), working_model.add_variables());
+    ConstraintProto* ct = working_model.add_constraints();
+    ct->add_enforcement_literal(0);
+    auto* int_prod = ct->mutable_int_prod();
+    int_prod->mutable_target()->add_vars(1);
+    int_prod->mutable_target()->add_coeffs(1);
+    auto* v = int_prod->add_exprs();
+    v->add_vars(2);
+    v->add_coeffs(1);
+    int_prod->add_exprs()->set_offset(-(int64_t{1} << 31));
+    int_prod->add_exprs()->set_offset(int64_t{1} << 32);
+    working_model.mutable_objective()->add_vars(0);
+    working_model.mutable_objective()->add_coeffs(-1);
+    working_model.mutable_objective()->add_vars(1);
+    working_model.mutable_objective()->add_coeffs(1);
 
-  CpModelProto mapping_model;
-  Model model;
-  PresolveContext context(&model, &working_model, &mapping_model);
-  CpConstraintPresolver presolver(&context);
-  ASSERT_EQ(context.InitializeNewDomains(), kOk);
-  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
-  EXPECT_EQ(presolver.PresolveOneConstraint(/*c=*/3), kOk);
-  EXPECT_EQ(presolver.PresolveOneConstraint(/*c=*/4), kOk);
-  EXPECT_TRUE(context.IsFixed(0));
-  EXPECT_EQ(context.FixedValue(0), 0);
-  EXPECT_EQ(context.DomainOf(1), Domain(2));
+    CpModelProto mapping_model;
+    Model model;
+    PresolveContext context(&model, &working_model, &mapping_model);
+    CpConstraintPresolver presolver(&context);
+    ASSERT_EQ(context.InitializeNewDomains(), kOk);
+    context.ReadObjectiveFromProto();
+    ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+    EXPECT_EQ(presolver.PresolveOneConstraint(0), kOk);
+    EXPECT_EQ(working_model.constraints(0).constraint_case(),
+              ConstraintProto::kIntProd);
+  }
+
+  // 2. PresolveCumulativeIntervals: merging two variable demands x, y in
+  // [0, kQuarter] on an identical interval passes ValidateCpModel (sum <=
+  // kint64max / 2), but defining `var == x + y` has span 4 * kQuarter >
+  // kint64max / 2, so NewIntVarWithDefinition returns -1 and both demands
+  // remain unmerged.
+  {
+    constexpr int64_t kQuarter = std::numeric_limits<int64_t>::max() / 4 - 10;
+    CpModelProto working_model;
+    FillDomainInProto(Domain(0, kQuarter), working_model.add_variables());
+    FillDomainInProto(Domain(0, kQuarter), working_model.add_variables());
+    auto* iv = working_model.add_constraints()->mutable_interval();
+    iv->mutable_start()->set_offset(0);
+    iv->mutable_size()->set_offset(5);
+    iv->mutable_end()->set_offset(5);
+    auto* cum = working_model.add_constraints()->mutable_cumulative();
+    cum->mutable_capacity()->set_offset(kQuarter);
+    for (int var : {0, 1}) {
+      cum->add_intervals(0);
+      auto* demand = cum->add_demands();
+      demand->add_vars(var);
+      demand->add_coeffs(1);
+    }
+
+    CpModelProto mapping_model;
+    Model model;
+    PresolveContext context(&model, &working_model, &mapping_model);
+    CpConstraintPresolver presolver(&context);
+    ASSERT_EQ(context.InitializeNewDomains(), kOk);
+    ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+    EXPECT_EQ(presolver.PresolveOneConstraint(1), kOk);
+    EXPECT_EQ(working_model.variables_size(), 2);
+    EXPECT_EQ(working_model.constraints(1).cumulative().intervals_size(), 2);
+  }
 }
-
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

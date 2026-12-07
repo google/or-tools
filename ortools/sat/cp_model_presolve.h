@@ -316,7 +316,9 @@ class CpModelPresolver {
   // efficient than the two watcher literal scheme for clauses. Investigate!
   FeasibilityStatus MergeClauses();
 
-  FeasibilityStatus EncodeAllAffineRelations();
+  // Moves all remaining unused non-representative affine variables to
+  // `mapping_model_` and clears `kAffineRelationConstraint` markers.
+  FeasibilityStatus FinalizeAffineRelations();
 
   void MaybePermuteVariablesRandomly(std::vector<int>& mapping);
   CpSolverStatus LogAndValidatePresolvedModel();

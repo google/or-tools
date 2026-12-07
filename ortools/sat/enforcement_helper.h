@@ -16,7 +16,6 @@
 
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/types/span.h"
 #include "ortools/sat/enforcement.h"
 #include "ortools/sat/integer.h"
@@ -50,25 +49,24 @@ class EnforcementHelper {
 
   // Try to propagate when the enforced constraint is not satisfiable.
   // This is currently in O(enforcement_size).
-  ABSL_MUST_USE_RESULT bool PropagateWhenFalse(
+  [[nodiscard]] bool PropagateWhenFalse(
       EnforcementId id, absl::Span<const Literal> literal_reason,
       absl::Span<const IntegerLiteral> integer_reason);
 
-  ABSL_MUST_USE_RESULT bool Enqueue(
+  [[nodiscard]] bool Enqueue(EnforcementId id, IntegerLiteral i_lit,
+                             absl::Span<const Literal> literal_reason,
+                             absl::Span<const IntegerLiteral> integer_reason);
+
+  [[nodiscard]] bool SafeEnqueue(
       EnforcementId id, IntegerLiteral i_lit,
-      absl::Span<const Literal> literal_reason,
       absl::Span<const IntegerLiteral> integer_reason);
 
-  ABSL_MUST_USE_RESULT bool SafeEnqueue(
-      EnforcementId id, IntegerLiteral i_lit,
-      absl::Span<const IntegerLiteral> integer_reason);
-
-  ABSL_MUST_USE_RESULT bool ConditionalEnqueue(
+  [[nodiscard]] bool ConditionalEnqueue(
       EnforcementId id, Literal lit, IntegerLiteral i_lit,
       absl::Span<const Literal> literal_reason,
       absl::Span<const IntegerLiteral> integer_reason);
 
-  ABSL_MUST_USE_RESULT bool EnqueueLiteral(
+  [[nodiscard]] bool EnqueueLiteral(
       EnforcementId id, Literal literal,
       absl::Span<const Literal> literal_reason,
       absl::Span<const IntegerLiteral> integer_reason);

@@ -56,6 +56,7 @@ struct SharedClasses {
   SharedStatTables* const stat_tables;
   SharedResponseManager* const response;
   SharedLsSolutionRepository* const ls_hints;
+  SharedNearFeasibleSolutionRepository* const near_feasible;
   SolverProgressLogger* const progress_logger;
   SharedLratProofStatus* const lrat_proof_status;
 
