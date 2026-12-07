@@ -865,7 +865,8 @@ class CompiledReservoirConstraint : public CompiledConstraint {
 
   // This is filled by BuildProfileAndReturnViolation() and corresponds to the
   // value in the current solution.
-  int64_t capacity_value_;
+  bool is_enforced_ = false;
+  int64_t capacity_value_ = 0;
   std::vector<int64_t> time_values_;
   std::vector<int64_t> demand_values_;
   TimeLimit* time_limit_;

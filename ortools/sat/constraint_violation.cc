@@ -2652,10 +2652,12 @@ int64_t CompiledReservoirConstraint::ComputeViolation(
     absl::Span<const int64_t> solution) {
   for (const int lit : enforcement_literals_) {
     if (!LiteralValue(lit, solution)) {
+      is_enforced_ = false;
       violation_ = 0;
       return 0;
     }
   }
+  is_enforced_ = true;
   violation_ = BuildProfileAndReturnViolation(solution);
   return violation_;
 }
@@ -2718,6 +2720,10 @@ int64_t CompiledReservoirConstraint::IncrementalViolation(
     if (!LiteralValue(lit, solution)) {
       return 0;
     }
+  }
+  if (!is_enforced_) {
+    // The profile was not populated when previously unenforced.
+    return BuildProfileAndReturnViolation(solution);
   }
   const int64_t capacity = ExprValue(capacity_, solution);
   profile_delta_.clear();
@@ -2863,6 +2869,9 @@ std::vector<int> CompiledReservoirConstraint::UsedVariables(
   }
   for (const int var : capacity_.vars()) {
     result.push_back(PositiveRef(var));
+  }
+  for (const int lit : enforcement_literals_) {
+    result.push_back(PositiveRef(lit));
   }
   gtl::STLSortAndRemoveDuplicates(&result);
   result.shrink_to_fit();
