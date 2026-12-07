@@ -2263,6 +2263,8 @@ SatSolver::Status IntegerSearchHelper::SolveIntegerProblem() {
         // Note that to properly count the num_times, we do not want to move
         // this function, but actually call that copy.
         if (!GetDecision(heuristics.next_decision_override, &decision)) {
+          if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
+          if (!BeforeTakingDecision()) return sat_solver_->UnsatStatus();
           continue;
         }
         if (decision == kNoLiteralIndex) {
@@ -2272,6 +2274,8 @@ SatSolver::Status IntegerSearchHelper::SolveIntegerProblem() {
       if (decision == kNoLiteralIndex) {
         if (!GetDecision(heuristics.decision_policies[heuristics.policy_index],
                          &decision)) {
+          if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
+          if (!BeforeTakingDecision()) return sat_solver_->UnsatStatus();
           continue;
         }
       }
