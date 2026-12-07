@@ -18,6 +18,8 @@
 
 #include <cstdint>
 
+#include "ortools/base/options.h"
+
 #if defined(_MSC_VER)
 #include <io.h>
 #define access _access
@@ -47,7 +49,12 @@ class CFile : public File {
 
   // Reads "size" bytes to buf from file, buf should be pre-allocated.
   size_t Read(void* buf, size_t size) override {
-    return fread(buf, 1, size, f_);
+    if (f_ == nullptr) return 0;
+    const size_t n = fread(buf, 1, size, f_);
+    if (n < size && ferror(f_) != 0) {
+      read_error_ = true;
+    }
+    return n;
   }
 
   // Writes "size" bytes of buf to file, buf should be pre-allocated.
@@ -58,6 +65,10 @@ class CFile : public File {
   // Closes the file and delete the underlying FILE* descriptor.
   absl::Status Close(int /*flags*/) override {
     absl::Status status;
+    if (read_error_) {
+      status = absl::InternalError(
+          absl::StrCat("Error while reading file '", name_, "'"));
+    }
     if (f_ == nullptr) {
       return status;
     }
@@ -86,6 +97,7 @@ class CFile : public File {
 
  private:
   FILE* f_;
+  bool read_error_ = false;
 };
 
 }  // namespace

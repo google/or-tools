@@ -13,6 +13,7 @@
 
 #include "ortools/base/helpers.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>  // NOLINT
 #include <string>
@@ -27,6 +28,7 @@
 #include "google/protobuf/message.h"
 #include "google/protobuf/text_format.h"
 #include "ortools/base/file.h"
+#include "ortools/base/options.h"
 
 #ifdef ABSL_HAVE_EXCEPTIONS
 #include <exception>
@@ -72,6 +74,39 @@ absl::Status WriteString(File* file, absl::string_view contents,
   return absl::Status(
       absl::StatusCode::kInvalidArgument,
       absl::StrCat("Could not write ", contents.size(), " bytes"));
+}
+
+absl::Status ReadToBuffer(File* file, char* content, int64_t length,
+                          int64_t* bytes_read, const Options& options) {
+  const auto set_read_bytes = [&bytes_read](int64_t value) {
+    if (bytes_read != nullptr) *bytes_read = value;
+  };
+  set_read_bytes(-1);
+  if (file == nullptr || length < 0 || (length > 0 && content == nullptr)) {
+    return absl::InvalidArgumentError("Invalid arguments to ReadToBuffer");
+  }
+  if (options == Defaults()) {
+    // Nothing extra to validate for Defaults().
+  } else if (options == PartialRead()) {
+    if (bytes_read == nullptr) {
+      return absl::InvalidArgumentError(
+          "bytes_read must be non-null if partial reads are requested");
+    }
+  } else {
+    return absl::InvalidArgumentError(
+        "ReadToBuffer only supports Defaults() and PartialRead()");
+  }
+  if (length == 0) {
+    set_read_bytes(0);
+    return absl::OkStatus();
+  }
+  const int64_t read_bytes =
+      static_cast<int64_t>(file->Read(content, static_cast<size_t>(length)));
+  set_read_bytes(read_bytes);
+  if (options == PartialRead() ? read_bytes == 0 : read_bytes < length) {
+    return absl::OutOfRangeError("End of file reached");
+  }
+  return absl::OkStatus();
 }
 
 absl::Status SetContents(absl::string_view file_name,

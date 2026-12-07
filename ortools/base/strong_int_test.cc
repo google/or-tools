@@ -980,9 +980,8 @@ TEST(StrongIntTest, TestConversion) {
 // static_cast<ValueType>(init_value) in the _constexpr_ constructor body.
 template <typename T>
 struct StrongIntTestHelper {
-  template <typename U, typename = typename std::enable_if<
-                            std::is_constructible<StrongInt<void, T>, U>::value,
-                            void>::type>
+  template <typename U>
+    requires std::is_constructible_v<StrongInt<void, T>, U>
   StrongIntTestHelper(U /*x*/) {}  // NOLINT
 };
 

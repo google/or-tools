@@ -41,6 +41,9 @@ absl::Status SetContents(absl::string_view file_name,
 absl::Status WriteString(File* file, absl::string_view contents,
                          Options options);
 
+absl::Status ReadToBuffer(File* file, char* content, int64_t length,
+                          int64_t* bytes_read, const Options& options);
+
 absl::StatusOr<int64_t> GetSize(absl::string_view path,
                                 const file::Options& options);
 

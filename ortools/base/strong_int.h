@@ -255,6 +255,11 @@ struct IsStrongInt<StrongInt<Ts...>> : public std::true_type {};
 template <typename T>
 inline constexpr bool IsStrongIntV = IsStrongInt<T>::value;
 
+namespace internal {
+template <typename From, typename To>
+concept StaticCastableTo = requires(From from) { static_cast<To>(from); };
+}  // namespace internal
+
 // Holds a google3-supported integer value (of type NativeType) and behaves as
 // a NativeType by exposing assignment, unary, comparison, and arithmetic
 // operators.
@@ -311,11 +316,10 @@ class StrongInt {
       : value_(
             StrongIntConvert(arg, static_cast<StrongInt*>(nullptr)).value()) {}
 
-  // Explicit initialization from a numeric primitive.
-  template <
-      class T,
-      class = std::enable_if_t<std::is_same_v<
-          decltype(static_cast<ValueType>(std::declval<T>())), ValueType>>>
+  // Explicit initialization from a numeric primitive (or any type that can be
+  // static_cast to ValueType).
+  template <class T>
+    requires internal::StaticCastableTo<T, ValueType>
   explicit constexpr StrongInt(T init_value)
       : value_((ValidatorType::template ValidateInit<ValueType>(init_value),
                 static_cast<ValueType>(init_value))) {}
@@ -334,10 +338,9 @@ class StrongInt {
 
   // Explicitly cast the raw value only if the underlying value is convertible
   // to T.
-  template <typename T,
-            typename = std::enable_if_t<std::conjunction<
-                std::bool_constant<std::numeric_limits<T>::is_integer>,
-                std::is_convertible<ValueType, T>>::value>>
+  template <typename T>
+    requires std::numeric_limits<T>::is_integer &&
+             std::is_convertible_v<ValueType, T>
   constexpr explicit operator T() const {
     return value_;
   }
@@ -397,22 +400,22 @@ class StrongInt {
     value_ -= arg.value();
     return *this;
   }
-  template <typename ArgType,
-            std::enable_if_t<!IsStrongIntV<ArgType>>* = nullptr>
+  template <typename ArgType>
+    requires(!IsStrongIntV<ArgType>)
   StrongInt& operator*=(ArgType arg) {
     ValidatorType::template ValidateMultiply<ValueType, ArgType>(value_, arg);
     value_ *= arg;
     return *this;
   }
-  template <typename ArgType,
-            std::enable_if_t<!IsStrongIntV<ArgType>>* = nullptr>
+  template <typename ArgType>
+    requires(!IsStrongIntV<ArgType>)
   StrongInt& operator/=(ArgType arg) {
     ValidatorType::template ValidateDivide<ValueType, ArgType>(value_, arg);
     value_ /= arg;
     return *this;
   }
-  template <typename ArgType,
-            std::enable_if_t<!IsStrongIntV<ArgType>>* = nullptr>
+  template <typename ArgType>
+    requires(!IsStrongIntV<ArgType>)
   StrongInt& operator%=(ArgType arg) {
     ValidatorType::template ValidateModulo<ValueType, ArgType>(value_, arg);
     value_ %= arg;
@@ -569,8 +572,8 @@ STRONG_INT_VS_STRONG_INT_BINARY_OP(^, ValidateBitXor);
 // Define operators that take one StrongInt and one native arithmetic argument.
 #define STRONG_INT_VS_NUMERIC_BINARY_OP(op, validator)                     \
   template <typename TagType, typename ValueType, typename ValidatorType,  \
-            typename NumType,                                              \
-            std::enable_if_t<!IsStrongIntV<NumType>>* = nullptr>           \
+            typename NumType>                                              \
+    requires(!IsStrongIntV<NumType>)                                       \
   constexpr StrongInt<TagType, ValueType, ValidatorType> operator op(      \
       StrongInt<TagType, ValueType, ValidatorType> lhs, NumType rhs) {     \
     return ValidatorType::template validator<ValueType>(lhs.value(), rhs), \
@@ -581,8 +584,8 @@ STRONG_INT_VS_STRONG_INT_BINARY_OP(^, ValidateBitXor);
 // integer argument. That is a long way of saying "multiplication".
 #define NUMERIC_VS_STRONG_INT_BINARY_OP(op, validator)                     \
   template <typename TagType, typename ValueType, typename ValidatorType,  \
-            typename NumType,                                              \
-            std::enable_if_t<!IsStrongIntV<NumType>>* = nullptr>           \
+            typename NumType>                                              \
+    requires(!IsStrongIntV<NumType>)                                       \
   constexpr StrongInt<TagType, ValueType, ValidatorType> operator op(      \
       NumType lhs, StrongInt<TagType, ValueType, ValidatorType> rhs) {     \
     return ValidatorType::template validator<ValueType>(rhs.value(), lhs), \
