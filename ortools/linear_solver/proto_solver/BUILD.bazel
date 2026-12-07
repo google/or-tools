@@ -11,7 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("//bazel:or_cc_rules.bzl", "or_cc_binary", "or_cc_library", "or_cc_test")
+load("//bazel:or_cc_rules.bzl", "or_cc_library", "or_cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -276,7 +276,6 @@ or_cc_library(
         "//ortools/base:types",
         "//ortools/glop:parameters_cc_proto",
         "//ortools/glop:preprocessor",
-        "//ortools/linear_solver:linear_solver_cc_proto",
         "//ortools/lp_data",
         "//ortools/lp_data:lp_types",
         "//ortools/lp_data:lp_utils",
@@ -329,20 +328,6 @@ or_cc_test(
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:string_view",
         "@abseil-cpp//absl/types:span",
-    ],
-)
-
-or_cc_binary(
-    name = "preprocessor_benchmark",
-    testonly = True,
-    srcs = ["preprocessor_benchmark.cc"],
-    deps = [
-        ":preprocessor",
-        "//ortools/linear_solver:linear_solver_cc_proto",
-        "//ortools/lp_data:lp_types",
-        "//ortools/sat:mp_model_wrapper",
-        "@abseil-cpp//absl/types:span",
-        "@google_benchmark//:benchmark_main",
     ],
 )
 

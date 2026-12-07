@@ -16,6 +16,21 @@ load("//bazel:or_cc_rules.bzl", "or_cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
+_USE_CP_SAT = select({
+    "//ortools/linear_solver:use_cp_sat": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+_USE_GLOP = select({
+    "//ortools/linear_solver:use_glop": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+_USE_SCIP = select({
+    "//ortools/linear_solver:use_scip": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
 # Linear Solver
 
 or_cc_test(
@@ -25,6 +40,7 @@ or_cc_test(
         "//ortools/base",
         "//ortools/base:log_severity",
         "//ortools/linear_solver:linear_solver_lib",
+        "//ortools/linear_solver:linear_solver_scip",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/log:globals",
@@ -35,7 +51,10 @@ py_test(
     name = "assignment_mip_py3",
     srcs = ["assignment_mip.py"],
     main = "assignment_mip.py",
-    deps = ["//ortools/linear_solver/python:pywraplp"],
+    deps = [
+        "//ortools/linear_solver:linear_solver_scip",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
 )
 
 or_cc_test(
@@ -45,6 +64,7 @@ or_cc_test(
         "//ortools/base",
         "//ortools/base:log_severity",
         "//ortools/linear_solver:linear_solver_lib",
+        "//ortools/linear_solver:linear_solver_scip",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/log:globals",
@@ -66,6 +86,7 @@ or_cc_test(
         "//ortools/base",
         "//ortools/base:log_severity",
         "//ortools/linear_solver:linear_solver_lib",
+        "//ortools/linear_solver:linear_solver_scip",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/log:globals",
@@ -77,7 +98,10 @@ py_test(
     name = "assignment_task_sizes_mip_py3",
     srcs = ["assignment_task_sizes_mip.py"],
     main = "assignment_task_sizes_mip.py",
-    deps = ["//ortools/linear_solver/python:pywraplp"],
+    deps = [
+        "//ortools/linear_solver:linear_solver_scip",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
 )
 
 or_cc_test(
@@ -87,6 +111,7 @@ or_cc_test(
         "//ortools/base",
         "//ortools/base:log_severity",
         "//ortools/linear_solver:linear_solver_lib",
+        "//ortools/linear_solver:linear_solver_scip",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/log:globals",
@@ -98,7 +123,10 @@ py_test(
     name = "assignment_teams_mip_py3",
     srcs = ["assignment_teams_mip.py"],
     main = "assignment_teams_mip.py",
-    deps = ["//ortools/linear_solver/python:pywraplp"],
+    deps = [
+        "//ortools/linear_solver:linear_solver_scip",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
 )
 
 or_cc_test(
@@ -108,6 +136,7 @@ or_cc_test(
         "//ortools/base",
         "//ortools/base:log_severity",
         "//ortools/init",
+        "//ortools/linear_solver:linear_solver_glop",
         "//ortools/linear_solver:linear_solver_lib",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:globals",
@@ -118,7 +147,11 @@ py_test(
     name = "basic_example_py3",
     srcs = ["basic_example.py"],
     main = "basic_example.py",
-    deps = ["//ortools/linear_solver/python:pywraplp"],
+    deps = [
+        "//ortools/init/python:init",
+        "//ortools/linear_solver:linear_solver_glop",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
 )
 
 or_cc_test(
@@ -126,6 +159,7 @@ or_cc_test(
     srcs = ["bin_packing_mip.cc"],
     deps = [
         "//ortools/linear_solver:linear_solver_lib",
+        "//ortools/linear_solver:linear_solver_scip",
         "@abseil-cpp//absl/log",
     ],
 )
@@ -134,7 +168,10 @@ py_test(
     name = "bin_packing_mip_py3",
     srcs = ["bin_packing_mip.py"],
     main = "bin_packing_mip.py",
-    deps = ["//ortools/linear_solver/python:pywraplp"],
+    deps = [
+        "//ortools/linear_solver:linear_solver_scip",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
 )
 
 or_cc_test(
@@ -144,6 +181,7 @@ or_cc_test(
         "//ortools/base",
         "//ortools/base:log_severity",
         "//ortools/linear_solver:linear_solver_lib",
+        "//ortools/linear_solver:linear_solver_scip",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:globals",
     ],
@@ -153,7 +191,10 @@ py_test(
     name = "linear_programming_example_py3",
     srcs = ["linear_programming_example.py"],
     main = "linear_programming_example.py",
-    deps = ["//ortools/linear_solver/python:pywraplp"],
+    deps = [
+        "//ortools/linear_solver:linear_solver_glop",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
 )
 
 or_cc_test(
@@ -163,6 +204,7 @@ or_cc_test(
         "//ortools/base",
         "//ortools/base:log_severity",
         "//ortools/linear_solver:linear_solver_lib",
+        "//ortools/linear_solver:linear_solver_scip",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:globals",
     ],
@@ -172,7 +214,10 @@ py_test(
     name = "integer_programming_example_py3",
     srcs = ["integer_programming_example.py"],
     main = "integer_programming_example.py",
-    deps = ["//ortools/linear_solver/python:pywraplp"],
+    deps = [
+        "//ortools/linear_solver:linear_solver_scip",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
 )
 
 or_cc_test(
@@ -182,6 +227,7 @@ or_cc_test(
         "//ortools/base",
         "//ortools/base:log_severity",
         "//ortools/linear_solver:linear_solver_lib",
+        "//ortools/linear_solver:linear_solver_scip",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:globals",
     ],
@@ -191,7 +237,10 @@ py_test(
     name = "mip_var_array_py3",
     srcs = ["mip_var_array.py"],
     main = "mip_var_array.py",
-    deps = ["//ortools/linear_solver/python:pywraplp"],
+    deps = [
+        "//ortools/linear_solver:linear_solver_scip",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
 )
 
 or_cc_test(
@@ -201,6 +250,7 @@ or_cc_test(
         "//ortools/base",
         "//ortools/base:log_severity",
         "//ortools/linear_solver:linear_solver_lib",
+        "//ortools/linear_solver:linear_solver_scip",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:globals",
         "@abseil-cpp//absl/strings:str_format",
@@ -211,7 +261,10 @@ py_test(
     name = "multiple_knapsack_mip_py3",
     srcs = ["multiple_knapsack_mip.py"],
     main = "multiple_knapsack_mip.py",
-    deps = ["//ortools/linear_solver/python:pywraplp"],
+    deps = [
+        "//ortools/linear_solver:linear_solver_scip",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
 )
 
 or_cc_test(
@@ -231,7 +284,10 @@ py_test(
     name = "simple_lp_program_py3",
     srcs = ["simple_lp_program.py"],
     main = "simple_lp_program.py",
-    deps = ["//ortools/linear_solver/python:pywraplp"],
+    deps = [
+        "//ortools/linear_solver:linear_solver_glop",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
 )
 
 or_cc_test(
@@ -241,6 +297,7 @@ or_cc_test(
         "//ortools/base",
         "//ortools/base:log_severity",
         "//ortools/linear_solver:linear_solver_lib",
+        "//ortools/linear_solver:linear_solver_scip",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:globals",
     ],
@@ -250,7 +307,10 @@ py_test(
     name = "simple_mip_program_py3",
     srcs = ["simple_mip_program.py"],
     main = "simple_mip_program.py",
-    deps = ["//ortools/linear_solver/python:pywraplp"],
+    deps = [
+        "//ortools/linear_solver:linear_solver_sat",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
 )
 
 or_cc_test(
@@ -286,6 +346,7 @@ py_test(
         "not_build:arm",
         "not_run:arm",
     ],
+    target_compatible_with = _USE_CP_SAT,
     deps = [
         "//ortools/linear_solver/python:model_builder",
         "@pip_deps//pandas",
@@ -300,6 +361,7 @@ py_test(
         "not_build:arm",
         "not_run:arm",
     ],
+    target_compatible_with = _USE_CP_SAT,
     deps = [
         "//ortools/linear_solver/python:model_builder",
         "@pip_deps//pandas",
@@ -314,6 +376,7 @@ py_test(
         "not_build:arm",
         "not_run:arm",
     ],
+    target_compatible_with = _USE_SCIP,
     deps = ["//ortools/linear_solver/python:model_builder"],
 )
 
@@ -325,6 +388,7 @@ py_test(
         "not_build:arm",
         "not_run:arm",
     ],
+    target_compatible_with = _USE_GLOP,
     deps = ["//ortools/linear_solver/python:model_builder"],
 )
 
@@ -336,5 +400,6 @@ py_test(
         "not_build:arm",
         "not_run:arm",
     ],
+    target_compatible_with = _USE_SCIP,
     deps = ["//ortools/linear_solver/python:model_builder"],
 )

@@ -483,6 +483,12 @@ MPSolutionResponse SatSolveProtoInternal(
   std::vector<std::unique_ptr<glop::Preprocessor>> for_postsolve;
   int old_num_constraints = mp_model_wrapper->num_constraints();
   if (!params.enumerate_all_solutions() && params.mip_presolve_level() > 0) {
+    double max_pre_glop_tolerance = 0.0;
+    for (int c = 0; c < mp_model_wrapper->num_constraints(); ++c) {
+      const double tol = mp_model_wrapper->constraints(c).tolerance();
+      DCHECK_GE(tol, 0.0);
+      max_pre_glop_tolerance = std::max(max_pre_glop_tolerance, tol);
+    }
     const glop::ProblemStatus status =
         ApplyMipPresolveSteps(glop_params, mp_model_wrapper.get(),
                               &for_postsolve, &old_num_constraints, logger);
@@ -513,6 +519,29 @@ MPSolutionResponse SatSolveProtoInternal(
         }
         return response;
     }
+    // `ApplyMipPresolveSteps()` round-trips through `glop::LinearProgram` and
+    // reconstructs `MPModelProtoWrapper`, wiping every constraint's
+    // `tolerance()` to `0.0` whenever it does not return early. Restore the
+    // budget on the non-exact path so downstream steps (such as
+    // `MakeBoundsInteger()`) do not treat Glop-presolved rows as
+    // zero-tolerance. Note that when Glop runs, this can refill budget already
+    // spent before Glop on individual rows and does not account for Glop's own
+    // floating-point shifts.
+    // TODO(user): Remove once Glop presolve is replaced by native passes
+    // that preserve per-constraint tolerance budgets.
+    if (max_pre_glop_tolerance > 0.0) {
+      bool all_tolerances_cleared = true;
+      for (int c = 0; c < mp_model_wrapper->num_constraints(); ++c) {
+        if (mp_model_wrapper->constraints(c).tolerance() > 0.0) {
+          all_tolerances_cleared = false;
+          break;
+        }
+      }
+      if (all_tolerances_cleared) {
+        mp_model_wrapper->SetAllConstraintToleranceBudget(
+            max_pre_glop_tolerance);
+      }
+    }
   }
 
   // Note that the Glop presolve can remove variables, so this must be computed
@@ -522,7 +551,8 @@ MPSolutionResponse SatSolveProtoInternal(
   SOLVER_LOG(logger, "");
   SOLVER_LOG(logger, "Scaling to pure integer problem.");
 
-  if (!MakeBoundsInteger(params.mip_wanted_precision(), mp_model_wrapper.get(),
+  if (!MakeBoundsInteger(params.mip_wanted_precision(),
+                         params.mip_tight_precision(), mp_model_wrapper.get(),
                          logger)) {
     return InfeasibleResponse(
         *logger, "Problem proven infeasible in MakeBoundsInteger()");
