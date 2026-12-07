@@ -610,6 +610,7 @@ class PathOperator : public IntVarLocalSearchOperator {
             std::make_unique<int[]>(iteration_parameters.number_of_base_nodes)),
         node_path_starts_(number_of_nexts_, -1),
         node_path_ends_(number_of_nexts_, -1),
+        inactives_(number_of_nexts_, 0),
         just_started_(false),
         first_start_(true),
         next_base_to_increment_(iteration_parameters.number_of_base_nodes),
@@ -993,7 +994,7 @@ class PathOperator : public IntVarLocalSearchOperator {
 
   /// Returns true if node is inactive.
   bool IsInactive(int64_t node) const {
-    return !IsPathEnd(node) && inactives_[node];
+    return !IsPathEnd(node) && inactives_[node] != 0;
   }
 
   /// Returns true if the operator needs to restart its initial position at each
@@ -1388,10 +1389,11 @@ class PathOperator : public IntVarLocalSearchOperator {
     }
   }
   void InitializeInactives() {
-    inactives_.clear();
-    for (int i = 0; i < number_of_nexts_; ++i) {
-      inactives_.push_back(OldNext(i) == i);
-    }
+    DCHECK_EQ(inactives_.size(), number_of_nexts_);
+    absl::c_generate(inactives_, [this, i = 0]() mutable {
+      const int node = i++;
+      return OldNext(node) == node;
+    });
   }
   void InitializeBaseNodes() {
     // Inactive nodes must be detected before determining new path starts.
@@ -1469,14 +1471,15 @@ class PathOperator : public IntVarLocalSearchOperator {
     }
     void ActivatePath(int start) {
       if (to_reset_) Reset();
-      const int p1 = start_to_path_[start];
-      const int p1_block = num_paths_ * p1;
-      for (int p2 = 0; p2 < num_paths_; ++p2) {
-        is_path_pair_active_[p1_block + p2] = true;
-      }
-      for (int p2_block = 0; p2_block < is_path_pair_active_.size();
-           p2_block += num_paths_) {
-        is_path_pair_active_[p2_block + p1] = true;
+      const int64_t p1 = start_to_path_[start];
+      const int64_t num_paths = num_paths_;
+      DCHECK_GE(p1, 0);
+      DCHECK_LT(p1, num_paths);
+      DCHECK_EQ(is_path_pair_active_.size(), num_paths * num_paths);
+      const auto active = is_path_pair_active_.begin();
+      std::fill_n(active + num_paths * p1, num_paths, true);
+      for (int64_t p2 = 0; p2 < num_paths; ++p2) {
+        active[p2 * num_paths + p1] = true;
       }
     }
     bool IsPathPairActive(int start1, int start2) const {
@@ -1493,7 +1496,7 @@ class PathOperator : public IntVarLocalSearchOperator {
     }
 
     bool to_reset_ = true;
-    int num_paths_ = 0;
+    int64_t num_paths_ = 0;
     std::vector<int64_t> start_to_path_;
     std::vector<bool> is_path_pair_active_;
   };
@@ -1509,7 +1512,7 @@ class PathOperator : public IntVarLocalSearchOperator {
 #endif  // SWIG
   std::vector<int64_t> path_starts_;
   std::vector<int64_t> path_ends_;
-  std::vector<bool> inactives_;
+  std::vector<uint8_t> inactives_;
   bool just_started_;
   bool first_start_;
   int next_base_to_increment_;

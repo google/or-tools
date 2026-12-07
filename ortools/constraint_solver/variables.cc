@@ -1846,7 +1846,7 @@ class SmallBitSet : public DomainIntVar::BitSet {
       if (bit(nmin)) {  // Common case, the new min is inside the bitset
         return nmin;
       }
-      return LeastSignificantBitPosition64(new_bits) + omin_;
+      return std::countr_zero(new_bits) + omin_;
     } else {  // == 0 -> Fail()
       solver_->Fail();
       return kint64max;

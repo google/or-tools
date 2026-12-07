@@ -28,6 +28,7 @@
 #include "absl/flags/flag.h"
 #include "absl/log/check.h"
 #include "absl/log/globals.h"
+#include "absl/log/log.h"
 #include "absl/random/random.h"
 #include "google/protobuf/text_format.h"
 #include "ortools/base/init_google.h"
