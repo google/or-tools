@@ -45,17 +45,16 @@ class AttrKey {
   // Default constructor: values are uninitialized.
   constexpr AttrKey() {}  // NOLINT: uninitialized on purpose.
 
-  template <typename... Ints,
-            typename = std::enable_if_t<(sizeof...(Ints) == n &&
-                                         (std::is_integral_v<Ints> && ...))>>
+  template <typename... Ints>
+    requires(sizeof...(Ints) == n && (std::is_integral_v<Ints> && ...))
   explicit constexpr AttrKey(const Ints... ids) {
     auto push_back = [this, i = 0](auto e) mutable { element_ids_[i++] = e; };
     (push_back(ids), ...);
     Symmetry::Enforce(element_ids_);
   }
 
-  template <ElementType... element_types,
-            typename = std::enable_if_t<(sizeof...(element_types) == n)>>
+  template <ElementType... element_types>
+    requires(sizeof...(element_types) == n)
   explicit constexpr AttrKey(const ElementId<element_types>... ids)
       : AttrKey(ids.value()...) {}
 
@@ -314,16 +313,16 @@ class AttrKey0RawSet {
 }  // namespace detail
 
 // A hash set of `AttrKeyT`, where `AttrKeyT` is an `AttrKey<n, Symmetry>`.
-template <typename AttrKeyT,
-          typename = std::enable_if_t<is_attr_key_v<AttrKeyT>>>
+template <typename AttrKeyT>
+  requires is_attr_key_v<AttrKeyT>
 using AttrKeyHashSet = std::conditional_t<
     (AttrKeyT::size() > 0), absl::flat_hash_set<AttrKeyT>,
     detail::AttrKey0RawSet<typename AttrKeyT::SymmetryT, AttrKeyT>>;
 
 // A hash map of `AttrKeyT` to `V`, where `AttrKeyT` is an
 // `AttrKey<n, Symmetry>`.
-template <typename AttrKeyT, typename V,
-          typename = std::enable_if_t<is_attr_key_v<AttrKeyT>>>
+template <typename AttrKeyT, typename V>
+  requires is_attr_key_v<AttrKeyT>
 using AttrKeyHashMap =
     std::conditional_t<(AttrKeyT::size() > 0), absl::flat_hash_map<AttrKeyT, V>,
                        detail::AttrKey0RawSet<typename AttrKeyT::SymmetryT,

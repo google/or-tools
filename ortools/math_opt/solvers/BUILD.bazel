@@ -20,6 +20,45 @@ load("//bazel:or_cc_rules.bzl", "or_cc_library", "or_cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
+# Plugin-only bundle of all MathOpt solver backends enabled via
+# `//third_party/ortools/ortools/linear_solver:with_*` build flags.
+or_cc_library(
+    name = "enabled_solvers",
+    deps = (
+        [
+            ":cp_sat_solver",
+            ":min_cost_flow_solver",
+        ] + select({
+            "//ortools/linear_solver:use_glop": [":glop_solver"],
+            "//conditions:default": [],
+        }) +
+        select({
+            "//ortools/linear_solver:use_glpk": [":glpk_solver"],
+            "//conditions:default": [],
+        }) +
+        select({
+            "//ortools/linear_solver:use_highs": [":highs_solver"],
+            "//conditions:default": [],
+        }) +
+        select({
+            "//ortools/linear_solver:use_pdlp": [":pdlp_solver"],
+            "//conditions:default": [],
+        }) +
+        select({
+            "//ortools/linear_solver:use_scip": [":gscip_solver"],
+            "//conditions:default": [],
+        }) +
+        select({
+            "//ortools/linear_solver:use_xpress": [":xpress_solver"],
+            "//conditions:default": [],
+        }) +
+        select({
+            "//ortools/linear_solver:use_gurobi": [":gurobi_solver"],
+            "//conditions:default": [],
+        })
+    ),
+)
+
 or_cc_library(
     name = "gscip_solver",
     srcs = [
@@ -173,6 +212,10 @@ or_cc_library(
         "glop_solver.cc",
         "glop_solver.h",
     ],
+    target_compatible_with = select({
+        "//ortools/linear_solver:use_glop": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     deps = [
         "//ortools/base:map_util",
         "//ortools/base:protoutil",
@@ -661,6 +704,10 @@ or_cc_library(
 
     # Highs does not compile on WASM.
     tags = ["no_test_wasm"],
+    target_compatible_with = select({
+        "//ortools/linear_solver:use_highs": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     deps = [
         ":highs_cc_proto",
         ":message_callback_data",

@@ -16,6 +16,8 @@
 #include <optional>
 
 #include "absl/status/status.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
 #include "ortools/math_opt/cpp/enums_testing.h"
@@ -27,13 +29,13 @@
 #include "ortools/math_opt/solution.pb.h"
 #include "ortools/math_opt/sparse_containers.pb.h"
 #include "ortools/math_opt/storage/model_storage.h"
+#include "ortools/math_opt/testing/stream.h"
 
 namespace operations_research {
 namespace math_opt {
 namespace {
 
 using ::testing::HasSubstr;
-using ::testing::IsEmpty;
 using ::testing::status::IsOkAndHolds;
 using ::testing::status::StatusIs;
 
@@ -354,10 +356,10 @@ TEST(BasisTest, ProtoRoundTripTest) {
   EXPECT_OK(expected.CheckModelStorage(&model));
 
   // Test one way
-  EXPECT_THAT(Basis::FromProto(&model, proto), IsOkAndHolds(BasisIs(expected)));
+  EXPECT_THAT(Basis::FromProto(&model, proto), IsOkAndHolds(expected));
   // Test round trip
   EXPECT_THAT(Basis::FromProto(&model, expected.Proto()),
-              IsOkAndHolds(BasisIs(expected)));
+              IsOkAndHolds(expected));
 }
 
 TEST(BasisTest, VariablesAndConstraintsDifferentModels) {
@@ -380,10 +382,72 @@ TEST(BasisTest, VariablesAndConstraintsDifferentModels) {
 TEST(BasisTest, FromProtoUnspecifiedBasicDualFeasibility) {
   ModelStorage storage;
   BasisProto proto;
-  ASSERT_OK_AND_ASSIGN(const Basis basis, Basis::FromProto(&storage, proto));
-  EXPECT_THAT(basis.variable_status, IsEmpty());
-  EXPECT_THAT(basis.constraint_status, IsEmpty());
-  EXPECT_EQ(basis.basic_dual_feasibility, std::nullopt);
+  EXPECT_THAT(Basis::FromProto(&storage, proto), IsOkAndHolds(Basis{}));
+}
+
+TEST(BasisTest, ToStringEmpty) {
+  EXPECT_EQ(Basis{}.ToString(),
+            "{variable_status: {}, constraint_status: {}, "
+            "basic_dual_feasibility: <unspecified>}");
+}
+
+TEST(BasisTest, ToStringOneEntry) {
+  ModelStorage model;
+  const Variable x(&model, model.AddVariable("x"));
+  const LinearConstraint c(&model, model.AddLinearConstraint("c"));
+  const Basis basis = {.constraint_status = {{c, BasisStatus::kAtLowerBound}},
+                       .variable_status = {{x, BasisStatus::kBasic}},
+                       .basic_dual_feasibility = SolutionStatus::kFeasible};
+  EXPECT_EQ(basis.ToString(),
+            "{variable_status: {{x, basic}}, "
+            "constraint_status: {{c, at_lower_bound}}, "
+            "basic_dual_feasibility: feasible}");
+}
+
+TEST(BasisTest, ToStringMultipleEntriesInSortedOrder) {
+  ModelStorage model;
+  const Variable x(&model, model.AddVariable("x"));
+  const Variable y(&model, model.AddVariable("y"));
+  const Variable z(&model, model.AddVariable("z"));
+  const LinearConstraint c(&model, model.AddLinearConstraint("c"));
+  const LinearConstraint d(&model, model.AddLinearConstraint("d"));
+  const LinearConstraint e(&model, model.AddLinearConstraint("e"));
+  const Basis basis = {.constraint_status = {{e, BasisStatus::kFree},
+                                             {c, BasisStatus::kAtLowerBound},
+                                             {d, BasisStatus::kFixedValue}},
+                       .variable_status = {{z, BasisStatus::kBasic},
+                                           {x, BasisStatus::kAtUpperBound},
+                                           {y, BasisStatus::kAtLowerBound}},
+                       .basic_dual_feasibility = SolutionStatus::kInfeasible};
+  EXPECT_EQ(basis.ToString(),
+            "{variable_status: {{x, at_upper_bound}, {y, at_lower_bound}, "
+            "{z, basic}}, "
+            "constraint_status: {{c, at_lower_bound}, {d, fixed_value}, "
+            "{e, free}}, "
+            "basic_dual_feasibility: infeasible}");
+}
+
+TEST(BasisTest, StreamingAndAbslStringifyMatchToString) {
+  ModelStorage model;
+  const Variable x(&model, model.AddVariable("x"));
+  const Basis basis = {.variable_status = {{x, BasisStatus::kBasic}}};
+  EXPECT_EQ(StreamToString(basis), basis.ToString());
+  EXPECT_EQ(absl::StrFormat("%v", basis), basis.ToString());
+}
+
+TEST(BasisTest, ToStringTruncate) {
+  ModelStorage model;
+  Basis basis;
+  for (int i = 0; i < 11; ++i) {
+    const Variable v(&model, model.AddVariable(absl::StrCat("x", i)));
+    basis.variable_status[v] = BasisStatus::kBasic;
+  }
+  EXPECT_EQ(basis.ToString(/*truncate=*/true),
+            "{variable_status: {{x0, basic}, {x1, basic}, {x2, basic}, "
+            "{x3, basic}, {x4, basic}, {x5, basic}, {x6, basic}, {x7, basic}, "
+            "{x8, basic}, {x9, basic}, ...(size=11)}, "
+            "constraint_status: {}, basic_dual_feasibility: <unspecified>}");
+  EXPECT_THAT(basis.ToString(), HasSubstr("{x9, basic}, {x10, basic}}"));
 }
 
 TEST(SolutionTest, ProtoRoundTripTest) {

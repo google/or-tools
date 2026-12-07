@@ -79,6 +79,9 @@ struct ModelSubset {
   // (not the component names, use `<<` for that instead).
   std::string ToString() const;
 
+  friend bool operator==(const ModelSubset& lhs,
+                         const ModelSubset& rhs) = default;
+
   absl::flat_hash_map<Variable, Bounds> variable_bounds;
   absl::flat_hash_set<Variable> variable_integrality;
   absl::flat_hash_map<LinearConstraint, Bounds> linear_constraints;

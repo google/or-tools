@@ -411,47 +411,6 @@ TEST(DualSolutionMatcherTest, IsNear) {
   }
 }
 
-TEST(BasisTest, BasisIsOrCompatibleTest) {
-  Model model;
-  const Variable x = model.AddBinaryVariable("x");
-  const Variable y = model.AddBinaryVariable("y");
-
-  const LinearConstraint c = model.AddLinearConstraint("c");
-  const LinearConstraint d = model.AddLinearConstraint("d");
-
-  Basis b1 = {.constraint_status = {{c, BasisStatus::kBasic},
-                                    {d, BasisStatus::kAtUpperBound}},
-              .variable_status = {{x, BasisStatus::kAtLowerBound},
-                                  {y, BasisStatus::kBasic}},
-              .basic_dual_feasibility = SolutionStatus::kFeasible};
-
-  EXPECT_THAT(b1, BasisIs(b1));
-
-  {
-    Basis b2 = b1;
-    b2.constraint_status[d] = BasisStatus::kAtLowerBound;
-    EXPECT_THAT(b1, Not(BasisIs(b2)));
-  }
-
-  {
-    Basis b3 = b1;
-    b3.variable_status[x] = BasisStatus::kBasic;
-    EXPECT_THAT(b1, Not(BasisIs(b3)));
-  }
-
-  {
-    Basis b4 = b1;
-    b4.variable_status.clear();
-    EXPECT_THAT(b1, Not(BasisIs(b4)));
-  }
-
-  {
-    Basis b5 = b1;
-    b5.basic_dual_feasibility = SolutionStatus::kUndetermined;
-    EXPECT_THAT(b1, Not(BasisIs(b5)));
-  }
-}
-
 TEST(SolutionTest, IsNear) {
   Model model;
   const Variable x = model.AddBinaryVariable("x");
@@ -1749,13 +1708,25 @@ TEST(PrintToTest, Basis) {
                            {y, BasisStatus::kAtLowerBound}};
   basis.constraint_status = {{c, BasisStatus::kAtLowerBound}};
   basis.basic_dual_feasibility = SolutionStatus::kUndetermined;
-  std::ostringstream oss;
-  PrintTo(basis, &oss);
-  EXPECT_EQ(oss.str(),
+  // gtest falls back to Basis's operator<< (defined in solution.h).
+  EXPECT_EQ(::testing::PrintToString(basis),
             "{variable_status: {{x, at_upper_bound}, {y, "
             "at_lower_bound}}, "
             "constraint_status: {{c, at_lower_bound}}, "
-            "basic_dual_feasibility: (undetermined)}");
+            "basic_dual_feasibility: undetermined}");
+}
+
+TEST(PrintToTest, SolutionTruncatesBasis) {
+  Model model;
+  Solution solution;
+  solution.basis.emplace();
+  for (int i = 0; i < 11; ++i) {
+    solution.basis->variable_status[model.AddVariable(absl::StrCat("x", i))] =
+        BasisStatus::kBasic;
+  }
+  std::ostringstream oss;
+  PrintTo(solution, &oss);
+  EXPECT_THAT(oss.str(), HasSubstr("{x9, basic}, ...(size=11)}"));
 }
 
 TEST(PrintToTest, SolveResult) {

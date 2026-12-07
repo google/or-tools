@@ -283,6 +283,7 @@ or_cc_library(
     deps = [
         ":basis_status",
         ":enums",
+        ":key_types",
         ":linear_constraint",
         ":objective",
         ":sparse_containers",
@@ -320,7 +321,10 @@ or_cc_test(
         "//ortools/math_opt:solution_cc_proto",
         "//ortools/math_opt:sparse_containers_cc_proto",
         "//ortools/math_opt/storage:model_storage",
+        "//ortools/math_opt/testing:stream",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:str_format",
     ],
 )
 
