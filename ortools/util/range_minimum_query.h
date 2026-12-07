@@ -74,13 +74,14 @@
 #define ORTOOLS_UTIL_RANGE_MINIMUM_QUERY_H_
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <numeric>
 #include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
-#include "ortools/util/bitset.h"
+#include "absl/numeric/bits.h"
 
 namespace operations_research {
 template <typename T, typename Compare = std::less<T>>
@@ -185,7 +186,7 @@ inline T RangeMinimumQuery<T, Compare>::RangeMinimum(int begin, int end) const {
   DCHECK_LT(begin, end);
   DCHECK_LE(end, cache_[1].size());
   DCHECK_EQ(cache_[0].size(), cache_[1].size());
-  const int layer = MostSignificantBitPosition32(end - begin);
+  const int layer = absl::bit_width(static_cast<uint32_t>(end - begin)) - 1;
   DCHECK_LT(layer, cache_.size());
   const int window = 1 << layer;
   const T* row = cache_[layer].data();
@@ -204,7 +205,8 @@ void RangeMinimumQuery<T, Compare>::MakeTableFromNewElements() {
   if (old_size >= new_size) return;
   // This is the minimum number of rows needed to store the sequence of
   // new elements, there may be more rows in the cache.
-  const int num_rows = 1 + MostSignificantBitPosition32(new_size - old_size);
+  const int num_rows =
+      absl::bit_width(static_cast<uint32_t>(new_size - old_size));
   if (cache_.size() < num_rows) cache_.resize(num_rows);
   // Record the new number of elements, wastes just size(T) space.
   cache_[1].resize(new_size);

@@ -25,6 +25,7 @@
 
 #include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
+#include "absl/numeric/bits.h"
 #include "absl/numeric/int128.h"
 #include "ortools/base/types.h"
 
@@ -778,7 +779,7 @@ std::pair<double, double> Int64DoubleBounds(const int64_t n) {
   const uint64_t abs_n = n == std::numeric_limits<int64_t>::min()
                              ? uint64_t{1} << 63
                              : static_cast<uint64_t>(std::abs(n));
-  const int lost_digits = 64 - std::countl_zero(abs_n) - 53;
+  const int lost_digits = absl::bit_width(abs_n) - 53;
   if (lost_digits <= 0) {
     const double res = static_cast<double>(n);
     return {res, res};
@@ -823,6 +824,66 @@ std::pair<double, double> QuotientBounds(double a, double b) {
   if (prod_ub <= a) return {q, FastStepUp(q)};
   DCHECK_GE(prod_lb, a);
   return {FastStepDown(q), q};
+}
+
+std::pair<std::optional<int64_t>, std::optional<int64_t>> QuotientFloorCeil(
+    double a, double b) {
+  using FloorCeil = std::pair<std::optional<int64_t>, std::optional<int64_t>>;
+  DCHECK(!std::isnan(a));
+  DCHECK(std::isfinite(b));
+  DCHECK_NE(b, 0.0);
+  if (b < 0.0) {
+    a = -a;
+    b = -b;
+  }
+  if (!std::isfinite(a)) {
+    return a > 0.0 ? FloorCeil{kint64max, std::nullopt}
+                   : FloorCeil{std::nullopt, kint64min};
+  }
+  if (a == 0.0) return {0, 0};
+
+  const bool negative = a < 0.0;
+  const Term a_term = ToTerm(negative ? -a : a);
+  const Term b_term = ToTerm(b);
+  const int shift = a_term.exponent - b_term.exponent;
+  if (shift < 0) {
+    // Since `a_term.exponent >= -1074`, `b_term.exponent >= -1073`, so `b` is
+    // normal (`b_term.mantissa >= 2^52`) while `a_term.mantissa < 2^53`, giving
+    // `0 < |a / b| < 1`.
+    return negative ? FloorCeil{-1, 0} : FloorCeil{0, 1};
+  }
+  if (shift >= 65) {
+    // Since `b_term.exponent >= -1074`, `a_term.exponent >= -1009`, so `a` is
+    // normal (`a_term.mantissa >= 2^52`) while `b_term.mantissa < 2^53`, giving
+    // `|a / b| > 2^(52 + 65 - 53) = 2^64 > 2^63`.
+    return negative ? FloorCeil{std::nullopt, kint64min}
+                    : FloorCeil{kint64max, std::nullopt};
+  }
+
+  // Here `0 <= shift <= 64`, so `num < 2^(53 + 64) = 2^117 < 2^128` and
+  // `1 <= den < 2^53`.
+  const absl::uint128 num = static_cast<absl::uint128>(a_term.mantissa)
+                            << shift;
+  const absl::uint128 den = static_cast<absl::uint128>(b_term.mantissa);
+  const absl::uint128 q = num / den;
+  const absl::uint128 r = num % den;
+
+  constexpr absl::uint128 kMinIntMag = uint64_t{1} << 63;
+  if (!negative) {
+    if (q >= kMinIntMag) return {kint64max, std::nullopt};
+    const int64_t qi = static_cast<int64_t>(q);
+    if (r == 0) return {qi, qi};
+    if (qi == kint64max) return {kint64max, std::nullopt};
+    return {qi, qi + 1};
+  }
+  if (q > kMinIntMag) return {std::nullopt, kint64min};
+  if (q == kMinIntMag) {
+    if (r == 0) return {kint64min, kint64min};
+    return {std::nullopt, kint64min};
+  }
+  const int64_t neg_q = -static_cast<int64_t>(q);
+  if (r == 0) return {neg_q, neg_q};
+  return {neg_q - 1, neg_q};
 }
 
 }  // namespace operations_research

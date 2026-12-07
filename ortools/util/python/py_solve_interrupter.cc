@@ -58,9 +58,14 @@ PySolveInterrupter::CleanupAndGetTargets(
 
 void PySolveInterrupter::AddTriggerTarget(
     const absl_nonnull std::shared_ptr<PySolveInterrupter> target) {
+  // Keep strong references from CleanupAndGetTargets() alive until after
+  // mutex_ is released so any expired targets' destructors (which may destroy
+  // Python callbacks) do not run while holding mutex_.
+  std::vector<absl_nonnull std::shared_ptr<PySolveInterrupter>>
+      non_expired_targets;
   {
     const absl::MutexLock lock(mutex_);
-    CleanupAndGetTargets();
+    non_expired_targets = CleanupAndGetTargets();
     // Note that we don't test if targets_ already contain the interrupter as
     // interrupter are triggerable only once. Thus having duplicates won't
     // result in visible changes outside.
@@ -93,8 +98,13 @@ void PySolveInterrupter::AddTriggerTarget(
 
 void PySolveInterrupter::RemoveTriggerTarget(
     absl_nonnull std::shared_ptr<PySolveInterrupter> target) {
-  const absl::MutexLock lock(mutex_);
-  CleanupAndGetTargets(/*to_remove=*/target.get());
+  // See comment in AddTriggerTarget().
+  std::vector<absl_nonnull std::shared_ptr<PySolveInterrupter>>
+      non_expired_targets;
+  {
+    const absl::MutexLock lock(mutex_);
+    non_expired_targets = CleanupAndGetTargets(/*to_remove=*/target.get());
+  }
 }
 
 void PySolveInterrupter::TriggerTargets() {

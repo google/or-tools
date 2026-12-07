@@ -15,6 +15,7 @@
 #define ORTOOLS_UTIL_SCHEDULING_H_
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <vector>
 
@@ -285,8 +286,7 @@ void ThetaLambdaTree<IntegerType>::Reset(int num_events) {
   // full, and the array will look like:
   //   [( num_leafs parents)(leaves at depth d - 1)(leaves at depth d)
   // The first leaves at depth p will have power_of_two_ as index.
-  for (power_of_two_ = 2; power_of_two_ < num_leaves_; power_of_two_ <<= 1) {
-  }
+  power_of_two_ = std::bit_ceil(static_cast<unsigned int>(num_leaves_));
 }
 
 template <typename IntegerType>

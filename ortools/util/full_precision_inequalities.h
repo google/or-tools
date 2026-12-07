@@ -377,6 +377,14 @@ std::pair<double, double> Int64DoubleBounds(int64_t n);
 // returns `{a, a}` or `{-a, -a}` depending on the sign of `b`.
 std::pair<double, double> QuotientBounds(double a, double b);
 
+// For a non-NaN double `a` and a finite double `b != 0`,
+// QuotientFloorCeil(a, b) returns Floor(a / b) and Ceil(a / b) as int64_t. If
+// the result is not representable as int64_t (including when `a` is infinite),
+// returns {nullopt, int64min} or {int64max, nullopt} depending on the sign of
+// `a / b`.
+std::pair<std::optional<int64_t>, std::optional<int64_t>> QuotientFloorCeil(
+    double a, double b);
+
 // Outward-rounded bounds for sums, products, and quotients where operands may
 // be infinite.
 //
