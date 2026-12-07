@@ -23,7 +23,6 @@
 #include "absl/types/span.h"
 #include "ortools/glop/parameters.pb.h"
 #include "ortools/glop/preprocessor.h"
-#include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/lp_data/lp_data.h"
 #include "ortools/lp_data/lp_types.h"
 #include "ortools/sat/lp_utils.h"
@@ -152,39 +151,17 @@ class ReduceCostOverExclusiveOrConstraintPreprocessor
 // MakeBoundsInteger (work on the MPModelProtoWrapper)
 // --------------------------------------------------------
 
-// Makes the bounds of integer variables integer. Makes the bounds of
-// constraints involving only integer variables with integer coefficients
-// integer.
+// Makes the bounds of integer variables integer (relaxing outward by at most
+// `variable_tolerance`), and snaps the bounds of constraints involving only
+// integer variables with integer coefficients to integers (relaxing outward by
+// at most `min(constraint_tolerance, ct.tolerance())`), subtracting the exact
+// outward relaxation spent from `ct.tolerance()`. Inward tightenings spend no
+// budget, and passing `0.0` performs no outward relaxation and spends nothing.
 //
 // Returns false if the model is proven infeasible.
-bool MakeBoundsInteger(double integer_solution_tolerance,
+bool MakeBoundsInteger(double variable_tolerance, double constraint_tolerance,
                        sat::MPModelProtoWrapper* model,
                        SolverLogger* logger = nullptr);
-
-// --------------------------------------------------------
-// PropagateBounds (work on the MPModelProtoWrapper)
-// --------------------------------------------------------
-
-// It is possible to compute "implied" bounds on a variable from the bounds of
-// all the other variables and the constraints in which this variable take
-// place. These "implied" bounds can be used to restrict the variable bounds.
-// This preprocessor just does that until no more bounds can be propagated or
-// a given limit on the number of propagations is reached.
-//
-// WARNING: this assumes tolerances have already been applied to constraint
-// and/or variable bounds and propagates all bounds EXACTLY.
-//
-// Enforced constraints are ignored. Note that ClearTrivialConstraints()
-// removes the enforcement literals on fixed variables beforehand.
-//
-// TODO(user): If there is a single enforcement literal, we could propagate it
-// to false if the enforced constraint is infeasible. This is not really
-// important at this stage for conversion to CP-SAT though.
-//
-// Returns false if the model is proven infeasible.
-bool PropagateBounds(const sat::MPModelProtoWrapper& mp_model,
-                     absl::Span<double> var_lbs, absl::Span<double> var_ubs,
-                     SolverLogger* logger = nullptr);
 
 // --------------------------------------------------------
 // ClearTrivialConstraints (work on the MPModelProtoWrapper)
@@ -218,20 +195,31 @@ bool ExactPresolve(const sat::SatParameters& params,
                    sat::MPModelProtoWrapper* mp_model_wrapper,
                    SolverLogger* logger = nullptr);
 
+// Result of an in-place MIP presolve pass on `sat::MPModelProtoWrapper`.
+enum class MipPresolveStatus {
+  // Model was reduced in-place (possibly with no changes).
+  kReduced,
+  // The inner feasible region of `model` was proven empty; `model` is left in
+  // an unspecified state.
+  kInfeasible,
+  // The model was proven either inner-infeasible or outer-unbounded below;
+  // `model` is left in an unspecified state.
+  kInfeasibleOrUnbounded,
+};
+
 // --------------------------------------------------------
-// RemoveSingletonRows (work on the MPModelProtoWrapper)
+// PresolveSingletons (work on the MPModelProtoWrapper)
 // --------------------------------------------------------
 
-// Folds every unconditional singleton row (`vars.size() == 1` with a non-zero
-// coefficient) of `model` into the bounds of its variable using certified
-// TightSum arithmetic, deleting the rows whose sides are both made redundant
-// within `ct.tolerance()`.
-//
-// Returns false if the inner feasible region of `model` was proven empty
-// (certified crossing variable bounds); `model` is then left in an unspecified
-// state.
-bool RemoveSingletonRows(sat::MPModelProtoWrapper* model,
-                         SolverLogger* logger = nullptr);
+// Exact singleton-row and singleton-column MIP presolve on `model`. Cascades
+// singleton-row folding and exact singleton-column reductions to a fixed point
+// with a worklist of new singleton rows and columns (as in glop's
+// `SingletonPreprocessor`), modifying `model` in-place without reindexing
+// variables (identity postsolve). Terms with a zero coefficient are ignored
+// when counting singletons. Each column is eliminated and each row removed at
+// most once, so the pass runs in time linear in the model size.
+MipPresolveStatus PresolveSingletons(sat::MPModelProtoWrapper* model,
+                                     SolverLogger* logger = nullptr);
 
 // --------------------------------------------------------
 // MergeExactDuplicateColumns (work on the MPModelProtoWrapper)
@@ -304,12 +292,6 @@ DuplicateColumnsPostsolve MergeExactDuplicateColumns(
 std::vector<double> ShiftVariableBounds(
     const std::function<double(const sat::MipVariableProto&)>& get_var_shift,
     sat::MPModelProtoWrapper* model, SolverLogger* logger = nullptr);
-
-// Internal function used by ShiftVariableBounds(), return true if the given
-// shift was applied without issue. Otherwise does nothing and return false.
-bool ShiftVariableBounds(absl::Span<const double> offsets,
-                         sat::MPModelProtoWrapper* model,
-                         SolverLogger* logger = nullptr);
 
 // Fixes unused variables (not appearing in any constraint) whose optimal bound
 // in the objective direction is finite, shifts their domain to [0, 0], and

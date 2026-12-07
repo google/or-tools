@@ -18,6 +18,16 @@ load("//bazel:or_pybind_rules.bzl", "or_pybind_extension")
 
 package(default_visibility = ["//visibility:public"])
 
+_USE_BOP = select({
+    "//ortools/linear_solver:use_bop": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+_USE_GLOP = select({
+    "//ortools/linear_solver:use_glop": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
 # Python wrapper for model_builder.
 or_pybind_extension(
     name = "model_builder_helper",
@@ -28,6 +38,7 @@ or_pybind_extension(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        "//ortools/linear_solver:enabled_solvers",
         "//ortools/linear_solver:linear_solver_cc_proto",
         "//ortools/linear_solver:model_exporter",
         "//ortools/linear_solver/wrappers:model_builder_helper",
@@ -56,12 +67,16 @@ py_test(
     deps = [
         ":model_builder_helper",
         "//ortools/linear_solver:linear_solver_glop",
-        "//ortools/linear_solver:linear_solver_pdlp",
         "//ortools/linear_solver:linear_solver_py_pb2",
         "@pip_deps//absl_py",
         "@pip_deps//numpy",
         "@pip_deps//scipy",
-    ],
+    ] + select({
+        "//ortools/linear_solver:use_pdlp": [
+            "//ortools/linear_solver:linear_solver_pdlp",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 py_library(
@@ -130,7 +145,7 @@ or_pybind_extension(
     srcs = ["pywraplp.cc"],
     visibility = ["//visibility:public"],
     deps = [
-        "//ortools/linear_solver:linear_solver_all",
+        "//ortools/linear_solver:enabled_solvers",
         "//ortools/linear_solver:linear_solver_cc_proto",
         "//ortools/linear_solver:linear_solver_lib",
         "//ortools/linear_solver:model_exporter",
@@ -152,11 +167,11 @@ py_test(
     name = "pywraplp_test",
     size = "small",
     srcs = ["pywraplp_test.py"],
+    target_compatible_with = _USE_BOP + _USE_GLOP,
     deps = [
         ":pywraplp",
         "//ortools/linear_solver:linear_solver_bop",
         "//ortools/linear_solver:linear_solver_glop",
-        "//ortools/linear_solver:linear_solver_pdlp",
         "//ortools/linear_solver:linear_solver_py_pb2",
         "@pip_deps//absl_py",
         "@protobuf//:protobuf_python",
@@ -169,7 +184,7 @@ py_test(
     srcs = ["set_starting_basis_test.py"],
     deps = [
         ":pywraplp",
-        "//ortools/linear_solver:linear_solver_all",
+        "//ortools/linear_solver:linear_solver_glop",
         "@pip_deps//absl_py",
     ],
 )

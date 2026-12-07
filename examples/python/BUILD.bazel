@@ -310,10 +310,7 @@ py_binary(
     srcs = ["integer_programming.py"],
     main = "integer_programming.py",
     deps = [
-        "//ortools/linear_solver:linear_solver_cbc",
-        "//ortools/linear_solver:linear_solver_glpk",
-        "//ortools/linear_solver:linear_solver_sat",
-        "//ortools/linear_solver:linear_solver_scip",
+        "//ortools/linear_solver:enabled_solvers",
         "//ortools/linear_solver/python:pywraplp",
     ],
 )
@@ -430,9 +427,7 @@ py_binary(
     srcs = ["linear_programming.py"],
     main = "linear_programming.py",
     deps = [
-        "//ortools/linear_solver:linear_solver_clp",
-        "//ortools/linear_solver:linear_solver_glop",
-        "//ortools/linear_solver:linear_solver_glpk",
+        "//ortools/linear_solver:enabled_solvers",
         "//ortools/linear_solver/python:pywraplp",
     ],
 )
