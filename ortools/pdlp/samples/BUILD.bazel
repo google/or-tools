@@ -35,6 +35,7 @@ py_binary(
     srcs = ["simple_pdlp_program.py"],
     main = "simple_pdlp_program.py",
     deps = [
+        "//ortools/init/python:init",
         "//ortools/pdlp:solve_log_py_pb2",
         "//ortools/pdlp:solvers_py_pb2",
         "//ortools/pdlp/python:pdlp",
