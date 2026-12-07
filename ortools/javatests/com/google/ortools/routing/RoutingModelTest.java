@@ -28,6 +28,8 @@ import com.google.ortools.routing.RoutingSearchParameters;
 import com.google.ortools.routing.RoutingSearchStatus;
 import com.google.protobuf.Duration;
 import java.util.ArrayList;
+import java.util.OptionalLong;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongBinaryOperator;
 import java.util.function.LongUnaryOperator;
 import org.junit.jupiter.api.BeforeEach;
@@ -683,5 +685,62 @@ public final class RoutingModelTest {
     assertThat(nexts).isNotEmpty();
     IntVar[] vehicleVars = model.vehicleVars();
     assertThat(vehicleVars).isNotEmpty();
+  }
+
+  private static int countVisits(Model model, Assignment solution, int vehicle) {
+    int visits = 0;
+    long index = solution.value(model.nextVar(model.start(vehicle)));
+    while (!model.isEnd(index)) {
+      ++visits;
+      index = solution.value(model.nextVar(index));
+    }
+    return visits;
+  }
+
+  @Test
+  public void testRoutingModel_addRouteConstraintPenalizesUnusedVehicles() {
+    final IndexManager manager = new IndexManager(coordinates.size(), 2, 0);
+    final Model model = new Model(manager);
+    model.setArcCostEvaluatorOfAllVehicles(
+        model.registerTransitCallback(createManhattanCostCallback(manager)));
+    final long unusedVehicleCost = 1000;
+    // An unused vehicle has the route [start, end].
+    model.addRouteConstraint(
+        (long[] route) -> OptionalLong.of(route.length == 2 ? unusedVehicleCost : 0));
+    System.gc(); // model should keep alive the callback
+
+    final Assignment solution = model.solveWithParameters(Globals.defaultRoutingSearchParameters());
+    assertEquals(RoutingSearchStatus.Value.ROUTING_SUCCESS, model.status());
+    assertNotNull(solution);
+    assertThat(countVisits(model, solution, 0)).isGreaterThan(0);
+    assertThat(countVisits(model, solution, 1)).isGreaterThan(0);
+    assertThat(solution.objectiveValue()).isLessThan(unusedVehicleCost);
+  }
+
+  @Test
+  public void testRoutingModel_addRouteConstraintRejectsInfeasibleRoutes() {
+    final IndexManager manager = new IndexManager(coordinates.size(), 2, 0);
+    final Model model = new Model(manager);
+    model.setArcCostEvaluatorOfAllVehicles(
+        model.registerTransitCallback(createManhattanCostCallback(manager)));
+    final AtomicBoolean routesHaveStartAndEnd = new AtomicBoolean(true);
+    // At most 2 visits per route: start + 2 visits + end.
+    model.addRouteConstraint(
+        (long[] route) -> {
+          if (route.length < 2 || !model.isStart(route[0])
+              || !model.isEnd(route[route.length - 1])) {
+            routesHaveStartAndEnd.set(false);
+          }
+          return route.length > 4 ? OptionalLong.empty() : OptionalLong.of(0);
+        },
+        /* costs_are_homogeneous_across_vehicles= */ true);
+
+    final Assignment solution = model.solveWithParameters(Globals.defaultRoutingSearchParameters());
+    assertEquals(RoutingSearchStatus.Value.ROUTING_SUCCESS, model.status());
+    assertNotNull(solution);
+    assertTrue(routesHaveStartAndEnd.get());
+    // 4 visits, 2 vehicles, at most 2 visits each.
+    assertEquals(2, countVisits(model, solution, 0));
+    assertEquals(2, countVisits(model, solution, 1));
   }
 }

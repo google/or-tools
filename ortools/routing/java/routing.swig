@@ -121,6 +121,11 @@ import java.util.function.LongConsumer;
 // Used to wrap std::function<void()>
 // see https://docs.oracle.com/javase/8/docs/api/java/lang/Runnable.html
 import java.lang.Runnable;
+
+// Used to wrap the route evaluator of Model::AddRouteConstraint
+// (std::function<std::optional<int64_t>(const std::vector<int64_t>&)>)
+import java.util.OptionalLong;
+import java.util.function.Function;
 %}
 
 // Protobuf support
@@ -167,6 +172,67 @@ namespace operations_research::routing {
 %include "ortools/routing/parameters.h"
 %unignoreall
 
+// Route evaluator used by Model::AddRouteConstraint().
+// Maps std::function<std::optional<int64_t>(const std::vector<int64_t>&)> to
+// java.util.function.Function<long[], java.util.OptionalLong>: the route is
+// passed as a long[] of indices (start and end included), an empty
+// OptionalLong (or null) marks the route as infeasible, otherwise its value is
+// the cost of the route.
+%typemap(in) std::function<std::optional<int64_t>(const std::vector<int64_t>&)> %{
+  jclass $input_object_class = jenv->GetObjectClass($input);
+  if (nullptr == $input_object_class || jenv->ExceptionCheck()) return $null;
+  jmethodID $input_apply_id = jenv->GetMethodID(
+      $input_object_class, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;");
+  if (nullptr == $input_apply_id || jenv->ExceptionCheck()) return $null;
+
+  jclass $input_optional_class = jenv->FindClass("java/util/OptionalLong");
+  if (nullptr == $input_optional_class || jenv->ExceptionCheck()) return $null;
+  jmethodID $input_is_present_id =
+      jenv->GetMethodID($input_optional_class, "isPresent", "()Z");
+  if (nullptr == $input_is_present_id || jenv->ExceptionCheck()) return $null;
+  jmethodID $input_get_as_long_id =
+      jenv->GetMethodID($input_optional_class, "getAsLong", "()J");
+  if (nullptr == $input_get_as_long_id || jenv->ExceptionCheck()) return $null;
+
+  // $input will be deleted once this function return.
+  jobject $input_object = jenv->NewGlobalRef($input);
+
+  // Global JNI reference deleter
+  std::shared_ptr<GlobalRefGuard> $input_guard;
+  {
+    JavaVM* jvm;
+    jenv->GetJavaVM(&jvm);
+    $input_guard = std::make_shared<GlobalRefGuard>(jvm, $input_object);
+  }
+  $1 = [jenv, $input_object, $input_apply_id, $input_is_present_id,
+        $input_get_as_long_id, $input_guard](
+           const std::vector<int64_t>& route) -> std::optional<int64_t> {
+    RAIIExceptionChecker exception_checker(jenv);
+    const jsize size = static_cast<jsize>(route.size());
+    jlongArray route_array = jenv->NewLongArray(size);
+    jenv->SetLongArrayRegion(route_array, 0, size,
+                             reinterpret_cast<const jlong*>(route.data()));
+    jobject result =
+        jenv->CallObjectMethod($input_object, $input_apply_id, route_array);
+    // The evaluator is called once per changed route of every candidate
+    // neighbor during the search; free local references right away so they
+    // don't pile up until the solve returns to Java.
+    jenv->DeleteLocalRef(route_array);
+    if (result == nullptr) return std::nullopt;
+    std::optional<int64_t> cost;
+    if (jenv->CallBooleanMethod(result, $input_is_present_id)) {
+      cost = jenv->CallLongMethod(result, $input_get_as_long_id);
+    }
+    jenv->DeleteLocalRef(result);
+    return cost;
+  };
+%}
+// These 4 typemaps tell SWIG which JNI and Java types to use.
+%typemap(jni) std::function<std::optional<int64_t>(const std::vector<int64_t>&)> "jobject"
+%typemap(jtype) std::function<std::optional<int64_t>(const std::vector<int64_t>&)> "Function<long[], OptionalLong>"
+%typemap(jstype) std::function<std::optional<int64_t>(const std::vector<int64_t>&)> "Function<long[], OptionalLong>"
+%typemap(javain) std::function<std::optional<int64_t>(const std::vector<int64_t>&)> "$javainput"
+
 // Routing
 // Wrap routing.h according to the SWIG style guide.
 %ignoreall
@@ -203,6 +269,9 @@ import java.util.function.LongBinaryOperator;
 // Used to wrap RoutingTransitCallback1
 // see https://docs.oracle.com/javase/8/docs/api/java/util/function/LongUnaryOperator.html
 import java.util.function.LongUnaryOperator;
+// Used to wrap the route evaluator of AddRouteConstraint
+import java.util.OptionalLong;
+import java.util.function.Function;
 %}
 
 %ignore Model::AddDimensionDependentDimensionWithVehicleCapacity;
@@ -301,6 +370,27 @@ import java.util.function.LongUnaryOperator;
 %rename (addPickupAndDeliverySets) Model::AddPickupAndDeliverySets;
 %rename (addRequiredTypeAlternativesWhenAddingType) Model::AddRequiredTypeAlternativesWhenAddingType;
 %rename (addRequiredTypeAlternativesWhenRemovingType) Model::AddRequiredTypeAlternativesWhenRemovingType;
+%rename (addRouteConstraint) Model::AddRouteConstraint;
+%extend Model {
+  /// Adds a custom route constraint based on a route evaluator. The evaluator
+  /// receives the route of a vehicle as an array of indices, start and end
+  /// included (an unused vehicle gets [start, end]). It returns an empty
+  /// OptionalLong if the route is infeasible; otherwise its value, which must
+  /// be non-negative, is added to the cost of the solution. The evaluator must
+  /// always return the same value for a given route.
+  void AddRouteConstraint(
+      std::function<std::optional<int64_t>(const std::vector<int64_t>&)>
+          route_evaluator,
+      bool costs_are_homogeneous_across_vehicles = false) {
+    $self->AddRouteConstraint(
+        [route_evaluator = std::move(route_evaluator)](
+            absl::Span<const int64_t> route) -> std::optional<int64_t> {
+          return route_evaluator(
+              std::vector<int64_t>(route.begin(), route.end()));
+        },
+        costs_are_homogeneous_across_vehicles);
+  }
+}
 %rename (addSearchMonitor) Model::AddSearchMonitor;
 %rename (addSoftSameVehicleConstraint) Model::AddSoftSameVehicleConstraint;
 %rename (addTemporalTypeIncompatibility) Model::AddTemporalTypeIncompatibility;
