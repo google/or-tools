@@ -27,8 +27,12 @@ class SimpleLinearSumAssignmentTest(absltest.TestCase):
 
     def test_linear_sum_assignment(self) -> None:
         assignment = linear_sum_assignment.SimpleLinearSumAssignment()
-        for left_node, right_node, cost in ((0, 0, 1), (0, 1, 5), (1, 0, 2),
-                                            (1, 1, 4)):
+        for left_node, right_node, cost in (
+            (0, 0, 1),
+            (0, 1, 5),
+            (1, 0, 2),
+            (1, 1, 4),
+        ):
             assignment.add_arc_with_cost(
                 left_node=left_node, right_node=right_node, cost=cost
             )
