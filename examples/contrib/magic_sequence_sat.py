@@ -17,32 +17,32 @@ from ortools.sat.python import cp_model
 
 def main():
     """Magic sequence problem."""
-    n = 100
+    n = 20
     values = range(n)
 
     model = cp_model.CpModel()
 
-    x = [model.NewIntVar(0, n, "x%i" % i) for i in values]
+    x = [model.new_int_var(0, n, "x%i" % i) for i in values]
 
     for k in values:
         tmp_array = []
         for i in values:
-            tmp_var = model.NewBoolVar("")
-            model.Add(x[i] == k).OnlyEnforceIf(tmp_var)
-            model.Add(x[i] != k).OnlyEnforceIf(tmp_var.Not())
+            tmp_var = model.new_bool_var("")
+            model.add(x[i] == k).only_enforce_if(tmp_var)
+            model.add(x[i] != k).only_enforce_if(~tmp_var)
             tmp_array.append(tmp_var)
-        model.Add(sum(tmp_array) == x[k])
+        model.add(sum(tmp_array) == x[k])
 
     # Redundant constraint.
-    model.Add(sum(x) == n)
+    model.add(sum(x) == n)
 
     solver = cp_model.CpSolver()
     # No solution printer, this problem has only 1 solution.
     solver.parameters.log_search_progress = True
-    solver.Solve(model)
-    print(solver.ResponseStats())
+    solver.solve(model)
+    print(solver.response_stats())
     for k in values:
-        print("x[%i] = %i " % (k, solver.Value(x[k])), end="")
+        print("x[%i] = %i " % (k, solver.value(x[k])), end="")
     print()
 
 
