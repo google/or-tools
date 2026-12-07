@@ -138,7 +138,7 @@ class KeySet {
 
 // When we have two or more dimensions, we need to store the nondefaults for
 // each dimension to support slicing.
-template <int n, typename Symmetry, typename = void>
+template <int n, typename Symmetry>
 class SlicingSupport {
  public:
   using Key = AttrKey<n, Symmetry>;
@@ -272,7 +272,8 @@ class SlicingSupport {
 
 // Without slicing we don't need to track anything.
 template <int n, typename Symmetry>
-struct SlicingSupport<n, Symmetry, std::enable_if_t<(n < 2), std::void_t<>>> {
+  requires(n < 2)
+struct SlicingSupport<n, Symmetry> {
   using Key = AttrKey<n, Symmetry>;
 
   void AddRowsAndColumns(Key) {}

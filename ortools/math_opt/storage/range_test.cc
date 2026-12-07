@@ -62,10 +62,16 @@ TEST(IteratorRange, PairMakeRange) {
   EXPECT_THAT(make_range(std::make_pair(&v[1], &v[4])), ElementsAre(3, 5, 7));
 }
 
+template <typename R>
+concept HasSize = requires(const R& r) { r.size(); };
+
 TEST(IteratorRange, MultimapMakeRange) {
   std::multimap<int, int> m = {{2, 3}, {2, 5}, {3, 5}, {3, 7}, {5, 11}};
-  EXPECT_THAT(make_range(m.equal_range(3)),
-              UnorderedElementsAre(Pair(3, 5), Pair(3, 7)));
+  const auto range = make_range(m.equal_range(3));
+  EXPECT_THAT(range, UnorderedElementsAre(Pair(3, 5), Pair(3, 7)));
+  static_assert(
+      !HasSize<decltype(range)>,
+      "size() should not be available for non-random-access iterators");
 }
 
 TEST(IteratorRange, IteratorMemberTypeIsSameAsOnePassedIn) {

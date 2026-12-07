@@ -130,8 +130,8 @@ namespace operations_research::math_opt {
 // MATH_OPT_DEFINE_ENUM macro.
 template <typename E>
 struct Enum {
-  // Must be true in all implementation. This is used with std::enable_if to
-  // condition the implementation of some overloads.
+  // Must be true in all implementations. This is used with a requires clause to
+  // constrain overloads.
   static constexpr bool kIsImplemented = false;
 
   // The type of the Proto equivalent to this enum.
@@ -228,11 +228,11 @@ std::optional<E> EnumFromString(absl::string_view str);
 //
 // It calls EnumToOptString(), printing the returned value if not nullopt. When
 // nullopt it prints the enum numeric value instead.
-// We must use enable_if here to prevent this overload to be selected
-// for other types than ones that implement Enum<E>.
+// Constrained to prevent this overload from being selected for types other
+// than ones that implement Enum<E>.
 template <typename E>
-std::enable_if_t<Enum<E>::kIsImplemented, std::ostream&> operator<<(
-    std::ostream& out, const E value) {
+  requires Enum<E>::kIsImplemented
+std::ostream& operator<<(std::ostream& out, const E value) {
   const std::optional<absl::string_view> opt_str = EnumToOptString(value);
   if (opt_str.has_value()) {
     out << *opt_str;
@@ -247,10 +247,10 @@ std::enable_if_t<Enum<E>::kIsImplemented, std::ostream&> operator<<(
 //
 // When the value is nullopt, it prints "<unspecified>", else it prints the enum
 // value.
-template <typename E,
-          // We must use enable_if here to prevent this overload to be selected
-          // for other types than ones that implement Enum<E>.
-          typename = std::enable_if_t<Enum<E>::kIsImplemented>>
+// Constrained to prevent this overload from being selected for types other
+// than ones that implement Enum<E>.
+template <typename E>
+  requires Enum<E>::kIsImplemented
 std::ostream& operator<<(std::ostream& out, const std::optional<E> opt_value) {
   if (opt_value.has_value()) {
     out << *opt_value;

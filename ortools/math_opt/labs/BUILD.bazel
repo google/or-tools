@@ -85,7 +85,6 @@ or_cc_test(
     deps = [
         ":solution_feasibility_checker",
         "//ortools/base:gmock_main",
-        "//ortools/math_opt:infeasible_subsystem_cc_proto",
         "//ortools/math_opt/cpp:math_opt",
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/container:flat_hash_set",

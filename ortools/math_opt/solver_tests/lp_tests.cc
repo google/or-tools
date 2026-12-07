@@ -955,9 +955,9 @@ TEST_P(SimpleLpTest, FixedBasis) {
       .basic_dual_feasibility = SolutionStatus::kFeasible};
 
   ASSERT_TRUE(result.has_basis());
-  EXPECT_THAT(*result.solutions[0].basis,
-              AnyOf(BasisIs(expected_basis_alternative_one),
-                    BasisIs(expected_basis_alternative_two)));
+  EXPECT_THAT(
+      *result.solutions[0].basis,
+      AnyOf(expected_basis_alternative_one, expected_basis_alternative_two));
 }
 
 // Primal:
@@ -1026,9 +1026,9 @@ TEST_P(SimpleLpTest, FreeBasis) {
       .basic_dual_feasibility = SolutionStatus::kFeasible};
 
   ASSERT_TRUE(result.has_basis());
-  EXPECT_THAT(*result.solutions[0].basis,
-              AnyOf(BasisIs(expected_basis_alternative_one),
-                    BasisIs(expected_basis_alternative_two)));
+  EXPECT_THAT(
+      *result.solutions[0].basis,
+      AnyOf(expected_basis_alternative_one, expected_basis_alternative_two));
 }
 
 // Two simple incremental tests that check solver-result-structures are cleared

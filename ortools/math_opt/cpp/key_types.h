@@ -66,11 +66,11 @@ class Objective;
 // True for types in MathOpt that implements the keys interface defined at the
 // top of this file.
 //
-// This is used in conjunction with std::enable_if_t<> to prevent Argument
-// Dependent Lookup (ADL) from selecting some overload defined in MathOpt
-// because one of the template type is in MathOpt. For example the SortedKeys()
-// function below could be selected as a valid overload in another namespace if
-// the values in the hash map are in the math_opt namespace.
+// This is used with a requires clause to prevent Argument Dependent Lookup
+// (ADL) from selecting an overload defined in MathOpt because one of the
+// template types is in MathOpt. For example the SortedKeys() function below
+// could be selected as a valid overload in another namespace if the values in
+// the hash map are in the math_opt namespace.
 template <typename T>
 constexpr inline bool is_key_type_v =
     (is_model_storage_element<T>::value ||
@@ -80,11 +80,11 @@ constexpr inline bool is_key_type_v =
 
 // Returns the keys of the map sorted by their (storage(), type_id()).
 //
-// Implementation note: here we must use std::enable_if to prevent Argument
-// Dependent Lookup (ADL) from selecting this overload for maps which values are
-// in MathOpt but keys are not.
-template <typename Map,
-          typename = std::enable_if_t<is_key_type_v<typename Map::key_type>>>
+// Implementation note: we constrain this overload to prevent Argument
+// Dependent Lookup (ADL) from selecting it for maps whose values are in MathOpt
+// but whose keys are not.
+template <typename Map>
+  requires is_key_type_v<typename Map::key_type>
 std::vector<typename Map::key_type> SortedKeys(const Map& map) {
   using K = typename Map::key_type;
   std::vector<K> result;
@@ -103,11 +103,11 @@ std::vector<typename Map::key_type> SortedKeys(const Map& map) {
 
 // Returns the elements of the set sorted by their (storage(), type_id()).
 //
-// Implementation note: here we must use std::enable_if to prevent Argument
-// Dependent Lookup (ADL) from selecting this overload for maps which values are
-// in MathOpt but keys are not.
-template <typename Set,
-          typename = std::enable_if_t<is_key_type_v<typename Set::key_type>>>
+// Implementation note: we constrain this overload to prevent Argument
+// Dependent Lookup (ADL) from selecting it for sets whose elements are not
+// MathOpt key types.
+template <typename Set>
+  requires is_key_type_v<typename Set::key_type>
 std::vector<typename Set::key_type> SortedElements(const Set& set) {
   using K = typename Set::key_type;
   std::vector<K> result;
@@ -129,11 +129,11 @@ std::vector<typename Set::key_type> SortedElements(const Set& set) {
 //
 // The keys must be in a type convertible to absl::Span<const K>.
 //
-// Implementation note: here we must use std::enable_if to prevent Argument
-// Dependent Lookup (ADL) from selecting this overload for maps which values are
-// in MathOpt but keys are not.
-template <typename Map, typename Keys,
-          typename = std::enable_if_t<is_key_type_v<typename Map::key_type>>>
+// Implementation note: we constrain this overload to prevent Argument
+// Dependent Lookup (ADL) from selecting it for maps whose values are in MathOpt
+// but whose keys are not.
+template <typename Map, typename Keys>
+  requires is_key_type_v<typename Map::key_type>
 std::vector<typename Map::mapped_type> Values(const Map& map,
                                               const Keys& keys) {
   using K = typename Map::key_type;
