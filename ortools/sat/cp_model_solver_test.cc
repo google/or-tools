@@ -8671,6 +8671,31 @@ TEST(SolveCpModelTest, OptimizeWithCoreAndDynamicPrecedenceInCumulative) {
   EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
 }
 
+TEST(SolveCpModelTest, ViolationLsIntModTargetEqualsModulo) {
+  CpModelProto model_proto;
+  {
+    auto* var = model_proto.add_variables();
+    var->set_name("x");
+    var->add_domain(1);
+    var->add_domain(2);
+  }
+  {
+    auto* ct = model_proto.add_constraints()->mutable_int_mod();
+    ct->mutable_target()->add_vars(0);
+    ct->mutable_target()->add_coeffs(1);
+    ct->add_exprs()->set_offset(1);
+    ct->add_exprs()->set_offset(1);
+  }
+
+  SatParameters params;
+  params.set_num_workers(1);
+  params.set_use_ls_only(true);
+  params.set_cp_model_presolve(false);
+  params.set_max_deterministic_time(0.5);
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::UNKNOWN);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

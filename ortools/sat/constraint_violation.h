@@ -546,18 +546,23 @@ class CompiledIntDivConstraint : public CompiledConstraintWithProto {
       absl::Span<const int64_t> solution) override;
 };
 
-// The violation of an int_mod constraint is defined as follows:
+// The violation of an int_mod constraint `target == expr0 % expr1` is the
+// minimum L1 change |target' - target| + |expr0' - expr0| needed to satisfy the
+// constraint (with fixed non-zero modulo expr1):
 //
-// if target and expr0 have the same sign:
+// Let rhs_value = value(expr0) % value(expr1).
+// If target and expr0 have the same sign:
 //   min(
-//     abs(value(target) - (value(expr0) % value(expr1))),
-//     abs(value(target)) + abs((value(expr0) % value(expr1)) - value(expr1)),
-//     abs(value(expr0) % value(expr1)) + abs(value(target) - value(expr1)),
+//     // Stay in the same period [0, |expr1| - 1] (or (-|expr1|, 0]):
+//     abs(target - rhs_value),
+//     // Wrap expr0 to the next multiple of expr1 (rhs' = 0, target' = 0):
+//     abs(target) + (abs(expr1) - abs(rhs_value)),
+//     // Wrap expr0 past 0 (|rhs'| = |expr1| - 1, |target'| <= |expr1| - 1):
+//     (abs(rhs_value) + 1) + abs((abs(expr1) - 1) - abs(target))
 //   )
 //
-// if target and expr0 have different signs:
-//   abs(target) + abs(expr0)
-// Note: the modulo (expr1) is always fixed.
+// If target and expr0 have different signs:
+//   abs(value(target)) + abs(value(expr0) % value(expr1))
 class CompiledIntModConstraint : public CompiledConstraintWithProto {
  public:
   explicit CompiledIntModConstraint(const ConstraintProto& ct_proto);

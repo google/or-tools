@@ -407,6 +407,12 @@ TEST(ConstraintViolationTest, BasicIntModExample) {
   // Across 0.
   EXPECT_EQ(22, ct.ComputeViolation({18, -4, 6}));
   EXPECT_EQ(22, ct.ComputeViolation({-18, 4, 6}));
+
+  // Target equals modulo when expr % modulo == 0.
+  EXPECT_EQ(1, ct.ComputeViolation({1, 1, 1}));
+  EXPECT_EQ(2, ct.ComputeViolation({6, 6, 6}));
+  EXPECT_EQ(1, ct.ComputeViolation({-1, -1, -1}));
+  EXPECT_EQ(2, ct.ComputeViolation({2, 1, 1}));
 }
 
 TEST(ConstraintViolationTest, BasicAllDiffExample) {
