@@ -1212,18 +1212,23 @@ int64_t CompiledIntModConstraint::ComputeViolationWhenEnforced(
   // Note: The violation computation assumes the modulo is constant.
   const int64_t expr_value = ExprValue(ct_proto().int_mod().exprs(0), solution);
   const int64_t mod_value = ExprValue(ct_proto().int_mod().exprs(1), solution);
-  const int64_t rhs = expr_value % mod_value;
-  if ((expr_value >= 0 && target_value >= 0) ||
-      (expr_value <= 0 && target_value <= 0)) {
-    // Easy case.
-    return std::min({std::abs(target_value - rhs),
-                     std::abs(target_value) + std::abs(mod_value - rhs),
-                     std::abs(rhs) + std::abs(mod_value - target_value)});
+  DCHECK_NE(mod_value, 0);
+  const int64_t rhs_value = expr_value % mod_value;
+  if ((target_value >= 0 && rhs_value >= 0) ||
+      (target_value <= 0 && rhs_value <= 0)) {
+    const int64_t abs_mod = std::abs(mod_value);
+    const int64_t abs_target = std::abs(target_value);
+    const int64_t abs_rhs = std::abs(rhs_value);
+    // Minimum L1 change |target' - target| + |expr0' - expr0|:
+    // 1. Same period: |target - rhs_value| (valid even when |target| >= |mod|).
+    // 2. Wrap expr0 to the next multiple of mod (rhs' = 0, target' = 0).
+    // 3. Wrap expr0 past 0 to |rhs'| = |mod| - 1 (costs |rhs| + 1) and move
+    //    target to |mod| - 1 if needed.
+    return std::min({std::abs(target_value - rhs_value),
+                     abs_target + (abs_mod - abs_rhs),
+                     (abs_rhs + 1) + std::abs((abs_mod - 1) - abs_target)});
   } else {
-    // Different signs.
-    // We use the sum of the absolute value to have a better gradient.
-    // We could also use the min of target_move and the expr_move.
-    return std::abs(target_value) + std::abs(expr_value);
+    return std::abs(target_value) + std::abs(rhs_value);
   }
 }
 
