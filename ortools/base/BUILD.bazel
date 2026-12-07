@@ -162,6 +162,21 @@ or_cc_library(
     ],
 )
 
+or_cc_test(
+    name = "file_test",
+    size = "small",
+    srcs = ["file_test.cc"],
+    deps = [
+        ":file",
+        ":gmock",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+        "@googletest//:gtest_main",
+    ],
+)
+
 or_cc_library(
     name = "gmock",
     testonly = True,
