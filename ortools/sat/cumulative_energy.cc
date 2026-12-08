@@ -563,9 +563,12 @@ bool CumulativeDualFeasibleEnergyConstraint::Propagate() {
                IntTypeAbs(helper_->TaskByIncreasingStartMin().front().time));
   if (start_end_magnitude == 0) return true;
 
-  const IntegerValue max_energy =
-      CapProdI(CapProdI(start_end_magnitude, capacity_max), num_events);
-  if (max_energy == kMaxIntegerValue) {
+  // Each task's SizeMin is at most 2 * start_end_magnitude, and initial
+  // envelope terms have |start_min| <= start_end_magnitude, so bounding
+  // max_energy by (1 + 2 * num_events) * start_end_magnitude prevents overflow.
+  const IntegerValue max_energy = CapProdI(
+      start_end_magnitude, CapAddI(IntegerValue(1), CapProdI(2, num_events)));
+  if (max_energy >= kMaxIntegerValue) {
     return true;
   }
 

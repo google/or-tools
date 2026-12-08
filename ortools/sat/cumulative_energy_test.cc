@@ -750,6 +750,69 @@ TEST(IsAfterCumulativeTest, BoundOverflowTriggersConflict) {
   EXPECT_FALSE(model.GetOrCreate<SatSolver>()->Propagate());
 }
 
+TEST(CumulativeDualFeasibleEnergyConstraintTest, NegativeStartMinNoOverflow) {
+  CpModelProto model_proto;
+  {
+    auto* s = model_proto.add_variables();
+    s->set_name("s");
+    s->add_domain(-1);
+    s->add_domain(0);
+    auto* b = model_proto.add_variables();
+    b->set_name("b");
+    b->add_domain(0);
+    b->add_domain(1);
+  }
+  {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(0);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(0);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(3);
+    interval->mutable_size()->set_offset(3);
+  }
+  {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(0);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(0);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(3);
+    interval->mutable_size()->set_offset(3);
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(1);
+    auto* interval = ct->mutable_interval();
+    interval->mutable_start()->add_vars(0);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(0);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+  }
+  {
+    auto* cumul = model_proto.add_constraints()->mutable_cumulative();
+    cumul->mutable_capacity()->set_offset(1);
+    cumul->add_intervals(0);
+    cumul->add_intervals(1);
+    cumul->add_intervals(2);
+    cumul->add_demands()->set_offset(1);
+    cumul->add_demands();
+    cumul->add_demands()->set_offset(3);
+  }
+
+  Model model;
+  SatParameters params;
+  params.set_num_workers(1);
+  params.set_cp_model_presolve(false);
+  params.set_use_conservative_scale_overload_checker(true);
+  model.Add(NewSatParameters(params));
+  const CpSolverResponse response = SolveCpModel(model_proto, &model);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.solution(1), 0);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
