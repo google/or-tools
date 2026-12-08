@@ -261,6 +261,11 @@ class ColumnDeletionHelper {
   // deleted columns. If values and statuses for the corresponding variables
   // were saved, they'll be restored.
   void RestoreDeletedColumns(ProblemSolution* solution) const;
+  // For MIPs the variable status information is not available and hence this
+  // method creates a ProblemSolution with dummy variable status and calls the
+  // method above to restore the deleted columns. The status information is
+  // ignored at the end.
+  void RestoreDeletedColumnsForMip(DenseRow* mip_solution) const;
 
   // Returns whether or not the given column is marked for deletion.
   bool IsColumnMarked(ColIndex col) const {
@@ -838,7 +843,7 @@ class ImpliedFreePreprocessor final : public Preprocessor {
 // DoubletonEqualityRowPreprocessor since when taking the dual, an equality row
 // becomes a free variable and vice versa.
 //
-// NOTE(user): As far as I know, this doubleton free column procedure is more
+// NOTE(fdid): As far as I know, this doubleton free column procedure is more
 // general than what can be found in the research papers or in any of the linear
 // solver open source codes as of July 2013. All of them only process such
 // columns if one of the two rows is also an equality which is not actually
@@ -878,6 +883,12 @@ class DoubletonFreeColumnPreprocessor final : public Preprocessor {
     // The deleted row as a column.
     SparseColumn deleted_row_as_column;
   };
+
+  // Returns true if the given integer free variable can be substituted using
+  // the deleted row. This checks i) All variables in the deleted constraint are
+  // integer ii) All coefficient ratios in the deleted row are integer.
+  bool IsValidForIntegerSubstitution(const LinearProgram& lp,
+                                     const RestoreInfo& r) const;
 
   std::vector<RestoreInfo> restore_stack_;
   RowDeletionHelper row_deletion_helper_;
@@ -1266,6 +1277,8 @@ class ScalingPreprocessor final : public Preprocessor {
 // ToMinimizationPreprocessor
 // --------------------------------------------------------
 // Changes the problem from maximization to minimization (if applicable).
+// Not currently used by Glop itself, but kept here as a general LP
+// preprocessor for external callers.
 class ToMinimizationPreprocessor final : public Preprocessor {
  public:
   explicit ToMinimizationPreprocessor(const GlopParameters* parameters)
@@ -1320,4 +1333,4 @@ class AddSlackVariablesPreprocessor final : public Preprocessor {
 }  // namespace glop
 }  // namespace operations_research
 
-#endif  // ORTOOLS_GLOP_PREPROCESSOR_H_
+#endif  // THIRD_PARTY_ORTOOLS_ORTOOLS_GLOP_PREPROCESSOR_H_

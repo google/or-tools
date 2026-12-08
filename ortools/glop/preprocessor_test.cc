@@ -174,6 +174,31 @@ TEST(ColumnDeletionHelperTest, DeletionsAnyOrder) {
   EXPECT_EQ(-1.0, solution.primal_values[ColIndex(12)]);
 }
 
+TEST(ColumnDeletionHelperTest, DeletionsAnyOrderForMip) {
+  ColumnDeletionHelper helper;
+  helper.MarkColumnForDeletionWithState(ColIndex(3), 1.0, VariableStatus::FREE);
+  helper.MarkColumnForDeletionWithState(ColIndex(2), 2.0, VariableStatus::FREE);
+  helper.MarkColumnForDeletionWithState(ColIndex(7), 3.0, VariableStatus::FREE);
+  EXPECT_FALSE(helper.IsEmpty());
+
+  const DenseBooleanRow deleted_columns = helper.GetMarkedColumns();
+  EXPECT_FALSE(deleted_columns[ColIndex(0)]);
+  EXPECT_TRUE(deleted_columns[ColIndex(2)]);
+  EXPECT_TRUE(deleted_columns[ColIndex(3)]);
+  EXPECT_TRUE(deleted_columns[ColIndex(7)]);
+  EXPECT_EQ(ColIndex(8), deleted_columns.size());
+
+  DenseRow solution(ColIndex(10), -1.0);
+  helper.RestoreDeletedColumnsForMip(&solution);
+  EXPECT_EQ(ColIndex(13), solution.size());
+  EXPECT_EQ(1.0, solution[ColIndex(3)]);
+  EXPECT_EQ(2.0, solution[ColIndex(2)]);
+  EXPECT_EQ(3.0, solution[ColIndex(7)]);
+
+  EXPECT_EQ(-1.0, solution[ColIndex(0)]);
+  EXPECT_EQ(-1.0, solution[ColIndex(12)]);
+}
+
 // --------------------------------------------------------
 // EmptyColumnPreprocessorTest
 // --------------------------------------------------------
@@ -212,9 +237,9 @@ TEST(EmptyColumnPreprocessorTest, NoObjectiveButEntries) {
 TEST(EmptyColumnPreprocessorTest, OneUnusedColumn) {
   const int kNumCols = 3;
   const int kNumRows = 3;
-  // NOTE(user): stating all variables in the objective enforces the order of
+  // NOTE(pawell): stating all variables in the objective enforces the order of
   // columns in LinearProgram.
-  // NOTE(user): using "=0;" creates an empty constraint, which is required
+  // NOTE(pawell): using "=0;" creates an empty constraint, which is required
   // for the number of dual values to be correct.
   const std::string kLinearProgram =
       "max: 0 + 0 x + 0 y + 2 z;"
@@ -1342,6 +1367,81 @@ TEST(DoubletonFreeColumnPreprocessorTest, DoubletonFreeColumnRemoval) {
                             &preprocessor);
 }
 
+TEST(DoubletonFreeColumnPreprocessorTest,
+     DoubletonFreeColumnRemovalInMipContext) {
+  const int kNumCols = 3;
+  const int kNumRows = 2;
+  const std::string kLinearProgram =
+      "int x, y, z;"
+      "min: x + 2y;"
+      "1 <= x + 4y + 2z <= 6;"  // This row can't be used for substitution.
+      "3 <= 2x + y + 3z <= 7;"
+      "1 <= x <= 5;"
+      "1 <= z <= 5;";
+  // y becomes y - 2x - 3z.
+  const std::string kOutputProgram =
+      "int x, y, z;"
+      "min: -3x + 2y - 6z;"
+      "1 <= -7x + 4y - 10z <= 6;"
+      "1 <= x <= 5;"
+      "3 <= y <= 7;"
+      "1 <= z <= 5;";
+  const ExpectedSolution<kNumCols, kNumRows> kExpectedResult = {
+      {0, 0, 0},  // Solution values
+      {0, 2}      // Dual values
+  };
+  GlopParameters params;
+  DoubletonFreeColumnPreprocessor preprocessor(&params);
+  preprocessor.UseInMipContext();
+  CheckPreprocessorBehavior(kLinearProgram, kOutputProgram, kExpectedResult,
+                            &preprocessor);
+}
+
+TEST(DoubletonFreeColumnPreprocessorTest, NoSubstitutionInMipContext) {
+  const int kNumCols = 3;
+  const int kNumRows = 2;
+  // None of the two rows are valid for substituting y because of coefficient
+  // ratios are not integers.
+  const std::string kLinearProgram =
+      "int x, y, z;"
+      "min: x + 2y;"
+      "1 <= x + 4y + 2z <= 6;"
+      "3 <= 2x + 2y + 3z <= 7;"
+      "1 <= x <= 5;"
+      "1 <= z <= 5;";
+  const ExpectedSolution<kNumCols, kNumRows> kExpectedResult = {
+      {0, 0, 0},  // Solution values
+      {0, 0}      // Dual values
+  };
+  GlopParameters params;
+  DoubletonFreeColumnPreprocessor preprocessor(&params);
+  preprocessor.UseInMipContext();
+  CheckPreprocessorBehavior(kLinearProgram, kLinearProgram, kExpectedResult,
+                            &preprocessor);
+}
+
+TEST(DoubletonFreeColumnPreprocessorTest, NoSubstitutionInMipContext2) {
+  const int kNumCols = 3;
+  const int kNumRows = 2;
+  // z is not integer.
+  const std::string kLinearProgram =
+      "int x, y;"
+      "min: x + 2y;"
+      "1 <= x + 4y + 2z <= 6;"
+      "3 <= 2x + y + 3z <= 7;"
+      "1 <= x <= 5;"
+      "1 <= z <= 5;";
+  const ExpectedSolution<kNumCols, kNumRows> kExpectedResult = {
+      {0, 0, 0},  // Solution values
+      {0, 0}      // Dual values
+  };
+  GlopParameters params;
+  DoubletonFreeColumnPreprocessor preprocessor(&params);
+  preprocessor.UseInMipContext();
+  CheckPreprocessorBehavior(kLinearProgram, kLinearProgram, kExpectedResult,
+                            &preprocessor);
+}
+
 // --------------------------------------------------------
 // UnconstrainedVariablePreprocessorTest
 // --------------------------------------------------------
@@ -1444,6 +1544,104 @@ TEST(DoubletonEqualityRowPreprocessorTest, DoubletonEqualityRowRemoval) {
   DoubletonEqualityRowPreprocessor preprocessor(&params);
   CheckPreprocessorBehavior(kLinearProgram, kOutputProgram, kExpectedResult,
                             &preprocessor);
+}
+
+TEST(DoubletonEqualityRowPreprocessorTest, IntegerDoubletonEqualityRowRemoval) {
+  const int kNumCols = 3;
+  const int kNumRows = 2;
+  const std::string kLinearProgram =
+      "int x, y, z;"
+      "min: x + 2y;"
+      "3 <= 2x + 4y + 4z <= 6;"
+      "6 <= y + 2z <= 6;"
+      "y <= 2;"
+      "z >= 0;";
+  // y + 2z = 6 is a doubleton equality row. We substitute y = 6 - 2z here.
+  const std::string kOutputProgram =
+      "int x, z;"
+      "min: 12 + x - 4z;"
+      "-21 <= 2x - 4z <= -18;"
+      "z >= 2;";
+  const ExpectedSolution<kNumCols, kNumRows> kExpectedResult = {
+      {0, 6, 0},  // Solution values
+      {0, 2}      // Dual values
+  };
+  GlopParameters params;
+  DoubletonEqualityRowPreprocessor preprocessor(&params);
+  preprocessor.UseInMipContext();
+  CheckPreprocessorBehavior(kLinearProgram, kOutputProgram, kExpectedResult,
+                            &preprocessor);
+}
+
+TEST(DoubletonEqualityRowPreprocessorTest, MixedDoubletonEqualityRowRemoval) {
+  const int kNumCols = 3;
+  const int kNumRows = 2;
+  const std::string kLinearProgram =
+      "int x, y;"
+      "min: x + 2y;"
+      "3 <= 2x + 4y + 4z <= 6;"
+      "6 <= y + z <= 6;"
+      "y <= 2;"
+      "z >= 0;";
+  // y + 2z = 6 is a doubleton equality row. Note that here y is an integer
+  // variable and z is continuous. Hence We substitute z = 6 - y here.
+  const std::string kOutputProgram =
+      "int x, y;"
+      "min: x + 2y;"
+      "-21 <= 2x <= -18;"
+      "y <= 2;";
+  const ExpectedSolution<kNumCols, kNumRows> kExpectedResult = {
+      {0, 0, 6},  // Solution values
+      {0, 0}      // Dual values
+  };
+  GlopParameters params;
+  DoubletonEqualityRowPreprocessor preprocessor(&params);
+  preprocessor.UseInMipContext();
+  CheckPreprocessorBehavior(kLinearProgram, kOutputProgram, kExpectedResult,
+                            &preprocessor);
+}
+
+TEST(DoubletonEqualityRowPreprocessorTest,
+     IntegerDoubletonEqualityRowNoRemoval) {
+  const int kNumCols = 3;
+  const int kNumRows = 2;
+  const std::string kLinearProgram =
+      "int x, y, z;"
+      "min: x + 2y;"
+      "3 <= 2x + 4y + 4z <= 6;"
+      "6 <= 3y + 2z <= 6;"
+      "y <= 2;"
+      "z >= 0;";
+  // 3y + 2z = 6 is a doubleton equality row. However in mip context we can't
+  // substitute y = 2 - (2/3)z.
+
+  const ExpectedSolution<kNumCols, kNumRows> kExpectedResult = {
+      {0, 0, 0},  // Solution values
+      {0, 0}      // Dual values
+  };
+  GlopParameters params;
+  DoubletonEqualityRowPreprocessor preprocessor(&params);
+  preprocessor.UseInMipContext();
+  CheckPreprocessorBehavior(kLinearProgram, kLinearProgram, kExpectedResult,
+                            &preprocessor);
+}
+
+TEST(DoubletonEqualityRowPreprocessorTest, DetectInfeasibility) {
+  const std::string kLinearProgram =
+      "int x, y, z;"
+      "min: x + 2y;"
+      "3 <= 2x + 4y + 4z <= 6;"
+      "7 <= 3y + 6z <= 7;"
+      "y <= 2;"
+      "z >= 0;";
+  // 3y + 6z = 7 is a doubleton equality row. However in mip context this
+  // constraint is never satisfied.
+
+  GlopParameters params;
+  DoubletonEqualityRowPreprocessor preprocessor(&params);
+  preprocessor.UseInMipContext();
+  CheckPreprocessorStatus(kLinearProgram, &preprocessor,
+                          ProblemStatus::PRIMAL_INFEASIBLE);
 }
 
 // --------------------------------------------------------
