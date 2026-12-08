@@ -13,16 +13,25 @@
 
 #include "ortools/sat/scheduling_local_search.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <numeric>
+#include <random>
 #include <utility>
 #include <vector>
 
+#include "absl/random/distributions.h"
 #include "absl/types/span.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
+#include "ortools/sat/cp_model.pb.h"
+#include "ortools/sat/cp_model_checker.h"
+#include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/scheduling_model.h"
 #include "ortools/sat/util.h"
+#include "ortools/util/time_limit.h"
 
 using ::testing::ElementsAre;
 using ::testing::Eq;
@@ -266,6 +275,107 @@ TEST_F(JSSPSolverTest, BuildInitialMachineSequencesHandlesDirtyHints) {
 
   // Machine 1 only has Task 3.
   EXPECT_THAT(generated_sequences[1], ElementsAre(3));
+}
+
+// A job shop where each job visits every machine once, in random order.
+SchedulingProblem RandomJobShop(int num_jobs, int num_machines,
+                                std::mt19937& random) {
+  SchedulingProblem problem;
+  problem.type = SchedulingProblem::kMinimizeMakespan;
+  for (int j = 0; j < num_jobs; ++j) {
+    std::vector<int> route(num_machines);
+    std::iota(route.begin(), route.end(), 0);
+    std::shuffle(route.begin(), route.end(), random);
+    for (int k = 0; k < num_machines; ++k) {
+      SchedulingProblem::Task task;
+      task.compatible_machine = {route[k]};
+      task.duration_for_machine = {absl::Uniform<int64_t>(random, 1, 7)};
+      if (k > 0) {
+        task.tasks_that_must_complete_before_this = {
+            static_cast<int>(problem.tasks.size()) - 1};
+      }
+      problem.tasks.push_back(task);
+    }
+  }
+  return problem;
+}
+
+// The optimal makespan of a small job shop, by trying every order of the
+// tasks on every machine.
+int64_t BruteForceMakespan(const SchedulingProblem& problem) {
+  const int num_tasks = problem.tasks.size();
+  int num_machines = 0;
+  for (const SchedulingProblem::Task& task : problem.tasks) {
+    num_machines = std::max(num_machines, task.compatible_machine[0] + 1);
+  }
+  std::vector<std::vector<int>> orders(num_machines);
+  for (int t = 0; t < num_tasks; ++t) {
+    orders[problem.tasks[t].compatible_machine[0]].push_back(t);
+  }
+  int64_t best = std::numeric_limits<int64_t>::max();
+  while (true) {
+    std::vector<std::vector<int>> successors(num_tasks);
+    std::vector<int> num_predecessors(num_tasks, 0);
+    for (int t = 0; t < num_tasks; ++t) {
+      for (const int p :
+           problem.tasks[t].tasks_that_must_complete_before_this) {
+        successors[p].push_back(t);
+        ++num_predecessors[t];
+      }
+    }
+    for (const std::vector<int>& order : orders) {
+      for (int i = 0; i + 1 < order.size(); ++i) {
+        successors[order[i]].push_back(order[i + 1]);
+        ++num_predecessors[order[i + 1]];
+      }
+    }
+    std::vector<int64_t> start(num_tasks, 0);
+    std::vector<int> queue;
+    for (int t = 0; t < num_tasks; ++t) {
+      if (num_predecessors[t] == 0) queue.push_back(t);
+    }
+    int64_t makespan = 0;
+    for (int i = 0; i < queue.size(); ++i) {
+      const int t = queue[i];
+      const int64_t end = start[t] + problem.tasks[t].duration_for_machine[0];
+      makespan = std::max(makespan, end);
+      for (const int s : successors[t]) {
+        start[s] = std::max(start[s], end);
+        if (--num_predecessors[s] == 0) queue.push_back(s);
+      }
+    }
+    if (queue.size() == num_tasks) best = std::min(best, makespan);
+    int m = 0;
+    while (m < num_machines &&
+           !std::next_permutation(orders[m].begin(), orders[m].end())) {
+      ++m;
+    }
+    if (m == num_machines) return best;
+  }
+}
+
+TEST(FindSolutionAtSchedulingLowerBoundTest, ReturnsOnlyOptimalSolutions) {
+  std::mt19937 random(12345);
+  int num_found = 0;
+  for (int i = 0; i < 100; ++i) {
+    const int num_jobs = absl::Uniform<int>(random, 2, 4);
+    const int num_machines = absl::Uniform<int>(random, 2, 5);
+    const SchedulingProblem problem =
+        RandomJobShop(num_jobs, num_machines, random);
+    const CpModelProto model_proto = BuildSchedulingModel(problem);
+    const SchedulingRelaxation relaxation =
+        DetectSchedulingProblems(model_proto);
+    TimeLimit time_limit;
+    const std::vector<int64_t> solution = FindSolutionAtSchedulingLowerBound(
+        model_proto, relaxation, random, &time_limit);
+    if (solution.empty()) continue;
+    ++num_found;
+    EXPECT_TRUE(SolutionIsFeasible(model_proto, solution));
+    EXPECT_EQ(ComputeInnerObjective(model_proto.objective(), solution),
+              BruteForceMakespan(problem))
+        << "instance " << i;
+  }
+  EXPECT_GT(num_found, 0);
 }
 
 }  // namespace

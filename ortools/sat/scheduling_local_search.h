@@ -245,6 +245,18 @@ class SchedulingLocalSearch {
   const int num_machines_;
 };
 
+// Tries to solve `model_proto` without search when its scheduling relaxation
+// is a single job shop: every task is mandatory and has one machine. The
+// makespan is at least the head plus the tail of any task, and, on any
+// machine, the smallest head plus the workload plus the smallest time needed
+// after one of its tasks. A few randomized Giffler-Thompson dispatches look
+// for a schedule that reaches this lower bound. Returns a feasible solution of
+// `model_proto` whose inner objective value is the lower bound implied by the
+// relaxation, which makes it optimal, or an empty vector.
+std::vector<int64_t> FindSolutionAtSchedulingLowerBound(
+    const CpModelProto& model_proto, const SchedulingRelaxation& relaxation,
+    absl::BitGenRef random, TimeLimit* time_limit);
+
 class SchedulingLocalSearchSolver : public SubSolver {
  public:
   SchedulingLocalSearchSolver(absl::string_view name,

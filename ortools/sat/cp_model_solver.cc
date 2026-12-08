@@ -3269,210 +3269,7 @@ bool CpModelSolver::CopyInputProto() {
   return true;
 }
 
-// Tries to build a schedule of a job shop whose makespan is the total duration
-// of the operations of its busiest machine. That load is a lower bound on the
-// makespan, so such a schedule is optimal. The recognized model has one fixed
-// size interval per operation, with end = start + size and a start domain
-// that is non-negative, one no_overlap per machine, and per job a chain of
-// precedences "next_start - start >= size" ending at the objective variable.
-// Returns the schedule only if SolutionIsFeasible() accepts it, else an empty
-// vector.
-std::vector<int64_t> TryWorkloadCertificate(const CpModelProto& proto, int seed,
-                                            TimeLimit* time_limit) {
-  const int num_vars = proto.variables_size();
-  const CpObjectiveProto& objective = proto.objective();
-  if (num_vars < 3 || num_vars > 513 || !proto.has_objective() ||
-      objective.vars_size() != 1 || objective.coeffs(0) != 1 ||
-      objective.vars(0) < 0 || !proto.assumptions().empty() ||
-      proto.has_solution_hint() || proto.constraints_size() > 3 * num_vars) {
-    return {};
-  }
-  const int makespan = objective.vars(0);
-
-  // Indexed by constraint: the start variable of an interval. Indexed by
-  // variable: the machine, duration, next and previous operation of the job,
-  // and the total duration from the operation to the end of its job.
-  std::vector<int> start_of_interval(proto.constraints_size(), -1);
-  std::vector<int> machine(num_vars, -1);
-  std::vector<int> next(num_vars, -1);
-  std::vector<int> prev(num_vars, -1);
-  std::vector<int64_t> duration(num_vars);
-  std::vector<int64_t> tail(num_vars);
-  std::vector<int64_t> machine_load;
-  int64_t total_duration = 0;
-  for (int c = 0; c < proto.constraints_size(); ++c) {
-    const ConstraintProto& ct = proto.constraints(c);
-    if (!ct.enforcement_literal().empty()) return {};
-    if (!ct.has_interval()) continue;
-    const IntervalConstraintProto& interval = ct.interval();
-    if (!interval.size().vars().empty() || interval.start().vars_size() != 1 ||
-        interval.end().vars_size() != 1 || interval.start().coeffs(0) != 1 ||
-        interval.end().coeffs(0) != 1 || interval.start().offset() != 0 ||
-        interval.start().vars(0) != interval.end().vars(0)) {
-      return {};
-    }
-    const int var = interval.start().vars(0);
-    const int64_t size = interval.size().offset();
-    if (var < 0 || var == makespan || duration[var] != 0 || size <= 0 ||
-        interval.end().offset() != size || proto.variables(var).domain(0) < 0 ||
-        size > (int64_t{1} << 50) - total_duration) {
-      return {};
-    }
-    start_of_interval[c] = var;
-    duration[var] = size;
-    total_duration += size;
-  }
-  for (const ConstraintProto& ct : proto.constraints()) {
-    if (ct.has_interval()) continue;
-    if (ct.has_no_overlap()) {
-      const int id = machine_load.size();
-      machine_load.push_back(0);
-      for (const int c : ct.no_overlap().intervals()) {
-        const int var = start_of_interval[c];
-        if (var < 0 || machine[var] >= 0) return {};
-        machine[var] = id;
-        machine_load[id] += duration[var];
-      }
-    } else if (ct.has_linear()) {
-      const LinearConstraintProto& lin = ct.linear();
-      if (lin.vars_size() != 2 || lin.domain_size() != 2) return {};
-      const int p = lin.coeffs(0) == -1 ? 0 : 1;
-      if (lin.coeffs(p) != -1 || lin.coeffs(1 - p) != 1) return {};
-      const int from = lin.vars(p);
-      const int to = lin.vars(1 - p);
-      if (from < 0 || to < 0 || from == makespan || next[from] >= 0 ||
-          lin.domain(0) < duration[from] || (to != makespan && prev[to] >= 0)) {
-        return {};
-      }
-      next[from] = to;
-      if (to != makespan) prev[to] = from;
-    } else {
-      return {};
-    }
-  }
-  if (machine_load.empty()) return {};
-  const int bottleneck =
-      std::max_element(machine_load.begin(), machine_load.end()) -
-      machine_load.begin();
-  const int64_t bound = machine_load[bottleneck];
-
-  // Every variable but the makespan must be an operation on a machine, and the
-  // jobs must cover all of them. An operation "leads to the bottleneck" if it
-  // or a later operation of its job runs on the busiest machine.
-  std::vector<int> job_first;
-  std::vector<bool> leads_to_bottleneck(num_vars);
-  int num_visited = 0;
-  for (int var = 0; var < num_vars; ++var) {
-    if (var == makespan) continue;
-    if (duration[var] == 0 || machine[var] < 0 || next[var] < 0) return {};
-    if (prev[var] < 0) job_first.push_back(var);
-    if (next[var] != makespan) continue;
-    bool later_on_bottleneck = false;
-    int64_t remaining = 0;
-    for (int op = var; op >= 0; op = prev[op]) {
-      later_on_bottleneck = later_on_bottleneck || machine[op] == bottleneck;
-      leads_to_bottleneck[op] = later_on_bottleneck;
-      remaining += duration[op];
-      tail[op] = remaining;
-      ++num_visited;
-    }
-    if (remaining > bound) return {};
-  }
-  if (num_visited != num_vars - 1 || job_first.empty()) return {};
-
-  // Giffler-Thompson dispatch: among the operations that could start before
-  // the earliest possible end on its machine, pick one by priority. The
-  // attempts alternate between favoring operations that lead to the
-  // bottleneck, long tails and pure noise. An attempt stops as soon as a job
-  // can no longer end by the bound.
-  std::minstd_rand random(seed);
-  const int num_jobs = job_first.size();
-  const int work = (num_vars - 1) * num_jobs;
-  const int num_attempts = std::min(256, 1000000 / work);
-  std::vector<int64_t> values(num_vars);
-  std::vector<int64_t> machine_end(machine_load.size());
-  std::vector<int64_t> job_end(num_jobs);
-  std::vector<int64_t> ready(num_jobs);
-  std::vector<int> current;
-  for (int attempt = 0; attempt < num_attempts && !time_limit->LimitReached();
-       ++attempt) {
-    current = job_first;
-    std::fill(machine_end.begin(), machine_end.end(), 0);
-    std::fill(job_end.begin(), job_end.end(), 0);
-    int num_placed = 0;
-    for (; num_placed < num_vars - 1; ++num_placed) {
-      int earliest_machine = -1;
-      int64_t earliest_end = total_duration + 1;
-      bool missed = false;
-      for (int j = 0; j < num_jobs; ++j) {
-        const int op = current[j];
-        if (op == makespan) continue;
-        ready[j] = std::max(job_end[j], machine_end[machine[op]]);
-        if (ready[j] + tail[op] > bound) {
-          missed = true;
-          break;
-        }
-        if (ready[j] + duration[op] < earliest_end) {
-          earliest_end = ready[j] + duration[op];
-          earliest_machine = machine[op];
-        }
-      }
-      if (missed) break;
-      int chosen = -1;
-      std::pair<bool, double> best_priority;
-      for (int j = 0; j < num_jobs; ++j) {
-        const int op = current[j];
-        if (op == makespan || machine[op] != earliest_machine ||
-            ready[j] >= earliest_end) {
-          continue;
-        }
-        const double noise = static_cast<double>(random()) / random.max();
-        const double rank = attempt % 2 ? noise : (0.5 + noise) * tail[op];
-        const std::pair<bool, double> priority(
-            attempt % 3 != 2 && leads_to_bottleneck[op], rank);
-        if (chosen < 0 || priority > best_priority) {
-          chosen = j;
-          best_priority = priority;
-        }
-      }
-      const int op = current[chosen];
-      values[op] = ready[chosen];
-      job_end[chosen] = machine_end[machine[op]] = values[op] + duration[op];
-      current[chosen] = next[op];
-    }
-    time_limit->AdvanceDeterministicTime(1e-8 * (num_placed + 1) * num_jobs);
-    if (num_placed != num_vars - 1) continue;
-    values[makespan] = bound;
-    if (SolutionIsFeasible(proto, values)) return values;
-  }
-  return {};
-}
-
 bool CpModelSolver::Presolve() {
-  // On a single worker, try to close a job shop with a schedule at its machine
-  // workload bound. Fixing that schedule removes the other solutions, so this
-  // is skipped when the parameters ask for them.
-  if (params_.cp_model_presolve() && params_.num_workers() == 1 &&
-      !params_.enumerate_all_solutions() &&
-      !params_.keep_all_feasible_solutions_in_presolve() &&
-      !params_.keep_symmetry_in_presolve() &&
-      !params_.fill_tightened_domains_in_response() &&
-      !params_.fill_additional_solutions_in_response()) {
-    const std::vector<int64_t> values = TryWorkloadCertificate(
-        model_proto_, params_.random_seed(), model_->GetOrCreate<TimeLimit>());
-    if (!values.empty() &&
-        values.size() == presolved_model_proto_->variables_size() &&
-        SolutionIsFeasible(*presolved_model_proto_, values)) {
-      for (int i = 0; i < values.size(); ++i) {
-        IntegerVariableProto* var =
-            presolved_model_proto_->mutable_variables(i);
-        var->clear_domain();
-        var->add_domain(values[i]);
-        var->add_domain(values[i]);
-      }
-      SOLVER_LOG(logger_, "Closed job shop at the machine workload bound.");
-    }
-  }
   SOLVER_LOG(logger_, absl::StrFormat("Starting presolve at %.2fs",
                                       model_->GetOrCreate<WallTimer>()->Get()));
   shared_response_manager_->NotifyPresolveStart(*presolved_model_proto_);
@@ -4045,6 +3842,30 @@ void CpModelSolver::SolvePresolvedModel() {
   // It is assumed that, from now on, the model's TimeLimit is only accessed via
   // the SharedTimeLimit, in a thread safe manner.
   subsolvers_launched_ = true;
+
+  // A schedule that reaches the lower bound of the scheduling relaxation is
+  // optimal: report it with this bound, so that no search is needed.
+  if (shared_->scheduling_relaxation != nullptr &&
+      presolved_model_proto_->has_objective() &&
+      !params_.enumerate_all_solutions() && !params_.check_lrat_proof() &&
+      !params_.output_lrat_proof()) {
+    TimeLimit time_limit;
+    shared_time_limit_->UpdateLocalLimit(&time_limit);
+    ScopedDeterministicTimeAccounting dtime_accounting(shared_time_limit_,
+                                                       &time_limit);
+    random_engine_t random(params_.random_seed());
+    const std::vector<int64_t> solution = FindSolutionAtSchedulingLowerBound(
+        *presolved_model_proto_, *shared_->scheduling_relaxation, random,
+        &time_limit);
+    if (!solution.empty()) {
+      const IntegerValue objective(
+          ComputeInnerObjective(presolved_model_proto_->objective(), solution));
+      shared_response_manager_->NewSolution(solution, "scheduling_lower_bound");
+      shared_response_manager_->UpdateInnerObjectiveBounds(
+          "scheduling_lower_bound", objective, kMaxIntegerValue);
+      shared_response_manager_->Synchronize();
+    }
+  }
 
 #if defined(ORTOOLS_TARGET_OS_SUPPORTS_THREADS)
   static_assert(operations_research::kTargetOsSupportsThreads);

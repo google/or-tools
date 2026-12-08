@@ -13,12 +13,14 @@
 
 #include "ortools/sat/cp_model_solver.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <string>
 #include <utility>
@@ -26,6 +28,7 @@
 
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/log.h"
+#include "absl/random/distributions.h"
 #include "absl/strings/str_join.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
@@ -8697,78 +8700,94 @@ TEST(SolveCpModelTest, ViolationLsIntModTargetEqualsModulo) {
   EXPECT_EQ(response.status(), CpSolverStatus::UNKNOWN);
 }
 
-// On a single worker, presolve may close a job shop with a schedule at the
-// load of its busiest machine. Random small job shops must keep the optimum
-// found without presolve, and some of them must have that load as optimum.
-TEST(SolveCpModelTest, JobShopAtMachineWorkloadBound) {
+// Some random small job shops are solved by a schedule at the lower bound of
+// the scheduling relaxation, with one worker and with several. Both settings
+// must find the same optimum, and no shorter schedule may exist.
+TEST(SolveCpModelTest, JobShopAtSchedulingLowerBound) {
   std::mt19937 random(12345);
-  int num_at_bound = 0;
+  int num_closed_one_worker = 0;
+  int num_closed_four_workers = 0;
   for (int instance = 0; instance < 50; ++instance) {
-    const int num_jobs = 2 + random() % 3;
-    const int num_machines = 2 + random() % 3;
-    std::vector<std::vector<int64_t>> durations(num_jobs);
-    std::vector<std::vector<int>> routes(num_jobs);
-    std::vector<int64_t> machine_load(num_machines, 0);
-    int64_t horizon = 0;
-    for (int j = 0; j < num_jobs; ++j) {
-      for (int m = 0; m < num_machines; ++m) routes[j].push_back(m);
-      std::shuffle(routes[j].begin(), routes[j].end(), random);
-      for (const int m : routes[j]) {
-        durations[j].push_back(1 + random() % 6);
-        machine_load[m] += durations[j].back();
-        horizon += durations[j].back();
-      }
-    }
-
+    const int num_jobs = absl::Uniform<int>(random, 2, 5);
+    const int num_machines = absl::Uniform<int>(random, 2, 5);
     CpModelProto model;
     std::vector<std::vector<int>> intervals(num_machines);
-    std::vector<std::vector<int>> starts(num_jobs);
+    std::vector<int> last_starts;
+    std::vector<int64_t> last_durations;
+    const int64_t horizon = 6 * num_jobs * num_machines;
+    std::vector<int> route(num_machines);
+    std::iota(route.begin(), route.end(), 0);
     for (int j = 0; j < num_jobs; ++j) {
-      for (int k = 0; k < num_machines; ++k) {
-        const int itv = AddInterval(0, durations[j][k], horizon, &model);
-        intervals[routes[j][k]].push_back(itv);
-        starts[j].push_back(model.constraints(itv).interval().start().vars(0));
+      std::shuffle(route.begin(), route.end(), random);
+      int previous_start = -1;
+      int64_t previous_duration = 0;
+      for (const int m : route) {
+        const int64_t duration = absl::Uniform<int64_t>(random, 1, 7);
+        const int itv = AddInterval(0, duration, horizon, &model);
+        intervals[m].push_back(itv);
+        const int start = model.constraints(itv).interval().start().vars(0);
+        if (previous_start >= 0) {
+          LinearConstraintProto* lin =
+              model.add_constraints()->mutable_linear();
+          lin->add_vars(start);
+          lin->add_coeffs(1);
+          lin->add_vars(previous_start);
+          lin->add_coeffs(-1);
+          lin->add_domain(previous_duration);
+          lin->add_domain(horizon);
+        }
+        previous_start = start;
+        previous_duration = duration;
       }
+      last_starts.push_back(previous_start);
+      last_durations.push_back(previous_duration);
     }
-    const int makespan = AddVariable(0, horizon, &model);
     for (const std::vector<int>& machine : intervals) {
       NoOverlapConstraintProto* no_overlap =
           model.add_constraints()->mutable_no_overlap();
       for (const int itv : machine) no_overlap->add_intervals(itv);
     }
+    const int makespan = AddVariable(0, horizon, &model);
     for (int j = 0; j < num_jobs; ++j) {
-      for (int k = 0; k < num_machines; ++k) {
-        const int to = k + 1 < num_machines ? starts[j][k + 1] : makespan;
-        LinearConstraintProto* lin = model.add_constraints()->mutable_linear();
-        lin->add_vars(starts[j][k]);
-        lin->add_coeffs(-1);
-        lin->add_vars(to);
-        lin->add_coeffs(1);
-        lin->add_domain(durations[j][k]);
-        lin->add_domain(horizon);
-      }
+      LinearConstraintProto* lin = model.add_constraints()->mutable_linear();
+      lin->add_vars(makespan);
+      lin->add_coeffs(1);
+      lin->add_vars(last_starts[j]);
+      lin->add_coeffs(-1);
+      lin->add_domain(last_durations[j]);
+      lin->add_domain(horizon);
     }
     model.mutable_objective()->add_vars(makespan);
     model.mutable_objective()->add_coeffs(1);
 
     std::vector<double> objectives;
-    for (const bool presolve : {true, false}) {
+    for (const int num_workers : {1, 4}) {
       SatParameters params;
-      params.set_num_workers(1);
-      params.set_cp_model_presolve(presolve);
+      params.set_num_workers(num_workers);
       const CpSolverResponse response = SolveWithParameters(model, params);
       ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL)
-          << "instance=" << instance << " presolve=" << presolve;
+          << "instance=" << instance << " num_workers=" << num_workers;
       EXPECT_TRUE(SolutionIsFeasible(model, response.solution()));
       objectives.push_back(response.objective_value());
+      if (response.solution_info() == "scheduling_lower_bound") {
+        ++(num_workers == 1 ? num_closed_one_worker : num_closed_four_workers);
+      }
     }
     EXPECT_EQ(objectives[0], objectives[1]) << "instance=" << instance;
-    if (objectives[0] ==
-        *std::max_element(machine_load.begin(), machine_load.end())) {
-      ++num_at_bound;
-    }
+
+    // Without an objective, no schedule may end before this optimum.
+    CpModelProto shorter = model;
+    shorter.clear_objective();
+    shorter.mutable_variables(makespan)->set_domain(
+        1, static_cast<int64_t>(objectives[0]) - 1);
+    SatParameters params;
+    params.set_num_workers(1);
+    EXPECT_EQ(SolveWithParameters(shorter, params).status(),
+              CpSolverStatus::INFEASIBLE)
+        << "instance=" << instance;
   }
-  EXPECT_GT(num_at_bound, 0);
+  EXPECT_GT(num_closed_one_worker, 0);
+  EXPECT_GT(num_closed_four_workers, 0);
 }
 
 }  // namespace

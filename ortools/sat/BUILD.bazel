@@ -220,11 +220,16 @@ or_cc_test(
     name = "scheduling_local_search_test",
     srcs = ["scheduling_local_search_test.cc"],
     deps = [
+        ":cp_model_cc_proto",
+        ":cp_model_checker",
+        ":cp_model_utils",
         ":integer_base",
         ":scheduling_local_search",
         ":scheduling_model",
         ":util",
         "//ortools/base:gmock_main",
+        "//ortools/util:time_limit",
+        "@abseil-cpp//absl/random:distributions",
         "@abseil-cpp//absl/types:span",
     ],
 )
@@ -1412,6 +1417,7 @@ or_cc_test(
         "//ortools/util:sorted_interval_list",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/log",
+        "@abseil-cpp//absl/random:distributions",
         "@abseil-cpp//absl/strings",
     ],
 )

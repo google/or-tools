@@ -16,7 +16,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -1270,6 +1272,240 @@ std::vector<int64_t> ComputeCpSatSolutionFromSchedulingSolution(
 }
 
 }  // namespace
+
+std::vector<int64_t> FindSolutionAtSchedulingLowerBound(
+    const CpModelProto& model_proto, const SchedulingRelaxation& relaxation,
+    absl::BitGenRef random, TimeLimit* time_limit) {
+  if (relaxation.problems.size() != 1 || !model_proto.has_objective()) {
+    return {};
+  }
+  const SchedulingProblem& problem = relaxation.problems[0];
+  if (problem.type != SchedulingProblem::kMinimizeMakespan ||
+      !problem.makespan_expr.has_value() || problem.tasks.empty()) {
+    return {};
+  }
+
+  // Machine, duration and earliest start of each task. Large values are
+  // rejected so that the sums below cannot overflow.
+  constexpr int64_t kMaxTime = int64_t{1} << 50;
+  const int num_tasks = problem.tasks.size();
+  std::vector<int> machine(num_tasks);
+  std::vector<int64_t> duration(num_tasks);
+  std::vector<int64_t> head(num_tasks);
+  int num_machines = 0;
+  int64_t total_duration = 0;
+  for (int t = 0; t < num_tasks; ++t) {
+    const SchedulingProblem::Task& task = problem.tasks[t];
+    if (task.compatible_machine.size() != 1 ||
+        task.presence_literals.size() != 1 ||
+        task.presence_literals[0] != kint32max) {
+      return {};
+    }
+    const auto& [var, coeff, offset] = task.start_time_expr;
+    if (var < 0 || coeff != 1) return {};
+    const int64_t var_min = model_proto.variables(var).domain(0);
+    machine[t] = task.compatible_machine[0];
+    duration[t] = task.duration_for_machine[0];
+    total_duration += duration[t];
+    if (duration[t] <= 0 || total_duration > kMaxTime ||
+        std::abs(var_min) > kMaxTime || std::abs(offset) > kMaxTime) {
+      return {};
+    }
+    head[t] = var_min + offset;
+    num_machines = std::max(num_machines, machine[t] + 1);
+  }
+
+  // A topological order of the precedences, then the earliest start of each
+  // task and its tail: its duration plus the longest chain of successors.
+  std::vector<std::vector<int>> successors(num_tasks);
+  std::vector<int> num_predecessors(num_tasks, 0);
+  for (int t = 0; t < num_tasks; ++t) {
+    for (const int p : problem.tasks[t].tasks_that_must_complete_before_this) {
+      successors[p].push_back(t);
+      ++num_predecessors[t];
+    }
+  }
+  std::vector<int> order;
+  order.reserve(num_tasks);
+  std::vector<int> remaining = num_predecessors;
+  for (int t = 0; t < num_tasks; ++t) {
+    if (remaining[t] == 0) order.push_back(t);
+  }
+  for (int i = 0; i < order.size(); ++i) {
+    for (const int s : successors[order[i]]) {
+      if (--remaining[s] == 0) order.push_back(s);
+    }
+  }
+  if (order.size() != num_tasks) return {};
+  for (const int t : order) {
+    for (const int s : successors[t]) {
+      head[s] = std::max(head[s], head[t] + duration[t]);
+    }
+  }
+  std::vector<int64_t> tail = duration;
+  for (int i = num_tasks - 1; i >= 0; --i) {
+    const int t = order[i];
+    for (const int s : successors[t]) {
+      tail[t] = std::max(tail[t], duration[t] + tail[s]);
+    }
+  }
+
+  // The lower bound on the makespan, and the machine that gives the largest
+  // machine bound.
+  int64_t lower_bound = std::numeric_limits<int64_t>::min();
+  std::vector<int64_t> workload(num_machines, 0);
+  std::vector<int64_t> min_head(num_machines,
+                                std::numeric_limits<int64_t>::max());
+  std::vector<int64_t> min_after(num_machines,
+                                 std::numeric_limits<int64_t>::max());
+  for (int t = 0; t < num_tasks; ++t) {
+    const int m = machine[t];
+    workload[m] += duration[t];
+    min_head[m] = std::min(min_head[m], head[t]);
+    min_after[m] = std::min(min_after[m], tail[t] - duration[t]);
+    lower_bound = std::max(lower_bound, head[t] + tail[t]);
+  }
+  int bottleneck = -1;
+  int64_t bottleneck_bound = 0;
+  for (int m = 0; m < num_machines; ++m) {
+    if (workload[m] == 0) continue;
+    const int64_t bound = min_head[m] + workload[m] + min_after[m];
+    if (bottleneck < 0 || bound > bottleneck_bound) {
+      bottleneck = m;
+      bottleneck_bound = bound;
+    }
+    lower_bound = std::max(lower_bound, bound);
+  }
+
+  // The objective value implied by this makespan, computed as in
+  // VerifySchedulingRelaxation().
+  const auto& [makespan_var, makespan_coeff, makespan_offset] =
+      *problem.makespan_expr;
+  if (makespan_coeff <= 0 || makespan_coeff > kMaxTime ||
+      std::abs(makespan_offset) > kMaxTime) {
+    return {};
+  }
+  const int64_t diff = lower_bound - makespan_offset;
+  const int64_t makespan_var_min =
+      diff > 0 ? (diff + makespan_coeff - 1) / makespan_coeff
+               : diff / makespan_coeff;
+  const IntegerVariableProto& makespan_domain =
+      model_proto.variables(makespan_var);
+  if (makespan_var_min < makespan_domain.domain(0) ||
+      makespan_var_min >
+          makespan_domain.domain(makespan_domain.domain_size() - 1)) {
+    return {};
+  }
+  const SchedulingRelaxation::RelaxedObjective& relaxed =
+      relaxation.relaxed_objective;
+  int64_t objective_lower_bound = relaxed.offset;
+  for (int i = 0; i < relaxed.var_in_problem_makespan.size(); ++i) {
+    if (relaxed.var_in_problem_makespan[i] != makespan_var ||
+        relaxed.coeff[i] <= 0) {
+      return {};
+    }
+    objective_lower_bound += relaxed.coeff[i] * makespan_var_min;
+  }
+
+  // A task "leads to the bottleneck" if it or one of its successors runs on
+  // the bottleneck machine.
+  std::vector<bool> leads_to_bottleneck(num_tasks);
+  for (int i = num_tasks - 1; i >= 0; --i) {
+    const int t = order[i];
+    bool leads = machine[t] == bottleneck;
+    for (const int s : successors[t]) leads = leads || leads_to_bottleneck[s];
+    leads_to_bottleneck[t] = leads;
+  }
+
+  // Variables outside the scheduling problem keep their smallest value.
+  std::vector<int64_t> base_solution(model_proto.variables_size());
+  for (int v = 0; v < model_proto.variables_size(); ++v) {
+    base_solution[v] = model_proto.variables(v).domain(0);
+  }
+  const std::vector<int> active_machine_indices(num_tasks, 0);
+
+  // Giffler-Thompson dispatch: among the tasks that could start before the
+  // earliest possible end on its machine, pick one by priority. The attempts
+  // alternate between favoring tasks that lead to the bottleneck, long tails
+  // and pure noise. An attempt stops as soon as a task can no longer end its
+  // chain of successors by the lower bound.
+  constexpr int kMaxAttempts = 256;
+  constexpr int64_t kMaxWork = 1'000'000;
+  int64_t work = 0;
+  std::vector<int64_t> start(num_tasks);
+  std::vector<int64_t> ready(num_tasks);
+  std::vector<int64_t> machine_end(num_machines);
+  std::vector<int> candidates;
+  for (int attempt = 0;
+       attempt < kMaxAttempts && work < kMaxWork && !time_limit->LimitReached();
+       ++attempt) {
+    remaining = num_predecessors;
+    ready = head;
+    std::fill(machine_end.begin(), machine_end.end(),
+              std::numeric_limits<int64_t>::min());
+    candidates.clear();
+    for (int t = 0; t < num_tasks; ++t) {
+      if (remaining[t] == 0) candidates.push_back(t);
+    }
+    const int64_t work_before = work;
+    int num_placed = 0;
+    for (; num_placed < num_tasks; ++num_placed) {
+      work += candidates.size();
+      int earliest_machine = -1;
+      int64_t earliest_end = std::numeric_limits<int64_t>::max();
+      bool missed = false;
+      for (const int t : candidates) {
+        const int64_t task_start = std::max(ready[t], machine_end[machine[t]]);
+        if (task_start + tail[t] > lower_bound) {
+          missed = true;
+          break;
+        }
+        if (task_start + duration[t] < earliest_end) {
+          earliest_end = task_start + duration[t];
+          earliest_machine = machine[t];
+        }
+      }
+      if (missed) break;
+      int chosen = -1;
+      std::pair<bool, double> best_priority;
+      for (int i = 0; i < candidates.size(); ++i) {
+        const int t = candidates[i];
+        if (machine[t] != earliest_machine ||
+            std::max(ready[t], machine_end[machine[t]]) >= earliest_end) {
+          continue;
+        }
+        const double noise = absl::Uniform<double>(random, 0.0, 1.0);
+        const double rank = attempt % 2 == 1 ? noise : (0.5 + noise) * tail[t];
+        const std::pair<bool, double> priority(
+            attempt % 3 != 2 && leads_to_bottleneck[t], rank);
+        if (chosen < 0 || priority > best_priority) {
+          chosen = i;
+          best_priority = priority;
+        }
+      }
+      const int t = candidates[chosen];
+      start[t] = std::max(ready[t], machine_end[machine[t]]);
+      machine_end[machine[t]] = start[t] + duration[t];
+      candidates[chosen] = candidates.back();
+      candidates.pop_back();
+      for (const int s : successors[t]) {
+        ready[s] = std::max(ready[s], machine_end[machine[t]]);
+        if (--remaining[s] == 0) candidates.push_back(s);
+      }
+    }
+    time_limit->AdvanceDeterministicTime(1e-8 * (work - work_before));
+    if (num_placed < num_tasks) continue;
+
+    std::vector<int64_t> solution = ComputeCpSatSolutionFromSchedulingSolution(
+        problem, model_proto, start, active_machine_indices, base_solution);
+    if (ComputeInnerObjective(model_proto.objective(), solution) ==
+            objective_lower_bound &&
+        SolutionIsFeasible(model_proto, solution)) {
+      return solution;
+    }
+  }
+  return {};
+}
 
 SchedulingLocalSearchSolver::SchedulingLocalSearchSolver(
     absl::string_view name, SubSolver::SubsolverType type,
