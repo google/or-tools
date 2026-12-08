@@ -838,6 +838,15 @@ bool DisjunctiveSimplePrecedences::Propagate() {
   absl::Span<const TaskTime> task_by_increasing_end_min =
       helper_->TaskByIncreasingEndMin();
 
+  // No predecessor can block a task whose end_min is at most every start_max.
+  if (!task_by_negated_start_max.empty()) {
+    const IntegerValue first_start_max = -task_by_negated_start_max.back().time;
+    while (!task_by_increasing_end_min.empty() &&
+           task_by_increasing_end_min.front().time <= first_start_max) {
+      task_by_increasing_end_min.remove_prefix(1);
+    }
+  }
+
   for (; !task_by_increasing_end_min.empty();) {
     // Skip absent tasks.
     if (helper_->IsAbsent(task_by_increasing_end_min.front().task_index)) {
@@ -859,7 +868,11 @@ bool DisjunctiveSimplePrecedences::Propagate() {
 
       const auto [t, negated_start_max] = task_by_negated_start_max.back();
       const IntegerValue start_max = -negated_start_max;
-      if (current_end_min <= start_max) break;
+      if (current_end_min <= start_max) {
+        // No new predecessor enters the sweep until end_min exceeds start_max.
+        current_end_min = start_max;
+        break;
+      }
       if (!helper_->IsPresent(t)) continue;
 
       // If t has a mandatory part, and extends further than current_end_min
@@ -1120,7 +1133,12 @@ bool DisjunctiveDetectablePrecedences::PropagateWithRanks() {
 
       const auto [t, negated_start_max] = task_by_negated_start_max.back();
       const IntegerValue start_max = -negated_start_max;
-      if (current_end_min <= start_max) break;
+      if (current_end_min <= start_max) {
+        // Same small optim as above: no new predecessor becomes eligible until
+        // end_min exceeds start_max, so process all those tasks in one pass.
+        current_end_min = start_max;
+        break;
+      }
 
       // If the task is not present, its rank will be -1.
       const int rank = ranks_[t];
