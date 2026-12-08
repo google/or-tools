@@ -838,7 +838,8 @@ bool DisjunctiveSimplePrecedences::Propagate() {
   absl::Span<const TaskTime> task_by_increasing_end_min =
       helper_->TaskByIncreasingEndMin();
 
-  // No predecessor can block a task whose end_min is at most every start_max.
+  // Small optim: a task whose end_min is at most every start_max has no
+  // possible predecessor, so skip these tasks.
   if (!task_by_negated_start_max.empty()) {
     const IntegerValue first_start_max = -task_by_negated_start_max.back().time;
     while (!task_by_increasing_end_min.empty() &&
@@ -869,7 +870,8 @@ bool DisjunctiveSimplePrecedences::Propagate() {
       const auto [t, negated_start_max] = task_by_negated_start_max.back();
       const IntegerValue start_max = -negated_start_max;
       if (current_end_min <= start_max) {
-        // No new predecessor enters the sweep until end_min exceeds start_max.
+        // Small optim: no new predecessor becomes eligible until end_min
+        // exceeds start_max, so process all these tasks in one pass.
         current_end_min = start_max;
         break;
       }
@@ -1134,8 +1136,8 @@ bool DisjunctiveDetectablePrecedences::PropagateWithRanks() {
       const auto [t, negated_start_max] = task_by_negated_start_max.back();
       const IntegerValue start_max = -negated_start_max;
       if (current_end_min <= start_max) {
-        // Same small optim as above: no new predecessor becomes eligible until
-        // end_min exceeds start_max, so process all those tasks in one pass.
+        // Small optim: no new predecessor becomes eligible until end_min
+        // exceeds start_max, so process all these tasks in one pass.
         current_end_min = start_max;
         break;
       }

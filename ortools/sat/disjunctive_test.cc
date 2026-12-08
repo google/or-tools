@@ -296,6 +296,64 @@ TEST(DisjunctiveConstraintTest, Precedences) {
   EXPECT_EQ(20, integer_trail->LowerBound(intervals->Start(ids[2])));
 }
 
+// The precedence sweeps of DisjunctiveSimplePrecedences and
+// DisjunctiveDetectablePrecedences handle tasks by groups: a task stays in the
+// current group while its end_min is at most the next start_max. In each input
+// below a task has an end_min equal to the start_max of another task plus one,
+// so it must start a new group. The number of enqueues is part of the check:
+// a push missed by DisjunctiveSimplePrecedences is recovered by the other
+// propagators, with the same final bounds.
+TEST(DisjunctiveConstraintTest, PrecedenceSweepGroupBoundary) {
+  // DisjunctiveSimplePrecedences, boundary inside the sweep.
+  EXPECT_TRUE(TestDisjunctivePropagation({{9, 12, 1}, {11, 13, 1}, {4, 13, 4}},
+                                         {{9, 12}, {11, 13}, {4, 11}}, 1));
+  // DisjunctiveSimplePrecedences, boundary at the first start_max.
+  EXPECT_TRUE(TestDisjunctivePropagation({{4, 10, 1}, {4, 7, 1}, {5, 7, 2}},
+                                         {{7, 10}, {4, 5}, {5, 7}}, 3));
+  // DisjunctiveDetectablePrecedences, boundary inside the sweep.
+  EXPECT_TRUE(TestDisjunctivePropagation({{1, 8, 1}, {6, 14, 5}, {4, 15, 4}},
+                                         {{1, 6}, {6, 14}, {4, 15}}, 1));
+}
+
+// The optional task stays undecided at the root and can still be scheduled.
+TEST(DisjunctiveConstraintTest, PrecedenceSweepGroupBoundaryWithOptionalTask) {
+  Model model;
+  IntegerTrail* integer_trail = model.GetOrCreate<IntegerTrail>();
+  IntervalsRepository* intervals = model.GetOrCreate<IntervalsRepository>();
+  const Literal is_present = Literal(model.Add(NewBooleanVariable()), true);
+  const std::vector<IntervalVariable> ids = {
+      model.Add(NewInterval(4, 14, 5)),
+      model.Add(NewInterval(5, 9, 2)),
+      model.Add(NewInterval(7, 9, 1)),
+      model.Add(NewOptionalInterval(8, 15, 2, is_present)),
+  };
+  EXPECT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
+
+  const int64_t initial_num_enqueues = integer_trail->num_enqueues();
+  AddDisjunctive(/*enforcement_literals=*/{}, ids, &model);
+  EXPECT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
+  EXPECT_EQ(8, integer_trail->LowerBound(intervals->Start(ids[0])));
+  EXPECT_EQ(14, integer_trail->UpperBound(intervals->End(ids[0])));
+  EXPECT_EQ(5, integer_trail->LowerBound(intervals->Start(ids[1])));
+  EXPECT_EQ(8, integer_trail->UpperBound(intervals->End(ids[1])));
+  EXPECT_EQ(7, integer_trail->LowerBound(intervals->Start(ids[2])));
+  EXPECT_EQ(9, integer_trail->UpperBound(intervals->End(ids[2])));
+  const VariablesAssignment& assignment =
+      model.GetOrCreate<Trail>()->Assignment();
+  EXPECT_FALSE(assignment.LiteralIsTrue(is_present));
+  EXPECT_FALSE(assignment.LiteralIsFalse(is_present));
+  EXPECT_EQ(initial_num_enqueues + 2, integer_trail->num_enqueues());
+
+  // With all four tasks present, only one schedule fits their time windows.
+  ASSERT_TRUE(model.GetOrCreate<SatSolver>()->AddUnitClause(is_present));
+  ASSERT_EQ(SolveIntegerProblemWithLazyEncoding(&model),
+            SatSolver::Status::FEASIBLE);
+  EXPECT_EQ(8, integer_trail->LowerBound(intervals->Start(ids[0])));
+  EXPECT_EQ(5, integer_trail->LowerBound(intervals->Start(ids[1])));
+  EXPECT_EQ(7, integer_trail->LowerBound(intervals->Start(ids[2])));
+  EXPECT_EQ(13, integer_trail->LowerBound(intervals->Start(ids[3])));
+}
+
 // This test should enumerate all the permutations of kNumIntervals elements.
 // It used to fail before CL 134067105.
 TEST(SchedulingTest, Permutations) {
@@ -575,64 +633,6 @@ TEST(DisjunctiveTest, NegativeMaxSizeDoesNotCreatePrecedenceLiterals) {
   };
   AddDisjunctive(/*enforcement_literals=*/{}, intervals, &model);
   EXPECT_EQ(model.GetOrCreate<SatSolver>()->NumVariables(), 0);
-}
-
-// The precedence sweeps of DisjunctiveSimplePrecedences and
-// DisjunctiveDetectablePrecedences handle tasks by groups: a task stays in the
-// current group while its end_min is at most the next start_max. In each input
-// below a task has an end_min equal to the start_max of another task plus one,
-// so it must start a new group. The number of enqueues is part of the check:
-// a push missed by DisjunctiveSimplePrecedences is recovered by the other
-// propagators, with the same final bounds.
-TEST(DisjunctiveConstraintTest, PrecedenceSweepGroupBoundary) {
-  // DisjunctiveSimplePrecedences, boundary inside the sweep.
-  EXPECT_TRUE(TestDisjunctivePropagation({{9, 12, 1}, {11, 13, 1}, {4, 13, 4}},
-                                         {{9, 12}, {11, 13}, {4, 11}}, 1));
-  // DisjunctiveSimplePrecedences, boundary at the first start_max.
-  EXPECT_TRUE(TestDisjunctivePropagation({{4, 10, 1}, {4, 7, 1}, {5, 7, 2}},
-                                         {{7, 10}, {4, 5}, {5, 7}}, 3));
-  // DisjunctiveDetectablePrecedences, boundary inside the sweep.
-  EXPECT_TRUE(TestDisjunctivePropagation({{1, 8, 1}, {6, 14, 5}, {4, 15, 4}},
-                                         {{1, 6}, {6, 14}, {4, 15}}, 1));
-}
-
-// The optional task stays undecided at the root and can still be scheduled.
-TEST(DisjunctiveConstraintTest, PrecedenceSweepGroupBoundaryWithOptionalTask) {
-  Model model;
-  IntegerTrail* integer_trail = model.GetOrCreate<IntegerTrail>();
-  IntervalsRepository* intervals = model.GetOrCreate<IntervalsRepository>();
-  const Literal is_present = Literal(model.Add(NewBooleanVariable()), true);
-  const std::vector<IntervalVariable> ids = {
-      model.Add(NewInterval(4, 14, 5)),
-      model.Add(NewInterval(5, 9, 2)),
-      model.Add(NewInterval(7, 9, 1)),
-      model.Add(NewOptionalInterval(8, 15, 2, is_present)),
-  };
-  EXPECT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
-
-  const int64_t initial_num_enqueues = integer_trail->num_enqueues();
-  AddDisjunctive(/*enforcement_literals=*/{}, ids, &model);
-  EXPECT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
-  EXPECT_EQ(8, integer_trail->LowerBound(intervals->Start(ids[0])));
-  EXPECT_EQ(14, integer_trail->UpperBound(intervals->End(ids[0])));
-  EXPECT_EQ(5, integer_trail->LowerBound(intervals->Start(ids[1])));
-  EXPECT_EQ(8, integer_trail->UpperBound(intervals->End(ids[1])));
-  EXPECT_EQ(7, integer_trail->LowerBound(intervals->Start(ids[2])));
-  EXPECT_EQ(9, integer_trail->UpperBound(intervals->End(ids[2])));
-  const VariablesAssignment& assignment =
-      model.GetOrCreate<Trail>()->Assignment();
-  EXPECT_FALSE(assignment.LiteralIsTrue(is_present));
-  EXPECT_FALSE(assignment.LiteralIsFalse(is_present));
-  EXPECT_EQ(initial_num_enqueues + 2, integer_trail->num_enqueues());
-
-  // With all four tasks present, only one schedule fits their time windows.
-  ASSERT_TRUE(model.GetOrCreate<SatSolver>()->AddUnitClause(is_present));
-  ASSERT_EQ(SolveIntegerProblemWithLazyEncoding(&model),
-            SatSolver::Status::FEASIBLE);
-  EXPECT_EQ(8, integer_trail->LowerBound(intervals->Start(ids[0])));
-  EXPECT_EQ(5, integer_trail->LowerBound(intervals->Start(ids[1])));
-  EXPECT_EQ(7, integer_trail->LowerBound(intervals->Start(ids[2])));
-  EXPECT_EQ(13, integer_trail->LowerBound(intervals->Start(ids[3])));
 }
 
 }  // namespace
