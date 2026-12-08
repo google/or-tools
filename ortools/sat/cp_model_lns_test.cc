@@ -1135,6 +1135,48 @@ TEST(NeighborhoodGeneratorHelperTest, GetSchedulingPrecedences) {
   EXPECT_EQ(precedences, expected_precedences);
 }
 
+TEST(NeighborhoodGeneratorHelperTest,
+     GetSchedulingPrecedencesIgnoresUnenforcedNoOverlap) {
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables { name: 'x' domain: 0 domain: 1 }
+    variables { name: 'start_a' domain: 0 domain: 0 }
+    variables { name: 'end_a' domain: 0 domain: 6 }
+    variables { name: 'start_b' domain: 1 domain: 3 }
+    constraints {
+      interval {
+        start { vars: 1 coeffs: 1 }
+        size { vars: 2 coeffs: 1 }
+        end { vars: 2 coeffs: 1 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 3 coeffs: 1 }
+        size { offset: 1 }
+        end { vars: 3 coeffs: 1 offset: 1 }
+      }
+    }
+    constraints {
+      enforcement_literal: 0
+      no_overlap { intervals: [ 0, 1 ] }
+    }
+  )pb");
+  const CpSolverResponse initial_solution =
+      ParseTestProto(R"pb(solution: [ 0, 0, 6, 1 ])pb");
+
+  Model model;
+  SharedBoundsManager shared_bounds_manager(proto);
+  SatParameters params;
+  ModelSharedTimeLimit time_limit(&model);
+  auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit, &shared_bounds_manager);
+  random_engine_t random;
+  const std::vector<std::pair<int, int>> precedences =
+      helper.GetSchedulingPrecedences({}, initial_solution, random);
+  EXPECT_TRUE(precedences.empty());
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

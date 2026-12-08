@@ -882,14 +882,13 @@ void InsertPrecedencesFromSortedListOfNonOverlapingIntervals(
   }
 }
 
-bool IsPresent(const ConstraintProto& interval_ct,
+bool IsPresent(const ConstraintProto& ct,
                const CpSolverResponse& initial_solution) {
-  if (interval_ct.enforcement_literal().size() != 1) return true;
-
-  const int enforcement_ref = interval_ct.enforcement_literal(0);
-  const int enforcement_var = PositiveRef(enforcement_ref);
-  const int64_t value = initial_solution.solution(enforcement_var);
-  return RefIsPositive(enforcement_ref) == (value == 1);
+  for (const int enforcement_ref : ct.enforcement_literal()) {
+    const int value = initial_solution.solution(PositiveRef(enforcement_ref));
+    if (RefIsPositive(enforcement_ref) != (value == 1)) return false;
+  }
+  return true;
 }
 
 void InsertNoOverlapPrecedences(
@@ -897,6 +896,9 @@ void InsertNoOverlapPrecedences(
     const CpSolverResponse& initial_solution, const CpModelProto& model_proto,
     int no_overlap_index,
     absl::flat_hash_set<std::pair<int, int>>* precedences) {
+  if (!IsPresent(model_proto.constraints(no_overlap_index), initial_solution)) {
+    return;
+  }
   std::vector<Demand> demands;
   const NoOverlapConstraintProto& no_overlap =
       model_proto.constraints(no_overlap_index).no_overlap();
@@ -1030,6 +1032,9 @@ void InsertCumulativePrecedences(
     const CpSolverResponse& initial_solution, const CpModelProto& model_proto,
     int cumulative_index, absl::BitGenRef random,
     absl::flat_hash_set<std::pair<int, int>>* precedences) {
+  if (!IsPresent(model_proto.constraints(cumulative_index), initial_solution)) {
+    return;
+  }
   const CumulativeConstraintProto& cumulative =
       model_proto.constraints(cumulative_index).cumulative();
 
@@ -1109,6 +1114,10 @@ void InsertNoOverlap2dPrecedences(
     const CpSolverResponse& initial_solution, const CpModelProto& model_proto,
     int no_overlap_2d_index,
     absl::flat_hash_set<std::pair<int, int>>* precedences) {
+  if (!IsPresent(model_proto.constraints(no_overlap_2d_index),
+                 initial_solution)) {
+    return;
+  }
   std::vector<Demand> demands;
   const NoOverlap2DConstraintProto& no_overlap_2d =
       model_proto.constraints(no_overlap_2d_index).no_overlap_2d();
