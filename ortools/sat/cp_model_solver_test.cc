@@ -8696,6 +8696,76 @@ TEST(SolveCpModelTest, ViolationLsIntModTargetEqualsModulo) {
   EXPECT_EQ(response.status(), CpSolverStatus::UNKNOWN);
 }
 
+TEST(SolveCpModelTest, LnsFragmentDropsFixedTrueIntervalEnforcement) {
+  CpModelProto model_proto;
+  {
+    auto* b = model_proto.add_variables();
+    b->set_name("b");
+    b->add_domain(0);
+    b->add_domain(1);
+    auto* x = model_proto.add_variables();
+    x->set_name("x");
+    x->add_domain(-1);
+    x->add_domain(0);
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(-1);
+    auto* interval = ct->mutable_interval();
+    interval->mutable_start()->add_vars(1);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(1);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_size()->add_vars(1);
+    interval->mutable_size()->add_coeffs(1);
+  }
+  {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(1);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(1);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_size();
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(-1);
+    auto* linear = ct->mutable_linear();
+    linear->add_vars(1);
+    linear->add_coeffs(1);
+    linear->add_domain(0);
+    linear->add_domain(std::numeric_limits<int64_t>::max());
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(-1);
+    auto* linear = ct->mutable_linear();
+    linear->add_vars(1);
+    linear->add_coeffs(1);
+    linear->add_domain(0);
+    linear->add_domain(0);
+  }
+  {
+    auto* no_overlap = model_proto.add_constraints()->mutable_no_overlap();
+    no_overlap->add_intervals(0);
+    no_overlap->add_intervals(1);
+  }
+  auto* obj = model_proto.mutable_objective();
+  obj->add_vars(0);
+  obj->add_vars(1);
+  obj->add_coeffs(1);
+  obj->add_coeffs(1);
+  obj->set_scaling_factor(1.0);
+
+  SatParameters params;
+  params.set_num_workers(4);
+  params.set_use_lns_only(true);
+  params.set_max_deterministic_time(1.0);
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
