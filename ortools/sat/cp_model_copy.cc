@@ -1562,6 +1562,29 @@ FeasibilityStatus ModelCopy::CopyInterval(const ConstraintProto& ct, int c,
   CopyLinearExpression(ct.interval().end(),
                        new_ct->mutable_interval()->mutable_end(),
                        &temp_enforcement_literals_set_);
+  if (new_ct->enforcement_literal().empty()) {
+    const LinearExpressionProto& size = new_ct->interval().size();
+    if (size.vars().empty()) {
+      if (size.offset() < 0) return kUnsat;
+    } else {
+      DCHECK_EQ(size.vars_size(), 1);
+      const int var = size.vars(0);
+      const int64_t coeff = size.coeffs(0);
+      const Domain& var_domain = helper_.MappedDomain(var);
+      const int64_t min_size =
+          coeff * (coeff > 0 ? var_domain.Min() : var_domain.Max()) +
+          size.offset();
+      if (min_size < 0) {
+        if (helper_
+                .IntersectMappedDomainWith(var,
+                                           Domain(-size.offset(), kint64max)
+                                               .InverseMultiplicationBy(coeff))
+                .unsat()) {
+          return kUnsat;
+        }
+      }
+    }
+  }
   return kOk;
 }
 
