@@ -650,9 +650,20 @@ void UpperBoundedLinearConstraint::FillReason(
 
   // Optimization for an "at most one" constraint. Note that the
   // source_trail_index set by InitializeRhs() is ok in this case.
+  //
+  // This is only valid if trail[source_trail_index] is a literal of this
+  // constraint. It is not when the propagation was triggered by a change of
+  // the enforcement status in PbConstraints::Propagate(), which passes its
+  // current propagation trail index as source. In that case the general code
+  // below computes the reason.
   if (rhs_ == 1 && !add_extra_literal_reason) {
-    reason->push_back(trail[source_trail_index].Negated());
-    return;
+    const Literal source = trail[source_trail_index];
+    for (const Literal literal : literals_) {
+      if (literal == source) {
+        reason->push_back(source.Negated());
+        return;
+      }
+    }
   }
 
   // Compute all the literals of the constraint that were assigned to true at
