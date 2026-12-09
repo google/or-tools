@@ -243,6 +243,43 @@ TEST(NonOverlappingRectanglesTest, ResetFixedBoxIndexOutOfBounds) {
       << response.solution_info();
 }
 
+TEST(NonOverlappingRectanglesTest, EnergyCutGeneratorEmitsCuts) {
+  CpModelBuilder cp_model;
+  NoOverlap2DConstraint diffn = cp_model.AddNoOverlap2D();
+  LinearExpr obj;
+  for (int i = 0; i < 4; ++i) {
+    const BoolVar p = cp_model.NewBoolVar();
+    const IntVar x = cp_model.NewIntVar({0, 1});
+    const IntVar y = cp_model.NewIntVar({0, 1});
+    diffn.AddRectangle(cp_model.NewOptionalFixedSizeIntervalVar(x, 2, p),
+                       cp_model.NewOptionalFixedSizeIntervalVar(y, 2, p));
+    obj += (5 + i) * p;
+  }
+  for (int i = 0; i < 3; ++i) {
+    const BoolVar p = cp_model.NewBoolVar();
+    const IntVar x = cp_model.NewIntVar({0, 6});
+    const IntVar y = cp_model.NewIntVar({0, 2});
+    diffn.AddRectangle(cp_model.NewOptionalFixedSizeIntervalVar(x, 2, p),
+                       cp_model.NewOptionalFixedSizeIntervalVar(y, 2, p));
+    obj += 3 * p;
+  }
+  cp_model.Maximize(obj);
+
+  Model model;
+  SatParameters* params = model.GetOrCreate<SatParameters>();
+  params->set_num_workers(1);
+  params->set_linearization_level(2);
+  params->set_cp_model_presolve(false);
+  params->set_log_search_progress(true);
+  params->set_log_to_stdout(false);
+  params->set_log_to_response(true);
+  const CpSolverResponse response = SolveCpModel(cp_model.Build(), &model);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 17);
+  EXPECT_NE(response.solve_log().find("NoOverlap2dXEnergy"), std::string::npos)
+      << response.solve_log();
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
