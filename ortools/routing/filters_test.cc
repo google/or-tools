@@ -1806,6 +1806,74 @@ TEST(FillPrePostVisitValuesTest, GenericEvaluators) {
               ElementsAreArray(expected_post_visits1));
 }
 
+struct CopyCountingEvaluator {
+  int* copy_count;
+  int* move_count;
+  int64_t factor;
+  CopyCountingEvaluator(int* copy_count, int* move_count, int64_t factor)
+      : copy_count(copy_count), move_count(move_count), factor(factor) {}
+  CopyCountingEvaluator(const CopyCountingEvaluator& other)
+      : copy_count(other.copy_count),
+        move_count(other.move_count),
+        factor(other.factor) {
+    ++(*copy_count);
+  }
+  CopyCountingEvaluator(CopyCountingEvaluator&& other) noexcept
+      : copy_count(other.copy_count),
+        move_count(other.move_count),
+        factor(other.factor) {
+    ++(*move_count);
+  }
+  CopyCountingEvaluator& operator=(const CopyCountingEvaluator&) = delete;
+  CopyCountingEvaluator& operator=(CopyCountingEvaluator&&) = delete;
+  int64_t operator()(int64_t from, int64_t to) const {
+    return factor * (from + to);
+  }
+};
+
+TEST(FillDimensionValuesFromDimensionTest, DoesNotCopyEvaluator) {
+  using Interval = DimensionValues::Interval;
+  const std::vector<Interval> input_cumuls(4, {.min = 0, .max = 1000});
+  const std::vector<Interval> input_slacks(3, {.min = 0, .max = 1000});
+  DimensionValues dimension_values(1, 4);
+  PathState path_state(4, {0}, {3});
+  PathStateChangePaths(&path_state, {{0, 1, 2, 3}}, {});
+  dimension_values.PushNode(0);
+  dimension_values.PushNode(1);
+  dimension_values.PushNode(2);
+  dimension_values.PushNode(3);
+  dimension_values.MakePathFromNewNodes(0);
+  int copy_count = 0;
+  int move_count = 0;
+  const CopyCountingEvaluator evaluator(&copy_count, &move_count, 1);
+  EXPECT_TRUE(FillDimensionValuesFromDimension(
+      0, &path_state, /*capacity=*/1000, /*span_upper_bound=*/1000, {0},
+      input_cumuls, input_slacks, evaluator, dimension_values));
+  EXPECT_EQ(copy_count, 0);
+  EXPECT_EQ(move_count, 0);
+}
+
+TEST(FillPrePostVisitValuesTest, DoesNotCopyEvaluators) {
+  DimensionValues dimension_values(/*num_paths=*/1, /*num_nodes=*/4);
+  dimension_values.PushNode(0);
+  dimension_values.PushNode(1);
+  dimension_values.PushNode(2);
+  dimension_values.MakePathFromNewNodes(0);
+  PrePostVisitValues visit_values(/*num_paths=*/1, /*num_nodes=*/4);
+  int pre_copies = 0;
+  int pre_moves = 0;
+  int post_copies = 0;
+  int post_moves = 0;
+  const CopyCountingEvaluator pre_evaluator(&pre_copies, &pre_moves, 10);
+  const CopyCountingEvaluator post_evaluator(&post_copies, &post_moves, 100);
+  FillPrePostVisitValues(0, dimension_values, pre_evaluator, post_evaluator,
+                         visit_values);
+  EXPECT_EQ(pre_copies, 0);
+  EXPECT_EQ(pre_moves, 0);
+  EXPECT_EQ(post_copies, 0);
+  EXPECT_EQ(post_moves, 0);
+}
+
 TEST(PropagateLightweightVehicleBreaksTest, RelaxAndCheckMandatoryBreaks) {
   using Interval = DimensionValues::Interval;
   const int kNumNodes = 6;
@@ -3480,8 +3548,8 @@ TEST(PathCumulFilterTest, DoesNotCopyTransitCallback) {
   model_parameters.set_max_callback_cache_size(0);
   Model model(manager, model_parameters);
   int num_copies = 0;
-  const int callback = model.RegisterTransitCallback(
-      CopyCountingTransitCallback(&num_copies));
+  const int callback =
+      model.RegisterTransitCallback(CopyCountingTransitCallback(&num_copies));
   model.AddDimension(callback, kint64max, kint64max,
                      /*fix_start_cumul_to_zero=*/false, "dimension");
   Dimension* const dimension = model.GetMutableDimension("dimension");
