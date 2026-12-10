@@ -3548,8 +3548,8 @@ TEST(PathCumulFilterTest, DoesNotCopyTransitCallback) {
   model_parameters.set_max_callback_cache_size(0);
   Model model(manager, model_parameters);
   int num_copies = 0;
-  const int callback = model.RegisterTransitCallback(
-      CopyCountingTransitCallback(&num_copies));
+  const int callback =
+      model.RegisterTransitCallback(CopyCountingTransitCallback(&num_copies));
   model.AddDimension(callback, kint64max, kint64max,
                      /*fix_start_cumul_to_zero=*/false, "dimension");
   Dimension* const dimension = model.GetMutableDimension("dimension");
