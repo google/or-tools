@@ -11,9 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <bit>
 #include <cstdint>
 
-#include "absl/base/casts.h"
 #include "absl/log/check.h"
 #include "benchmark/benchmark.h"
 #include "ortools/util/flat_matrix.h"
@@ -37,7 +37,7 @@ void BM_FlatMatrixRandomAccess(benchmark::State& state) {
     } else {
       // The 'baseline' timing does similar operations, without the matrix
       // lookup.
-      sum += absl::bit_cast<double>(x & ((mask << 32) | mask));
+      sum += std::bit_cast<double>(x & ((mask << 32) | mask));
     }
   }
   benchmark::DoNotOptimize(sum);

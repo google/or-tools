@@ -30,6 +30,7 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
+#include "absl/numeric/bits.h"
 #include "absl/numeric/int128.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
@@ -39,6 +40,7 @@
 #include "ortools/base/types.h"
 #include "ortools/glop/variables_info.h"
 #include "ortools/lp_data/lp_types.h"
+#include "ortools/sat/clause.h"
 #include "ortools/sat/debug_solution.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
@@ -55,6 +57,132 @@
 
 namespace operations_research {
 namespace sat {
+
+BooleanViewEquivalences::BooleanViewEquivalences(Model* model)
+    : params_(*model->GetOrCreate<SatParameters>()),
+      integer_trail_(*model->GetOrCreate<IntegerTrail>()),
+      integer_encoder_(*model->GetOrCreate<IntegerEncoder>()),
+      implication_graph_(*model->GetOrCreate<BinaryImplicationGraph>()),
+      symmetrizer_(*model->GetOrCreate<LinearConstraintSymmetrizer>()) {}
+
+void BooleanViewEquivalences::RegisterVariable(int component,
+                                               IntegerVariable positive_var) {
+  DCHECK(VariableIsPositive(positive_var));
+  if (positive_var >= var_is_registered_.size()) {
+    var_is_registered_.resize(positive_var.value() + 1, false);
+  }
+  if (var_is_registered_[positive_var]) return;
+  var_is_registered_[positive_var] = true;
+  registered_vars_.push_back({component, positive_var});
+}
+
+bool BooleanViewEquivalences::Update() {
+  if (!params_.use_boolean_equivalences_in_lp()) return false;
+
+  // TODO(user): Deal with the symmetry folding case. The equivalence might not
+  // be compatible with the orbits.
+  if (symmetrizer_.HasSymmetry()) return false;
+
+  // The set of redundant literals can only grow, so this is a cheap way to
+  // detect that nothing changed since the last call. We also need to
+  // recompute the map if we have new variables.
+  const int64_t num_redundant = implication_graph_.num_redundant_literals();
+  if (num_redundant == last_num_redundant_literals_ &&
+      registered_vars_.size() == last_num_registered_vars_) {
+    return false;
+  }
+  last_num_redundant_literals_ = num_redundant;
+  last_num_registered_vars_ = registered_vars_.size();
+  if (num_redundant == 0) return false;
+
+  const IntegerVariable num_vars = integer_trail_.NumIntegerVariables();
+  if (num_vars > substitution_rep_.size()) {
+    literal_of_var_.resize(num_vars.value(), kNoLiteralIndex);
+    substitution_rep_.resize(num_vars.value(), kNoIntegerVariable);
+    substitution_offset_.resize(num_vars.value(), IntegerValue(0));
+  }
+
+  // We recompute the whole map from scratch. Because the representative of a
+  // class in the implication graph never changes (it is the smallest
+  // BooleanVariable), and because we always scan registered_vars_ in the same
+  // order, the representative chosen here for a (class, component) is stable
+  // unless it becomes fixed or two classes are merged.
+  //
+  // For each equivalence class (identified by the Boolean variable of the
+  // representative literal) and each component, we store the first unfixed
+  // variable encountered in that class, with a sign: true if (var == 1) <=>
+  // representative is true. Note that the representative literal itself might
+  // have no view at all.
+  bool changed = false;
+  tmp_class_to_var_.clear();
+  const int64_t old_num_substituted = num_substituted_;
+  num_substituted_ = 0;
+  for (auto& list : substituted_vars_by_component_) list.clear();
+  for (const auto [component, var] : registered_vars_) {
+    const IntegerVariable old_rep = substitution_rep_[var];
+    const IntegerValue old_offset = substitution_offset_[var];
+    substitution_rep_[var] = kNoIntegerVariable;
+    substitution_offset_[var] = 0;
+
+    // Fixed variables are dealt with by the normal simplification.
+    if (integer_trail_.LevelZeroLowerBound(var) != 0 ||
+        integer_trail_.LevelZeroUpperBound(var) != 1) {
+      if (old_rep != kNoIntegerVariable) changed = true;
+      continue;
+    }
+
+    // Lazily fetch the literal associated to this variable. Note that this
+    // can change if the variable was not initially associated to a literal,
+    // which is why we recompute it when we have no literal.
+    LiteralIndex lit_index = literal_of_var_[var];
+    if (lit_index == kNoLiteralIndex) {
+      lit_index = integer_encoder_.GetAssociatedLiteral(
+          IntegerLiteral::GreaterOrEqual(var, IntegerValue(1)));
+      literal_of_var_[var] = lit_index;
+      if (lit_index == kNoLiteralIndex) {
+        if (old_rep != kNoIntegerVariable) changed = true;
+        continue;
+      }
+    }
+
+    // This is lit itself if it is alone in its class or the representative.
+    const Literal rep = implication_graph_.RepresentativeOf(Literal(lit_index));
+    const auto [it, inserted] = tmp_class_to_var_.insert(
+        {{rep.Variable(), component}, {var, rep.IsPositive()}});
+    if (inserted) {
+      // This variable is the representative of its class in this component.
+      if (old_rep != kNoIntegerVariable) changed = true;
+      continue;
+    }
+
+    // We have (var == 1) <=> (rep_var == rep.IsPositive()) and
+    // (class_var == 1) <=> (rep_var == class_sign).
+    const auto [class_var, class_sign] = it->second;
+    DCHECK_NE(class_var, var);
+    if (class_sign == rep.IsPositive()) {
+      // var == class_var.
+      substitution_rep_[var] = class_var;
+      substitution_offset_[var] = 0;
+    } else {
+      // var == 1 - class_var.
+      substitution_rep_[var] = NegationOf(class_var);
+      substitution_offset_[var] = 1;
+    }
+    substituted_vars_by_component_[component].push_back(var);
+    ++num_substituted_;
+    if (substitution_rep_[var] != old_rep ||
+        substitution_offset_[var] != old_offset) {
+      changed = true;
+    }
+  }
+  if (num_substituted_ != old_num_substituted) changed = true;
+  if (!changed) return false;
+
+  ++version_;
+  VLOG(2) << "Boolean equivalences in LP: " << num_substituted_
+          << " substituted variables.";
+  return true;
+}
 
 LinearConstraintSymmetrizer::~LinearConstraintSymmetrizer() {
   if (!VLOG_IS_ON(1)) return;
@@ -224,10 +352,11 @@ namespace {
 
 const LinearConstraintManager::ConstraintIndex kInvalidConstraintIndex(-1);
 
-size_t ComputeHashOfTerms(const LinearConstraint& ct) {
+size_t ComputeHashOfTerms(const LinearConstraint& ct, TimeLimit* time_limit) {
   DCHECK(std::is_sorted(ct.vars.get(), ct.vars.get() + ct.num_terms));
   size_t hash = 0;
   const int num_terms = ct.num_terms;
+  DeterministicTimer<{.scale = 6.4e-09}> timer(time_limit, num_terms);
   for (int i = 0; i < num_terms; ++i) {
     hash = util_hash::Hash(ct.vars[i].value(), hash);
     hash = util_hash::Hash(ct.coeffs[i].value(), hash);
@@ -245,12 +374,23 @@ LinearConstraintManager::~LinearConstraintManager() {
   for (const auto& entry : type_to_num_cuts_) {
     cut_stats.push_back({absl::StrCat("cut/", entry.first), entry.second});
   }
+  cut_stats.push_back(
+      {"lp_manager/num_substituted_vars",
+       static_cast<int64_t>(
+           equivalences_->SubstitutedVariables(component_).size())});
+  cut_stats.push_back({"lp_manager/num_substitutions", num_substitutions_});
+  cut_stats.push_back(
+      {"lp_manager/num_merged_constraints", num_merged_constraints_});
   model_->Mutable<SharedStatistics>()->AddStats(cut_stats);
 }
 
 void LinearConstraintManager::RescaleActiveCounts(const double scaling_factor) {
-  for (ConstraintIndex i(0); i < constraint_infos_.size(); ++i) {
-    constraint_infos_[i].active_count *= scaling_factor;
+  {
+    DeterministicTimer<{.scale = 1.2e-08}> timer(time_limit_,
+                                                 constraint_infos_.size());
+    for (ConstraintIndex i(0); i < constraint_infos_.size(); ++i) {
+      constraint_infos_[i].active_count *= scaling_factor;
+    }
   }
   constraint_active_count_increase_ *= scaling_factor;
   VLOG(3) << "Rescaled active counts by " << scaling_factor;
@@ -263,44 +403,51 @@ bool LinearConstraintManager::MaybeRemoveSomeInactiveConstraints(
   const glop::ColIndex num_cols =
       solution_state->statuses.size() - RowToColIndex(num_rows);
   int new_size = 0;
-  for (int i = 0; i < num_rows; ++i) {
-    const ConstraintIndex constraint_index = lp_constraints_[i];
-    if (constraint_infos_[constraint_index].constraint.num_terms == 0) {
-      // Remove empty constraint.
-      //
-      // TODO(user): If the constraint is infeasible we could detect unsat
-      // right away, but hopefully this is a case where the propagation part
-      // of the solver can detect that too.
-      constraint_infos_[constraint_index].is_in_lp = false;
-      continue;
-    }
-
-    // Constraints that are not tight in the current solution have a basic
-    // status. We remove the ones that have been inactive in the last recent
-    // solves.
-    //
-    // TODO(user): More advanced heuristics might perform better, I didn't do
-    // a lot of tuning experiments yet.
-    const glop::VariableStatus row_status =
-        solution_state->statuses[num_cols + glop::ColIndex(i)];
-    if (row_status == glop::VariableStatus::BASIC) {
-      constraint_infos_[constraint_index].inactive_count++;
-      if (constraint_infos_[constraint_index].inactive_count >
-          sat_parameters_.max_consecutive_inactive_count()) {
+  {
+    DeterministicTimer<{.scale = 2.1e-08, .offset = 1.7e-06}> timer(
+        time_limit_, num_rows.value());
+    for (int i = 0; i < num_rows; ++i) {
+      const ConstraintIndex constraint_index = lp_constraints_[i];
+      if (constraint_infos_[constraint_index].constraint.num_terms == 0) {
+        // Remove empty constraint.
+        //
+        // TODO(user): If the constraint is infeasible we could detect unsat
+        // right away, but hopefully this is a case where the propagation part
+        // of the solver can detect that too.
         constraint_infos_[constraint_index].is_in_lp = false;
-        continue;  // Remove it.
+        continue;
       }
-    } else {
-      // Only count consecutive inactivities.
-      constraint_infos_[constraint_index].inactive_count = 0;
-    }
 
-    lp_constraints_[new_size] = constraint_index;
-    solution_state->statuses[num_cols + glop::ColIndex(new_size)] = row_status;
-    new_size++;
+      // Constraints that are not tight in the current solution have a basic
+      // status. We remove the ones that have been inactive in the last recent
+      // solves.
+      //
+      // TODO(user): More advanced heuristics might perform better, I didn't do
+      // a lot of tuning experiments yet.
+      const glop::VariableStatus row_status =
+          solution_state->statuses[num_cols + glop::ColIndex(i)];
+      if (row_status == glop::VariableStatus::BASIC) {
+        constraint_infos_[constraint_index].inactive_count++;
+        if (constraint_infos_[constraint_index].inactive_count >
+            sat_parameters_.max_consecutive_inactive_count()) {
+          constraint_infos_[constraint_index].is_in_lp = false;
+          continue;  // Remove it.
+        }
+      } else {
+        // Only count consecutive inactivities.
+        constraint_infos_[constraint_index].inactive_count = 0;
+      }
+
+      lp_constraints_[new_size] = constraint_index;
+      old_lp_row_of_lp_row_[new_size] = old_lp_row_of_lp_row_[i];
+      solution_state->statuses[num_cols + glop::ColIndex(new_size)] =
+          row_status;
+      new_size++;
+    }
   }
   const int num_removed_constraints = lp_constraints_.size() - new_size;
   lp_constraints_.resize(new_size);
+  old_lp_row_of_lp_row_.resize(new_size);
   solution_state->statuses.resize(num_cols + glop::ColIndex(new_size));
   if (num_removed_constraints > 0) {
     VLOG(3) << "Removed " << num_removed_constraints << " constraints";
@@ -317,7 +464,18 @@ LinearConstraintManager::ConstraintIndex LinearConstraintManager::Add(
   DCHECK_GT(ct.num_terms, 0);
   DCHECK(NoDuplicateVariable(ct));
   if (PossibleOverflow(integer_trail_, ct)) return kInvalidConstraintIndex;
-  SimplifyConstraint(&ct);
+
+  // Note that a ranged constraint can be split in two by the simplification.
+  // In this case we add the other part separately, and we only return the
+  // index of the first part.
+  LinearConstraint split;
+  SimplifyConstraint(&ct, &split);
+  last_split_index_ = kInvalidConstraintIndex;
+  if (split.num_terms > 0) {
+    bool split_added = false;
+    const ConstraintIndex split_index = Add(std::move(split), &split_added);
+    last_split_index_ = split_added ? split_index : kInvalidConstraintIndex;
+  }
   if (ct.num_terms == 0) return kInvalidConstraintIndex;
   DivideByGCD(&ct);
   MakeAllVariablesPositive(&ct);
@@ -333,7 +491,7 @@ LinearConstraintManager::ConstraintIndex LinearConstraintManager::Add(
   CHECK(std::is_sorted(ct.VarsAsSpan().begin(), ct.VarsAsSpan().end()));
 
   // If an identical constraint exists, only update its bounds.
-  const size_t key = ComputeHashOfTerms(ct);
+  const size_t key = ComputeHashOfTerms(ct, time_limit_);
   if (equiv_constraints_.contains(key)) {
     const ConstraintIndex ct_index = equiv_constraints_[key];
     if (constraint_infos_[ct_index].constraint.IsEqualIgnoringBounds(ct)) {
@@ -361,6 +519,9 @@ LinearConstraintManager::ConstraintIndex LinearConstraintManager::Add(
   const ConstraintIndex ct_index(constraint_infos_.size());
   ConstraintInfo ct_info;
   ct_info.constraint = std::move(ct);
+  for (const IntegerVariable var : ct_info.constraint.VarsAsSpan()) {
+    RegisterVariable(var);
+  }
   ct_info.l2_norm = ComputeL2Norm(ct_info.constraint);
   FillDerivedFields(&ct_info);
   ct_info.hash = key;
@@ -402,10 +563,9 @@ void LinearConstraintManager::ComputeObjectiveParallelism(
     objective_l2_norm_ = std::sqrt(sum_of_squared_objective_coeffs_);
     objective_norm_computed_ = true;
   }
-  CHECK_GT(objective_l2_norm_, 0.0);
 
   constraint_infos_[ct_index].objective_parallelism_computed = true;
-  if (constraint_infos_[ct_index].l2_norm == 0.0) {
+  if (constraint_infos_[ct_index].l2_norm == 0.0 || objective_l2_norm_ == 0.0) {
     constraint_infos_[ct_index].objective_parallelism = 0.0;
     return;
   }
@@ -431,6 +591,12 @@ bool LinearConstraintManager::AddCut(LinearConstraint ct, std::string type_name,
                                      std::string extra_info) {
   ++num_add_cut_calls_;
   if (ct.num_terms == 0) return false;
+  DivideByGCD(&ct);
+  if (PossibleOverflow(integer_trail_, ct)) return false;
+  if (SimplifyConstraint(&ct)) {
+    if (ct.num_terms == 0) return false;
+    DivideByGCD(&ct);
+  }
 
   const double activity = ComputeActivity(ct, expanded_lp_solution_);
   const double violation =
@@ -447,12 +613,6 @@ bool LinearConstraintManager::AddCut(LinearConstraint ct, std::string type_name,
     return false;
   }
 
-  // TODO(user): We could prevent overflow by dividing more. Note that this
-  // mainly happens with super large variable domains since we usually restrict
-  // the size of the generated coefficients in our cuts. So it shouldn't be that
-  // important.
-  if (PossibleOverflow(integer_trail_, ct)) return false;
-
   bool added = false;
   const ConstraintIndex ct_index = Add(std::move(ct), &added);
 
@@ -463,6 +623,10 @@ bool LinearConstraintManager::AddCut(LinearConstraint ct, std::string type_name,
   // TODO(user): Use a better heuristic here for detecting good cuts and mark
   // them undeletable.
   constraint_infos_[ct_index].is_deletable = true;
+  if (last_split_index_ != kInvalidConstraintIndex) {
+    constraint_infos_[last_split_index_].is_deletable = true;
+    num_deletable_constraints_++;
+  }
 
   VLOG(2) << "Cut '" << type_name << "'"
           << " size=" << constraint_infos_[ct_index].constraint.num_terms
@@ -502,22 +666,27 @@ void LinearConstraintManager::PermanentlyRemoveSomeConstraints() {
   util_intops::StrongVector<ConstraintIndex, ConstraintIndex> index_mapping(
       constraint_infos_.size());
   int num_deleted_constraints = 0;
-  for (ConstraintIndex i(0); i < constraint_infos_.size(); ++i) {
-    if (constraint_infos_[i].is_deletable && !constraint_infos_[i].is_in_lp &&
-        constraint_infos_[i].active_count <= active_count_threshold &&
-        num_deleted_constraints < sat_parameters_.cut_cleanup_target()) {
-      ++num_deleted_constraints;
-      continue;
-    }
+  {
+    DeterministicTimer2<{.scale1 = 4.0e-08, .scale2 = 5.9e-08}> timer(
+        time_limit_);
+    for (ConstraintIndex i(0); i < constraint_infos_.size(); ++i) {
+      if (constraint_infos_[i].is_deletable && !constraint_infos_[i].is_in_lp &&
+          constraint_infos_[i].active_count <= active_count_threshold &&
+          num_deleted_constraints < sat_parameters_.cut_cleanup_target()) {
+        ++num_deleted_constraints;
+        continue;
+      }
 
-    if (i != new_size) {
-      constraint_infos_[new_size] = std::move(constraint_infos_[i]);
-    }
-    index_mapping[i] = new_size;
+      if (i != new_size) {
+        constraint_infos_[new_size] = std::move(constraint_infos_[i]);
+      }
+      index_mapping[i] = new_size;
 
-    // Make sure we recompute the hash_map of identical constraints.
-    equiv_constraints_[constraint_infos_[new_size].hash] = new_size;
-    new_size++;
+      // Make sure we recompute the hash_map of identical constraints.
+      equiv_constraints_[constraint_infos_[new_size].hash] = new_size;
+      new_size++;
+    }
+    timer.Advance(constraint_infos_.size(), new_size.value());
   }
   constraint_infos_.resize(new_size.value());
 
@@ -541,6 +710,7 @@ void LinearConstraintManager::SetObjectiveCoefficient(IntegerVariable var,
     var = NegationOf(var);
     coeff = -coeff;
   }
+  RegisterVariable(var);
   const double coeff_as_double = ToDouble(coeff);
   const auto insert = objective_map_.insert({var, coeff_as_double});
   CHECK(insert.second)
@@ -548,10 +718,120 @@ void LinearConstraintManager::SetObjectiveCoefficient(IntegerVariable var,
   sum_of_squared_objective_coeffs_ += coeff_as_double * coeff_as_double;
 }
 
+bool LinearConstraintManager::UpdateBooleanEquivalences() {
+  equivalences_->Update();
+  if (equivalences_->version() == last_equivalences_version_) return false;
+  last_equivalences_version_ = equivalences_->version();
+
+  // Update the objective map used to score cuts. Note that the actual LP
+  // objective is maintained by the LinearProgrammingConstraint.
+  if (objective_is_defined_) {
+    std::vector<std::pair<IntegerVariable, double>> old_objective(
+        objective_map_.begin(), objective_map_.end());
+    objective_map_.clear();
+    sum_of_squared_objective_coeffs_ = 0.0;
+    for (const auto [var, coeff] : old_objective) {
+      AffineExpression expr;
+      if (GetSubstitution(var, &expr)) {
+        // The constant part doesn't matter for the parallelism.
+        if (VariableIsPositive(expr.var)) {
+          objective_map_[expr.var] += coeff;
+        } else {
+          objective_map_[NegationOf(expr.var)] -= coeff;
+        }
+      } else {
+        objective_map_[var] += coeff;
+      }
+    }
+    // Note that terms can cancel out (i.e. x - y with y == x), in which case
+    // the objective can even become empty. This is fine as the parallelism
+    // computation deals with a zero norm.
+    absl::erase_if(objective_map_,
+                   [](const auto& entry) { return entry.second == 0.0; });
+    sum_of_squared_objective_coeffs_ = 0.0;
+    for (const auto [var, coeff] : objective_map_) {
+      sum_of_squared_objective_coeffs_ += coeff * coeff;
+    }
+    objective_norm_computed_ = false;
+    for (ConstraintIndex i(0); i < constraint_infos_.size(); ++i) {
+      constraint_infos_[i].objective_parallelism_computed = false;
+    }
+  }
+
+  // Make sure the LP is recreated, in particular the LP objective and the
+  // substituted columns need to be updated.
+  current_lp_is_changed_ = true;
+  return true;
+}
+
+bool LinearConstraintManager::SubstituteEquivalentVariables(
+    LinearConstraint* ct) {
+  if (equivalences_->num_substituted_variables() == 0) return false;
+
+  // Quick check to see if anything needs to be done.
+  bool need_substitution = false;
+  const int num_terms = ct->num_terms;
+  for (int i = 0; i < num_terms; ++i) {
+    if (equivalences_->GetSubstitution(PositiveVariable(ct->vars[i]),
+                                       nullptr)) {
+      need_substitution = true;
+      break;
+    }
+  }
+  if (!need_substitution) return false;
+
+  tmp_builder_.Clear();
+  for (int i = 0; i < num_terms; ++i) {
+    const IntegerVariable var = ct->vars[i];
+    const IntegerValue coeff = ct->coeffs[i];
+    AffineExpression expr;
+    if (!equivalences_->GetSubstitution(PositiveVariable(var), &expr)) {
+      tmp_builder_.AddTerm(var, coeff);
+      continue;
+    }
+
+    // We have PositiveVariable(var) == expr.var + expr.constant.
+    DCHECK_EQ(expr.coeff, 1);
+    if (VariableIsPositive(var)) {
+      tmp_builder_.AddTerm(expr.var, coeff);
+      tmp_builder_.AddConstant(coeff * expr.constant);
+    } else {
+      tmp_builder_.AddTerm(NegationOf(expr.var), coeff);
+      tmp_builder_.AddConstant(-coeff * expr.constant);
+    }
+  }
+
+  // Note that we keep the constraint unchanged in case of overflow.
+  LinearConstraint new_ct;
+  if (!tmp_builder_.BuildIntoConstraintAndCheckOverflow(ct->lb, ct->ub,
+                                                        &new_ct)) {
+    return false;
+  }
+  *ct = std::move(new_ct);
+  ++num_substitutions_;
+  return true;
+}
+
 // TODO(user): Also consider partial gcd simplification? see presolve.
-bool LinearConstraintManager::SimplifyConstraint(LinearConstraint* ct) {
+bool LinearConstraintManager::SimplifyConstraint(LinearConstraint* ct,
+                                                 LinearConstraint* split) {
   if (ct->num_terms == 0) return false;
   bool term_changed = false;
+  if (split != nullptr) split->resize(0);
+
+  // Substitute equivalent Boolean variables. Note that because terms can
+  // cancel out, this can result in an empty constraint.
+  if (SubstituteEquivalentVariables(ct)) {
+    term_changed = true;
+    if (ct->num_terms == 0) {
+      // This should always be true as the constraint was valid.
+      DCHECK_LE(ct->lb, 0);
+      DCHECK_GE(ct->ub, 0);
+      ct->lb = 0;
+      ct->ub = 0;
+      return true;
+    }
+  }
 
   IntegerValue min_sum(0);
   IntegerValue max_sum(0);
@@ -560,30 +840,35 @@ bool LinearConstraintManager::SimplifyConstraint(LinearConstraint* ct) {
   IntegerValue min_magnitude = kMaxIntegerValue;
   int new_size = 0;
   const int num_terms = ct->num_terms;
-  for (int i = 0; i < num_terms; ++i) {
-    const IntegerVariable var = ct->vars[i];
-    const IntegerValue coeff = ct->coeffs[i];
-    const IntegerValue lb = integer_trail_.LevelZeroLowerBound(var);
-    const IntegerValue ub = integer_trail_.LevelZeroUpperBound(var);
+  {
+    DeterministicTimer<{.scale = 1.4e-08, .offset = 1.0e-09}> timer(
+        time_limit_);
+    for (int i = 0; i < num_terms; ++i) {
+      const IntegerVariable var = ct->vars[i];
+      const IntegerValue coeff = ct->coeffs[i];
+      const IntegerValue lb = integer_trail_.LevelZeroLowerBound(var);
+      const IntegerValue ub = integer_trail_.LevelZeroUpperBound(var);
 
-    // For now we do not change ct, but just compute its new_size if we were
-    // to remove a fixed term.
-    if (lb == ub) {
-      fixed_part += coeff * lb;
-      continue;
-    }
-    ++new_size;
+      // For now we do not change ct, but just compute its new_size if we were
+      // to remove a fixed term.
+      if (lb == ub) {
+        fixed_part += coeff * lb;
+        continue;
+      }
+      ++new_size;
 
-    const IntegerValue magnitude = IntTypeAbs(coeff);
-    max_magnitude = std::max(max_magnitude, magnitude);
-    min_magnitude = std::min(min_magnitude, magnitude);
-    if (coeff > 0.0) {
-      min_sum += coeff * lb;
-      max_sum += coeff * ub;
-    } else {
-      min_sum += coeff * ub;
-      max_sum += coeff * lb;
+      const IntegerValue magnitude = IntTypeAbs(coeff);
+      max_magnitude = std::max(max_magnitude, magnitude);
+      min_magnitude = std::min(min_magnitude, magnitude);
+      if (coeff > 0.0) {
+        min_sum += coeff * lb;
+        max_sum += coeff * ub;
+      } else {
+        min_sum += coeff * ub;
+        max_sum += coeff * lb;
+      }
     }
+    timer.Advance(new_size);
   }
 
   // Clear constraints that are always true.
@@ -637,12 +922,27 @@ bool LinearConstraintManager::SimplifyConstraint(LinearConstraint* ct) {
   const IntegerValue threshold = std::max(threshold_lb, threshold_ub);
   CHECK_GT(threshold, 0);  // Since we aborted for trivial constraint.
 
-  // TODO(user): In some cases, we could split the constraint to reduce one of
-  // them further. But not sure that is a good thing.
-  if (threshold_ub > 0 && threshold_lb > 0 && threshold_lb != threshold_ub) {
-    if (max_magnitude > std::min(threshold_lb, threshold_ub)) {
-      ++num_split_constraints_;
-    }
+  // For a ranged constraint, the coefficient strengthening below is limited by
+  // the smallest of the two thresholds. If one of the side would benefit from
+  // a significantly stronger strengthening (we use a factor 2 heuristic here
+  // so that we do not pay an extra row for a marginal gain), we split the
+  // constraint in two one-sided constraints and strengthen each of them
+  // independently.
+  if (split != nullptr && threshold_ub > 0 && threshold_lb > 0 &&
+      threshold_lb != threshold_ub &&
+      max_magnitude >= 2 * std::min(threshold_lb, threshold_ub)) {
+    ++num_split_constraints_;
+    split->resize(ct->num_terms);
+    std::copy(ct->vars.get(), ct->vars.get() + ct->num_terms,
+              split->vars.get());
+    std::copy(ct->coeffs.get(), ct->coeffs.get() + ct->num_terms,
+              split->coeffs.get());
+    split->lb = ct->lb;
+    split->ub = kMaxIntegerValue;
+    ct->lb = kMinIntegerValue;
+    SimplifyConstraint(ct);
+    SimplifyConstraint(split);
+    return true;
   }
 
   // TODO(user): For constraints with both bounds, we could reduce further for
@@ -696,17 +996,20 @@ void LinearConstraintManager::FillDerivedFields(ConstraintInfo* info) {
   IntegerValue min_sum(0);
   IntegerValue max_sum(0);
   const int num_terms = info->constraint.num_terms;
-  for (int i = 0; i < num_terms; ++i) {
-    const IntegerVariable var = info->constraint.vars[i];
-    const IntegerValue coeff = info->constraint.coeffs[i];
-    const IntegerValue lb = integer_trail_.LevelZeroLowerBound(var);
-    const IntegerValue ub = integer_trail_.LevelZeroUpperBound(var);
-    if (coeff > 0.0) {
-      min_sum += coeff * lb;
-      max_sum += coeff * ub;
-    } else {
-      min_sum += coeff * ub;
-      max_sum += coeff * lb;
+  {
+    DeterministicTimer<{.scale = 1.1e-08}> timer(time_limit_, num_terms);
+    for (int i = 0; i < num_terms; ++i) {
+      const IntegerVariable var = info->constraint.vars[i];
+      const IntegerValue coeff = info->constraint.coeffs[i];
+      const IntegerValue lb = integer_trail_.LevelZeroLowerBound(var);
+      const IntegerValue ub = integer_trail_.LevelZeroUpperBound(var);
+      if (coeff > 0.0) {
+        min_sum += coeff * lb;
+        max_sum += coeff * ub;
+      } else {
+        min_sum += coeff * ub;
+        max_sum += coeff * lb;
+      }
     }
   }
   info->constraint.lb = std::max(min_sum, info->constraint.lb);
@@ -717,6 +1020,141 @@ void LinearConstraintManager::FillDerivedFields(ConstraintInfo* info) {
   info->ub_is_trivial = max_sum <= info->constraint.ub;
 }
 
+void LinearConstraintManager::OnConstraintSimplified(ConstraintIndex i) {
+  ++num_simplifications_;
+
+  // Note that the canonicalization shouldn't be needed since the order
+  // of the variable is not changed by the simplification, and we only
+  // reduce the coefficients at both end of the spectrum. The exception is
+  // the substitution of equivalent variables, but this already returns a
+  // canonical constraint.
+  DivideByGCD(&constraint_infos_[i].constraint);
+  MakeFirstCoefficientPositive(&constraint_infos_[i].constraint);
+  DCHECK(DebugCheckConstraint(constraint_infos_[i].constraint,
+                              /*only_check_ub=*/false));
+
+  constraint_infos_[i].objective_parallelism_computed = false;
+  constraint_infos_[i].l2_norm = ComputeL2Norm(constraint_infos_[i].constraint);
+  FillDerivedFields(&constraint_infos_[i]);
+
+  if (constraint_infos_[i].is_in_lp) {
+    current_lp_is_changed_ = true;
+    simplified_in_lp_constraints_.push_back(i);
+  }
+  equiv_constraints_.erase(constraint_infos_[i].hash);
+  constraint_infos_[i].hash =
+      ComputeHashOfTerms(constraint_infos_[i].constraint, time_limit_);
+
+  // Because we simplified this constraint, it is possible that it is now a
+  // duplicate of another one. This is in particular common after the
+  // substitution of equivalent variables. In this case we merge the bounds
+  // into the other constraint and clear this one.
+  //
+  // Note that merging a <= and a >= constraint into a ranged one limits the
+  // coefficient strengthening we can do, but SimplifyConstraint() will split
+  // such constraint again if this is worth it.
+  const auto [it, inserted] =
+      equiv_constraints_.insert({constraint_infos_[i].hash, i});
+  if (inserted) return;
+  const ConstraintIndex other = it->second;
+  if (other == i || constraint_infos_[i].constraint.num_terms == 0 ||
+      !constraint_infos_[other].constraint.IsEqualIgnoringBounds(
+          constraint_infos_[i].constraint)) {
+    // Hash collision, or same constraint, just overwrite like before.
+    it->second = i;
+    return;
+  }
+
+  // We merge the two constraints. We prefer to keep the one that is in the LP
+  // (if any) so that the LP does not lose a potentially tight row.
+  ConstraintIndex keep = other;
+  ConstraintIndex drop = i;
+  if (constraint_infos_[i].is_in_lp && !constraint_infos_[other].is_in_lp) {
+    keep = i;
+    drop = other;
+    it->second = i;
+  }
+  ConstraintInfo& keep_info = constraint_infos_[keep];
+  ConstraintInfo& drop_info = constraint_infos_[drop];
+  bool tightened = false;
+  if (drop_info.constraint.lb > keep_info.constraint.lb) {
+    tightened = true;
+    keep_info.constraint.lb = drop_info.constraint.lb;
+  }
+  if (drop_info.constraint.ub < keep_info.constraint.ub) {
+    tightened = true;
+    keep_info.constraint.ub = drop_info.constraint.ub;
+  }
+  if (tightened) {
+    if (keep_info.is_in_lp) {
+      current_lp_is_changed_ = true;
+      simplified_in_lp_constraints_.push_back(keep);
+    }
+    FillDerivedFields(&keep_info);
+  }
+  if (keep_info.is_deletable && !drop_info.is_deletable) {
+    // A problem constraint must not become a deletable cut.
+    keep_info.is_deletable = false;
+    --num_deletable_constraints_;
+  }
+  keep_info.active_count =
+      std::max(keep_info.active_count, drop_info.active_count);
+  ++num_merged_constraints_;
+
+  // Clear the dropped constraint. It will be removed from the LP by
+  // MaybeRemoveSomeInactiveConstraints() if it was there.
+  if (drop_info.is_in_lp) current_lp_is_changed_ = true;
+  drop_info.constraint.resize(0);
+  drop_info.constraint.lb = 0;
+  drop_info.constraint.ub = 0;
+  drop_info.l2_norm = 0.0;
+  drop_info.hash = ComputeHashOfTerms(drop_info.constraint, time_limit_);
+  FillDerivedFields(&drop_info);
+}
+
+void LinearConstraintManager::SimplifyConstraintAtIndex(
+    ConstraintIndex i, glop::BasisState* solution_state) {
+  LinearConstraint split;
+  if (!SimplifyConstraint(&constraint_infos_[i].constraint, &split)) return;
+  OnConstraintSimplified(i);
+  if (split.num_terms == 0) return;
+
+  // The constraint was split in two. We add the other part to the pool, and
+  // if the original constraint was in the LP, we add the new part as well so
+  // that the LP relaxation does not get weaker.
+  //
+  // Note that Add() might invalidate references to constraint_infos_.
+  const bool was_in_lp = constraint_infos_[i].is_in_lp;
+  const bool was_deletable = constraint_infos_[i].is_deletable;
+  const double active_count = constraint_infos_[i].active_count;
+  bool added = false;
+  const ConstraintIndex j = Add(std::move(split), &added);
+  if (j == kInvalidConstraintIndex) return;
+  if (added) {
+    if (was_deletable) {
+      constraint_infos_[j].is_deletable = true;
+      ++num_deletable_constraints_;
+    }
+    constraint_infos_[j].active_count = active_count;
+  }
+  if (was_in_lp && !constraint_infos_[j].is_in_lp) {
+    constraint_infos_[j].is_in_lp = true;
+    lp_constraints_.push_back(j);
+    old_lp_row_of_lp_row_.push_back(glop::kInvalidRow);
+    current_lp_is_changed_ = true;
+    if (solution_state != nullptr) {
+      solution_state->statuses.resize(solution_state->statuses.size() + 1,
+                                      glop::VariableStatus::BASIC);
+    }
+  }
+}
+
+void LinearConstraintManager::SimplifyAllConstraints() {
+  for (ConstraintIndex i(0); i < constraint_infos_.size(); ++i) {
+    SimplifyConstraintAtIndex(i, /*solution_state=*/nullptr);
+  }
+}
+
 bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
                                        int* num_new_constraints) {
   VLOG(3) << "Enter ChangeLP, scan " << constraint_infos_.size()
@@ -725,7 +1163,16 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
   std::vector<double> new_constraints_efficacies;
   std::vector<double> new_constraints_orthogonalities;
 
+  // Start with the identity mapping, see OldLpRowOfLpRow(). This is updated
+  // by MaybeRemoveSomeInactiveConstraints() and when we add new constraints.
+  old_lp_row_of_lp_row_.resize(lp_constraints_.size());
+  for (int i = 0; i < lp_constraints_.size(); ++i) {
+    old_lp_row_of_lp_row_[i] = glop::RowIndex(i);
+  }
+
+  const bool equivalences_changed = UpdateBooleanEquivalences();
   const bool simplify_constraints =
+      equivalences_changed ||
       integer_trail_.num_level_zero_enqueues() > last_simplification_timestamp_;
   last_simplification_timestamp_ = integer_trail_.num_level_zero_enqueues();
 
@@ -734,37 +1181,15 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
   // of potential new constraints.
   bool rescale_active_count = false;
   const double tolerance = 1e-6;
+  simplified_in_lp_constraints_.clear();
   {
-    DeterministicTimer<{.scale = 1.7e-9}> timer(time_limit_);
+    DeterministicTimer<{.scale = 8.8e-09}> timer(time_limit_);
     uint64_t work_done = 0;
     for (ConstraintIndex i(0); i < constraint_infos_.size(); ++i) {
-      // Inprocessing of the constraint.
-      if (simplify_constraints &&
-          SimplifyConstraint(&constraint_infos_[i].constraint)) {
-        ++num_simplifications_;
-
-        // Note that the canonicalization shouldn't be needed since the order
-        // of the variable is not changed by the simplification, and we only
-        // reduce the coefficients at both end of the spectrum.
-        DivideByGCD(&constraint_infos_[i].constraint);
-        MakeFirstCoefficientPositive(&constraint_infos_[i].constraint);
-        DCHECK(DebugCheckConstraint(constraint_infos_[i].constraint,
-                                    /*only_check_ub=*/false));
-
-        constraint_infos_[i].objective_parallelism_computed = false;
-        constraint_infos_[i].l2_norm =
-            ComputeL2Norm(constraint_infos_[i].constraint);
-        FillDerivedFields(&constraint_infos_[i]);
-
-        if (constraint_infos_[i].is_in_lp) current_lp_is_changed_ = true;
-        equiv_constraints_.erase(constraint_infos_[i].hash);
-        constraint_infos_[i].hash =
-            ComputeHashOfTerms(constraint_infos_[i].constraint);
-
-        // TODO(user): Because we simplified this constraint, it is possible
-        // that it is now a duplicate of another one. Merge them.
-        equiv_constraints_[constraint_infos_[i].hash] = i;
-      }
+      // Inprocessing of the constraint. Note that this might add new
+      // constraints at the end of constraint_infos_, which will be processed
+      // by this loop too.
+      if (simplify_constraints) SimplifyConstraintAtIndex(i, solution_state);
 
       if (constraint_infos_[i].is_in_lp) continue;
 
@@ -803,6 +1228,19 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
     }
     timer.Advance(work_done);
   }
+  if (!simplified_in_lp_constraints_.empty()) {
+    // The rows that changed cannot reuse the information from the old LP.
+    std::vector<bool> is_simplified(constraint_infos_.size(), false);
+    for (const ConstraintIndex index : simplified_in_lp_constraints_) {
+      is_simplified[index.value()] = true;
+    }
+    for (int i = 0; i < lp_constraints_.size(); ++i) {
+      if (is_simplified[lp_constraints_[i].value()]) {
+        old_lp_row_of_lp_row_[i] = glop::kInvalidRow;
+      }
+    }
+    simplified_in_lp_constraints_.clear();
+  }
 
   // Bump activities of active constraints in LP.
   if (solution_state != nullptr) {
@@ -810,6 +1248,8 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
     const glop::ColIndex num_cols =
         solution_state->statuses.size() - RowToColIndex(num_rows);
 
+    DeterministicTimer<{.scale = 9.7e-09, .offset = 1.0e-09}> timer(
+        time_limit_, num_rows.value());
     for (int i = 0; i < num_rows; ++i) {
       const ConstraintIndex constraint_index = lp_constraints_[i];
       const glop::VariableStatus row_status =
@@ -861,11 +1301,16 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
   }
   VLOG(3) << "   - size = " << current_size << ", limit = " << constraint_limit;
 
-  absl::c_stable_sort(new_constraints_by_score,
-                      [&](std::pair<ConstraintIndex, double> a,
-                          std::pair<ConstraintIndex, double> b) {
-                        return a.second > b.second;
-                      });
+  {
+    const uint64_t n = new_constraints_by_score.size();
+    DeterministicTimer<{.scale = 2.3e-09, .offset = 1.0e-07}> timer(
+        time_limit_, n * absl::bit_width(n));
+    absl::c_stable_sort(new_constraints_by_score,
+                        [&](std::pair<ConstraintIndex, double> a,
+                            std::pair<ConstraintIndex, double> b) {
+                          return a.second > b.second;
+                        });
+  }
   if (new_constraints_by_score.size() > kBlowupFactor * constraint_limit) {
     VLOG(3) << "Resize candidate constraints from "
             << new_constraints_by_score.size() << " down to "
@@ -890,6 +1335,8 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
   CompactVectorVector<IntegerVariable, std::pair<int, double>>
       constraint_terms_by_var;
   {
+    DeterministicTimer<{.scale = 9.2e-08, .offset = 9.7e-07}> timer(
+        time_limit_);
     FixedCapacityVector<std::pair<IntegerVariable, std::pair<int, double>>>
         constraint_terms;
     constraint_terms.ClearAndReserve(absl::c_accumulate(
@@ -909,84 +1356,96 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
       }
     }
     constraint_terms_by_var.ResetFromPairs(constraint_terms);
+    timer.Advance(constraint_terms.size());
   }
   std::vector<double> products;
   products.reserve(new_constraints_by_score.size());
-  for (int i = 0; i < constraint_limit; ++i) {
-    // Compute the scalar product between the last added constraint and the new
-    // constraints.
-    if (last_added_candidate != kInvalidConstraintIndex) {
-      products.clear();
-      products.resize(new_constraints_by_score.size(), 0.0);
-      const LinearConstraint& constraint =
-          constraint_infos_[last_added_candidate].constraint;
-      // products[j] holds the scalar product between `constraint` and
-      // `constraint_infos_[new_constraints_by_score[j].first].constraint`.
-      for (int j = 0; j < constraint.num_terms; ++j) {
-        const IntegerVariable var = constraint.vars[j];
-        const double cur_coeff =
-            static_cast<double>(constraint.coeffs[j].value());
-        for (const auto& [index, coeff] : constraint_terms_by_var[var]) {
-          products[index] += coeff * cur_coeff;
+  {
+    DeterministicTimer<{.scale = 4.0e-09, .offset = 3.0e-08}> timer(
+        time_limit_);
+    uint64_t prod_entries = 0;
+    for (int i = 0; i < constraint_limit; ++i) {
+      // Compute the scalar product between the last added constraint and the
+      // new constraints.
+      if (last_added_candidate != kInvalidConstraintIndex) {
+        products.clear();
+        products.resize(new_constraints_by_score.size(), 0.0);
+        const LinearConstraint& constraint =
+            constraint_infos_[last_added_candidate].constraint;
+        // products[j] holds the scalar product between `constraint` and
+        // `constraint_infos_[new_constraints_by_score[j].first].constraint`.
+        for (int j = 0; j < constraint.num_terms; ++j) {
+          const IntegerVariable var = constraint.vars[j];
+          const double cur_coeff =
+              static_cast<double>(constraint.coeffs[j].value());
+          prod_entries += constraint_terms_by_var[var].size();
+          for (const auto& [index, coeff] : constraint_terms_by_var[var]) {
+            products[index] += coeff * cur_coeff;
+          }
         }
       }
-    }
-    // Iterate through all new constraints and select the one with the best
-    // score.
-    double best_score = 0.0;
-    ConstraintIndex best_candidate = kInvalidConstraintIndex;
-    for (int j = 0; j < new_constraints_by_score.size(); ++j) {
-      // Checks the time limit, and returns if the lp has changed.
-      if (time_limit_check.LimitReached()) return current_lp_is_changed_;
+      // Iterate through all new constraints and select the one with the best
+      // score.
+      double best_score = 0.0;
+      ConstraintIndex best_candidate = kInvalidConstraintIndex;
+      for (int j = 0; j < new_constraints_by_score.size(); ++j) {
+        // Checks the time limit, and returns if the lp has changed.
+        if (time_limit_check.LimitReached()) {
+          timer.Advance(prod_entries);
+          return current_lp_is_changed_;
+        }
 
-      const ConstraintIndex new_index = new_constraints_by_score[j].first;
-      if (constraint_infos_[new_index].is_in_lp) continue;
+        const ConstraintIndex new_index = new_constraints_by_score[j].first;
+        if (constraint_infos_[new_index].is_in_lp) continue;
 
-      if (last_added_candidate != kInvalidConstraintIndex) {
-        const double product = products[j];
-        const double current_orthogonality =
-            1.0 - (std::abs(product) /
-                   (constraint_infos_[last_added_candidate].l2_norm *
-                    constraint_infos_[new_index].l2_norm));
-        orthogonality_score[j] =
-            std::min(orthogonality_score[j], current_orthogonality);
+        if (last_added_candidate != kInvalidConstraintIndex) {
+          const double product = products[j];
+          const double current_orthogonality =
+              1.0 - (std::abs(product) /
+                     (constraint_infos_[last_added_candidate].l2_norm *
+                      constraint_infos_[new_index].l2_norm));
+          orthogonality_score[j] =
+              std::min(orthogonality_score[j], current_orthogonality);
+        }
+
+        // NOTE(user): It is safe to not add this constraint as the
+        // constraint that is almost parallel to this constraint is present in
+        // the LP or is inactive for a long time and is removed from the LP. In
+        // either case, this constraint is not adding significant value and is
+        // only making the LP larger.
+        if (orthogonality_score[j] <
+            sat_parameters_.min_orthogonality_for_lp_constraints()) {
+          continue;
+        }
+
+        // TODO(user): Experiment with different weights or different
+        // functions for computing score.
+        const double score =
+            orthogonality_score[j] + new_constraints_by_score[j].second;
+        CHECK_GE(score, 0.0);
+        if (score > best_score || best_candidate == kInvalidConstraintIndex) {
+          best_score = score;
+          best_candidate = new_index;
+        }
       }
 
-      // NOTE(user): It is safe to not add this constraint as the constraint
-      // that is almost parallel to this constraint is present in the LP or is
-      // inactive for a long time and is removed from the LP. In either case,
-      // this constraint is not adding significant value and is only making the
-      // LP larger.
-      if (orthogonality_score[j] <
-          sat_parameters_.min_orthogonality_for_lp_constraints()) {
-        continue;
-      }
-
-      // TODO(user): Experiment with different weights or different
-      // functions for computing score.
-      const double score =
-          orthogonality_score[j] + new_constraints_by_score[j].second;
-      CHECK_GE(score, 0.0);
-      if (score > best_score || best_candidate == kInvalidConstraintIndex) {
-        best_score = score;
-        best_candidate = new_index;
+      if (best_candidate != kInvalidConstraintIndex) {
+        // Add the best constraint in the LP.
+        constraint_infos_[best_candidate].is_in_lp = true;
+        // Note that it is important for LP incremental solving that the old
+        // constraints stay at the same position in this list (and thus in the
+        // returned GetLp()).
+        ++num_added;
+        current_lp_is_changed_ = true;
+        lp_constraints_.push_back(best_candidate);
+        old_lp_row_of_lp_row_.push_back(glop::kInvalidRow);
+        last_added_candidate = best_candidate;
+      } else {
+        // Abort the addition loop.
+        break;
       }
     }
-
-    if (best_candidate != kInvalidConstraintIndex) {
-      // Add the best constraint in the LP.
-      constraint_infos_[best_candidate].is_in_lp = true;
-      // Note that it is important for LP incremental solving that the old
-      // constraints stay at the same position in this list (and thus in the
-      // returned GetLp()).
-      ++num_added;
-      current_lp_is_changed_ = true;
-      lp_constraints_.push_back(best_candidate);
-      last_added_candidate = best_candidate;
-    } else {
-      // Abort the addition loop.
-      break;
-    }
+    timer.Advance(prod_entries);
   }
 
   if (num_new_constraints != nullptr) {

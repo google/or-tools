@@ -17,12 +17,13 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include "absl/base/optimization.h"
+#include "absl/algorithm/container.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/flags/flag.h"
@@ -340,25 +341,33 @@ void ApplyToAllVariableIndices(absl::FunctionRef<void(int*)> f,
     case ConstraintProto::ConstraintCase::kBoolXor:
       break;
     case ConstraintProto::ConstraintCase::kIntDiv:
-      APPLY_TO_REPEATED_FIELD(int_div, target()->mutable_vars);
+      if (ct->int_div().has_target()) {
+        APPLY_TO_REPEATED_FIELD(int_div, target()->mutable_vars);
+      }
       for (int i = 0; i < ct->int_div().exprs_size(); ++i) {
         APPLY_TO_REPEATED_FIELD(int_div, exprs(i)->mutable_vars);
       }
       break;
     case ConstraintProto::ConstraintCase::kIntMod:
-      APPLY_TO_REPEATED_FIELD(int_mod, target()->mutable_vars);
+      if (ct->int_mod().has_target()) {
+        APPLY_TO_REPEATED_FIELD(int_mod, target()->mutable_vars);
+      }
       for (int i = 0; i < ct->int_mod().exprs_size(); ++i) {
         APPLY_TO_REPEATED_FIELD(int_mod, exprs(i)->mutable_vars);
       }
       break;
     case ConstraintProto::ConstraintCase::kLinMax:
-      APPLY_TO_REPEATED_FIELD(lin_max, target()->mutable_vars);
+      if (ct->lin_max().has_target()) {
+        APPLY_TO_REPEATED_FIELD(lin_max, target()->mutable_vars);
+      }
       for (int i = 0; i < ct->lin_max().exprs_size(); ++i) {
         APPLY_TO_REPEATED_FIELD(lin_max, exprs(i)->mutable_vars);
       }
       break;
     case ConstraintProto::ConstraintCase::kIntProd:
-      APPLY_TO_REPEATED_FIELD(int_prod, target()->mutable_vars);
+      if (ct->int_prod().has_target()) {
+        APPLY_TO_REPEATED_FIELD(int_prod, target()->mutable_vars);
+      }
       for (int i = 0; i < ct->int_prod().exprs_size(); ++i) {
         APPLY_TO_REPEATED_FIELD(int_prod, exprs(i)->mutable_vars);
       }
@@ -383,8 +392,12 @@ void ApplyToAllVariableIndices(absl::FunctionRef<void(int*)> f,
       } else if (ct->element().has_linear_index() ||
                  ct->element().has_linear_target() ||
                  !ct->element().exprs().empty()) {
-        APPLY_TO_REPEATED_FIELD(element, linear_index()->mutable_vars);
-        APPLY_TO_REPEATED_FIELD(element, linear_target()->mutable_vars);
+        if (ct->element().has_linear_index()) {
+          APPLY_TO_REPEATED_FIELD(element, linear_index()->mutable_vars);
+        }
+        if (ct->element().has_linear_target()) {
+          APPLY_TO_REPEATED_FIELD(element, linear_target()->mutable_vars);
+        }
         for (int i = 0; i < ct->element().exprs_size(); ++i) {
           APPLY_TO_REPEATED_FIELD(element, exprs(i)->mutable_vars);
         }
@@ -434,16 +447,24 @@ void ApplyToAllVariableIndices(absl::FunctionRef<void(int*)> f,
       }
       break;
     case ConstraintProto::ConstraintCase::kInterval:
-      APPLY_TO_REPEATED_FIELD(interval, start()->mutable_vars);
-      APPLY_TO_REPEATED_FIELD(interval, size()->mutable_vars);
-      APPLY_TO_REPEATED_FIELD(interval, end()->mutable_vars);
+      if (ct->interval().has_start()) {
+        APPLY_TO_REPEATED_FIELD(interval, start()->mutable_vars);
+      }
+      if (ct->interval().has_size()) {
+        APPLY_TO_REPEATED_FIELD(interval, size()->mutable_vars);
+      }
+      if (ct->interval().has_end()) {
+        APPLY_TO_REPEATED_FIELD(interval, end()->mutable_vars);
+      }
       break;
     case ConstraintProto::ConstraintCase::kNoOverlap:
       break;
     case ConstraintProto::ConstraintCase::kNoOverlap2D:
       break;
     case ConstraintProto::ConstraintCase::kCumulative:
-      APPLY_TO_REPEATED_FIELD(cumulative, capacity()->mutable_vars);
+      if (ct->cumulative().has_capacity()) {
+        APPLY_TO_REPEATED_FIELD(cumulative, capacity()->mutable_vars);
+      }
       for (int i = 0; i < ct->cumulative().demands_size(); ++i) {
         for (int& r :
              *ct->mutable_cumulative()->mutable_demands(i)->mutable_vars()) {
@@ -457,7 +478,7 @@ void ApplyToAllVariableIndices(absl::FunctionRef<void(int*)> f,
 }
 
 void ApplyToAllIntervalIndices(absl::FunctionRef<void(int*)> f,
-                               ConstraintProto* ct) {
+                               ConstraintProto* ct, bool filter) {
   switch (ct->constraint_case()) {
     case ConstraintProto::ConstraintCase::kBoolOr:
       break;
@@ -501,13 +522,52 @@ void ApplyToAllIntervalIndices(absl::FunctionRef<void(int*)> f,
       break;
     case ConstraintProto::ConstraintCase::kNoOverlap:
       APPLY_TO_REPEATED_FIELD(no_overlap, intervals);
+      if (filter) {
+        auto* intervals = ct->mutable_no_overlap()->mutable_intervals();
+        int new_size = 0;
+        for (const int ref : *intervals) {
+          if (ref != -1) intervals->Set(new_size++, ref);
+        }
+        intervals->Truncate(new_size);
+      }
       break;
     case ConstraintProto::ConstraintCase::kNoOverlap2D:
       APPLY_TO_REPEATED_FIELD(no_overlap_2d, x_intervals);
       APPLY_TO_REPEATED_FIELD(no_overlap_2d, y_intervals);
+      if (filter) {
+        auto* x_intervals = ct->mutable_no_overlap_2d()->mutable_x_intervals();
+        auto* y_intervals = ct->mutable_no_overlap_2d()->mutable_y_intervals();
+        int new_size = 0;
+        for (int i = 0; i < x_intervals->size(); ++i) {
+          const int x = x_intervals->Get(i);
+          const int y = y_intervals->Get(i);
+          if (x != -1 && y != -1) {
+            x_intervals->Set(new_size, x);
+            y_intervals->Set(new_size, y);
+            ++new_size;
+          }
+        }
+        x_intervals->Truncate(new_size);
+        y_intervals->Truncate(new_size);
+      }
       break;
     case ConstraintProto::ConstraintCase::kCumulative:
       APPLY_TO_REPEATED_FIELD(cumulative, intervals);
+      if (filter) {
+        auto* intervals = ct->mutable_cumulative()->mutable_intervals();
+        auto* demands = ct->mutable_cumulative()->mutable_demands();
+        int new_size = 0;
+        for (int i = 0; i < intervals->size(); ++i) {
+          const int ref = intervals->Get(i);
+          if (ref != -1) {
+            intervals->Set(new_size, ref);
+            if (new_size != i) demands->SwapElements(new_size, i);
+            ++new_size;
+          }
+        }
+        intervals->Truncate(new_size);
+        demands->DeleteSubrange(new_size, demands->size() - new_size);
+      }
       break;
     case ConstraintProto::ConstraintCase::CONSTRAINT_NOT_SET:
       break;
@@ -516,6 +576,265 @@ void ApplyToAllIntervalIndices(absl::FunctionRef<void(int*)> f,
 
 #undef APPLY_TO_SINGULAR_FIELD
 #undef APPLY_TO_REPEATED_FIELD
+
+void ApplyToAllLinearExpressions(
+    absl::FunctionRef<void(LinearExpressionProto* expr)> f,
+    ConstraintProto* ct) {
+  switch (ct->constraint_case()) {
+    case ConstraintProto::ConstraintCase::kBoolOr:
+    case ConstraintProto::ConstraintCase::kBoolAnd:
+    case ConstraintProto::ConstraintCase::kAtMostOne:
+    case ConstraintProto::ConstraintCase::kExactlyOne:
+    case ConstraintProto::ConstraintCase::kBoolXor:
+    case ConstraintProto::ConstraintCase::kLinear:
+    case ConstraintProto::ConstraintCase::kDummyConstraint:
+    case ConstraintProto::ConstraintCase::kCircuit:
+    case ConstraintProto::ConstraintCase::kNoOverlap:
+    case ConstraintProto::ConstraintCase::kNoOverlap2D:
+    case ConstraintProto::ConstraintCase::CONSTRAINT_NOT_SET:
+      break;
+    case ConstraintProto::ConstraintCase::kIntDiv: {
+      LinearArgumentProto* proto = ct->mutable_int_div();
+      if (proto->has_target()) f(proto->mutable_target());
+      for (LinearExpressionProto& expr : *proto->mutable_exprs()) {
+        f(&expr);
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kIntMod: {
+      LinearArgumentProto* proto = ct->mutable_int_mod();
+      if (proto->has_target()) f(proto->mutable_target());
+      for (LinearExpressionProto& expr : *proto->mutable_exprs()) {
+        f(&expr);
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kLinMax: {
+      LinearArgumentProto* proto = ct->mutable_lin_max();
+      if (proto->has_target()) f(proto->mutable_target());
+      for (LinearExpressionProto& expr : *proto->mutable_exprs()) {
+        f(&expr);
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kIntProd: {
+      LinearArgumentProto* proto = ct->mutable_int_prod();
+      if (proto->has_target()) f(proto->mutable_target());
+      for (LinearExpressionProto& expr : *proto->mutable_exprs()) {
+        f(&expr);
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kAllDiff:
+      for (LinearExpressionProto& expr :
+           *ct->mutable_all_diff()->mutable_exprs()) {
+        f(&expr);
+      }
+      break;
+    case ConstraintProto::ConstraintCase::kElement: {
+      const ElementConstraintProto& elem = ct->element();
+      if (elem.index() == 0 && elem.target() == 0 && elem.vars().empty() &&
+          (elem.has_linear_index() || elem.has_linear_target() ||
+           !elem.exprs().empty())) {
+        ElementConstraintProto* proto = ct->mutable_element();
+        if (proto->has_linear_index()) f(proto->mutable_linear_index());
+        if (proto->has_linear_target()) f(proto->mutable_linear_target());
+        for (LinearExpressionProto& expr : *proto->mutable_exprs()) {
+          f(&expr);
+        }
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kRoutes:
+      for (RoutesConstraintProto::NodeExpressions& dim :
+           *ct->mutable_routes()->mutable_dimensions()) {
+        for (LinearExpressionProto& expr : *dim.mutable_exprs()) {
+          f(&expr);
+        }
+      }
+      break;
+    case ConstraintProto::ConstraintCase::kInverse:
+      if (ct->inverse().f_direct().empty() &&
+          ct->inverse().f_inverse().empty()) {
+        InverseConstraintProto* proto = ct->mutable_inverse();
+        for (LinearExpressionProto& expr : *proto->mutable_f_expr_direct()) {
+          f(&expr);
+        }
+        for (LinearExpressionProto& expr : *proto->mutable_f_expr_inverse()) {
+          f(&expr);
+        }
+      }
+      break;
+    case ConstraintProto::ConstraintCase::kReservoir: {
+      ReservoirConstraintProto* proto = ct->mutable_reservoir();
+      for (LinearExpressionProto& expr : *proto->mutable_time_exprs()) {
+        f(&expr);
+      }
+      for (LinearExpressionProto& expr : *proto->mutable_level_changes()) {
+        f(&expr);
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kTable:
+      if (ct->table().vars().empty()) {
+        for (LinearExpressionProto& expr :
+             *ct->mutable_table()->mutable_exprs()) {
+          f(&expr);
+        }
+      }
+      break;
+    case ConstraintProto::ConstraintCase::kAutomaton:
+      if (ct->automaton().vars().empty()) {
+        for (LinearExpressionProto& expr :
+             *ct->mutable_automaton()->mutable_exprs()) {
+          f(&expr);
+        }
+      }
+      break;
+    case ConstraintProto::ConstraintCase::kInterval: {
+      IntervalConstraintProto* proto = ct->mutable_interval();
+      if (proto->has_start()) f(proto->mutable_start());
+      if (proto->has_size()) f(proto->mutable_size());
+      if (proto->has_end()) f(proto->mutable_end());
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kCumulative: {
+      CumulativeConstraintProto* proto = ct->mutable_cumulative();
+      if (proto->has_capacity()) f(proto->mutable_capacity());
+      for (LinearExpressionProto& expr : *proto->mutable_demands()) {
+        f(&expr);
+      }
+      break;
+    }
+  }
+}
+
+void ApplyToAllLinearExpressions(
+    absl::FunctionRef<void(const LinearExpressionProto& expr)> f,
+    const ConstraintProto& ct) {
+  switch (ct.constraint_case()) {
+    case ConstraintProto::ConstraintCase::kBoolOr:
+    case ConstraintProto::ConstraintCase::kBoolAnd:
+    case ConstraintProto::ConstraintCase::kAtMostOne:
+    case ConstraintProto::ConstraintCase::kExactlyOne:
+    case ConstraintProto::ConstraintCase::kBoolXor:
+    case ConstraintProto::ConstraintCase::kLinear:
+    case ConstraintProto::ConstraintCase::kDummyConstraint:
+    case ConstraintProto::ConstraintCase::kCircuit:
+    case ConstraintProto::ConstraintCase::kNoOverlap:
+    case ConstraintProto::ConstraintCase::kNoOverlap2D:
+    case ConstraintProto::ConstraintCase::CONSTRAINT_NOT_SET:
+      break;
+    case ConstraintProto::ConstraintCase::kIntDiv: {
+      const LinearArgumentProto& proto = ct.int_div();
+      if (proto.has_target()) f(proto.target());
+      for (const LinearExpressionProto& expr : proto.exprs()) {
+        f(expr);
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kIntMod: {
+      const LinearArgumentProto& proto = ct.int_mod();
+      if (proto.has_target()) f(proto.target());
+      for (const LinearExpressionProto& expr : proto.exprs()) {
+        f(expr);
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kLinMax: {
+      const LinearArgumentProto& proto = ct.lin_max();
+      if (proto.has_target()) f(proto.target());
+      for (const LinearExpressionProto& expr : proto.exprs()) {
+        f(expr);
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kIntProd: {
+      const LinearArgumentProto& proto = ct.int_prod();
+      if (proto.has_target()) f(proto.target());
+      for (const LinearExpressionProto& expr : proto.exprs()) {
+        f(expr);
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kAllDiff:
+      for (const LinearExpressionProto& expr : ct.all_diff().exprs()) {
+        f(expr);
+      }
+      break;
+    case ConstraintProto::ConstraintCase::kElement: {
+      const ElementConstraintProto& elem = ct.element();
+      if (elem.index() == 0 && elem.target() == 0 && elem.vars().empty() &&
+          (elem.has_linear_index() || elem.has_linear_target() ||
+           !elem.exprs().empty())) {
+        if (elem.has_linear_index()) f(elem.linear_index());
+        if (elem.has_linear_target()) f(elem.linear_target());
+        for (const LinearExpressionProto& expr : elem.exprs()) {
+          f(expr);
+        }
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kRoutes:
+      for (const RoutesConstraintProto::NodeExpressions& dim :
+           ct.routes().dimensions()) {
+        for (const LinearExpressionProto& expr : dim.exprs()) {
+          f(expr);
+        }
+      }
+      break;
+    case ConstraintProto::ConstraintCase::kInverse:
+      if (ct.inverse().f_direct().empty() && ct.inverse().f_inverse().empty()) {
+        for (const LinearExpressionProto& expr : ct.inverse().f_expr_direct()) {
+          f(expr);
+        }
+        for (const LinearExpressionProto& expr :
+             ct.inverse().f_expr_inverse()) {
+          f(expr);
+        }
+      }
+      break;
+    case ConstraintProto::ConstraintCase::kReservoir: {
+      const ReservoirConstraintProto& proto = ct.reservoir();
+      for (const LinearExpressionProto& expr : proto.time_exprs()) {
+        f(expr);
+      }
+      for (const LinearExpressionProto& expr : proto.level_changes()) {
+        f(expr);
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kTable:
+      if (ct.table().vars().empty()) {
+        for (const LinearExpressionProto& expr : ct.table().exprs()) {
+          f(expr);
+        }
+      }
+      break;
+    case ConstraintProto::ConstraintCase::kAutomaton:
+      if (ct.automaton().vars().empty()) {
+        for (const LinearExpressionProto& expr : ct.automaton().exprs()) {
+          f(expr);
+        }
+      }
+      break;
+    case ConstraintProto::ConstraintCase::kInterval: {
+      const IntervalConstraintProto& proto = ct.interval();
+      if (proto.has_start()) f(proto.start());
+      if (proto.has_size()) f(proto.size());
+      if (proto.has_end()) f(proto.end());
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kCumulative: {
+      const CumulativeConstraintProto& proto = ct.cumulative();
+      if (proto.has_capacity()) f(proto.capacity());
+      for (const LinearExpressionProto& expr : proto.demands()) {
+        f(expr);
+      }
+      break;
+    }
+  }
+}
 
 std::vector<int> UsedVariables(const ConstraintProto& ct) {
   std::vector<int> result;
@@ -595,11 +914,7 @@ int64_t ComputeInnerObjective(const CpObjectiveProto& objective,
                               absl::Span<const int64_t> solution) {
   int64_t objective_value = 0;
   for (int i = 0; i < objective.vars_size(); ++i) {
-    int64_t coeff = objective.coeffs(i);
-    const int ref = objective.vars(i);
-    const int var = PositiveRef(ref);
-    if (!RefIsPositive(ref)) coeff = -coeff;
-    objective_value += coeff * solution[var];
+    objective_value += objective.coeffs(i) * solution[objective.vars(i)];
   }
   return objective_value;
 }
@@ -667,21 +982,48 @@ void LiteralsToLinear(absl::Span<const int> literals, int64_t lb, int64_t ub,
   linear->add_domain(ub);
 }
 
+bool SafeAddDomains(const Domain& lhs, const Domain& rhs, Domain* out) {
+  if (lhs.IsEmpty() || rhs.IsEmpty() || AtMinOrMaxInt64(rhs.Min()) ||
+      AtMinOrMaxInt64(rhs.Max())) {
+    return false;
+  }
+  constexpr int64_t kMinInt64 = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kMaxInt64 = std::numeric_limits<int64_t>::max();
+  for (const ClosedInterval& interval : lhs) {
+    if (interval.start != kMinInt64 &&
+        (AtMinOrMaxInt64(CapAdd(interval.start, rhs.Min())) ||
+         AtMinOrMaxInt64(CapAdd(interval.start, rhs.Max())))) {
+      return false;
+    }
+    if (interval.end != kMaxInt64 &&
+        (AtMinOrMaxInt64(CapAdd(interval.end, rhs.Min())) ||
+         AtMinOrMaxInt64(CapAdd(interval.end, rhs.Max())))) {
+      return false;
+    }
+  }
+  Domain added = lhs.AdditionWith(rhs);
+  if (added.IsEmpty()) return false;
+  if (out != nullptr) *out = std::move(added);
+  return true;
+}
+
 bool SafeAddLinearExpressionToLinearConstraint(
     const LinearExpressionProto& expr, int64_t coefficient,
     LinearConstraintProto* linear) {
   for (int i = 0; i < expr.vars_size(); ++i) {
-    linear->add_vars(expr.vars(i));
     const int64_t prod = CapProd(expr.coeffs(i), coefficient);
     if (AtMinOrMaxInt64(prod)) return false;
+    linear->add_vars(expr.vars(i));
     linear->add_coeffs(prod);
   }
   DCHECK(!linear->domain().empty());
 
   const int64_t shift = CapProd(coefficient, expr.offset());
   if (AtMinOrMaxInt64(shift)) return false;
-  Domain d = ReadDomainFromProto(*linear).AdditionWith(Domain(-shift));
-  if (AtMinOrMaxInt64(d.Min()) || AtMinOrMaxInt64(d.Max())) return false;
+  Domain d;
+  if (!SafeAddDomains(ReadDomainFromProto(*linear), Domain(-shift), &d)) {
+    return false;
+  }
   FillDomainInProto(d, linear);
   return true;
 }
@@ -1115,8 +1457,7 @@ bool ConvertCpModelProtoToWCnf(const CpModelProto& cp_model, std::string* out) {
   // the real objective (it misses an offset and possibly a negation).
   for (int i = 0; i < obj.vars().size(); ++i) {
     const int64_t opp_coeff = -obj.coeffs(i);
-    const Literal lit = Literal(BooleanVariable(PositiveRef(obj.vars(i))),
-                                RefIsPositive(obj.vars(i)));
+    const Literal lit(BooleanVariable(obj.vars(i)), true);
     if (opp_coeff > 0) {
       absl::StrAppend(out, opp_coeff, " ", lit.SignedValue(), " 0\n");
     } else if (opp_coeff < 0) {
@@ -1143,24 +1484,16 @@ bool IsAffineIntAbs(const ConstraintProto& ct) {
 
   const LinearArgumentProto& lin_max = ct.lin_max();
   if (lin_max.exprs(0).offset() != -lin_max.exprs(1).offset()) return false;
-  if (PositiveRef(lin_max.exprs(0).vars(0)) !=
-      PositiveRef(lin_max.exprs(1).vars(0))) {
+  if (lin_max.exprs(0).vars(0) != lin_max.exprs(1).vars(0)) {
     return false;
   }
-
-  const int64_t left_coeff = RefIsPositive(lin_max.exprs(0).vars(0))
-                                 ? lin_max.exprs(0).coeffs(0)
-                                 : -lin_max.exprs(0).coeffs(0);
-  const int64_t right_coeff = RefIsPositive(lin_max.exprs(1).vars(0))
-                                  ? lin_max.exprs(1).coeffs(0)
-                                  : -lin_max.exprs(1).coeffs(0);
-  return left_coeff == -right_coeff;
+  return lin_max.exprs(0).coeffs(0) == -lin_max.exprs(1).coeffs(0);
 }
 
 AffineExpr GetAffineExpr(const LinearExpressionProto& expr) {
   CHECK_LE(expr.vars_size(), 1);
   if (expr.vars().empty()) {
-    return AffineExpr{.var = -1, .coeff = 0, .offset = expr.offset()};
+    return AffineExpr::Const(expr.offset());
   }
   CHECK_EQ(expr.coeffs().size(), 1);
   return AffineExpr{

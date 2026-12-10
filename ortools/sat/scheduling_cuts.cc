@@ -205,7 +205,9 @@ struct EnergyEvent {
         return false;
       }
     }
-    linearized_energy = tmp_energy.BuildExpression();
+    if (!tmp_energy.BuildIntoExpressionAndCheckOverflow(&linearized_energy)) {
+      return false;
+    }
     linearized_energy_lp_value = linearized_energy.LpValue(lp_values);
     return true;
   }
@@ -271,7 +273,7 @@ namespace {
               fixed_demand *
               std::min({alt_end_min - window_start, window_end - alt_start_max,
                         fixed_size, window_size});
-          if (energy_min == 0) continue;
+          if (energy_min <= 0) continue;
           if (!cut.AddLiteralTerm(lit, energy_min)) return false;
         }
         if (add_energy_to_name != nullptr) *add_energy_to_name = true;
@@ -355,6 +357,7 @@ void GenerateCumulativeEnergeticCutsWithMakespanAndFixedCapacity(
   // TODO(user): We could reduce this set.
   // TODO(user): we can compute the max usage between makespan_min and
   //    makespan_max.
+  double max_possible_energy_lp = 0.0;
   std::vector<IntegerValue> time_points;
   std::vector<std::vector<int64_t>> possible_demands(events.size());
   const IntegerValue makespan_min = integer_trail->LowerBound(makespan);
@@ -362,24 +365,18 @@ void GenerateCumulativeEnergeticCutsWithMakespanAndFixedCapacity(
   IntegerValue max_end_max = kMinIntegerValue;  // Used as a sentinel.
   for (int i = 0; i < events.size(); ++i) {
     const EnergyEvent& event = *events[i];
-    if (event.start_min < makespan_min) {
-      time_points.push_back(event.start_min);
-    }
-    if (event.start_max < makespan_min) {
-      time_points.push_back(event.start_max);
-    }
-    if (event.end_min < makespan_min) {
-      time_points.push_back(event.end_min);
-    }
-    if (event.end_max < makespan_min) {
-      time_points.push_back(event.end_max);
-    }
+    max_possible_energy_lp += event.linearized_energy_lp_value;
+    time_points.push_back(event.start_min);
+    time_points.push_back(event.start_max);
+    time_points.push_back(event.end_min);
+    time_points.push_back(event.end_max);
     max_end_min = std::max(max_end_min, event.end_min);
     max_end_max = std::max(max_end_max, event.end_max);
     possible_demands[i] = FindPossibleDemands(event, assignment, integer_trail);
   }
-  time_points.push_back(makespan_min);
-  time_points.push_back(max_end_max);
+  if (makespan_min < max_end_max) {
+    time_points.push_back(makespan_min);
+  }
   gtl::STLSortAndRemoveDuplicates(&time_points);
 
   const int num_time_points = time_points.size();
@@ -439,19 +436,25 @@ void GenerateCumulativeEnergeticCutsWithMakespanAndFixedCapacity(
         }
       }
 
-      const IntegerValue energy_in_strip =
-          (window_end - strip_start) * max_reachable_capacity_in_current_strip;
-      cumulated_max_energy += energy_in_strip;
+      const IntegerValue strip_size = window_end - strip_start;
+      if (!AddProductTo(strip_size, max_reachable_capacity_in_current_strip,
+                        &cumulated_max_energy)) {
+        break;
+      }
       if (window_end <= makespan_min) {
-        cumulated_max_energy_before_makespan_min += energy_in_strip;
+        if (!AddProductTo(strip_size, max_reachable_capacity_in_current_strip,
+                          &cumulated_max_energy_before_makespan_min)) {
+          break;
+        }
       }
 
       if (window_start >= makespan_min) {
         DCHECK_EQ(cumulated_max_energy_before_makespan_min, 0);
       }
-      DCHECK_LE(cumulated_max_energy, capacity * (window_end - window_start));
+      DCHECK_LE(cumulated_max_energy,
+                CapProdI(capacity, window_end - window_start));
       const double max_energy_up_to_makespan_lp =
-          strip_start >= makespan_min
+          (window_start <= makespan_min && window_end == max_end_max)
               ? ToDouble(cumulated_max_energy_before_makespan_min) +
                     (makespan_lp - makespan_min_lp) * capacity_lp
               : std::numeric_limits<double>::infinity();
@@ -461,6 +464,14 @@ void GenerateCumulativeEnergeticCutsWithMakespanAndFixedCapacity(
       //
       // We reuse the min cut violation to allow some slack in the comparison
       // between the two computed energy values.
+      const bool use_makespan =
+          max_energy_up_to_makespan_lp <=
+          ToDouble(cumulated_max_energy) + kMinCutViolation;
+      const double available_energy_lp = use_makespan
+                                             ? max_energy_up_to_makespan_lp
+                                             : ToDouble(cumulated_max_energy);
+      if (available_energy_lp >= max_possible_energy_lp) continue;
+
       bool cut_generated = true;
       bool add_opt_to_name = false;
       bool add_lifted_to_name = false;
@@ -468,14 +479,11 @@ void GenerateCumulativeEnergeticCutsWithMakespanAndFixedCapacity(
       bool add_energy_to_name = false;
 
       temp_builder.Clear();
-      const bool use_makespan =
-          max_energy_up_to_makespan_lp <=
-          ToDouble(cumulated_max_energy) + kMinCutViolation;
       const bool use_subset_sum_in_cut =
           use_makespan ? use_subset_sum_before_makespan_min : use_subset_sum;
 
       if (use_makespan) {  // Add the energy from makespan_min to makespan.
-        temp_builder.AddConstant(makespan_min * capacity);
+        temp_builder.AddConstant(CapProdI(makespan_min, capacity));
         temp_builder.AddTerm(makespan, -capacity);
       }
 
@@ -497,8 +505,11 @@ void GenerateCumulativeEnergeticCutsWithMakespanAndFixedCapacity(
       const IntegerValue energy_rhs =
           use_makespan ? cumulated_max_energy_before_makespan_min
                        : cumulated_max_energy;
-      LinearConstraint potential_cut =
-          temp_builder.BuildConstraint(kMinIntegerValue, energy_rhs);
+      LinearConstraint potential_cut;
+      if (!temp_builder.BuildIntoConstraintAndCheckOverflow(
+              kMinIntegerValue, energy_rhs, &potential_cut)) {
+        continue;
+      }
 
       if (potential_cut.NormalizedViolation(lp_values) >= kMinCutViolation) {
         std::string full_name(cut_name);
@@ -589,8 +600,11 @@ void GenerateCumulativeEnergeticCuts(
       if (!cut_generated) break;
 
       // Build the cut to evaluate its efficacy.
-      LinearConstraint potential_cut =
-          temp_builder.BuildConstraint(kMinIntegerValue, 0);
+      LinearConstraint potential_cut;
+      if (!temp_builder.BuildIntoConstraintAndCheckOverflow(
+              kMinIntegerValue, IntegerValue(0), &potential_cut)) {
+        continue;
+      }
 
       if (potential_cut.NormalizedViolation(lp_values) >= kMinCutViolation) {
         std::string full_name(cut_name);
@@ -767,7 +781,8 @@ CutGenerator CreateCumulativeTimeTableCutGenerator(
     bool is_optional = false;
   };
 
-  result.generate_cuts = [helper, capacity, demands_helper,
+  SatSolver* sat_solver = model->GetOrCreate<SatSolver>();
+  result.generate_cuts = [helper, capacity, demands_helper, sat_solver,
                           model](LinearConstraintManager* manager) {
     if (!helper->SynchronizeAndSetTimeDirection(true)) return false;
     if (!demands_helper->CacheAllEnergyValues()) return true;
@@ -777,11 +792,16 @@ CutGenerator CreateCumulativeTimeTableCutGenerator(
     const auto& lp_values = manager->LpValues();
     if (lp_values.empty()) return true;  // No linear relaxation.
     const double capacity_lp = capacity.LpValue(lp_values);
+    const VariablesAssignment& assignment = sat_solver->Assignment();
 
     // Iterate through the intervals. If start_max < end_min, the demand
     // is mandatory.
     for (int i = 0; i < helper->NumTasks(); ++i) {
       if (helper->IsAbsent(i)) continue;
+      if (!DecomposedEnergyIsPropagated(assignment, i, helper,
+                                        demands_helper)) {
+        return true;  // Propagation did not reach a fixed point. Abort.
+      }
 
       const IntegerValue start_max = helper->StartMax(i);
       const IntegerValue end_min = helper->EndMin(i);
@@ -795,13 +815,13 @@ CutGenerator CreateCumulativeTimeTableCutGenerator(
         LinearConstraintBuilder builder(model);
         // Ignore the interval if the linearized demand fails.
         if (!demands_helper->AddLinearizedDemand(i, &builder)) continue;
-        e1->demand = builder.BuildExpression();
+        if (!builder.BuildIntoExpressionAndCheckOverflow(&e1->demand)) continue;
       }
       e1->demand_lp = e1->demand.LpValue(lp_values);
       e1->is_positive = true;
-      e1->use_decomposed_energy_min =
-          !demands_helper->DecomposedEnergies()[i].empty();
       e1->is_optional = !helper->IsPresent(i);
+      e1->use_decomposed_energy_min =
+          !e1->is_optional && !demands_helper->DecomposedEnergies()[i].empty();
 
       auto e2 = std::make_unique<TimeTableEvent>(*e1);
       e2->time = end_min;
@@ -862,7 +882,10 @@ CutGenerator CreateCumulativeTimeTableCutGenerator(
           std::string cut_name = "CumulativeTimeTable";
           if (use_optional) cut_name += "_optional";
           if (use_decomposed_energy_min) cut_name += "_energy";
-          top_n_cuts.AddCut(cut.Build(), cut_name, lp_values);
+          LinearConstraint built_cut;
+          if (cut.BuildIntoConstraintAndCheckOverflow(&built_cut)) {
+            top_n_cuts.AddCut(std::move(built_cut), cut_name, lp_values);
+          }
         }
       }
 
@@ -938,9 +961,12 @@ void GenerateCutsBetweenPairOfNonOverlappingTasks(
         }
         const IntegerValue coeff_1 = duration_min_1 + start_min_1 - start_min_2;
         const IntegerValue coeff_2 = duration_min_2 + start_min_2 - start_min_1;
-        const IntegerValue rhs = duration_min_1 * duration_min_2 +
-                                 duration_min_1 * start_min_2 +
-                                 duration_min_2 * start_min_1;
+        IntegerValue rhs(0);
+        if (!AddProductTo(duration_min_1, duration_min_2, &rhs) ||
+            !AddProductTo(duration_min_1, start_min_2, &rhs) ||
+            !AddProductTo(duration_min_2, start_min_1, &rhs)) {
+          return;
+        }
 
         if (ToDouble(coeff_1) * start_1.LpValue(lp_values) +
                 ToDouble(coeff_2) * start_2.LpValue(lp_values) <=
@@ -948,7 +974,10 @@ void GenerateCutsBetweenPairOfNonOverlappingTasks(
           LinearConstraintBuilder cut(model, rhs, kMaxIntegerValue);
           cut.AddTerm(start_1, coeff_1);
           cut.AddTerm(start_2, coeff_2);
-          top_n_cuts.AddCut(cut.Build(), local_cut_name, lp_values);
+          LinearConstraint built_cut;
+          if (cut.BuildIntoConstraintAndCheckOverflow(&built_cut)) {
+            top_n_cuts.AddCut(std::move(built_cut), local_cut_name, lp_values);
+          }
         }
       };
 
@@ -969,26 +998,34 @@ void GenerateCutsBetweenPairOfNonOverlappingTasks(
       const bool interval_1_can_precede_2 = e1->end_min <= e2->start_max;
       const bool interval_2_can_precede_1 = e2->end_min <= e1->start_max;
 
-      if (interval_1_can_precede_2 && !interval_2_can_precede_1 &&
-          e1->end.LpValue(lp_values) >=
-              e2->start.LpValue(lp_values) + kMinCutViolation) {
-        // interval_1.end <= interval_2.start
-        LinearConstraintBuilder cut(model, kMinIntegerValue, IntegerValue(0));
-        cut.AddTerm(e1->end, IntegerValue(1));
-        cut.AddTerm(e2->start, IntegerValue(-1));
-        top_n_cuts.AddCut(cut.Build(),
-                          absl::StrCat(cut_name, "DetectedPrecedence"),
-                          lp_values);
-      } else if (interval_2_can_precede_1 && !interval_1_can_precede_2 &&
-                 e2->end.LpValue(lp_values) >=
-                     e1->start.LpValue(lp_values) + kMinCutViolation) {
-        // interval_2.end <= interval_1.start
-        LinearConstraintBuilder cut(model, kMinIntegerValue, IntegerValue(0));
-        cut.AddTerm(e2->end, IntegerValue(1));
-        cut.AddTerm(e1->start, IntegerValue(-1));
-        top_n_cuts.AddCut(cut.Build(),
-                          absl::StrCat(cut_name, "DetectedPrecedence"),
-                          lp_values);
+      if (!interval_2_can_precede_1) {
+        if (e1->end.LpValue(lp_values) >=
+            e2->start.LpValue(lp_values) + kMinCutViolation) {
+          // interval_1.end <= interval_2.start
+          LinearConstraintBuilder cut(model, kMinIntegerValue, IntegerValue(0));
+          cut.AddTerm(e1->end, IntegerValue(1));
+          cut.AddTerm(e2->start, IntegerValue(-1));
+          LinearConstraint built_cut;
+          if (cut.BuildIntoConstraintAndCheckOverflow(&built_cut)) {
+            top_n_cuts.AddCut(std::move(built_cut),
+                              absl::StrCat(cut_name, "DetectedPrecedence"),
+                              lp_values);
+          }
+        }
+      } else if (!interval_1_can_precede_2) {
+        if (e2->end.LpValue(lp_values) >=
+            e1->start.LpValue(lp_values) + kMinCutViolation) {
+          // interval_2.end <= interval_1.start
+          LinearConstraintBuilder cut(model, kMinIntegerValue, IntegerValue(0));
+          cut.AddTerm(e2->end, IntegerValue(1));
+          cut.AddTerm(e1->start, IntegerValue(-1));
+          LinearConstraint built_cut;
+          if (cut.BuildIntoConstraintAndCheckOverflow(&built_cut)) {
+            top_n_cuts.AddCut(std::move(built_cut),
+                              absl::StrCat(cut_name, "DetectedPrecedence"),
+                              lp_values);
+          }
+        }
       } else {
         add_balas_disjunctive_cut(absl::StrCat(cut_name, "DisjunctionOnStart"),
                                   e1->start_min, e1->size_min, e1->start,
@@ -1100,10 +1137,9 @@ CompletionTimeEvent::CompletionTimeEvent(int t,
   } else {
     demand_min = demands_helper->DemandMin(t);
     demand_is_fixed = demands_helper->DemandIsFixed(t);
-    // Default values for energy. Will be updated if decomposed energy is
-    // not empty.
-    energy_min = demand_min * size_min;
-    use_decomposed_energy_min = false;
+    const IntegerValue base_energy_min = CapProdI(demand_min, size_min);
+    energy_min = std::max(base_energy_min, demands_helper->EnergyMin(t));
+    use_decomposed_energy_min = energy_min > base_energy_min;
     decomposed_energy = demands_helper->DecomposedEnergies()[t];
     if (decomposed_energy.size() == 1) {
       // We know everything is propagated, we can remove this field.
@@ -1194,9 +1230,11 @@ bool CtExhaustiveHelper::PermutationIsCompatibleWithPrecedences(
 
 namespace {
 
+// Returns false and sets overflow to true if one of the sums overflows.
 bool ComputeWeightedSumOfEndMinsOfOnePermutationForNoOverlap(
     absl::Span<CompletionTimeEvent*> events, absl::Span<const int> permutation,
-    IntegerValue& sum_of_ends, IntegerValue& sum_of_weighted_ends) {
+    IntegerValue& sum_of_ends, IntegerValue& sum_of_weighted_ends,
+    bool& overflow) {
   // Reset the two sums.
   sum_of_ends = 0;
   sum_of_weighted_ends = 0;
@@ -1210,8 +1248,12 @@ bool ComputeWeightedSumOfEndMinsOfOnePermutationForNoOverlap(
     if (event->start_max < task_start_min) return false;  // Infeasible.
 
     end_min_of_previous_task = task_start_min + event->size_min;
-    sum_of_ends += end_min_of_previous_task;
-    sum_of_weighted_ends += event->energy_min * end_min_of_previous_task;
+    if (!AddTo(end_min_of_previous_task, &sum_of_ends) ||
+        !AddProductTo(event->energy_min, end_min_of_previous_task,
+                      &sum_of_weighted_ends)) {
+      overflow = true;
+      return false;
+    }
   }
   return true;
 }
@@ -1223,17 +1265,18 @@ bool ComputeWeightedSumOfEndMinsOfOnePermutationForNoOverlap(
 // It ensures that if event_j is after event_i in the permutation, then
 // event_j starts exactly at the same time or after event_i.
 //
-// It returns false if one event cannot start before event->start_max.
+// It returns false if one event cannot start before event->start_max, or if
+// one of the sums overflows (in which case overflow is set to true).
 bool ComputeWeightedSumOfEndMinsOfOnePermutation(
     absl::Span<CompletionTimeEvent*> events, absl::Span<const int> permutation,
     IntegerValue capacity_max, CtExhaustiveHelper& helper,
     IntegerValue& sum_of_ends, IntegerValue& sum_of_weighted_ends,
-    bool& cut_use_precedences) {
+    bool& overflow, bool& cut_use_precedences) {
   DCHECK_EQ(permutation.size(), events.size());
 
   if (capacity_max == 1) {
     return ComputeWeightedSumOfEndMinsOfOnePermutationForNoOverlap(
-        events, permutation, sum_of_ends, sum_of_weighted_ends);
+        events, permutation, sum_of_ends, sum_of_weighted_ends, overflow);
   }
 
   // Reset the two sums.
@@ -1314,8 +1357,11 @@ bool ComputeWeightedSumOfEndMinsOfOnePermutation(
 
     // Bookkeeping.
     helper.assigned_ends_[event->task_index] = actual_end;
-    sum_of_ends += actual_end;
-    sum_of_weighted_ends += event->energy_min * actual_end;
+    if (!AddTo(actual_end, &sum_of_ends) ||
+        !AddProductTo(event->energy_min, actual_end, &sum_of_weighted_ends)) {
+      overflow = true;
+      return false;
+    }
     start_of_previous_task = actual_start;
 
     // No need to update the profile on the last loop.
@@ -1362,12 +1408,13 @@ const int kExplorationLimit = 873;  // 1! + 2! + 3! + 4! + 5! + 6!
 CompletionTimeExplorationStatus ComputeMinSumOfWeightedEndMins(
     absl::Span<CompletionTimeEvent*> events, IntegerValue capacity_max,
     double unweighted_threshold, double weighted_threshold,
-    CtExhaustiveHelper& helper, double& min_sum_of_ends,
-    double& min_sum_of_weighted_ends, bool& cut_use_precedences,
+    CtExhaustiveHelper& helper, IntegerValue& min_sum_of_ends,
+    IntegerValue& min_sum_of_weighted_ends, bool& cut_use_precedences,
     int& exploration_credit) {
   // Reset the events based sums.
-  min_sum_of_ends = std::numeric_limits<double>::max();
-  min_sum_of_weighted_ends = std::numeric_limits<double>::max();
+  min_sum_of_ends = kMaxIntegerValue;
+  min_sum_of_weighted_ends = kMaxIntegerValue;
+  cut_use_precedences = false;
   helper.task_to_index_.assign(helper.max_task_index() + 1, -1);
   for (int i = 0; i < events.size(); ++i) {
     helper.task_to_index_[events[i]->task_index] = i;
@@ -1393,19 +1440,22 @@ CompletionTimeExplorationStatus ComputeMinSumOfWeightedEndMins(
 
     IntegerValue sum_of_ends = 0;
     IntegerValue sum_of_weighted_ends = 0;
-
+    bool overflow = false;
     if (ComputeWeightedSumOfEndMinsOfOnePermutation(
             events, permutation, capacity_max, helper, sum_of_ends,
-            sum_of_weighted_ends, cut_use_precedences)) {
-      min_sum_of_ends = std::min(ToDouble(sum_of_ends), min_sum_of_ends);
+            sum_of_weighted_ends, overflow, cut_use_precedences)) {
+      min_sum_of_ends = std::min(sum_of_ends, min_sum_of_ends);
       min_sum_of_weighted_ends =
-          std::min(ToDouble(sum_of_weighted_ends), min_sum_of_weighted_ends);
+          std::min(sum_of_weighted_ends, min_sum_of_weighted_ends);
       ++num_valid_permutations;
 
-      if (min_sum_of_ends <= unweighted_threshold &&
-          min_sum_of_weighted_ends <= weighted_threshold) {
+      if (ToDouble(min_sum_of_ends) <= unweighted_threshold &&
+          ToDouble(min_sum_of_weighted_ends) <= weighted_threshold) {
         break;
       }
+    } else if (overflow) {
+      // We cannot compute valid bounds, so we just abort the exploration.
+      return CompletionTimeExplorationStatus::ABORTED;
     }
   }
   if (!is_dag) {
@@ -1453,7 +1503,6 @@ namespace {
       continue;
     }
 
-    bool cut_use_precedences = false;  // Used for naming the cut.
     const IntegerValue sequence_start_min = events[start]->start_min;
 
     // We look at events that start before sequence_start_min, but are forced
@@ -1486,8 +1535,8 @@ namespace {
     double sum_of_weighted_ends_lp = 0.0;
     IntegerValue sum_of_demands = 0;
     double sum_of_square_energies = 0;
-    double min_sum_of_ends = std::numeric_limits<double>::max();
-    double min_sum_of_weighted_ends = std::numeric_limits<double>::max();
+    IntegerValue min_sum_of_ends = kMaxIntegerValue;
+    IntegerValue min_sum_of_weighted_ends = kMaxIntegerValue;
     int exploration_limit = kExplorationLimit;
     const int kMaxSize = std::min<int>(helper.residual_events_.size(), 12);
 
@@ -1505,6 +1554,7 @@ namespace {
       // should be propagated by the lp model.
       if (i <= 1 || sum_of_demands <= capacity_max) continue;
 
+      bool cut_use_precedences = false;
       absl::Span<CompletionTimeEvent*> tasks_to_explore =
           absl::MakeSpan(helper.residual_events_).first(i + 1);
       const CompletionTimeExplorationStatus status =
@@ -1523,9 +1573,10 @@ namespace {
       }
 
       const double unweighted_violation =
-          (min_sum_of_ends - sum_of_ends_lp) / std::sqrt(ToDouble(i + 1));
+          (ToDouble(min_sum_of_ends) - sum_of_ends_lp) /
+          std::sqrt(ToDouble(i + 1));
       const double weighted_violation =
-          (min_sum_of_weighted_ends - sum_of_weighted_ends_lp) /
+          (ToDouble(min_sum_of_weighted_ends) - sum_of_weighted_ends_lp) /
           std::sqrt(sum_of_square_energies);
 
       // Unweighted cuts.
@@ -1541,7 +1592,10 @@ namespace {
         std::string full_name(cut_name);
         if (cut_use_precedences) full_name.append("_prec");
         if (is_lifted) full_name.append("_lifted");
-        top_n_cuts.AddCut(cut.Build(), full_name, lp_values);
+        LinearConstraint built_cut;
+        if (cut.BuildIntoConstraintAndCheckOverflow(&built_cut)) {
+          top_n_cuts.AddCut(std::move(built_cut), full_name, lp_values);
+        }
       }
 
       // Weighted cuts.
@@ -1550,26 +1604,35 @@ namespace {
         LinearConstraintBuilder cut(model, min_sum_of_weighted_ends,
                                     kMaxIntegerValue);
         bool is_lifted = false;
+        bool use_energy = false;
         for (int j = 0; j <= i; ++j) {
           const CompletionTimeEvent* event = helper.residual_events_[j];
           is_lifted |= event->lifted;
+          use_energy |= event->use_decomposed_energy_min;
           cut.AddTerm(event->end, event->energy_min);
         }
         std::string full_name(cut_name);
+        if (use_energy) full_name.append("_energy");
         if (is_lifted) full_name.append("_lifted");
         if (cut_use_precedences) full_name.append("_prec");
         full_name.append("_weighted");
-        top_n_cuts.AddCut(cut.Build(), full_name, lp_values);
+        LinearConstraint built_cut;
+        if (cut.BuildIntoConstraintAndCheckOverflow(&built_cut)) {
+          top_n_cuts.AddCut(std::move(built_cut), full_name, lp_values);
+        }
       }
     }
   }
   return true;
 }
 
+}  // namespace
+
 // Returns a copy of the event with the start time increased to time.
 // Energy (min and decomposed) are updated accordingly.
 void CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
     const CompletionTimeEvent* old_event, IntegerValue time,
+    const VariablesAssignment& assignment,
     std::vector<CompletionTimeEvent>& events) {
   CHECK_GT(time, old_event->start_min);
   CHECK_GT(old_event->start_min + old_event->size_min, time);
@@ -1584,15 +1647,19 @@ void CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
   if (!event.decomposed_energy.empty()) {
     // Trim fixed sizes and recompute the decomposed energy min.
     IntegerValue propagated_energy_min = kMaxIntegerValue;
-    for (auto& [literal, fixed_size, fixed_demand] : event.decomposed_energy) {
-      CHECK_GT(fixed_size, shift);
+    int new_size = 0;
+    for (auto [literal, fixed_size, fixed_demand] : event.decomposed_energy) {
+      if (assignment.LiteralIsFalse(literal)) continue;
       fixed_size -= shift;
+      if (fixed_size <= 0) return;
       propagated_energy_min =
           std::min(propagated_energy_min, fixed_demand * fixed_size);
+      event.decomposed_energy[new_size++] = {literal, fixed_size, fixed_demand};
     }
+    event.decomposed_energy.resize(new_size);
 
-    DCHECK_GT(propagated_energy_min, 0);
-    if (propagated_energy_min > event.energy_min) {
+    if (propagated_energy_min < kMaxIntegerValue &&
+        propagated_energy_min > event.energy_min) {
       event.use_decomposed_energy_min = true;
       event.energy_min = propagated_energy_min;
     } else {
@@ -1604,6 +1671,8 @@ void CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
     events.push_back(std::move(event));
   }
 }
+
+namespace {
 
 // Collects all possible demand values for the event, and adds them to the
 // subset sum of the reachable capacity of the cumulative constraint.
@@ -1701,7 +1770,7 @@ void GenerateCompletionTimeCutsWithEnergy(
   // First loop: we loop on potential start times.
   MaxBoundedSubsetSum dp;
   std::vector<CompletionTimeEvent*> residual_tasks;
-  for (int start = 0; start + 1 < events.size(); ++start) {
+  for (int start = 0; start < events.size(); ++start) {
     // Skip to the next start_min value.
     if (start > 0 && events[start]->start_min == events[start - 1]->start_min) {
       continue;
@@ -1723,7 +1792,8 @@ void GenerateCompletionTimeCutsWithEnergy(
       if (events[before]->start_min + events[before]->size_min >
           sequence_start_min) {
         CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
-            events[before].get(), sequence_start_min, residual_event_storage);
+            events[before].get(), sequence_start_min, assignment,
+            residual_event_storage);
       }
     }
     for (int i = 0; i < residual_event_storage.size(); ++i) {
@@ -1841,7 +1911,10 @@ void GenerateCompletionTimeCutsWithEnergy(
       if (add_energy_to_name) full_name.append("_energy");
       if (is_lifted) full_name.append("_lifted");
       if (best_uses_subset_sum) full_name.append("_subsetsum");
-      top_n_cuts.AddCut(cut.Build(), full_name, lp_values);
+      LinearConstraint built_cut;
+      if (cut.BuildIntoConstraintAndCheckOverflow(&built_cut)) {
+        top_n_cuts.AddCut(std::move(built_cut), full_name, lp_values);
+      }
     }
   }
 }

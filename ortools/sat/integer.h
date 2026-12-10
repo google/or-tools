@@ -17,6 +17,7 @@
 #include <stdlib.h>
 
 #include <algorithm>
+#include <compare>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -26,7 +27,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/container/btree_map.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/inlined_vector.h"
@@ -45,6 +45,7 @@
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_trail.h"
 #include "ortools/util/bitset.h"
+#include "ortools/util/deterministic_time.h"
 #include "ortools/util/rev.h"
 #include "ortools/util/sorted_interval_list.h"
 #include "ortools/util/strong_integers.h"
@@ -155,6 +156,7 @@ class IntegerEncoder {
         trail_(model->GetOrCreate<Trail>()),
         lrat_proof_handler_(model->Mutable<LratProofHandler>()),
         delayed_to_fix_(model->GetOrCreate<DelayedRootLevelDeduction>()),
+        time_limit_(model->GetOrCreate<TimeLimit>()),
         domains_(*model->GetOrCreate<IntegerDomains>()),
         trivial_literals_(*model->GetOrCreate<TrivialLiterals>()),
         num_created_variables_(0) {}
@@ -316,7 +318,7 @@ class IntegerEncoder {
 
   // If this is true, then a literal can be linearized with an affine expression
   // involving an integer variable.
-  ABSL_MUST_USE_RESULT bool LiteralOrNegationHasView(
+  [[nodiscard]] bool LiteralOrNegationHasView(
       Literal lit, IntegerVariable* view = nullptr,
       bool* view_is_direct = nullptr) const;
 
@@ -365,6 +367,7 @@ class IntegerEncoder {
   Trail* trail_;
   LratProofHandler* lrat_proof_handler_;
   DelayedRootLevelDeduction* delayed_to_fix_;
+  TimeLimit* time_limit_;
   const IntegerDomains& domains_;
   const TrivialLiterals& trivial_literals_;
 
@@ -509,6 +512,8 @@ class LazyReasonInterface {
 struct GlobalTrailIndex {
   constexpr static int kNoIntegerIndex = kint32max;
 
+  // Field declaration order dictates the lexicographic order of the defaulted
+  // operator<=> below; do not reorder.
   int level;
   int bool_index;
   int integer_index = kNoIntegerIndex;
@@ -518,24 +523,10 @@ struct GlobalTrailIndex {
 
   // By convention, for all indices sharing the same bool_index, we need all
   // IsInteger() indices to be before the unique IsBoolean() one.
-  bool operator<(const GlobalTrailIndex& o) const {
-    if (level != o.level) return level < o.level;
-    if (bool_index != o.bool_index) return bool_index < o.bool_index;
-    return integer_index < o.integer_index;
-  }
-
-  bool operator==(const GlobalTrailIndex& o) const {
-    return level == o.level && bool_index == o.bool_index &&
-           integer_index == o.integer_index;
-  }
-
-  bool operator<=(const GlobalTrailIndex& o) const {
-    return *this == o || *this < o;
-  }
-
-  bool operator>=(const GlobalTrailIndex& o) const { return !(*this < o); }
-
-  bool operator>(const GlobalTrailIndex& o) const { return !(*this <= o); }
+  friend bool operator==(const GlobalTrailIndex&,
+                         const GlobalTrailIndex&) = default;
+  friend auto operator<=>(const GlobalTrailIndex&,
+                          const GlobalTrailIndex&) = default;
 };
 
 // Index used to store reasons.
@@ -597,6 +588,8 @@ class IntegerTrail final : public SatPropagator {
   IntegerVariable NumIntegerVariables() const {
     return IntegerVariable(var_lbs_.size());
   }
+
+  TimeLimit* time_limit() const { return time_limit_; }
 
   // Optimization: you can call this before calling AddIntegerVariable()
   // num_vars times.
@@ -777,12 +770,12 @@ class IntegerTrail final : public SatPropagator {
   // TODO(user): If the given bound is equal to the current bound, maybe the new
   // reason is better? how to decide and what to do in this case? To think about
   // it. Currently we simply don't do anything.
-  ABSL_MUST_USE_RESULT bool Enqueue(IntegerLiteral i_lit) {
+  [[nodiscard]] bool Enqueue(IntegerLiteral i_lit) {
     return EnqueueInternal(i_lit, false, {}, {});
   }
-  ABSL_MUST_USE_RESULT bool Enqueue(
-      IntegerLiteral i_lit, absl::Span<const Literal> literal_reason,
-      absl::Span<const IntegerLiteral> integer_reason) {
+  [[nodiscard]] bool Enqueue(IntegerLiteral i_lit,
+                             absl::Span<const Literal> literal_reason,
+                             absl::Span<const IntegerLiteral> integer_reason) {
     return EnqueueInternal(i_lit, false, literal_reason, integer_reason);
   }
 
@@ -795,9 +788,9 @@ class IntegerTrail final : public SatPropagator {
   // Furthermore, it will check that the integer reason does not contain any
   // false literals, and will remove true literals before calling
   // ReportConflict() or Enqueue().
-  ABSL_MUST_USE_RESULT bool SafeEnqueue(
+  [[nodiscard]] bool SafeEnqueue(
       IntegerLiteral i_lit, absl::Span<const IntegerLiteral> integer_reason);
-  ABSL_MUST_USE_RESULT bool SafeEnqueue(
+  [[nodiscard]] bool SafeEnqueue(
       IntegerLiteral i_lit, absl::Span<const Literal> literal_reason,
       absl::Span<const IntegerLiteral> integer_reason);
 
@@ -807,7 +800,7 @@ class IntegerTrail final : public SatPropagator {
   // - If the bound is infeasible, push lit to false.
   // - If the underlying variable is optional and also controlled by lit, push
   //   the bound even if lit is not assigned.
-  ABSL_MUST_USE_RESULT bool ConditionalEnqueue(
+  [[nodiscard]] bool ConditionalEnqueue(
       Literal lit, IntegerLiteral i_lit, std::vector<Literal>* literal_reason,
       std::vector<IntegerLiteral>* integer_reason);
 
@@ -818,23 +811,41 @@ class IntegerTrail final : public SatPropagator {
   //
   // TODO(user): This currently cannot refer to a trail_index with a lazy
   // reason. Fix or at least check that this is the case.
-  ABSL_MUST_USE_RESULT bool Enqueue(
-      IntegerLiteral i_lit, absl::Span<const Literal> literal_reason,
-      absl::Span<const IntegerLiteral> integer_reason,
-      int trail_index_with_same_reason) {
+  [[nodiscard]] bool Enqueue(IntegerLiteral i_lit,
+                             absl::Span<const Literal> literal_reason,
+                             absl::Span<const IntegerLiteral> integer_reason,
+                             int trail_index_with_same_reason) {
     return EnqueueInternal(i_lit, false, literal_reason, integer_reason,
                            trail_index_with_same_reason);
   }
 
   // Lazy reason API.
-  ABSL_MUST_USE_RESULT bool EnqueueWithLazyReason(
+  //
+  // When a single propagation of a linear constraint pushes many bounds, it can
+  // pass the same `trail_index_with_same_linear_reason` (usually Index() before
+  // the first push) for all of them. The conflict resolution can then explain
+  // these bounds at once. This requires that the explanation of all these
+  // bounds only differ by the propagated variable and slack: same Boolean
+  // reason, no integer literals, same linear expression without duplicates.
+  [[nodiscard]] bool EnqueueWithLazyReason(
       IntegerLiteral i_lit, int id, IntegerValue propagation_slack,
-      LazyReasonInterface* explainer) {
-    const int trail_index = integer_trail_.size();
+      LazyReasonInterface* explainer,
+      int trail_index_with_same_linear_reason = kint32max) {
+    if (i_lit.bound <= var_lbs_[i_lit.var]) return true;
+    const int trail_index = std::min(trail_index_with_same_linear_reason,
+                                     static_cast<int>(integer_trail_.size()));
     lazy_reasons_.push_back(
         LazyReasonEntry{explainer, propagation_slack, i_lit, id, trail_index});
+    if (integer_search_levels_.empty()) {
+      const bool result = EnqueueInternal(i_lit, true, {}, {});
+      lazy_reasons_.pop_back();
+      return result;
+    }
+    CHECK_LT(lazy_reasons_.size(), kint32max);
     return EnqueueInternal(i_lit, true, {}, {});
   }
+
+  int NumLazyReasons() const { return lazy_reasons_.size(); }
 
   // These temporary vectors can be used by the lazy reason explainer to fill
   // the IntegerReason spans. Note that we clear them on each call.
@@ -854,15 +865,15 @@ class IntegerTrail final : public SatPropagator {
   // Note that if you want to also push the literal at the current level, then
   // just calling Enqueue() is enough. Since there is no reason, the literal
   // will still be recorded properly.
-  ABSL_MUST_USE_RESULT bool RootLevelEnqueue(IntegerLiteral i_lit);
+  [[nodiscard]] bool RootLevelEnqueue(IntegerLiteral i_lit);
 
   // Enqueues the given literal on the trail.
   // See the comment of Enqueue() for the reason format.
-  ABSL_MUST_USE_RESULT bool EnqueueLiteral(
+  [[nodiscard]] bool EnqueueLiteral(
       Literal literal, absl::Span<const Literal> literal_reason,
       absl::Span<const IntegerLiteral> integer_reason);
 
-  ABSL_MUST_USE_RESULT bool SafeEnqueueLiteral(
+  [[nodiscard]] bool SafeEnqueueLiteral(
       Literal literal, absl::Span<const Literal> literal_reason,
       absl::Span<const IntegerLiteral> integer_reason);
 
@@ -910,12 +921,21 @@ class IntegerTrail final : public SatPropagator {
     CHECK_GE(var, 0);
     CHECK_LT(var, var_trail_index_.size());
     int index = std::min(starting_integer_index, var_trail_index_[var]);
+    DeterministicTimer<{.scale = 6.3e-08}> timer(time_limit_);
+    uint64_t work_done = 0;
     while (true) {
+      ++work_done;
       // Did we reach root level?
-      if (index < static_cast<int>(var_lbs_.size())) return -1;
+      if (index < static_cast<int>(var_lbs_.size())) {
+        timer.Advance(work_done);
+        return -1;
+      }
       CHECK_LT(index, integer_trail_.size());
       CHECK_EQ(integer_trail_[index].var, var);
-      if (GlobalIndexAt(index) < source_index) return index;
+      if (GlobalIndexAt(index) < source_index) {
+        timer.Advance(work_done);
+        return index;
+      }
       index = integer_trail_[index].prev_trail_index;
     }
   }
@@ -925,6 +945,22 @@ class IntegerTrail final : public SatPropagator {
     }
     return integer_trail_[integer_trail_index].prev_trail_index;
   }
+
+  // Returns true iff the two distinct trail entries were pushed by the same
+  // propagation with a lazy reason and the same
+  // `trail_index_with_same_linear_reason` (see EnqueueWithLazyReason()).
+  bool SameLazyLinearReason(int index1, int index2) const {
+    if (index1 == index2) return false;
+    const ReasonIndex r1 = integer_trail_[index1].reason_index;
+    const ReasonIndex r2 = integer_trail_[index2].reason_index;
+    if (r1 >= 0 || r2 >= 0) return false;
+    const LazyReasonEntry& e1 = lazy_reasons_[-r1 - 1];
+    const LazyReasonEntry& e2 = lazy_reasons_[-r2 - 1];
+    return e1.explainer == e2.explainer && e1.id == e2.id &&
+           e1.trail_index_at_propagation_time ==
+               e2.trail_index_at_propagation_time;
+  }
+
   GlobalTrailIndex GlobalIndexAt(int integer_index) const {
     CHECK_GE(integer_index, var_lbs_.size());
     CHECK_NE(integer_trail_[integer_index].var, kNoIntegerVariable);
@@ -998,6 +1034,9 @@ class IntegerTrail final : public SatPropagator {
   // a good variable to branch on (taking the middle value) to get out of it.
   bool InPropagationLoop() const;
   void NotifyThatPropagationWasAborted();
+  void ResetLevelZeroPropagationLoopCounter() {
+    num_level_zero_enqueues_at_last_sync_ = num_level_zero_enqueues_;
+  }
   IntegerVariable NextVariableToBranchOnInPropagationLoop() const;
 
   // If we had an incomplete propagation, it is important to fix all the
@@ -1077,14 +1116,14 @@ class IntegerTrail final : public SatPropagator {
       absl::Span<const IntegerLiteral> bounds_reason);
 
   // Internal implementation of the different public Enqueue() functions.
-  ABSL_MUST_USE_RESULT bool EnqueueInternal(
+  [[nodiscard]] bool EnqueueInternal(
       IntegerLiteral i_lit, bool use_lazy_reason,
       absl::Span<const Literal> literal_reason,
       absl::Span<const IntegerLiteral> integer_reason,
       int trail_index_with_same_reason = kint32max);
 
   // Internal implementation of the EnqueueLiteral() functions.
-  ABSL_MUST_USE_RESULT bool EnqueueLiteralInternal(
+  [[nodiscard]] bool EnqueueLiteralInternal(
       Literal literal, bool use_lazy_reason,
       absl::Span<const Literal> literal_reason,
       absl::Span<const IntegerLiteral> integer_reason);
@@ -1092,8 +1131,8 @@ class IntegerTrail final : public SatPropagator {
   // Same as EnqueueInternal() but for the case where we push an IntegerLiteral
   // because an associated Literal is true (and we know it). In this case, we
   // have less work to do, so this has the same effect but is faster.
-  ABSL_MUST_USE_RESULT bool EnqueueAssociatedIntegerLiteral(
-      IntegerLiteral i_lit, Literal literal_reason);
+  [[nodiscard]] bool EnqueueAssociatedIntegerLiteral(IntegerLiteral i_lit,
+                                                     Literal literal_reason);
 
   // Does the work of MergeReasonInto() when queue_ is already initialized.
   void MergeReasonIntoInternal(std::vector<Literal>* output,
@@ -1276,6 +1315,7 @@ class IntegerTrail final : public SatPropagator {
   int64_t num_enqueues_ = 0;
   int64_t num_untrails_ = 0;
   int64_t num_level_zero_enqueues_ = 0;
+  int64_t num_level_zero_enqueues_at_last_sync_ = 0;
   mutable int64_t num_decisions_to_break_loop_ = 0;
 
   std::vector<SparseBitset<IntegerVariable>*> watchers_;
@@ -1514,6 +1554,10 @@ class GenericLiteralWatcher final : public SatPropagator {
   // called.
   void UpdateCallingNeeds(Trail* trail);
 
+  // Saves all propagators currently in queue_by_priority_ so they are re-called
+  // at level zero if propagation was interrupted by a temporary time limit.
+  void SavePendingLevelZeroPropagators();
+
   TimeLimit* time_limit_;
   IntegerTrail* integer_trail_;
   RevIntRepository* rev_int_repository_;
@@ -1554,6 +1598,14 @@ class GenericLiteralWatcher final : public SatPropagator {
 
   // Special propagators that need to always be called at level zero.
   std::vector<int> propagator_ids_to_call_at_level_zero_;
+
+  // Propagators whose level-zero propagation was aborted due to a time limit,
+  // along with their saved pending watch indices. Unlike queue_by_priority_ and
+  // id_to_watch_indices_, these are not cleared on Untrail(0), so resuming
+  // after a temporary time limit will finish propagating them at level zero
+  // (including IncrementalPropagate() watchers).
+  SparseBitset<int> aborted_level_zero_propagators_;
+  std::vector<std::vector<int>> aborted_level_zero_watch_indices_;
 
   // The id of the propagator we just called.
   int current_id_;

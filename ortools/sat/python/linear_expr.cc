@@ -44,12 +44,12 @@ bool LinearExpr::IsInteger() {
 
 std::shared_ptr<LinearExpr> LinearExpr::TermInt(
     std::shared_ptr<LinearExpr> expr, int64_t coeff) {
-  return std::make_shared<IntAffine>(expr, coeff, 0);
+  return std::make_shared<IntAffine>(std::move(expr), coeff, 0);
 }
 
 std::shared_ptr<LinearExpr> LinearExpr::TermFloat(
     std::shared_ptr<LinearExpr> expr, double coeff) {
-  return std::make_shared<FloatAffine>(expr, coeff, 0.0);
+  return std::make_shared<FloatAffine>(std::move(expr), coeff, 0.0);
 }
 
 std::shared_ptr<LinearExpr> LinearExpr::AffineInt(
@@ -75,8 +75,8 @@ std::shared_ptr<LinearExpr> LinearExpr::ConstantFloat(double value) {
 std::shared_ptr<LinearExpr> LinearExpr::Add(std::shared_ptr<LinearExpr> other) {
   std::vector<std::shared_ptr<LinearExpr>> exprs;
   exprs.push_back(shared_from_this());
-  exprs.push_back(other);
-  return std::make_shared<SumArray>(exprs);
+  exprs.push_back(std::move(other));
+  return std::make_shared<SumArray>(std::move(exprs));
 }
 
 std::shared_ptr<LinearExpr> LinearExpr::AddInt(int64_t cst) {
@@ -89,11 +89,12 @@ std::shared_ptr<LinearExpr> LinearExpr::AddFloat(double cst) {
   return std::make_shared<FloatAffine>(shared_from_this(), 1.0, cst);
 }
 
-std::shared_ptr<LinearExpr> LinearExpr::Sub(std::shared_ptr<LinearExpr> other) {
+std::shared_ptr<LinearExpr> LinearExpr::Sub(
+    const std::shared_ptr<LinearExpr>& other) {
   std::vector<std::shared_ptr<LinearExpr>> exprs;
   exprs.push_back(shared_from_this());
   exprs.push_back(other->MulInt(-1));
-  return std::make_shared<SumArray>(exprs);
+  return std::make_shared<SumArray>(std::move(exprs));
 }
 
 std::shared_ptr<LinearExpr> LinearExpr::SubInt(int64_t cst) {
@@ -110,7 +111,7 @@ std::shared_ptr<LinearExpr> LinearExpr::RSub(
     std::shared_ptr<LinearExpr> other) {
   std::vector<std::shared_ptr<LinearExpr>> exprs;
   exprs.push_back(shared_from_this());
-  exprs.push_back(other);
+  exprs.push_back(std::move(other));
   const std::vector<int64_t> coeffs = {-1, 1};
   return std::make_shared<IntWeightedSum>(exprs, coeffs, 0);
 }
@@ -139,14 +140,15 @@ std::shared_ptr<LinearExpr> LinearExpr::Neg() {
   return std::make_shared<IntAffine>(shared_from_this(), -1, 0);
 }
 
-void FloatExprVisitor::AddToProcess(std::shared_ptr<LinearExpr> expr,
+void FloatExprVisitor::AddToProcess(const std::shared_ptr<LinearExpr>& expr,
                                     double coeff) {
   to_process_.push_back(std::make_pair(expr, coeff));
 }
 
 void FloatExprVisitor::AddConstant(double constant) { offset_ += constant; }
 
-void FloatExprVisitor::AddVarCoeff(std::shared_ptr<IntVar> var, double coeff) {
+void FloatExprVisitor::AddVarCoeff(const std::shared_ptr<IntVar>& var,
+                                   double coeff) {
   canonical_terms_[var] += coeff;
 }
 
@@ -183,7 +185,7 @@ double FloatExprVisitor::Evaluate(const CpSolverResponse& solution) {
   return offset_;
 }
 
-FlatFloatExpr::FlatFloatExpr(std::shared_ptr<LinearExpr> expr) {
+FlatFloatExpr::FlatFloatExpr(const std::shared_ptr<LinearExpr>& expr) {
   FloatExprVisitor lin;
   lin.AddToProcess(expr, 1.0);
   offset_ = lin.Process(&vars_, &coeffs_);
@@ -250,7 +252,7 @@ std::string FlatFloatExpr::DebugString() const {
   return absl::StrCat(
       "FlatFloatExpr([",
       absl::StrJoin(vars_, ", ",
-                    [](std::string* out, std::shared_ptr<LinearExpr> e) {
+                    [](std::string* out, const std::shared_ptr<LinearExpr>& e) {
                       absl::StrAppend(out, e->DebugString());
                     }),
       "], [",
@@ -261,7 +263,7 @@ std::string FlatFloatExpr::DebugString() const {
       "], ", RoundTripDoubleFormat(offset_), ")");
 }
 
-FlatIntExpr::FlatIntExpr(std::shared_ptr<LinearExpr> expr) {
+FlatIntExpr::FlatIntExpr(const std::shared_ptr<LinearExpr>& expr) {
   IntExprVisitor lin;
   lin.AddToProcess(expr, 1);
   ok_ = lin.Process(&vars_, &coeffs_, &offset_);
@@ -318,7 +320,7 @@ std::string FlatIntExpr::DebugString() const {
   return absl::StrCat(
       "FlatIntExpr([",
       absl::StrJoin(vars_, ", ",
-                    [](std::string* out, std::shared_ptr<IntVar> var) {
+                    [](std::string* out, const std::shared_ptr<IntVar>& var) {
                       absl::StrAppend(out, var->DebugString());
                     }),
       "], [", absl::StrJoin(coeffs_, ", "), "], ", offset_, ")");
@@ -409,11 +411,11 @@ std::string SumArray::ToString() const {
 
 std::string SumArray::DebugString() const {
   std::string s = absl::StrCat(
-      "SumArray(",
-      absl::StrJoin(exprs_, ", ",
-                    [](std::string* out, std::shared_ptr<LinearExpr> expr) {
-                      absl::StrAppend(out, expr->DebugString());
-                    }));
+      "SumArray(", absl::StrJoin(exprs_, ", ",
+                                 [](std::string* out,
+                                    const std::shared_ptr<LinearExpr>& expr) {
+                                   absl::StrAppend(out, expr->DebugString());
+                                 }));
   if (int_offset_ != 0) {
     absl::StrAppend(&s, ", int_offset=", int_offset_);
   }
@@ -491,7 +493,7 @@ std::string FloatWeightedSum::DebugString() const {
   return absl::StrCat(
       "FloatWeightedSum([",
       absl::StrJoin(exprs_, ", ",
-                    [](std::string* out, std::shared_ptr<LinearExpr> e) {
+                    [](std::string* out, const std::shared_ptr<LinearExpr>& e) {
                       absl::StrAppend(out, e->DebugString());
                     }),
       "], [",
@@ -573,16 +575,17 @@ std::string IntWeightedSum::ToString() const {
 std::string IntWeightedSum::DebugString() const {
   return absl::StrCat(
       "IntWeightedSum([",
-      absl::StrJoin(exprs_, ", ",
-                    [](std::string* out, std::shared_ptr<LinearExpr> expr) {
-                      absl::StrAppend(out, expr->DebugString());
-                    }),
+      absl::StrJoin(
+          exprs_, ", ",
+          [](std::string* out, const std::shared_ptr<LinearExpr>& expr) {
+            absl::StrAppend(out, expr->DebugString());
+          }),
       "], [", absl::StrJoin(coeffs_, ", "), "], ", offset_, ")");
 }
 
 FloatAffine::FloatAffine(std::shared_ptr<LinearExpr> expr, double coeff,
                          double offset)
-    : expr_(expr), coeff_(coeff), offset_(offset) {}
+    : expr_(std::move(expr)), coeff_(coeff), offset_(offset) {}
 
 void FloatAffine::VisitAsFloat(FloatExprVisitor& lin, double c) {
   lin.AddToProcess(expr_, c * coeff_);
@@ -614,7 +617,7 @@ std::string FloatAffine::DebugString() const {
 
 IntAffine::IntAffine(std::shared_ptr<LinearExpr> expr, int64_t coeff,
                      int64_t offset)
-    : expr_(expr), coeff_(coeff), offset_(offset) {}
+    : expr_(std::move(expr)), coeff_(coeff), offset_(offset) {}
 
 bool IntAffine::VisitAsInt(IntExprVisitor& lin, int64_t c) {
   lin.AddToProcess(expr_, c * coeff_);
@@ -675,7 +678,7 @@ std::shared_ptr<LinearExpr> IntAffine::Neg() {
 }
 
 std::shared_ptr<BoundedLinearExpression> LinearExpr::Eq(
-    std::shared_ptr<LinearExpr> rhs) {
+    const std::shared_ptr<LinearExpr>& rhs) {
   return std::make_shared<BoundedLinearExpression>(shared_from_this(), rhs,
                                                    Domain(0));
 }
@@ -686,7 +689,7 @@ std::shared_ptr<BoundedLinearExpression> LinearExpr::EqCst(int64_t rhs) {
 }
 
 std::shared_ptr<BoundedLinearExpression> LinearExpr::Ne(
-    std::shared_ptr<LinearExpr> rhs) {
+    const std::shared_ptr<LinearExpr>& rhs) {
   return std::make_shared<BoundedLinearExpression>(shared_from_this(), rhs,
                                                    Domain(0).Complement());
 }
@@ -697,7 +700,7 @@ std::shared_ptr<BoundedLinearExpression> LinearExpr::NeCst(int64_t rhs) {
 }
 
 std::shared_ptr<BoundedLinearExpression> LinearExpr::Le(
-    std::shared_ptr<LinearExpr> rhs) {
+    const std::shared_ptr<LinearExpr>& rhs) {
   return std::make_shared<BoundedLinearExpression>(shared_from_this(), rhs,
                                                    Domain(kint64min, 0));
 }
@@ -708,7 +711,7 @@ std::shared_ptr<BoundedLinearExpression> LinearExpr::LeCst(int64_t rhs) {
 }
 
 std::shared_ptr<BoundedLinearExpression> LinearExpr::Lt(
-    std::shared_ptr<LinearExpr> rhs) {
+    const std::shared_ptr<LinearExpr>& rhs) {
   return std::make_shared<BoundedLinearExpression>(shared_from_this(), rhs,
                                                    Domain(kint64min, -1));
 }
@@ -719,7 +722,7 @@ std::shared_ptr<BoundedLinearExpression> LinearExpr::LtCst(int64_t rhs) {
 }
 
 std::shared_ptr<BoundedLinearExpression> LinearExpr::Ge(
-    std::shared_ptr<LinearExpr> rhs) {
+    const std::shared_ptr<LinearExpr>& rhs) {
   return std::make_shared<BoundedLinearExpression>(shared_from_this(), rhs,
                                                    Domain(0, kint64max));
 }
@@ -730,7 +733,7 @@ std::shared_ptr<BoundedLinearExpression> LinearExpr::GeCst(int64_t rhs) {
 }
 
 std::shared_ptr<BoundedLinearExpression> LinearExpr::Gt(
-    std::shared_ptr<LinearExpr> rhs) {
+    const std::shared_ptr<LinearExpr>& rhs) {
   return std::make_shared<BoundedLinearExpression>(shared_from_this(), rhs,
                                                    Domain(1, kint64max));
 }
@@ -740,14 +743,15 @@ std::shared_ptr<BoundedLinearExpression> LinearExpr::GtCst(int64_t rhs) {
                                                    Domain(rhs + 1, kint64max));
 }
 
-void IntExprVisitor::AddToProcess(std::shared_ptr<LinearExpr> expr,
+void IntExprVisitor::AddToProcess(const std::shared_ptr<LinearExpr>& expr,
                                   int64_t coeff) {
   to_process_.push_back(std::make_pair(expr, coeff));
 }
 
 void IntExprVisitor::AddConstant(int64_t constant) { offset_ += constant; }
 
-void IntExprVisitor::AddVarCoeff(std::shared_ptr<IntVar> var, int64_t coeff) {
+void IntExprVisitor::AddVarCoeff(const std::shared_ptr<IntVar>& var,
+                                 int64_t coeff) {
   canonical_terms_[var] += coeff;
 }
 
@@ -790,8 +794,8 @@ bool IntExprVisitor::Evaluate(const CpSolverResponse& solution,
 // the same index and different models.
 int64_t Literal::Hash() const { return absl::HashOf(index()); }
 
-bool IntVarComparator::operator()(std::shared_ptr<IntVar> lhs,
-                                  std::shared_ptr<IntVar> rhs) const {
+bool IntVarComparator::operator()(const std::shared_ptr<IntVar>& lhs,
+                                  const std::shared_ptr<IntVar>& rhs) const {
   return lhs->index() < rhs->index();
 }
 
@@ -933,7 +937,7 @@ std::string NotBooleanVariable::DebugString() const {
 }
 
 BoundedLinearExpression::BoundedLinearExpression(
-    std::shared_ptr<LinearExpr> expr, const Domain& bounds)
+    const std::shared_ptr<LinearExpr>& expr, const Domain& bounds)
     : bounds_(bounds) {
   IntExprVisitor lin;
   lin.AddToProcess(expr, 1);
@@ -941,8 +945,8 @@ BoundedLinearExpression::BoundedLinearExpression(
 }
 
 BoundedLinearExpression::BoundedLinearExpression(
-    std::shared_ptr<LinearExpr> pos, std::shared_ptr<LinearExpr> neg,
-    const Domain& bounds)
+    const std::shared_ptr<LinearExpr>& pos,
+    const std::shared_ptr<LinearExpr>& neg, const Domain& bounds)
     : bounds_(bounds) {
   IntExprVisitor lin;
   lin.AddToProcess(pos, 1);
@@ -1039,7 +1043,7 @@ std::string BoundedLinearExpression::DebugString() const {
   return absl::StrCat(
       "BoundedLinearExpression(vars=[",
       absl::StrJoin(vars_, ", ",
-                    [](std::string* out, std::shared_ptr<IntVar> var) {
+                    [](std::string* out, const std::shared_ptr<IntVar>& var) {
                       absl::StrAppend(out, var->DebugString());
                     }),
       "], coeffs=[", absl::StrJoin(coeffs_, ", "), "], offset=", offset_,

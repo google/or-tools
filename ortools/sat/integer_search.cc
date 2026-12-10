@@ -63,6 +63,8 @@
 #include "ortools/sat/symmetry_util.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/sat/util.h"
+#include "ortools/util/deterministic_time.h"
+#include "ortools/util/fp_utils.h"
 #include "ortools/util/strong_integers.h"
 #include "ortools/util/time_limit.h"
 
@@ -147,8 +149,24 @@ IntegerLiteral SplitAroundLpValue(IntegerVariable var, Model* model) {
   // LP value, which is potentially a bad thing.
   //
   // TODO(user): Why is the reduced cost doing things differently?
-  const IntegerValue value = IntegerValue(
-      static_cast<int64_t>(std::round(lp->GetSolutionValue(positive_var))));
+  const double lp_value = lp->GetSolutionValue(positive_var);
+  const IntegerValue value =
+      IntegerValue(SafeDoubleToInt64(std::round(lp_value)));
+
+  auto* integer_trail = model->GetOrCreate<IntegerTrail>();
+  const IntegerValue lb = integer_trail->LowerBound(positive_var);
+  const IntegerValue ub = integer_trail->UpperBound(positive_var);
+  if (value > lb && value < ub) {
+    // When the LP value is fractional, keep it inside the chosen branch first
+    // so we narrow directly toward `value` instead of stepping away from a
+    // bound one unit at a time on large domains.
+    if (lp_value < static_cast<double>(value.value())) {
+      return IntegerLiteral::LowerOrEqual(positive_var, value);
+    }
+    if (lp_value > static_cast<double>(value.value())) {
+      return IntegerLiteral::GreaterOrEqual(positive_var, value);
+    }
+  }
 
   // Because our lp solution might be from higher up in the tree, it
   // is possible that value is now outside the domain of positive_var.
@@ -186,25 +204,32 @@ IntegerLiteral SplitUsingBestSolutionValueInRepository(
 std::function<BooleanOrIntegerLiteral()> FirstUnassignedVarAtItsMinHeuristic(
     absl::Span<const IntegerVariable> vars, Model* model) {
   auto* integer_trail = model->GetOrCreate<IntegerTrail>();
-  return
-      [/*copy*/ vars = std::vector<IntegerVariable>(vars.begin(), vars.end()),
-       integer_trail]() {
-        for (const IntegerVariable var : vars) {
-          const IntegerLiteral decision = AtMinValue(var, integer_trail);
-          if (decision.IsValid()) return BooleanOrIntegerLiteral(decision);
-        }
-        return BooleanOrIntegerLiteral();
-      };
+  return [/*copy*/ vars =
+              std::vector<IntegerVariable>(vars.begin(), vars.end()),
+          integer_trail]() {
+    DeterministicTimer<{.scale = 3.0e-09}> timer(integer_trail->time_limit());
+    for (int i = 0; i < vars.size(); ++i) {
+      const IntegerLiteral decision = AtMinValue(vars[i], integer_trail);
+      if (decision.IsValid()) {
+        timer.Advance(i + 1);
+        return BooleanOrIntegerLiteral(decision);
+      }
+    }
+    timer.Advance(vars.size());
+    return BooleanOrIntegerLiteral();
+  };
 }
 
 std::function<BooleanOrIntegerLiteral()> MostFractionalHeuristic(Model* model) {
   auto* lp_values = model->GetOrCreate<ModelLpValues>();
   auto* integer_trail = model->GetOrCreate<IntegerTrail>();
-  return [lp_values, integer_trail, model]() {
+  const auto* continuous = model->GetOrCreate<ContinuousVariables>();
+  return [lp_values, integer_trail, continuous, model]() {
     double best_fractionality = 0.0;
     BooleanOrIntegerLiteral decision;
     for (IntegerVariable var(0); var < lp_values->size(); var += 2) {
       if (integer_trail->IsFixed(var)) continue;
+      if (continuous->IsContinuous(var)) continue;
       const double lp_value = (*lp_values)[var];
       const double fractionality = std::abs(lp_value - std::round(lp_value));
       if (fractionality > best_fractionality) {
@@ -253,10 +278,12 @@ std::function<BooleanOrIntegerLiteral()> BoolPseudoCostHeuristic(Model* model) {
 std::function<BooleanOrIntegerLiteral()> LpPseudoCostHeuristic(Model* model) {
   auto* lp_values = model->GetOrCreate<ModelLpValues>();
   auto* pseudo_costs = model->GetOrCreate<PseudoCosts>();
-  return [lp_values, pseudo_costs]() {
+  const auto* continuous = model->GetOrCreate<ContinuousVariables>();
+  return [lp_values, pseudo_costs, continuous]() {
     double best_score = 0.0;
     BooleanOrIntegerLiteral decision;
     for (IntegerVariable var(0); var < lp_values->size(); var += 2) {
+      if (continuous->IsContinuous(var)) continue;
       const PseudoCosts::BranchingInfo info =
           pseudo_costs->EvaluateVar(var, *lp_values);
       if (info.is_fixed) continue;
@@ -726,8 +753,9 @@ class IntervalPrecedencesDetector {
           relation.expr.vars[1] == kNoIntegerVariable) {
         continue;
       }
-      // There are four ways to interpret 'relation' as a precedence constraint
-      // between intervals: terms can be swapped and variables can be negated.
+      // There are four ways to interpret 'relation' as a precedence
+      // constraint between intervals: terms can be swapped and variables can
+      // be negated.
       for (int j = 0; j < 4; ++j) {
         if (NegationOf(relation.expr.vars[0]) <
                 intervals_by_start_var_.size() &&
@@ -1255,6 +1283,7 @@ std::function<BooleanOrIntegerLiteral()> CumulativePrecedenceSearchHeuristic(
     int best_after = 0;
     for (const auto h : repo->AllCumulativeHelpers()) {
       auto* helper = h.task_helper;
+      if (!helper->IsEnforced()) continue;
       if (!helper->SynchronizeAndSetTimeDirection(true)) {
         return BooleanOrIntegerLiteral();
       }
@@ -1531,6 +1560,9 @@ std::function<BooleanOrIntegerLiteral()> RandomizeOnRestartHeuristic(
       // Set some assignment preference.
       // TODO(user): Also use LP value as assignment like in Bop.
       if (objective != nullptr && absl::Bernoulli(*random, 0.2)) {
+        const int objective_size = objective->vars.size();
+        DeterministicTimer<{.scale = 3.1e-08, .offset = 3.4e-06}> timer(
+            integer_trail->time_limit(), objective_size);
         // Use Boolean objective as assignment preference.
         IntegerValue max_abs_weight = 0;
         for (const IntegerValue coeff : objective->coeffs) {
@@ -1538,7 +1570,6 @@ std::function<BooleanOrIntegerLiteral()> RandomizeOnRestartHeuristic(
         }
         const double max_abs_weight_double = ToDouble(max_abs_weight);
 
-        const int objective_size = objective->vars.size();
         for (int i = 0; i < objective_size; ++i) {
           const IntegerVariable var = objective->vars[i];
           if (integer_trail->LowerBound(var) != 0) continue;
@@ -1585,12 +1616,22 @@ std::function<BooleanOrIntegerLiteral()> RandomizeOnRestartHeuristic(
     }
 
     // Decode the decision and get the variable.
-    for (const IntegerVariable var : encoder->GetAllAssociatedVariables(
-             Literal(current_decision.boolean_literal_index))) {
-      // Try the selected policy.
-      const IntegerLiteral new_decision =
-          value_selection_heuristics[val_policy_index](var);
-      if (new_decision.IsValid()) return BooleanOrIntegerLiteral(new_decision);
+    {
+      DeterministicTimer<{.scale = 3.8e-07, .offset = 2.8e-08}> timer(
+          integer_trail->time_limit());
+      const std::vector<IntegerVariable>& associated_vars =
+          encoder->GetAllAssociatedVariables(
+              Literal(current_decision.boolean_literal_index));
+      for (int i = 0; i < associated_vars.size(); ++i) {
+        // Try the selected policy.
+        const IntegerLiteral new_decision =
+            value_selection_heuristics[val_policy_index](associated_vars[i]);
+        if (new_decision.IsValid()) {
+          timer.Advance(i + 1);
+          return BooleanOrIntegerLiteral(new_decision);
+        }
+      }
+      timer.Advance(associated_vars.size());
     }
 
     // Selected policy failed. Revert back to original decision.
@@ -1884,7 +1925,7 @@ void ConfigureSearchHeuristics(Model* model) {
       std::vector<IntegerVariable> integer_vars;
       literals.reserve(2 * num_bool_vars);
       integer_vars.reserve(2 * (num_model_vars - num_bool_vars));
-      for (int v = 0; v < mapping->ModelProto()->variables_size(); ++v) {
+      for (int v = 0; v < num_model_vars; ++v) {
         // Skip non-representative variables in symmetry orbits.
         if (!var_to_representative.empty() && var_to_representative[v] != v) {
           continue;
@@ -2067,6 +2108,8 @@ bool IntegerSearchHelper::BeforeTakingDecision() {
   DCHECK_EQ(sat_solver_->CurrentDecisionLevel(), 0)
       << "Inprocessing left decisions on the trail ?";
 
+  if (time_limit_->LimitReached()) return true;
+
   // Finally, once all the root-level work has been done, if we have
   // assumptions, we re-add them on the first decision level and continue
   // from there.
@@ -2220,6 +2263,8 @@ SatSolver::Status IntegerSearchHelper::SolveIntegerProblem() {
         // Note that to properly count the num_times, we do not want to move
         // this function, but actually call that copy.
         if (!GetDecision(heuristics.next_decision_override, &decision)) {
+          if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
+          if (!BeforeTakingDecision()) return sat_solver_->UnsatStatus();
           continue;
         }
         if (decision == kNoLiteralIndex) {
@@ -2229,6 +2274,8 @@ SatSolver::Status IntegerSearchHelper::SolveIntegerProblem() {
       if (decision == kNoLiteralIndex) {
         if (!GetDecision(heuristics.decision_policies[heuristics.policy_index],
                          &decision)) {
+          if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
+          if (!BeforeTakingDecision()) return sat_solver_->UnsatStatus();
           continue;
         }
       }
@@ -2250,15 +2297,15 @@ SatSolver::Status IntegerSearchHelper::SolveIntegerProblem() {
       // unassigned variables, or violated constraints. So do one round of full
       // propagation before accepting that solution.
       LinearPropagator* linear_propagator = model_->Mutable<LinearPropagator>();
-      if (linear_propagator != nullptr && (!linear_propagator->PropagateAll() ||
-                                           !sat_solver_->FinishPropagation())) {
-        // Should not happen, but restart if it does (PropagateAll() disables
-        // the incomplete propagation in the linear propagator, and is a no-op
-        // after that; hence this can only happen at most once).
-        sat_solver_->Backtrack(0);
+      if (linear_propagator != nullptr &&
+          linear_propagator->OnlyPropagateUnitLinear()) {
+        linear_propagator->EnableFullPropagation();
         if (!sat_solver_->FinishPropagation()) {
           return sat_solver_->UnsatStatus();
         }
+        // Full linear propagation may tighten domains, trigger conflicts or
+        // backjumps, or reach the time limit; re-enter the loop rather than
+        // accepting the solution directly.
         continue;
       }
 
@@ -2325,6 +2372,10 @@ SatSolver::Status ResetAndSolveIntegerProblem(
   DCHECK(sat_solver->PropagationIsDone());
   if (!helper->BeforeTakingDecision()) {
     return sat_solver->UnsatStatus();
+  }
+
+  if (model->GetOrCreate<TimeLimit>()->LimitReached()) {
+    return SatSolver::LIMIT_REACHED;
   }
 
   // Add the assumptions if any and solve.

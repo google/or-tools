@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -41,6 +42,7 @@
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/util/bitset.h"
+#include "ortools/util/fp_utils.h"
 #include "ortools/util/random_engine.h"
 #include "ortools/util/saturated_arithmetic.h"
 #include "ortools/util/sorted_interval_list.h"
@@ -48,14 +50,6 @@
 
 namespace operations_research {
 namespace sat {
-
-// Removes all elements for which `pred` returns true.
-// This implementation provides std::erase_if for C++17.
-template <class Container, class Pred>
-void OpenSourceEraseIf(Container& c, Pred pred) {
-  auto it = std::remove_if(c.begin(), c.end(), pred);
-  c.erase(it, c.end());
-}
 
 // A simple class with always IdentityMap[t] == t.
 // This is to avoid allocating a vector with std::iota() in some APIs.
@@ -332,33 +326,15 @@ class CompactVectorVector {
     }
 
     template <bool C>
-    bool operator!=(const IteratorImpl<C>& other) const {
-      return index_ != other.index_;
-    }
-
-    template <bool C>
+      requires(is_const || !C)
     bool operator==(const IteratorImpl<C>& other) const {
       return index_ == other.index_;
     }
 
     template <bool C>
-    bool operator<(const IteratorImpl<C>& other) const {
-      return index_ < other.index_;
-    }
-
-    template <bool C>
-    bool operator>(const IteratorImpl<C>& other) const {
-      return index_ > other.index_;
-    }
-
-    template <bool C>
-    bool operator<=(const IteratorImpl<C>& other) const {
-      return index_ <= other.index_;
-    }
-
-    template <bool C>
-    bool operator>=(const IteratorImpl<C>& other) const {
-      return index_ >= other.index_;
+      requires(is_const || !C)
+    std::strong_ordering operator<=>(const IteratorImpl<C>& other) const {
+      return index_ <=> other.index_;
     }
 
     SpanType operator[](difference_type n) const { return *(*this + n); }
@@ -512,14 +488,14 @@ class FixedCapacityVector {
   explicit FixedCapacityVector(absl::Span<const T> span) {
     size_ = span.size();
     if (size_ > 0) {
-      data_.reset(new T[size_]);
+      data_ = std::make_unique_for_overwrite<T[]>(size_);
       std::copy(span.begin(), span.end(), data_.get());
     }
   }
 
   void ClearAndReserve(size_t size) {
     size_ = 0;
-    data_.reset(size > 0 ? new T[size] : nullptr);
+    data_ = size > 0 ? std::make_unique_for_overwrite<T[]>(size) : nullptr;
   }
 
   T* data() const { return data_.get(); }
@@ -609,13 +585,6 @@ bool DiophantineEquationOfSizeTwoHasSolutionInDomain(const Domain& x, int64_t a,
 // The argument must be non-negative.
 int64_t FloorSquareRoot(int64_t a);
 int64_t CeilSquareRoot(int64_t a);
-
-// Converts a double to int64_t and caps large magnitudes at kint64min/max.
-// We also arbitrarily return 0 for NaNs.
-//
-// NOTE(user): This is similar to SaturatingFloatToInt(), but we use our own
-// since we need to open source it and the code is simple enough.
-int64_t SafeDoubleToInt64(double value);
 
 // Returns the multiple of base closest to value. If there is a tie, we return
 // the one closest to zero. This way we have ClosestMultiple(x) =
@@ -832,7 +801,8 @@ template <int n>
 class FirstFewValues {
  public:
   FirstFewValues()
-      : reachable_(new int64_t[n]), new_reachable_(new int64_t[n]) {
+      : reachable_(std::make_unique_for_overwrite<int64_t[]>(n)),
+        new_reachable_(std::make_unique_for_overwrite<int64_t[]>(n)) {
     Reset();
   }
 
@@ -1127,17 +1097,6 @@ inline bool IsStrictlyIncluded(Bitset64<LiteralIndex>::ConstView in_subset,
 // ============================================================================
 // Implementation.
 // ============================================================================
-
-inline int64_t SafeDoubleToInt64(double value) {
-  if (std::isnan(value)) return 0;
-  if (value >= static_cast<double>(kint64max)) {
-    return kint64max;
-  }
-  if (value <= static_cast<double>(kint64min)) {
-    return kint64min;
-  }
-  return static_cast<int64_t>(value);
-}
 
 // Tells whether an int128 can be cast to an int64_t that can be negated.
 inline bool IsNegatableInt64(absl::int128 x) {
@@ -1572,10 +1531,6 @@ class DagTopologicalSortIterator {
 
     friend bool operator==(const Iterator& a, const Iterator& b) {
       return &a.graph_ == &b.graph_ && a.ordering_index_ == b.ordering_index_;
-    }
-
-    friend bool operator!=(const Iterator& a, const Iterator& b) {
-      return !(a == b);
     }
 
     reference operator*() const { return permutation_; }

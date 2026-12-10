@@ -18,6 +18,7 @@
 #include <stddef.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
@@ -31,7 +32,6 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
-#include "absl/numeric/bits.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "ortools/base/mathutil.h"
@@ -357,7 +357,7 @@ bool FourierSolver::Solve() {
         // Kohler's rule: if popcount of combination is larger than number
         // of eliminated variables, it is redundant, skip it.
         const uint64_t combination = pos_ct.combination | neg_ct.combination;
-        if (absl::popcount(combination) > num_eliminations + 1) continue;
+        if (std::popcount(combination) > num_eliminations + 1) continue;
 
         const uint64_t scale =
             std::gcd(ConvertToUint64OrOne(pos_ct.coefs[min_var]),

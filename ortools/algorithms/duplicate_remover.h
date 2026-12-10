@@ -14,12 +14,12 @@
 #ifndef ORTOOLS_ALGORITHMS_DUPLICATE_REMOVER_H_
 #define ORTOOLS_ALGORITHMS_DUPLICATE_REMOVER_H_
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 
 #include "absl/log/check.h"
-#include "absl/numeric/bits.h"
 #include "absl/random/distributions.h"
 #include "absl/random/random.h"
 #include "absl/types/span.h"
@@ -52,7 +52,7 @@ class DenseIntDuplicateRemover {
  public:
   explicit DenseIntDuplicateRemover(int n)
       : n_(n),
-        tmp_mask_storage_((n + 7) / 8, 0),
+        tmp_mask_storage_((n + 63) / 64, 0),
         tmp_mask_(tmp_mask_storage_) {}
 
   template <class IntContainer>
@@ -72,8 +72,8 @@ class DenseIntDuplicateRemover {
 
   absl::BitGen random_;
   const int n_;
-  std::vector<uint8_t> tmp_mask_storage_;
-  const absl::Span<uint8_t> tmp_mask_;
+  std::vector<uint64_t> tmp_mask_storage_;
+  const absl::Span<uint64_t> tmp_mask_;
 };
 
 // _____________________________________________________________________________
@@ -103,7 +103,7 @@ void DenseIntDuplicateRemover::AppendAndLazilyRemoveDuplicates(
   // expensive, we only perform it every kCheckPeriod, and to compensate we
   // multiply the probability by the same amount.
   constexpr int kCheckPeriod = 8;
-  static_assert(absl::popcount(unsigned(kCheckPeriod)) == 1,
+  static_assert(std::has_single_bit(unsigned(kCheckPeriod)),
                 "must be power of two");
   const size_t size = container->size();
   if (size & (kCheckPeriod - 1)) return;

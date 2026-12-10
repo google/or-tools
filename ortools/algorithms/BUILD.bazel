@@ -64,7 +64,6 @@ or_cc_library(
         "//ortools/base:log_severity",
         "//ortools/base:types",
         "@abseil-cpp//absl/algorithm:container",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/numeric:bits",
@@ -76,7 +75,7 @@ or_cc_test(
     name = "radix_sort_test",
     srcs = ["radix_sort_test.cc"],
     shard_count = 10,
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (140.9s)
     deps = [
         ":radix_sort",
         "//ortools/base:dump_vars",
@@ -129,7 +128,6 @@ or_cc_library(
     hdrs = ["duplicate_remover.h"],
     deps = [
         "@abseil-cpp//absl/log:check",
-        "@abseil-cpp//absl/numeric:bits",
         "@abseil-cpp//absl/random",
         "@abseil-cpp//absl/random:distributions",
         "@abseil-cpp//absl/types:span",
@@ -140,7 +138,7 @@ or_cc_library(
 or_cc_test(
     name = "duplicate_remover_test",
     srcs = ["duplicate_remover_test.cc"],
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (30.3s)
     deps = [
         ":duplicate_remover",
         "//ortools/base:dump_vars",
@@ -332,7 +330,6 @@ or_cc_library(
     hdrs = ["space_saving_most_frequent.h"],
     deps = [
         "//ortools/base:log_severity",
-        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/base:nullability",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/hash",
@@ -460,7 +457,6 @@ or_cc_test(
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
-        "@abseil-cpp//absl/numeric:bits",
         "@abseil-cpp//absl/numeric:int128",
         "@abseil-cpp//absl/random",
         "@abseil-cpp//absl/random:bit_gen_ref",
@@ -519,10 +515,7 @@ or_cc_library(
 or_cc_library(
     name = "float_ordinal_bijection",
     hdrs = ["float_ordinal_bijection.h"],
-    deps = [
-        "@abseil-cpp//absl/base",
-        "@abseil-cpp//absl/log:check",
-    ],
+    deps = ["@abseil-cpp//absl/log:check"],
 )
 
 or_cc_test(
@@ -566,6 +559,7 @@ or_cc_library(
 or_cc_test(
     name = "n_choose_k_test",
     srcs = ["n_choose_k_test.cc"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (31.7s)
     deps = [
         ":n_choose_k",
         "//ortools/base:dump_vars",
@@ -584,7 +578,7 @@ or_cc_test(
     name = "auto_radix_sort_test",
     srcs = ["auto_radix_sort_test.cc"],
     shard_count = 10,
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (201.7s)
     deps = [
         ":auto_radix_sort",
         ":radix_sort",

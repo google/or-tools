@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,8 +36,10 @@
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_trail.h"
+#include "ortools/util/deterministic_time.h"
 #include "ortools/util/sort.h"
 #include "ortools/util/strong_integers.h"
+#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {
@@ -51,6 +54,7 @@ SchedulingConstraintHelper::SchedulingConstraintHelper(
       trail_(model->GetOrCreate<Trail>()),
       integer_trail_(model->GetOrCreate<IntegerTrail>()),
       watcher_(model->GetOrCreate<GenericLiteralWatcher>()),
+      time_limit_(model->GetOrCreate<TimeLimit>()),
       linear2_bounds_(model->GetOrCreate<Linear2Bounds>()),
       root_level_lin2_bounds_(model->GetOrCreate<RootLevelLinear2Bounds>()),
       enforcement_helper_(*model->GetOrCreate<EnforcementHelper>()),
@@ -62,13 +66,20 @@ SchedulingConstraintHelper::SchedulingConstraintHelper(
       sizes_(std::move(sizes)),
       reason_for_presence_(std::move(reason_for_presence)),
       capacity_(starts_.size()),
-      cached_size_min_(new IntegerValue[capacity_]),
-      cached_start_min_(new IntegerValue[capacity_]),
-      cached_end_min_(new IntegerValue[capacity_]),
-      cached_negated_start_max_(new IntegerValue[capacity_]),
-      cached_negated_end_max_(new IntegerValue[capacity_]),
-      cached_shifted_start_min_(new IntegerValue[capacity_]),
-      cached_negated_shifted_end_max_(new IntegerValue[capacity_]) {
+      cached_size_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_start_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_end_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_negated_start_max_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_negated_end_max_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_shifted_start_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_negated_shifted_end_max_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)) {
   DCHECK_EQ(starts_.size(), ends_.size());
   DCHECK_EQ(starts_.size(), sizes_.size());
   DCHECK_EQ(starts_.size(), reason_for_presence_.size());
@@ -95,6 +106,7 @@ SchedulingConstraintHelper::SchedulingConstraintHelper(int num_tasks,
       assignment_(sat_solver_->Assignment()),
       trail_(model->GetOrCreate<Trail>()),
       integer_trail_(model->GetOrCreate<IntegerTrail>()),
+      time_limit_(model->GetOrCreate<TimeLimit>()),
       linear2_bounds_(model->GetOrCreate<Linear2Bounds>()),
       root_level_lin2_bounds_(model->GetOrCreate<RootLevelLinear2Bounds>()),
       enforcement_helper_(*model->GetOrCreate<EnforcementHelper>()),
@@ -102,13 +114,20 @@ SchedulingConstraintHelper::SchedulingConstraintHelper(int num_tasks,
       fixed_search_(model->GetOrCreate<SatParameters>()->search_branching() ==
                     SatParameters::FIXED_SEARCH),
       capacity_(num_tasks),
-      cached_size_min_(new IntegerValue[capacity_]),
-      cached_start_min_(new IntegerValue[capacity_]),
-      cached_end_min_(new IntegerValue[capacity_]),
-      cached_negated_start_max_(new IntegerValue[capacity_]),
-      cached_negated_end_max_(new IntegerValue[capacity_]),
-      cached_shifted_start_min_(new IntegerValue[capacity_]),
-      cached_negated_shifted_end_max_(new IntegerValue[capacity_]) {
+      cached_size_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_start_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_end_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_negated_start_max_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_negated_end_max_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_shifted_start_min_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)),
+      cached_negated_shifted_end_max_(
+          std::make_unique_for_overwrite<IntegerValue[]>(capacity_)) {
   starts_.resize(num_tasks);
   CHECK_EQ(NumTasks(), num_tasks);
 }
@@ -344,8 +363,12 @@ bool SchedulingConstraintHelper::SynchronizeAndSetTimeDirection(
   }
 
   if (recompute_all_cache_) {
-    for (const int t : non_fixed_intervals_) {
-      if (!UpdateCachedValues(t)) return false;
+    {
+      DeterministicTimer<{.scale = 2.9e-08, .offset = 2.8e-07}> timer(
+          time_limit_, non_fixed_intervals_.size());
+      for (const int t : non_fixed_intervals_) {
+        if (!UpdateCachedValues(t)) return false;
+      }
     }
 
     // We also update non_fixed_intervals_ at level zero so that we will never
@@ -425,6 +448,8 @@ bool SchedulingConstraintHelper::NotifyLevelZeroPrecedence(int a, int b) {
 
 absl::Span<const TaskTime>
 SchedulingConstraintHelper::TaskByIncreasingStartMin() {
+  DeterministicTimer<{.scale = 3.3e-09, .offset = 9.8e-08}> timer(
+      time_limit_, task_by_increasing_start_min_.size());
   for (TaskTime& ref : task_by_increasing_start_min_) {
     ref.time = StartMin(ref.task_index);
   }
@@ -436,6 +461,8 @@ SchedulingConstraintHelper::TaskByIncreasingStartMin() {
 absl::Span<const TaskTime>
 SchedulingConstraintHelper::TaskByIncreasingEndMin() {
   if (!recompute_by_end_min_) return task_by_increasing_end_min_;
+  DeterministicTimer<{.scale = 3.7e-09, .offset = 1.4e-07}> timer(
+      time_limit_, task_by_increasing_end_min_.size());
   for (TaskTime& ref : task_by_increasing_end_min_) {
     ref.time = EndMin(ref.task_index);
   }
@@ -448,6 +475,8 @@ SchedulingConstraintHelper::TaskByIncreasingEndMin() {
 absl::Span<const TaskTime>
 SchedulingConstraintHelper::TaskByIncreasingNegatedStartMax() {
   if (!recompute_by_start_max_) return task_by_increasing_negated_start_max_;
+  DeterministicTimer<{.scale = 4.0e-09, .offset = 1.4e-07}> timer(
+      time_limit_, task_by_increasing_negated_start_max_.size());
   for (TaskTime& ref : task_by_increasing_negated_start_max_) {
     ref.time = cached_negated_start_max_[ref.task_index];
   }
@@ -506,6 +535,9 @@ SchedulingConstraintHelper::TaskByIncreasingNegatedShiftedEndMax() {
 // TODO(user): Avoid recomputing it if nothing changed.
 const std::vector<SchedulingConstraintHelper::ProfileEvent>&
 SchedulingConstraintHelper::GetEnergyProfile() {
+  if (!energy_profile_.empty() && !recompute_energy_profile_) {
+    return energy_profile_;
+  }
   if (energy_profile_.empty()) {
     const int num_tasks = NumTasks();
     for (int t = 0; t < num_tasks; ++t) {
@@ -514,7 +546,6 @@ SchedulingConstraintHelper::GetEnergyProfile() {
       energy_profile_.push_back({cached_end_min_[t], t, /*is_first=*/false});
     }
   } else {
-    if (!recompute_energy_profile_) return energy_profile_;
     for (ProfileEvent& ref : energy_profile_) {
       const int t = ref.task;
       if (ref.is_first) {
@@ -542,11 +573,15 @@ void SchedulingConstraintHelper::AddReasonForBeingBeforeAssumingNoOverlap(
   FlagItemAsUsedInReason(after);
 
   // We compute this as an optimization, since for fixed sizes all linear2
-  // options are equivalent.
-  const bool fixed_size = sizes_[before].var == kNoIntegerVariable &&
-                          sizes_[after].var == kNoIntegerVariable &&
-                          starts_[before].var == ends_[before].var &&
-                          starts_[after].var == ends_[after].var;
+  // options are equivalent, provided `start + size == end` holds identically.
+  const auto is_trivially_fixed_size = [this](int t) {
+    return sizes_[t].var == kNoIntegerVariable &&
+           starts_[t].var == ends_[t].var &&
+           starts_[t].coeff == ends_[t].coeff &&
+           starts_[t].constant + sizes_[t].constant == ends_[t].constant;
+  };
+  const bool fixed_size =
+      is_trivially_fixed_size(before) && is_trivially_fixed_size(after);
 
   if (fixed_size && sizes_[after].constant == 0 &&
       sizes_[before].constant == 0) {
@@ -584,14 +619,18 @@ void SchedulingConstraintHelper::AddReasonForBeingBeforeAssumingNoOverlap(
   // end_after) and (start_after, start_before). Or maybe keep an index of pairs
   // of intervals that have non-trivial linear2 bounds and use that instead.
   {
-    const auto [expr, ub] = EncodeDifferenceLowerThan(
-        ends_[before], starts_[after], SizeMin(before) + SizeMin(after) - 1);
-    if (linear2_bounds_->UpperBound(expr) <= ub) {
-      AddSizeMinReason(before);
-      AddSizeMinReason(after);
-      linear2_bounds_->AddReasonForUpperBoundLowerThan(
-          expr, ub, &literal_reason_, &integer_reason_);
-      return;
+    IntegerValue rhs = starts_[after].constant - ends_[before].constant;
+    const IntegerValue size_ub = SizeMin(before) + SizeMin(after) - 1;
+    if (AddTo(size_ub, &rhs) && rhs < kMaxIntegerValue) {
+      const auto [expr, ub] =
+          EncodeDifferenceLowerThan(ends_[before], starts_[after], size_ub);
+      if (linear2_bounds_->UpperBound(expr) <= ub) {
+        AddSizeMinReason(before);
+        AddSizeMinReason(after);
+        linear2_bounds_->AddReasonForUpperBoundLowerThan(
+            expr, ub, &literal_reason_, &integer_reason_);
+        return;
+      }
     }
   }
 
@@ -1002,6 +1041,13 @@ bool SchedulingDemandHelper::CacheAllEnergyValues() {
       decomposed_energies_[t].resize(new_size);
     }
 
+    // We check the maximum energy first: if size_max * demand_max does not
+    // overflow, then none of the products in the decomposed energy can.
+    const IntegerValue simple_energy_max = SimpleEnergyMax(t);
+    if (!demands_.empty() && simple_energy_max >= kMaxIntegerValue) {
+      return false;
+    }
+
     cached_energies_min_[t] =
         std::max(SimpleEnergyMin(t), DecomposedEnergyMin(t));
     if (cached_energies_min_[t] <= kMinIntegerValue) return false;
@@ -1009,10 +1055,9 @@ bool SchedulingDemandHelper::CacheAllEnergyValues() {
         decomposed_energies_[t].empty() && !demands_.empty() &&
         !integer_trail_->IsFixed(demands_[t]) && !helper_->SizeIsFixed(t);
     cached_energies_max_[t] =
-        std::min(SimpleEnergyMax(t), DecomposedEnergyMax(t));
+        std::min(simple_energy_max, DecomposedEnergyMax(t));
     if (cached_energies_max_[t] >= kMaxIntegerValue) return false;
   }
-
   return true;
 }
 

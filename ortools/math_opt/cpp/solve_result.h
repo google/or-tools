@@ -92,6 +92,9 @@ struct ProblemStatus {
 
   ProblemStatusProto Proto() const;
   std::string ToString() const;
+
+  friend bool operator==(const ProblemStatus& lhs,
+                         const ProblemStatus& rhs) = default;
 };
 
 std::ostream& operator<<(std::ostream& ostr, const ProblemStatus& status);
@@ -116,6 +119,9 @@ struct SolveStats {
   // Will return an error if solve_time is not finite.
   absl::StatusOr<SolveStatsProto> Proto() const;
   std::string ToString() const;
+
+  friend bool operator==(const SolveStats& lhs,
+                         const SolveStats& rhs) = default;
 };
 
 std::ostream& operator<<(std::ostream& ostr, const SolveStats& stats);
@@ -280,6 +286,9 @@ struct ObjectiveBounds {
       const ObjectiveBoundsProto& objective_bounds_proto);
   ObjectiveBoundsProto Proto() const;
   std::string ToString() const;
+
+  friend bool operator==(const ObjectiveBounds& lhs,
+                         const ObjectiveBounds& rhs) = default;
 };
 
 std::ostream& operator<<(std::ostream& ostr,
@@ -445,6 +454,9 @@ struct Termination {
   TerminationProto Proto() const;
 
   std::string ToString() const;
+
+  friend bool operator==(const Termination& lhs,
+                         const Termination& rhs) = default;
 };
 
 std::ostream& operator<<(std::ostream& ostr, const Termination& termination);

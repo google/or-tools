@@ -668,6 +668,10 @@ void LPSolver::ResizeSolution(RowIndex num_rows, ColIndex num_cols) {
   solution_.dual_values.resize(num_rows, 0.0);
   constraint_activities_.resize(num_rows, 0.0);
   solution_.constraint_statuses.resize(num_rows, ConstraintStatus::FREE);
+
+  solution_.primal_ray.reset();
+  solution_.dual_ray.reset();
+  variable_bounds_dual_ray_.reset();
 }
 
 std::pair<SolveStatus, ProblemSolution> LPSolver::RunRevisedSimplex(
@@ -713,7 +717,8 @@ std::pair<SolveStatus, ProblemSolution> LPSolver::RunRevisedSimplex(
     solution.constraint_statuses[row] =
         revised_simplex_->GetConstraintStatus(row);
   }
-  if (solve_status.Is<SolveStatus::PrimalUnbounded>()) {
+  if (solve_status.Is<SolveStatus::PrimalUnbounded>() ||
+      solve_status.Is<SolveStatus::DualInfeasible>()) {
     solution.primal_ray = revised_simplex_->GetPrimalRay();
     // Make sure we do not copy the slacks added by revised_simplex_.
     solution.primal_ray->resize(num_cols);

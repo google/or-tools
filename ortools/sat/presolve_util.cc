@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <tuple>
@@ -23,6 +24,7 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/hash/hash.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/random/distributions.h"
@@ -139,7 +141,7 @@ bool SortAndMergeTerms(std::vector<std::pair<int, int64_t>>* terms) {
   int current_var = 0;
   int64_t current_coeff = 0;
   for (const auto& entry : *terms) {
-    DCHECK(RefIsPositive(entry.first));
+    DCHECK_GE(entry.first, 0);
     if (entry.first == current_var) {
       current_coeff = CapAdd(current_coeff, entry.second);
       if (AtMinOrMaxInt64(current_coeff)) return false;
@@ -173,7 +175,6 @@ bool AddLinearConstraintMultiple(int64_t factor, const ConstraintProto& to_add,
   for (int i = 0; i < initial_size; ++i) {
     const int var = out->vars(i);
     const int64_t coeff = out->coeffs(i);
-    if (!RefIsPositive(var)) return false;
     terms.push_back({var, coeff});
   }
 
@@ -182,7 +183,6 @@ bool AddLinearConstraintMultiple(int64_t factor, const ConstraintProto& to_add,
   for (int i = 0; i < to_add_size; ++i) {
     const int var = to_add.linear().vars(i);
     const int64_t coeff = to_add.linear().coeffs(i);
-    if (!RefIsPositive(var)) return false;
     terms.push_back({var, CapProd(coeff, factor)});
     if (AtMinOrMaxInt64(terms.back().second)) return false;
   }
@@ -190,42 +190,44 @@ bool AddLinearConstraintMultiple(int64_t factor, const ConstraintProto& to_add,
   // Merge terms, return false if we get an overflow here.
   if (!SortAndMergeTerms(&terms)) return false;
 
-  // Copy terms.
+  // Compute and validate new rhs before mutating *out.
+  CHECK_EQ(to_add.linear().domain_size(), 2);
+  CHECK_EQ(to_add.linear().domain(0), to_add.linear().domain(1));
+  const int64_t rhs_offset = CapProd(to_add.linear().domain(0), factor);
+  Domain new_rhs;
+  if (AtMinOrMaxInt64(rhs_offset) ||
+      !SafeAddDomains(ReadDomainFromProto(*out), Domain(rhs_offset),
+                      &new_rhs)) {
+    return false;
+  }
+
+  // Copy terms and rhs.
   out->clear_vars();
   out->clear_coeffs();
   for (const auto [var, coeff] : terms) {
     out->add_vars(var);
     out->add_coeffs(coeff);
   }
-
-  // Write new rhs. We want to be exact during the multiplication. Note that in
-  // practice this domain is fixed, so this will always be the case.
-  bool exact = false;
-  Domain offset = ReadDomainFromProto(to_add.linear());
-  offset = offset.MultiplicationBy(factor, &exact);
-  CHECK(exact);
-
-  const Domain rhs = ReadDomainFromProto(*out);
-  FillDomainInProto(rhs.AdditionWith(offset), out);
+  FillDomainInProto(new_rhs, out);
   return true;
 }
 
 bool SubstituteVariable(int var, int64_t var_coeff_in_definition,
                         const ConstraintProto& definition,
                         ConstraintProto* ct) {
-  CHECK(RefIsPositive(var));
+  CHECK_GE(var, 0);
 
   // Get the coefficient of var in the constraint.
-  // We assume positive reference here (it should always be the case now).
   // If we don't find var, we abort.
   int64_t var_coeff = 0;
   const int initial_ct_size = ct->linear().vars().size();
   for (int i = 0; i < initial_ct_size; ++i) {
-    const int ref = ct->linear().vars(i);
-    if (!RefIsPositive(ref)) return false;
-    if (ref == var) {
+    if (ct->linear().vars(i) == var) {
       // If var appears multiple times, we add all its coefficients.
-      var_coeff += ct->linear().coeffs(i);
+      if (AddIntoOverflow(ct->linear().coeffs(i), &var_coeff) ||
+          AtMinOrMaxInt64(var_coeff)) {
+        return false;
+      }
     }
   }
   if (var_coeff == 0) return false;
@@ -524,15 +526,15 @@ bool ActivityBoundHelper::AppearInTriggeredAmo(int literal) const {
 }
 
 bool ActivityBoundHelper::PresolveEnforcement(
-    absl::Span<const int> refs, ConstraintProto* ct,
+    absl::Span<const int> refs, std::vector<int>* enforcement,
     absl::flat_hash_set<int>* literals_at_true) {
-  if (ct->enforcement_literal().empty()) return true;
+  if (enforcement->empty()) return true;
 
   literals_at_true->clear();
   triggered_amo_.clear();
   int new_size = 0;
-  for (int i = 0; i < ct->enforcement_literal().size(); ++i) {
-    const int ref = ct->enforcement_literal(i);
+  for (int i = 0; i < enforcement->size(); ++i) {
+    const int ref = (*enforcement)[i];
     if (literals_at_true->contains(ref)) continue;  // Duplicate.
     if (literals_at_true->contains(NegatedRef(ref))) return false;  // False.
     literals_at_true->insert(ref);
@@ -555,9 +557,9 @@ bool ActivityBoundHelper::PresolveEnforcement(
     }
 
     // Keep this enforcement.
-    ct->set_enforcement_literal(new_size++, ref);
+    (*enforcement)[new_size++] = ref;
   }
-  ct->mutable_enforcement_literal()->Truncate(new_size);
+  enforcement->resize(new_size);
 
   for (const int ref : refs) {
     // Skip already fixed.
@@ -584,14 +586,15 @@ bool ActivityBoundHelper::PresolveEnforcement(
 
 int ActivityBoundHelper::RemoveEnforcementThatMakesConstraintTrivial(
     absl::Span<const std::pair<int, int64_t>> boolean_terms,
-    const Domain& other_terms, const Domain& rhs, ConstraintProto* ct) {
+    const Domain& other_terms, const Domain& rhs,
+    std::vector<int>* enforcement) {
   if (boolean_terms.empty()) return 0;
   tmp_set_.clear();
   triggered_amo_.clear();
   tmp_boolean_terms_in_some_amo_.clear();
   tmp_boolean_terms_in_some_amo_.reserve(boolean_terms.size());
   int num_enforcement_to_check = 0;
-  for (const int enf_lit : ct->enforcement_literal()) {
+  for (const int enf_lit : *enforcement) {
     const Index negated_index = IndexFromLiteral(NegatedRef(enf_lit));
     if (negated_index >= amo_indices_.size()) continue;
     if (amo_indices_[negated_index].empty()) continue;
@@ -625,7 +628,7 @@ int ActivityBoundHelper::RemoveEnforcementThatMakesConstraintTrivial(
     if (work > kMaxWork) return log_work();
   }
 
-  for (const int enf_lit : ct->enforcement_literal()) {
+  for (const int enf_lit : *enforcement) {
     const Index negated_index = IndexFromLiteral(NegatedRef(enf_lit));
     if (negated_index >= amo_indices_.size()) continue;
     if (amo_indices_[negated_index].empty()) continue;
@@ -685,12 +688,12 @@ int ActivityBoundHelper::RemoveEnforcementThatMakesConstraintTrivial(
 
   if (!tmp_set_.empty()) {
     int new_size = 0;
-    for (const int ref : ct->enforcement_literal()) {
+    for (const int ref : *enforcement) {
       if (tmp_set_.contains(ref)) continue;
-      ct->set_enforcement_literal(new_size++, ref);
+      (*enforcement)[new_size++] = ref;
     }
-    const int old_size = ct->enforcement_literal().size();
-    ct->mutable_enforcement_literal()->Truncate(new_size);
+    const int old_size = enforcement->size();
+    enforcement->resize(new_size);
     return old_size - new_size;
   }
   return 0;
@@ -789,6 +792,172 @@ bool FindSingleLinearDifference(const LinearConstraintProto& lin1,
   timer.Advance(i + j);
 
   return *coeff1 != 0 && *coeff2 != 0;
+}
+
+bool ComputeCliqueShiftsAndSizes(int num_terms,
+                                 absl::Span<const int64_t> offset_matrix,
+                                 std::vector<int64_t>* shifts,
+                                 std::vector<int64_t>* sizes) {
+  const int n = num_terms;
+  CHECK_GE(n, 0);
+  CHECK_EQ(offset_matrix.size(), static_cast<size_t>(n) * n);
+  if (n <= 1) {
+    shifts->assign(n, 0);
+    sizes->assign(n, kint64max);
+    return true;
+  }
+
+  constexpr int64_t kMaxSafe = kint64max / 4;
+  for (int i = 0; i < n; ++i) {
+    for (int j = 0; j < n; ++j) {
+      if (i == j) continue;
+      const int64_t o_ij = offset_matrix[i * n + j];
+      if (o_ij != kint64max && (o_ij < -kMaxSafe || o_ij > kMaxSafe)) {
+        return false;
+      }
+    }
+  }
+
+  // Find shifts `s` satisfying `o(i, j) - s[i] + s[j] >= 1` (i.e. `sizes[i] >=
+  // 1`) via Bellman-Ford shortest paths from `s = 0`.
+  std::vector<int64_t> s(n, 0);
+  const int max_bf_passes = std::min(n, 256);
+  for (int pass = 0; pass < max_bf_passes; ++pass) {
+    bool changed = false;
+    for (int i = 0; i < n; ++i) {
+      for (int j = 0; j < n; ++j) {
+        if (i == j || offset_matrix[i * n + j] == kint64max) continue;
+        const int64_t bound = s[j] + offset_matrix[i * n + j] - 1;
+        if (s[i] > bound) {
+          if (bound < -kMaxSafe) return false;
+          s[i] = bound;
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+
+  std::vector<int64_t> min2(n, kint64max);
+  std::vector<int> sole_argmin(n, -1);
+  const auto recompute_sizes = [&]() {
+    sizes->assign(n, kint64max);
+    min2.assign(n, kint64max);
+    sole_argmin.assign(n, -1);
+    for (int i = 0; i < n; ++i) {
+      for (int j = 0; j < n; ++j) {
+        if (i == j || offset_matrix[i * n + j] == kint64max) continue;
+        const int64_t val = offset_matrix[i * n + j] - s[i] + s[j];
+        if (val < (*sizes)[i]) {
+          min2[i] = (*sizes)[i];
+          (*sizes)[i] = val;
+          sole_argmin[i] = j;
+        } else if (val < min2[i]) {
+          min2[i] = val;
+        }
+      }
+      if ((*sizes)[i] == min2[i]) sole_argmin[i] = -1;
+    }
+  };
+
+  recompute_sizes();
+  for (const int64_t sz : *sizes) {
+    if (sz < 1) return false;
+  }
+
+  // Greedily adjust single coordinates `s[k]` whenever doing so strictly
+  // increases `sum_i sizes[i]` while keeping all `sizes[i] >= 1`.
+  if (n <= 256) {
+    for (int pass = 0; pass < 8; ++pass) {
+      bool changed = false;
+      for (int k = 0; k < n; ++k) {
+        if ((*sizes)[k] < kint64max) {
+          int64_t slack = kint64max;
+          for (int j = 0; j < n; ++j) {
+            if (j == k || offset_matrix[j * n + k] == kint64max) continue;
+            const int64_t val = offset_matrix[j * n + k] - s[j] + s[k];
+            slack = std::min(slack, val - (*sizes)[j]);
+          }
+          if (slack < kint64max) {
+            slack = std::min(slack, s[k] + kMaxSafe);
+            if (slack > 0) {
+              s[k] -= slack;
+              recompute_sizes();
+              changed = true;
+              continue;
+            }
+          }
+        }
+
+        int num_sole = 0;
+        int64_t step = ((*sizes)[k] < kint64max)
+                           ? std::min((*sizes)[k] - 1, kMaxSafe - s[k])
+                           : (kMaxSafe - s[k]);
+        bool bounded = (*sizes)[k] < kint64max;
+        for (int j = 0; j < n; ++j) {
+          if (sole_argmin[j] == k) {
+            ++num_sole;
+            if (min2[j] < kint64max) {
+              step = std::min(step, min2[j] - (*sizes)[j]);
+              bounded = true;
+            }
+          }
+        }
+        if ((num_sole >= 2 || (num_sole >= 1 && (*sizes)[k] == kint64max)) &&
+            bounded && step > 0) {
+          s[k] += step;
+          recompute_sizes();
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+  }
+
+  const int64_t min_s = *std::min_element(s.begin(), s.end());
+  for (int64_t& v : s) {
+    v -= min_s;
+    if (v > kMaxSafe) return false;
+  }
+  for (const int64_t sz : *sizes) {
+    if (sz < 1 || (sz < kint64max && sz > kMaxSafe)) return false;
+  }
+  *shifts = std::move(s);
+  return true;
+}
+
+namespace {
+
+bool SimpleLinearExprEq(const LinearExpressionProto& a,
+                        const LinearExpressionProto& b) {
+  return absl::MakeSpan(a.vars()) == absl::MakeSpan(b.vars()) &&
+         absl::MakeSpan(a.coeffs()) == absl::MakeSpan(b.coeffs()) &&
+         a.offset() == b.offset();
+}
+
+std::size_t LinearExpressionHash(const LinearExpressionProto& expr) {
+  return absl::HashOf(absl::MakeSpan(expr.vars()),
+                      absl::MakeSpan(expr.coeffs()), expr.offset());
+}
+
+}  // namespace
+
+bool IntervalConstraintEq::operator()(int a, int b) const {
+  const ConstraintProto& ct_a = working_model->constraints(a);
+  const ConstraintProto& ct_b = working_model->constraints(b);
+  return absl::MakeSpan(ct_a.enforcement_literal()) ==
+             absl::MakeSpan(ct_b.enforcement_literal()) &&
+         SimpleLinearExprEq(ct_a.interval().start(), ct_b.interval().start()) &&
+         SimpleLinearExprEq(ct_a.interval().size(), ct_b.interval().size()) &&
+         SimpleLinearExprEq(ct_a.interval().end(), ct_b.interval().end());
+}
+
+std::size_t IntervalConstraintHash::operator()(int ct_idx) const {
+  const ConstraintProto& ct = working_model->constraints(ct_idx);
+  return absl::HashOf(absl::MakeSpan(ct.enforcement_literal()),
+                      LinearExpressionHash(ct.interval().start()),
+                      LinearExpressionHash(ct.interval().size()),
+                      LinearExpressionHash(ct.interval().end()));
 }
 
 }  // namespace sat

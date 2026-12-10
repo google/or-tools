@@ -14,6 +14,7 @@
 #ifndef ORTOOLS_SAT_LINEAR_PROGRAMMING_CONSTRAINT_H_
 #define ORTOOLS_SAT_LINEAR_PROGRAMMING_CONSTRAINT_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -32,11 +33,13 @@
 #include "ortools/glop/parameters.pb.h"
 #include "ortools/glop/revised_simplex.h"
 #include "ortools/glop/variables_info.h"
+#include "ortools/lp_data/lp_data.h"
 #include "ortools/lp_data/lp_data_utils.h"
 #include "ortools/lp_data/lp_types.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_mapping.h"
 #include "ortools/sat/cuts.h"
+#include "ortools/sat/flow_path_cuts.h"
 #include "ortools/sat/implied_bounds.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
@@ -68,7 +71,7 @@ class ScatteredIntegerVector {
   void ClearAndResize(int size);
 
   // Does vector[col] += value and returns false in case of overflow.
-  bool Add(glop::ColIndex col, IntegerValue value);
+  [[nodiscard]] bool Add(glop::ColIndex col, IntegerValue value);
 
   // Similar to Add() but for multiplier * terms.
   //
@@ -87,15 +90,24 @@ class ScatteredIntegerVector {
   // TODO(user): Ideally we should convert to IntegerVariable as late as
   // possible. Prefer to use GetTerms().
   LinearConstraint ConvertToLinearConstraint(
-      absl::Span<const IntegerVariable> integer_variables,
+      absl::Span<const IntegerVariable> col_to_integer_variable,
       IntegerValue upper_bound,
       std::optional<std::pair<IntegerVariable, IntegerValue>> extra_term =
           std::nullopt);
 
-  void ConvertToCutData(absl::int128 rhs,
-                        absl::Span<const IntegerVariable> integer_variables,
-                        absl::Span<const double> lp_solution,
-                        IntegerTrail* integer_trail, CutData* result);
+  // Converts the vector to "sum terms <= upper_bound", dividing by the GCD of
+  // the coefficients in 128-bit arithmetic before narrowing the upper bound to
+  // IntegerValue. Returns false if the reduced upper bound does not fit in
+  // (kMinIntegerValue, kMaxIntegerValue).
+  bool ConvertToLinearConstraint(
+      absl::Span<const IntegerVariable> col_to_integer_variable,
+      absl::int128 upper_bound, LinearConstraint* result);
+
+  void ConvertToCutData(
+      absl::int128 rhs,
+      absl::Span<const IntegerVariable> col_to_integer_variable,
+      absl::Span<const double> lp_solution, IntegerTrail* integer_trail,
+      CutData* result);
 
   // Similar to ConvertToLinearConstraint().
   std::vector<std::pair<glop::ColIndex, IntegerValue>> GetTerms();
@@ -106,8 +118,16 @@ class ScatteredIntegerVector {
   }
 
   bool IsSparse() const { return is_sparse_; }
+  int num_non_zeros() const {
+    return is_sparse_ ? non_zeros_.size() : dense_vector_.size();
+  }
 
  private:
+  void PopulateLinearConstraintTerms(
+      absl::Span<const IntegerVariable> col_to_integer_variable,
+      std::optional<std::pair<IntegerVariable, IntegerValue>> extra_term,
+      LinearConstraint* result);
+
   // If is_sparse is true we maintain the non_zeros positions and bool vector
   // of dense_vector_. Otherwise we don't. Note that we automatically switch
   // from sparse to dense as needed.
@@ -314,9 +334,27 @@ class LinearProgrammingConstraint : public PropagatorInterface,
       absl::Span<const std::pair<glop::RowIndex, IntegerValue>>
           integer_multipliers);
 
+  // Expands `cut` (substituting LP slack variables `>= first_slack` via
+  // `tmp_slack_rows_`), divides by GCD, and writes the resulting constraint to
+  // `*result`. Returns false on insufficient violation, integer overflow, or
+  // when `max_cut_size > 0` and the expanded cut exceeds `max_cut_size`.
+  bool ConvertCutToLinearConstraint(absl::string_view name,
+                                    absl::string_view info,
+                                    IntegerVariable first_slack,
+                                    const CutData& cut, int max_cut_size,
+                                    LinearConstraint* result);
+
   // Second half of AddCutFromConstraints().
   bool PostprocessAndAddCut(const std::string& name, const std::string& info,
-                            IntegerVariable first_slack, const CutData& cut);
+                            IntegerVariable first_slack, const CutData& cut,
+                            int max_cut_size = 0);
+
+  // DEBUG only. Logs the cut, its generator and the base constraint when the
+  // cut is violated by the loaded debug solution.
+  void LogCutViolatedByDebugSolution(absl::string_view name,
+                                     absl::string_view info,
+                                     IntegerVariable first_slack,
+                                     const CutData& cut) const;
 
   // Computes and adds the corresponding type of cuts.
   // This can currently only be called at the root node.
@@ -324,6 +362,7 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   void AddCGCuts();
   void AddMirCuts();
   void AddZeroHalfCuts();
+  void AddFlowPathCuts();
 
   // Updates the bounds of the LP variables from the CP bounds.
   void UpdateBoundsOfLpVariables();
@@ -342,8 +381,14 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   // propagation.
   bool PropagateLpConstraint(LinearConstraint ct);
 
-  // Returns number of non-basic variables with zero reduced costs.
-  int64_t CalculateDegeneracy();
+  // Returns true if the "optimal constraints" kept for the current branch (the
+  // LP explanations, see `PropagateLpConstraint()`) use too much memory, in
+  // which case we should not run the LP propagation until we backtrack.
+  bool OptimalConstraintsUseTooMuchMemory() const;
+
+  // Returns the number of non-fixed non-basic variables with zero reduced costs
+  // and sets num_cols to the number of non-fixed columns in the LP.
+  int64_t CalculateDegeneracy(int64_t* num_cols = nullptr);
 
   // From a set of row multipliers (at CP scale), make them integer by
   // multiplying them by a power of two, rounding them, and dividing by their
@@ -379,15 +424,18 @@ class LinearProgrammingConstraint : public PropagatorInterface,
       absl::Span<const std::pair<glop::RowIndex, IntegerValue>>
           integer_multipliers,
       ScatteredIntegerVector* scattered_vector,
-      IntegerValue* upper_bound) const;
+      absl::int128* upper_bound) const;
 
-  // Simple heuristic to try to minimize |upper_bound - ImpliedLB(terms)|. This
-  // should make the new constraint tighter and correct a bit the imprecision
-  // introduced by rounding the floating-point values.
+  // Heuristic to minimize upper_bound - ImpliedLB(terms) by adjusting the
+  // integer row multipliers. This makes the new constraint tighter and
+  // corrects rounding imprecision from ScaleMultipliers(). If fixed_col is
+  // valid, rows touching fixed_col are left unchanged so its coefficient stays
+  // constant.
   void AdjustNewLinearConstraint(
-      std::vector<std::pair<glop::RowIndex, IntegerValue>>* integer_multipliers,
-      ScatteredIntegerVector* scattered_vector,
-      IntegerValue* upper_bound) const;
+      absl::Span<const std::pair<glop::RowIndex, IntegerValue>>
+          integer_multipliers,
+      ScatteredIntegerVector* scattered_vector, IntegerValue* upper_bound,
+      glop::ColIndex fixed_col = glop::kInvalidCol) const;
 
   // Converts a dense representation of a linear constraint to a sparse one
   // expressed in terms of IntegerVariable.
@@ -435,6 +483,14 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   void ComputeIntegerLpScalingFactors();
   void FillLpData();
 
+  // When all discrete variables are integer in the LP solution but naive
+  // rounding of continuous variables is infeasible, solves a standalone
+  // continuous-only LP over all non-deletable constraints in
+  // constraint_manager_ (with discrete variables substituted out and
+  // inequalities nudged inward by half the continuous L1 norm without crossing
+  // 0) and rounds the result.
+  void MaybeTryCompleteContinuousLpSolution();
+
   // For debugging. Dump the current integer_lp as a MPModelProto in
   // "/tmp/integer_lp_i.pb".
   void DumpIntegerLp();
@@ -444,6 +500,13 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   std::vector<double> col_factors_;
   std::vector<double> col_max_;
   std::vector<double> col_min_;
+
+  // True if the last call to ComputeIntegerLpScalingFactors() kept the column
+  // scaling factors of the previous LP, in which case the scaled rows that
+  // did not change are exactly the same as in the previous LP.
+  bool lp_scaling_is_incremental_ = false;
+  int num_rows_at_last_full_scaling_ = 0;
+  double max_row_ratio_at_last_full_scaling_ = 1.0;
 
   // This epsilon is related to the precision of the value/reduced_cost returned
   // by the LP once they have been scaled back into the CP domain. So for large
@@ -519,6 +582,27 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   std::vector<std::pair<glop::RowIndex, double>> tmp_cg_multipliers_;
   std::vector<std::pair<glop::RowIndex, IntegerValue>> tmp_integer_multipliers_;
 
+  // Used by AdjustNewLinearConstraint().
+  struct AdjustKink {
+    int64_t q;
+    absl::int128 partial_jump;
+    absl::int128 full_jump;
+  };
+  struct ColBounds {
+    int64_t lb;
+    int64_t ub;
+  };
+  bool AdjustSingleRow(int idx, bool allow_sign_change,
+                       glop::ColIndex fixed_col,
+                       absl::Span<const std::pair<glop::RowIndex, IntegerValue>>
+                           integer_multipliers,
+                       ScatteredIntegerVector* scattered_vector,
+                       IntegerValue* upper_bound,
+                       bool* blocked_by_sign_change) const;
+  mutable std::vector<AdjustKink> tmp_kinks_;
+  mutable std::vector<ColBounds> tmp_col_bounds_;
+  mutable std::vector<IntegerValue> tmp_adjust_multipliers_;
+
   // Structures used for mirroring IntegerVariables inside the underlying LP
   // solver: an integer variable var is mirrored by mirror_lp_variable_[var].
   // Note that these indices are dense in [0, integer_variables.size()] so
@@ -561,12 +645,13 @@ class LinearProgrammingConstraint : public PropagatorInterface,
 
   // Cut helpers.
   ZeroHalfCutHelper zero_half_cut_helper_;
+  FlowPathCutHelper flow_path_cut_helper_;
   CoverCutHelper cover_cut_helper_;
   IntegerRoundingCutHelper integer_rounding_cut_helper_;
   BoolRLTCutHelper rlt_cut_helper_;
 
   // Used while deriving cuts.
-  ImpliedBoundsProcessor implied_bounds_processor_;
+  ImpliedBoundsProcessor* implied_bounds_processor_;
 
   // The dispatcher for all LP propagators of the model, allows to find which
   // LinearProgrammingConstraint has a given IntegerVariable.
@@ -674,7 +759,96 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   double last_root_level_deterministic_duration_ = 0.0;
   double last_root_level_deterministic_time_ = 0.0;
 
+  // Fills the lp solution/reduced costs of the variables substituted by the
+  // constraint manager (see LinearConstraintManager::GetSubstitution()). Such
+  // columns are empty in the LP, so their values are not meaningful.
+  void FillLpValuesOfSubstitutedVariables();
+
+  // Rewrites integer_objective_ using the current substitution of the
+  // constraint manager, so that substituted columns have a zero cost.
+  void SubstituteEquivalentVariablesInObjective();
+
+  // Used by heuristic to decide if an LP solution seems like a fully feasible
+  // solution of the whole problem.
+  std::vector<bool> is_continuous_col_;
+  int num_continuous_cols_ = 0;
+  SharedIncompleteSolutionManager* incomplete_solutions_ = nullptr;
+  int num_pushed_incomplete_solutions_ = 0;
+  int num_infeasible_continuous_rounding_ = 0;
+  std::optional<size_t> last_incomplete_solution_hash_;
+  bool pending_continuous_completion_ = false;
+  int num_continuous_completions_ = 0;
+  int num_continuous_completion_solutions_ = 0;
+  std::optional<size_t> last_completion_discrete_hash_;
+
+  int64_t num_trivial_infeasible_lp_constraints_ = 0;
+  int64_t num_exact_lp_reason_aborts_ = 0;
+  int64_t num_exact_dual_ray_reason_aborts_ = 0;
+  int64_t num_exact_dual_ray_not_infeasible_ = 0;
+
   int dump_index_ = 0;
+};
+
+// Solves a standalone continuous-only LP to complete an LP relaxation solution
+// whose discrete variables are already integer.
+//
+// Discrete/fixed columns are substituted out at their rounded values,
+// 1-continuous-term constraints tighten column bounds directly, and remaining
+// multi-term constraints are nudged inward by 0.5 * cont_l1 (without crossing
+// 0) so nearest-integer rounding of the continuous solution stays feasible,
+// with a single warm-started fallback pass to exact bounds if inward margins
+// cause infeasibility.
+class ContinuousLpCompleter {
+ public:
+  // Partitions `vars` into unfixed continuous columns (`is_continuous[c]` and
+  // current lb < ub) and fixed/discrete columns (clamped round(lp_values[c])).
+  // Returns false if there are no unfixed continuous columns or the discrete
+  // assignment matches `last_discrete_hash` (updated on return).
+  bool Init(absl::Span<const IntegerVariable> vars,
+            const std::vector<bool>& is_continuous,
+            absl::Span<const double> lp_values,
+            const IntegerTrail& integer_trail,
+            std::optional<size_t>& last_discrete_hash);
+
+  // Adds one linear constraint over column indices in [0, vars.size()).
+  // Returns false immediately if the discrete assignment violates the
+  // constraint or empties a continuous column's domain.
+  bool AddConstraint(
+      IntegerValue lb, IntegerValue ub, bool lb_is_trivial, bool ub_is_trivial,
+      absl::Span<const std::pair<glop::ColIndex, IntegerValue>> terms);
+
+  // Solves the continuous-only LP and writes all column values (discrete +
+  // completed continuous) into `col_values` (size vars.size()).
+  // Returns false if the LP cannot be solved to a primal-feasible point.
+  bool Solve(absl::Span<const std::pair<glop::ColIndex, IntegerValue>>
+                 integer_objective,
+             TimeLimit* time_limit, absl::BitGenRef random,
+             std::vector<int64_t>* col_values,
+             int64_t* num_simplex_iterations = nullptr);
+
+  bool IsContinuousCol(int col) const {
+    return col >= 0 && col < lp_col_of_col_.size() &&
+           lp_col_of_col_[col] != glop::kInvalidCol;
+  }
+
+  int num_continuous_cols() const { return col_lb_.size(); }
+  int num_lp_constraints() const { return lp_.num_constraints().value(); }
+
+ private:
+  struct NudgedRow {
+    glop::RowIndex row;
+    double orig_lb;
+    double orig_ub;
+  };
+
+  int num_cols_ = 0;
+  std::vector<glop::ColIndex> lp_col_of_col_;
+  std::vector<IntegerValue> discrete_val_;
+  std::vector<IntegerValue> col_lb_;
+  std::vector<IntegerValue> col_ub_;
+  std::vector<NudgedRow> nudged_rows_;
+  std::vector<std::pair<glop::ColIndex, IntegerValue>> cont_terms_;
+  glop::LinearProgram lp_;
 };
 
 // A class that stores which LP propagator is associated to each variable.

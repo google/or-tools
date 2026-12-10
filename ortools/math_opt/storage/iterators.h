@@ -66,13 +66,7 @@ class UpdateDataFieldIterator {
   }
 
   friend bool operator==(const UpdateDataFieldIterator& lhs,
-                         const UpdateDataFieldIterator& rhs) {
-    return lhs.base_iter_ == rhs.base_iter_;
-  }
-  friend bool operator!=(const UpdateDataFieldIterator& lhs,
-                         const UpdateDataFieldIterator& rhs) {
-    return lhs.base_iter_ != rhs.base_iter_;
-  }
+                         const UpdateDataFieldIterator& rhs) = default;
 
  private:
   BaseIter base_iter_;

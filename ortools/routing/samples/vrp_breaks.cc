@@ -30,11 +30,13 @@
 #include "absl/strings/str_cat.h"
 #include "ortools/base/init_google.h"
 #include "ortools/base/log_severity.h"
+#include "ortools/constraint_solver/assignment.h"
 #include "ortools/constraint_solver/constraint_solver.h"
 #include "ortools/constraint_solver/interval.h"
 #include "ortools/routing/enums.pb.h"
 #include "ortools/routing/index_manager.h"
 #include "ortools/routing/parameters.h"
+#include "ortools/routing/parameters.pb.h"
 #include "ortools/routing/routing.h"
 #include "ortools/routing/types.h"
 // [END import]

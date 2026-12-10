@@ -34,6 +34,7 @@
 #include "ortools/sat/model.h"
 #include "ortools/sat/presolve_context.h"
 #include "ortools/sat/sat_parameters.pb.h"
+#include "ortools/sat/sat_status.h"
 #include "ortools/util/sorted_interval_list.h"
 
 namespace operations_research {
@@ -42,6 +43,7 @@ namespace {
 
 using ::google::protobuf::contrib::parse_proto::ParseTestProto;
 using ::google::protobuf::contrib::parse_proto::ParseTextOrDie;
+using ::google::protobuf::contrib::parse_proto::ParseTextProtoOrDie;
 
 CpSolverResponse SolveAndCheck(
     const CpModelProto& initial_model, absl::string_view extra_parameters = "",
@@ -411,6 +413,262 @@ TEST(ReservoirExpandTest, FalseActive) {
   EXPECT_EQ(OPTIMAL, response.status());
 }
 
+TEST(ReservoirExpandTest, VariableDemandNearOverflow) {
+  // With c = kint64max / 6, the demand c * x0 + c passes
+  // PossibleIntegerOverflow() (c + 2c <= kint64max / 2), but the enforced
+  // constraint new_var - (c * x0 + c) == 0 of the expansion would not
+  // (2c + 2c > kint64max / 2). The max level is less than 2c so that the
+  // reservoir is not trivially satisfied.
+  const CpModelProto model_positive = ParseTestProto(R"pb(
+    variables { domain: [ -1, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 2500000000000000000
+        time_exprs { offset: 0 }
+        active_literals: 1
+        level_changes {
+          vars: 0
+          coeffs: 1537228672809129301
+          offset: 1537228672809129301
+        }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model_positive), "");
+  EXPECT_EQ(
+      SolveWithParameters(model_positive, "cp_model_presolve:true").status(),
+      CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(
+      SolveWithParameters(model_positive, "cp_model_presolve:false").status(),
+      CpSolverStatus::OPTIMAL);
+
+  const CpModelProto model_negative = ParseTestProto(R"pb(
+    variables { domain: [ -1, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      reservoir {
+        min_level: -2500000000000000000
+        max_level: 0
+        time_exprs { offset: 0 }
+        active_literals: 1
+        level_changes {
+          vars: 0
+          coeffs: 1537228672809129301
+          offset: -1537228672809129301
+        }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model_negative), "");
+  EXPECT_EQ(
+      SolveWithParameters(model_negative, "cp_model_presolve:true").status(),
+      CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(
+      SolveWithParameters(model_negative, "cp_model_presolve:false").status(),
+      CpSolverStatus::OPTIMAL);
+
+  // With c = kint64max / 8, the enforced constraint of the expansion passes
+  // PossibleIntegerOverflow() (2c + 2c <= kint64max / 2). The max level is
+  // again less than 2c.
+  const CpModelProto model_within_limit = ParseTestProto(R"pb(
+    variables { domain: [ -1, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 2000000000000000000
+        time_exprs { offset: 0 }
+        active_literals: 1
+        level_changes {
+          vars: 0
+          coeffs: 1152921504606846975
+          offset: 1152921504606846975
+        }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model_within_limit), "");
+  EXPECT_EQ(SolveWithParameters(model_within_limit, "cp_model_presolve:false")
+                .status(),
+            CpSolverStatus::OPTIMAL);
+}
+
+TEST(ReservoirExpandTest, CombinedSumOverflowTrueActiveVarDemands) {
+  const CpModelProto model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ 1, 2 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 1, 1 ] }
+    variables { domain: [ 1, 2 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 2500000000000000000
+        time_exprs { offset: 0 }
+        time_exprs { offset: 1 }
+        active_literals: [ 2, 2 ]
+        level_changes {
+          vars: 0
+          coeffs: 1500000000000000000
+          offset: -1500000000000000000
+        }
+        level_changes {
+          vars: 3
+          coeffs: 1500000000000000000
+          offset: -1500000000000000000
+        }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model), "");
+  EXPECT_EQ(SolveWithParameters(model, "cp_model_presolve:false").status(),
+            CpSolverStatus::OPTIMAL);
+}
+
+TEST(ReservoirExpandTest, CombinedSumOverflowPositiveFixedDemand) {
+  const CpModelProto model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ 1, 2 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 1, 1 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 3000000000000000000
+        time_exprs { offset: 0 }
+        time_exprs { offset: 1 }
+        active_literals: [ 2, 1 ]
+        level_changes {
+          vars: 0
+          coeffs: 1500000000000000000
+          offset: -1500000000000000000
+        }
+        level_changes { offset: 2000000000000000000 }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model), "");
+  EXPECT_EQ(SolveWithParameters(model, "cp_model_presolve:false").status(),
+            CpSolverStatus::OPTIMAL);
+}
+
+TEST(ReservoirExpandTest, CombinedSumOverflowNegatedFixedDemand) {
+  const CpModelProto model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ -2, -1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 1, 1 ] }
+    variables { domain: [ -2, -1 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 2500000000000000000
+        time_exprs { offset: 0 }
+        time_exprs { offset: 1 }
+        time_exprs { offset: 2 }
+        active_literals: [ 2, 2, -2 ]
+        level_changes {
+          vars: 0
+          coeffs: 1000000000000000000
+          offset: 2000000000000000000
+        }
+        level_changes {
+          vars: 3
+          coeffs: 1000000000000000000
+          offset: 2000000000000000000
+        }
+        level_changes { offset: 1000000000000000000 }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model), "");
+  EXPECT_EQ(SolveWithParameters(model, "cp_model_presolve:false").status(),
+            CpSolverStatus::OPTIMAL);
+}
+
+TEST(ReservoirExpandTest, CombinedSumOverflowOptionalVarDemand) {
+  const CpModelProto model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ 1, 2 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 1, 1 ] }
+    variables { domain: [ 0, 2000000000000000000 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 3000000000000000000
+        time_exprs { offset: 0 }
+        time_exprs { offset: 1 }
+        active_literals: [ 2, 1 ]
+        level_changes {
+          vars: 0
+          coeffs: 1500000000000000000
+          offset: -1500000000000000000
+        }
+        level_changes { vars: 3 coeffs: 1 }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model), "");
+  EXPECT_EQ(SolveWithParameters(model, "cp_model_presolve:false").status(),
+            CpSolverStatus::OPTIMAL);
+}
+
+TEST(ReservoirExpandTest, CombinedSumOverflowDomainOffsetShift) {
+  const CpModelProto model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 1, 1 ] }
+    constraints {
+      reservoir {
+        min_level: -9000000000000000000
+        max_level: 2000000000000000000
+        time_exprs { offset: 0 }
+        active_literals: [ 1 ]
+        level_changes { vars: 0 coeffs: 1 offset: 2000000000000000000 }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model), "");
+  EXPECT_EQ(SolveWithParameters(model, "cp_model_presolve:false").status(),
+            CpSolverStatus::OPTIMAL);
+}
+
+TEST(ReservoirExpandTest, EncodeCumulativeAsReservoirKeepsVariableDemands) {
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      interval {
+        start { offset: 0 }
+        end { offset: 1 }
+        size { offset: 1 }
+      }
+    }
+    constraints {
+      interval {
+        start { offset: 0 }
+        end { offset: 1 }
+        size { offset: 1 }
+      }
+    }
+    constraints {
+      cumulative {
+        capacity { offset: 1 }
+        intervals: [ 0, 1 ]
+        demands { vars: 0 coeffs: 1 }
+        demands { vars: 1 coeffs: 1 }
+      }
+    }
+  )pb");
+  absl::btree_set<std::vector<int>> solutions;
+  const CpSolverResponse response = SolveAndCheck(
+      initial_model,
+      "cp_model_presolve:false, encode_cumulative_as_reservoir:true, "
+      "expand_reservoir_using_circuit:false",
+      &solutions);
+  EXPECT_EQ(OPTIMAL, response.status());
+  const absl::btree_set<std::vector<int>> expected{{0, 0}, {0, 1}, {1, 0}};
+  EXPECT_EQ(solutions, expected);
+}
+
 TEST(ReservoirExpandTest, ExpandReservoirUsingCircuitPreservesSolutionHint) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 1 ] }
@@ -482,6 +740,34 @@ TEST(ReservoirExpandTest, ExpandReservoirUsingCircuitWithEnforcementLiteral) {
   EXPECT_EQ(2 + 2 * 2, solutions.size());
 }
 
+TEST(ReservoirExpandTest,
+     ExpandReservoirUsingCircuitWithoutActiveLiteralsAndWithHint) {
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 1
+        time_exprs { offset: 0 }
+        time_exprs { vars: 0 coeffs: 1 }
+        level_changes { offset: 1 }
+        level_changes { offset: -1 }
+      }
+    }
+    solution_hint {
+      vars: [ 0 ]
+      values: [ 1 ]
+    }
+  )pb");
+  absl::btree_set<std::vector<int>> solutions;
+  const CpSolverResponse response = SolveAndCheck(
+      initial_model,
+      "expand_reservoir_using_circuit:true cp_model_presolve:false",
+      &solutions);
+  EXPECT_EQ(OPTIMAL, response.status());
+  EXPECT_EQ(solutions.size(), 2);
+}
+
 TEST(ReservoirExpandTest, ExpandReservoirUsingSumWithEnforcementLiteral) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 1 ] }
@@ -510,6 +796,71 @@ TEST(ReservoirExpandTest, ExpandReservoirUsingSumWithEnforcementLiteral) {
   // There is a single solution when the constraint is enforced. Otherwise
   // all the variable values are possible.
   EXPECT_EQ(1 + 2 * 2, solutions.size());
+}
+
+TEST(ReservoirExpandTest, NegatedActiveLiteralsPreserveHint) {
+  {
+    const CpModelProto initial_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        reservoir {
+          min_level: -1
+          max_level: 1
+          time_exprs { offset: 0 }
+          time_exprs { offset: 1 }
+          level_changes { offset: 1 }
+          level_changes { offset: -2 }
+          active_literals: [ -1, -1 ]
+        }
+      }
+      solution_hint { vars: 0 values: 0 }
+    )pb");
+    const CpSolverResponse response =
+        SolveAndCheck(initial_model, "cp_model_presolve:false");
+    EXPECT_EQ(OPTIMAL, response.status());
+  }
+  {
+    const CpModelProto initial_model = ParseTestProto(R"pb(
+      variables {
+        name: "x"
+        domain: [ 0, 1 ]
+      }
+      variables {
+        name: "y"
+        domain: [ 0, 1 ]
+      }
+      constraints {
+        reservoir {
+          min_level: -4
+          max_level: 4
+          time_exprs { offset: 0 }
+          time_exprs { offset: 0 }
+          time_exprs { offset: 4 }
+          time_exprs { offset: 0 }
+          level_changes { offset: -3 }
+          level_changes { offset: -1 }
+          level_changes { offset: 2 }
+          level_changes { offset: -2 }
+          active_literals: [ 0, 1, 0, -1 ]
+        }
+      }
+      objective {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+      }
+      solution_hint {
+        vars: [ 0, 1 ]
+        values: [ 0, 1 ]
+      }
+    )pb");
+    Model model;
+    SatParameters params;
+    params.set_num_workers(1);
+    params.set_debug_crash_if_presolve_breaks_hint(true);
+    model.Add(NewSatParameters(params));
+    const CpSolverResponse response = SolveCpModel(initial_model, &model);
+    EXPECT_EQ(OPTIMAL, response.status());
+  }
 }
 
 TEST(IntModExpandTest, FzTest) {
@@ -657,7 +1008,7 @@ TEST(IntProdExpandTest, EnforcementLiterals) {
   )pb");
   Model model;
   PresolveContext context(&model, &initial_model, nullptr);
-  ExpandCpModel(&context);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
 
   const CpModelProto expected_model = ParseTestProto(R"pb(
     variables { name: "b" domain: 0 domain: 1 }
@@ -678,8 +1029,8 @@ TEST(IntProdExpandTest, EnforcementLiterals) {
       enforcement_literal: 0
       int_prod {
         target { offset: 27 }
-        exprs { vars: 4 coeffs: 1 }
         exprs { vars: 3 coeffs: 1 }
+        exprs { vars: 4 coeffs: 1 }
       }
     })pb");
   EXPECT_THAT(initial_model, testing::EqualsProto(expected_model));
@@ -1089,6 +1440,226 @@ TEST(ElementExpandTest, ConstantArrayWithEnforcementLiteral) {
   EXPECT_EQ(found_solutions, expected);
 }
 
+TEST(ElementExpandTest,
+     EnforcedVariableElementWithLargeIndexDomainAndUnusedTarget) {
+  // Regression test for enforced element with a huge index domain and a unique
+  // removable target variable. The index domain is such that max(0, UB) -
+  // min(0, LB) <= kint64max / 2.
+  const CpModelProto fuzzer_model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables {
+      domain: [
+        -2148831703394303963,
+        2147483649,
+        2462198892542177682,
+        2462198892542177682
+      ]
+    }
+    variables { domain: [ -1, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 50 ] }
+    constraints {
+      enforcement_literal: [ 3, 0 ]
+      element {
+        index: 1
+        target: 2
+        vars: [ 4, 4, 4, 4, 4, 4 ]
+      }
+    }
+    constraints {
+      reservoir {
+        min_level: -1267215284737095731
+        max_level: 2
+        time_exprs { offset: 1 }
+        active_literals: -1
+        level_changes { vars: 3 coeffs: 1 offset: -876796315928551468 }
+      }
+    }
+    floating_point_objective {
+      vars: [ 2, 1 ]
+      coeffs: [ 0.49723353194748354, 1 ]
+      offset: -0.47945893537471951
+    }
+  )pb");
+
+  const CpSolverResponse fuzzer_response =
+      SolveAndCheck(fuzzer_model,
+                    "enumerate_all_solutions:false "
+                    "keep_all_feasible_solutions_in_presolve:false");
+  EXPECT_EQ(fuzzer_response.status(), CpSolverStatus::OPTIMAL);
+
+  CpModelProto model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ -1000000000000, 10 ] }
+    variables { domain: [ -1, 1 ] }
+    variables { domain: [ 0, 50 ] }
+    constraints {
+      enforcement_literal: 0
+      element {
+        index: 1
+        target: 2
+        vars: [ 3, 3, 3, 3, 3, 3 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 3 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 0, 10 ]
+      }
+    }
+    objective {
+      vars: [ 1 ]
+      coeffs: [ -1 ]
+    }
+  )pb");
+
+  const CpSolverResponse unenforced_opt =
+      SolveAndCheck(model,
+                    "enumerate_all_solutions:false "
+                    "keep_all_feasible_solutions_in_presolve:false");
+  ASSERT_EQ(unenforced_opt.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(unenforced_opt.solution(0), 0);
+  EXPECT_EQ(unenforced_opt.solution(1), 10);
+
+  *model.mutable_objective() = ParseTextProtoOrDie(R"pb(
+    vars: [ 0, 1 ]
+    coeffs: [ -100, -1 ]
+  )pb");
+  const CpSolverResponse enforced_opt =
+      SolveAndCheck(model,
+                    "enumerate_all_solutions:false "
+                    "keep_all_feasible_solutions_in_presolve:false");
+  ASSERT_EQ(enforced_opt.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(enforced_opt.solution(0), 1);
+  EXPECT_EQ(enforced_opt.solution(1), 5);
+  EXPECT_GE(enforced_opt.solution(3), 0);
+  EXPECT_LE(enforced_opt.solution(3), 1);
+  EXPECT_EQ(enforced_opt.solution(2), enforced_opt.solution(3));
+}
+
+TEST(ElementExpandTest, EnforcedVariableElementWithUnusedIndex) {
+  const CpModelProto initial_model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ -1000000000000, 10 ] }
+    variables { domain: [ 1, 2 ] }
+    variables { domain: [ 3, 4 ] }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      enforcement_literal: 4
+      element {
+        index: 0
+        vars: [ 1, 2 ]
+        target: 3
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 1, 2, 3, 4 ]
+        coeffs: [ 1, 1, 1, 1 ]
+        domain: [ 0, 6 ]
+      }
+    }
+    solution_hint {
+      vars: [ 0, 1, 2, 3, 4 ]
+      values: [ -5, 1, 3, 0, 0 ]
+    }
+    objective {
+      vars: [ 4 ]
+      coeffs: [ -1 ]
+    }
+  )pb");
+
+  const CpSolverResponse response =
+      SolveAndCheck(initial_model,
+                    "enumerate_all_solutions:false "
+                    "keep_all_feasible_solutions_in_presolve:false");
+  ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.solution(4), 1);
+  EXPECT_EQ(response.solution(0), 0);
+  EXPECT_EQ(response.solution(1), 1);
+  EXPECT_EQ(response.solution(3), 1);
+}
+
+TEST(ElementExpandTest, UnenforcedVariableElementWithUnusedIndex) {
+  const CpModelProto initial_model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ 1, 5 ] }
+    variables { domain: [ 1, 2 ] }
+    variables { domain: [ 4, 5 ] }
+    variables { domain: [ 7, 8 ] }
+    variables { domain: [ 0, 10 ] }
+    constraints {
+      element {
+        linear_index { vars: 0 coeffs: 1 offset: -2 }
+        linear_target { vars: 4 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        exprs { vars: 3 coeffs: 1 }
+      }
+    }
+    solution_hint {
+      vars: [ 0, 1, 2, 3, 4 ]
+      values: [ 3, 1, 5, 7, 5 ]
+    }
+    objective {
+      vars: [ 4 ]
+      coeffs: [ -1 ]
+    }
+  )pb");
+
+  const CpSolverResponse response =
+      SolveAndCheck(initial_model,
+                    "enumerate_all_solutions:false "
+                    "keep_all_feasible_solutions_in_presolve:false");
+  ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.solution(0), 4);
+  EXPECT_EQ(response.solution(3), 8);
+  EXPECT_EQ(response.solution(4), 8);
+
+  CpModelProto shared_index_model = initial_model;
+  shared_index_model.clear_solution_hint();
+  shared_index_model.clear_objective();
+  ConstraintProto* const index_lb = shared_index_model.add_constraints();
+  index_lb->mutable_linear()->add_vars(0);
+  index_lb->mutable_linear()->add_coeffs(1);
+  index_lb->mutable_linear()->add_domain(3);
+  index_lb->mutable_linear()->add_domain(5);
+  absl::btree_set<std::vector<int>> found_solutions;
+  const CpSolverResponse enum_response =
+      SolveAndCheck(shared_index_model, "", &found_solutions);
+  EXPECT_EQ(enum_response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(found_solutions.size(), 16);
+}
+
+TEST(ElementExpandTest, EnforcedVariableElementWithTargetAsEnforcementLiteral) {
+  const CpModelProto initial_model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    constraints {
+      enforcement_literal: 0
+      element {
+        index: 1
+        target: 0
+        vars: [ 2, 3 ]
+      }
+    }
+  )pb");
+
+  absl::btree_set<std::vector<int>> found_solutions;
+  const CpSolverResponse response =
+      SolveAndCheck(initial_model, "", &found_solutions);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(found_solutions.size(), 24);
+
+  const CpSolverResponse presolve_response =
+      SolveAndCheck(initial_model,
+                    "enumerate_all_solutions:false "
+                    "keep_all_feasible_solutions_in_presolve:false");
+  EXPECT_EQ(presolve_response.status(), CpSolverStatus::OPTIMAL);
+}
+
 TEST(AutomatonExpandTest, NonogramRule) {
   // Accept sequences with 3 '1', then 2 '1', then 1 '1', separated by at least
   // one '0'.
@@ -1327,7 +1898,7 @@ TEST(AutomatonExpandTest, EverythingZero) {
   )pb");
   Model model;
   PresolveContext context(&model, &initial_model, nullptr);
-  ExpandCpModel(&context);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
 
   const CpModelProto expected_model = ParseTestProto(R"pb(
     variables { domain: 0 domain: 0 }
@@ -1362,39 +1933,43 @@ TEST(AutomatonExpandTest, EverythingZeroWithEnforcementLiteral) {
   )pb");
   Model model;
   PresolveContext context(&model, &initial_model, nullptr);
-  ExpandCpModel(&context);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
 
   const CpModelProto expected_model = ParseTestProto(R"pb(
-    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 0 ] }
     variables { domain: [ 0, 1 ] }
     variables { domain: [ 0, 1 ] }
     constraints {}
-    constraints {
-      enforcement_literal: 0
-      linear {
-        vars: 0
-        coeffs: 1
-        domain: [ 0, 0 ]
-      }
-    }
-    constraints {
-      enforcement_literal: 0
-      linear {
-        vars: 1
-        coeffs: 1
-        domain: [ 0, 0 ]
-      }
-    }
-    constraints {
-      enforcement_literal: 0
-      linear {
-        vars: 2
-        coeffs: 1
-        domain: [ 0, 0 ]
-      }
-    }
+    constraints {}
   )pb");
   EXPECT_THAT(initial_model, testing::EqualsProto(expected_model));
+}
+
+TEST(AutomatonExpandTest, EnforcedAutomatonPreservesHintWhenUnenforced) {
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 2 ] }
+    constraints {
+      enforcement_literal: 0
+      automaton {
+        starting_state: 0
+        final_states: [ 0 ]
+        transition_tail: [ 0, 0 ]
+        transition_head: [ 0, 0 ]
+        transition_label: [ 0, 1 ]
+        exprs { vars: 1 coeffs: 1 }
+      }
+    }
+    solution_hint {
+      vars: [ 0, 1 ]
+      values: [ 0, 2 ]
+    }
+  )pb");
+  absl::btree_set<std::vector<int>> solutions;
+  const CpSolverResponse response =
+      SolveAndCheck(initial_model, "cp_model_presolve:false", &solutions);
+  EXPECT_EQ(OPTIMAL, response.status());
+  EXPECT_EQ(solutions.size(), 5);
 }
 
 TEST(AutomatonExpandTest, LoopingAutomatonMultipleFinalStates) {
@@ -1940,6 +2515,163 @@ TEST(ExpandTableTest, UnsatNegatedTable) {
   EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
 }
 
+TEST(ExpandTableTest, TableWithUniqueCostVariable) {
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    variables {
+      name: "x0"
+      domain: [ 0, 2 ]
+    }
+    variables {
+      name: "x1"
+      domain: [ 0, 2 ]
+    }
+    variables {
+      name: "u0"
+      domain: [ 0, 100 ]
+    }
+    variables {
+      name: "c01"
+      domain: [ 0, 100 ]
+    }
+    constraints {
+      # Unary cost table: u0 = cost(x0)
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        values: [ 0, 10, 1, 5, 2, 20 ]
+      }
+    }
+    constraints {
+      # Pairwise cost table: c01 = cost(x0, x1)
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 3 coeffs: 1 }
+        values: [
+          0,  0, 30, 0,  1, 15, 0,  2, 40, 1,  0, 25, 1, 1,
+          50, 1, 2,  10, 2, 0,  12, 2, 1,  18, 2, 2,  35
+        ]
+      }
+    }
+    objective {
+      vars: [ 2, 3 ]
+      coeffs: [ 1, 1 ]
+    }
+  )pb");
+
+  const CpSolverResponse response = Solve(model_proto);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 15);
+  EXPECT_EQ(response.solution(0), 1);   // x0
+  EXPECT_EQ(response.solution(1), 2);   // x1
+  EXPECT_EQ(response.solution(2), 5);   // u0
+  EXPECT_EQ(response.solution(3), 10);  // c01
+}
+
+TEST(ExpandTableTest,
+     TableWithUniqueCostVariableAndConstrainingObjectiveDomain) {
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    variables {
+      name: "x"
+      domain: [ 0, 2 ]
+    }
+    variables {
+      name: "y"
+      domain: [ 0, 2 ]
+    }
+    variables {
+      name: "c1"
+      domain: [ 10, 20 ]
+    }
+    variables {
+      name: "c2"
+      domain: [ 10, 20 ]
+    }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        values: [ 0, 10, 0, 20, 2, 10, 2, 15 ]
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 3 coeffs: 1 }
+        values: [ 0, 10, 0, 15, 2, 10, 2, 12 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 2, 2 ]
+      }
+    }
+    objective {
+      vars: [ 2, 3 ]
+      coeffs: [ 1, 1 ]
+      domain: [ 30, 35 ]
+    }
+  )pb");
+
+  const CpSolverResponse response = Solve(model_proto);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 30);
+}
+
+TEST(ExpandTableTest, FixedCol0WithCostTableAnyCompression) {
+  // x0 is fixed to 0, while x1..x3 vary in [0, 2] with a cost variable c.
+  // Tuples (0, *, 1, 2, 10), (0, 2, *, 1, 10), (0, 1, 2, *, 10) forbid
+  // (0, 0, 0, 0), so objective 0 must NOT be accepted.
+  CpModelProto model_proto;
+  model_proto.add_variables()->add_domain(0);
+  model_proto.mutable_variables(0)->add_domain(0);
+  for (int i = 0; i < 3; ++i) {
+    auto* v = model_proto.add_variables();
+    v->add_domain(0);
+    v->add_domain(2);
+  }
+  auto* cost_var = model_proto.add_variables();
+  cost_var->add_domain(0);
+  cost_var->add_domain(100);
+
+  auto* table = model_proto.add_constraints()->mutable_table();
+  for (int i = 0; i < 5; ++i) {
+    auto* expr = table->add_exprs();
+    expr->add_vars(i);
+    expr->add_coeffs(1);
+  }
+  for (int a = 0; a <= 2; ++a) {
+    for (int t : {1, 2}) {
+      // (0, a, 1, 2, 10)
+      table->add_values(0);
+      table->add_values(a);
+      table->add_values(1);
+      table->add_values(2);
+      table->add_values(t * 10);
+    }
+    // (0, 2, a, 1, 10)
+    table->add_values(0);
+    table->add_values(2);
+    table->add_values(a);
+    table->add_values(1);
+    table->add_values(10);
+    // (0, 1, 2, a, 10)
+    table->add_values(0);
+    table->add_values(1);
+    table->add_values(2);
+    table->add_values(a);
+    table->add_values(10);
+  }
+  model_proto.mutable_objective()->add_vars(4);
+  model_proto.mutable_objective()->add_coeffs(1);
+
+  const CpSolverResponse response = Solve(model_proto);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 10);
+}
+
 TEST(ExpandAllDiffTest, Permutation) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 2 ] }
@@ -1979,8 +2711,8 @@ TEST(ExpandAllDiffTest, GoldenTestWithEnforcementLiteral) {
     })pb");
   Model model;
   PresolveContext context(&model, &initial_model, nullptr);
-  context.InitializeNewDomains();
-  ExpandCpModel(&context);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
 
   const CpModelProto expected_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 1 ] }
@@ -1988,14 +2720,7 @@ TEST(ExpandAllDiffTest, GoldenTestWithEnforcementLiteral) {
     variables { domain: [ 0, 1 ] }
     variables { domain: [ 0, 1 ] }
     constraints {}
-    constraints {
-      enforcement_literal: -1
-      linear {
-        vars: 1
-        coeffs: -1
-        domain: [ -1, 0 ]
-      }
-    }
+    constraints {}
     constraints {
       enforcement_literal: -1
       linear {
@@ -2012,16 +2737,490 @@ TEST(ExpandAllDiffTest, GoldenTestWithEnforcementLiteral) {
         domain: [ 0, 1 ]
       }
     }
+    constraints {}
+  )pb");
+  EXPECT_THAT(initial_model, testing::EqualsProto(expected_model));
+}
+
+TEST(ExpandAllDiffTest, KeepsAndDoesNotExpandWhenOnlyBoundsAreUsed) {
+  CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
     constraints {
-      enforcement_literal: -1
+      all_diff {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+      }
+    }
+    constraints {
       linear {
-        vars: 3
-        coeffs: -1
-        domain: [ -1, 0 ]
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 2, 3 ]
+        domain: [ 0, 10 ]
       }
     }
   )pb");
-  EXPECT_THAT(initial_model, testing::EqualsProto(expected_model));
+  Model model;
+  PresolveContext context(&model, &initial_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
+
+  bool has_all_diff = false;
+  bool has_at_most_one = false;
+  for (const ConstraintProto& ct : initial_model.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kAllDiff) has_all_diff = true;
+    if (ct.constraint_case() == ConstraintProto::kAtMostOne) {
+      has_at_most_one = true;
+    }
+  }
+  EXPECT_TRUE(has_all_diff);
+  EXPECT_FALSE(has_at_most_one);
+}
+
+TEST(ExpandAllDiffTest, ExpandsWhenTableAndLinear3AreUsed) {
+  CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    constraints {
+      all_diff {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 2, 3 ]
+        domain: [ 0, 10 ]
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        values: [ 0, 1, 1, 2, 2, 3, 3, 0 ]
+      }
+    }
+  )pb");
+  Model model;
+  PresolveContext context(&model, &initial_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
+
+  bool has_all_diff = false;
+  int num_exactly_one = 0;
+  for (const ConstraintProto& ct : initial_model.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kAllDiff) has_all_diff = true;
+    if (ct.constraint_case() == ConstraintProto::kExactlyOne) {
+      ++num_exactly_one;
+    }
+  }
+  EXPECT_FALSE(has_all_diff);
+  // 4 value constraints with slack + 1 exactly_one over the 4 slack variables.
+  EXPECT_EQ(num_exactly_one, 5);
+}
+
+TEST(ExpandAllDiffTest, ExpandsWithConstantArrayElementTargetAndLinear) {
+  CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    constraints {
+      all_diff {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 2, 3 ]
+        domain: [ 0, 10 ]
+      }
+    }
+    constraints {
+      element {
+        linear_index { vars: 3 coeffs: 1 }
+        linear_target { vars: 0 coeffs: 1 }
+        exprs { offset: 0 }
+        exprs { offset: 1 }
+        exprs { offset: 2 }
+      }
+    }
+    constraints {
+      element {
+        linear_index { vars: 4 coeffs: 1 }
+        linear_target { vars: 1 coeffs: 1 }
+        exprs { offset: 1 }
+        exprs { offset: 2 }
+        exprs { offset: 3 }
+      }
+    }
+  )pb");
+  Model model;
+  PresolveContext context(&model, &initial_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
+
+  bool has_all_diff = false;
+  int num_exactly_one = 0;
+  for (const ConstraintProto& ct : initial_model.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kAllDiff) has_all_diff = true;
+    if (ct.constraint_case() == ConstraintProto::kExactlyOne) {
+      ++num_exactly_one;
+    }
+  }
+  EXPECT_FALSE(has_all_diff);
+  // 4 value constraints with slack + 1 exactly_one over the 4 slack variables.
+  EXPECT_EQ(num_exactly_one, 5);
+}
+
+TEST(ExpandAllDiffTest, DoesNotExpandUnencodedNearPermutationWithLinear2) {
+  CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    constraints {
+      all_diff {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 3, 3 ]
+      }
+    }
+  )pb");
+  Model model;
+  PresolveContext context(&model, &initial_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
+
+  bool has_all_diff = false;
+  int num_exactly_one = 0;
+  for (const ConstraintProto& ct : initial_model.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kAllDiff) has_all_diff = true;
+    if (ct.constraint_case() == ConstraintProto::kExactlyOne) {
+      ++num_exactly_one;
+    }
+  }
+  EXPECT_TRUE(has_all_diff);
+  EXPECT_EQ(num_exactly_one, 0);
+}
+
+TEST(ExpandAllDiffTest, NearPermutationAddsSlacksAndLinearCardinality) {
+  CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 4 ] }
+    variables { domain: [ 0, 4 ] }
+    variables { domain: [ 0, 4 ] }
+    constraints {
+      all_diff {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        values: [ 0, 1, 1, 2, 2, 3, 3, 4, 4, 0 ]
+      }
+    }
+    solution_hint {
+      vars: [ 0, 1, 2 ]
+      values: [ 0, 2, 4 ]
+    }
+  )pb");
+  SolutionCrushProto crush_proto;
+  Model model;
+  PresolveContext context(&model, &initial_model, nullptr, &crush_proto);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  context.LoadAndClampSolutionHint();
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
+
+  int num_exactly_one = 0;
+  bool has_slack_sum = false;
+  for (const ConstraintProto& ct : initial_model.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kExactlyOne) {
+      ++num_exactly_one;
+    } else if (ct.constraint_case() == ConstraintProto::kLinear &&
+               ct.linear().vars_size() == 5 && ct.linear().domain_size() == 2 &&
+               ct.linear().domain(0) == 2 && ct.linear().domain(1) == 2) {
+      has_slack_sum = true;
+    }
+  }
+  EXPECT_EQ(num_exactly_one, 5);
+  EXPECT_TRUE(has_slack_sum);
+}
+
+TEST(ExpandAllDiffTest, ExpandsAndDoesNotKeepPermutationEvenWithLinear3) {
+  CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    constraints {
+      all_diff {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        values: [ 0, 1, 1, 2, 2, 0 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 2, 3 ]
+        domain: [ 0, 10 ]
+      }
+    }
+  )pb");
+  Model model;
+  PresolveContext context(&model, &initial_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
+
+  bool has_all_diff = false;
+  bool has_exactly_one = false;
+  for (const ConstraintProto& ct : initial_model.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kAllDiff) has_all_diff = true;
+    if (ct.constraint_case() == ConstraintProto::kExactlyOne) {
+      has_exactly_one = true;
+    }
+  }
+  EXPECT_FALSE(has_all_diff);
+  EXPECT_TRUE(has_exactly_one);
+}
+
+TEST(ExpandAllDiffTest, DoesNotKeepLargerExpandedAllDiff) {
+  CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 15 ] }
+    variables { domain: [ 0, 15 ] }
+    variables { domain: [ 0, 15 ] }
+    variables { domain: [ 0, 15 ] }
+    variables { domain: [ 0, 15 ] }
+    constraints {
+      all_diff {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        exprs { vars: 3 coeffs: 1 }
+        exprs { vars: 4 coeffs: 1 }
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        values: [ 0, 1, 2, 1, 2, 0 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 2, 3 ]
+        domain: [ 0, 10 ]
+      }
+    }
+  )pb");
+  Model model;
+  PresolveContext context(&model, &initial_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
+
+  bool has_all_diff = false;
+  bool has_at_most_one = false;
+  for (const ConstraintProto& ct : initial_model.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kAllDiff) has_all_diff = true;
+    if (ct.constraint_case() == ConstraintProto::kAtMostOne) {
+      has_at_most_one = true;
+    }
+  }
+  EXPECT_FALSE(has_all_diff);
+  EXPECT_TRUE(has_at_most_one);
+}
+
+TEST(ExpandAllDiffTest, DoesNotExpandUnencodedPermutation) {
+  CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    constraints {
+      all_diff {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        exprs { vars: 3 coeffs: 1 }
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        values: [ 0, 1, 1, 2, 2, 3, 3, 0 ]
+      }
+    }
+  )pb");
+  Model model;
+  PresolveContext context(&model, &initial_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
+
+  bool has_all_diff = false;
+  bool has_exactly_one = false;
+  for (const ConstraintProto& ct : initial_model.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kAllDiff) has_all_diff = true;
+    if (ct.constraint_case() == ConstraintProto::kExactlyOne) {
+      has_exactly_one = true;
+    }
+  }
+  // 2 of 4 variables fully encoded => sum_encoded_values == sum_domain_sizes /
+  // 2, which is not strictly greater than half.
+  EXPECT_TRUE(has_all_diff);
+  EXPECT_FALSE(has_exactly_one);
+}
+
+TEST(ExpandAllDiffTest, ExpandsUnencodedIntersectingPermutations) {
+  CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    constraints {
+      all_diff {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+      }
+    }
+    constraints {
+      all_diff {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 3 coeffs: 1 }
+      }
+    }
+    constraints {
+      all_diff {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 4 coeffs: 1 }
+      }
+    }
+  )pb");
+  Model model;
+  PresolveContext context(&model, &initial_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
+
+  bool has_all_diff = false;
+  bool has_exactly_one = false;
+  for (const ConstraintProto& ct : initial_model.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kAllDiff) has_all_diff = true;
+    if (ct.constraint_case() == ConstraintProto::kExactlyOne) {
+      has_exactly_one = true;
+    }
+  }
+  EXPECT_FALSE(has_all_diff);
+  EXPECT_TRUE(has_exactly_one);
+}
+
+TEST(ExpandAllDiffTest, NearPermutationAccountsForEmptyValueDomains) {
+  CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 4, 5 ] }
+    variables { domain: [ 4, 5 ] }
+    constraints {
+      all_diff {
+        exprs { offset: 0 }
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 0 coeffs: 1 offset: 2 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        values: [ 1, 4, 5 ]
+      }
+    }
+  )pb");
+  Model model;
+  PresolveContext context(&model, &initial_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
+  // Value 2 becomes empty after propagating fixed 0 onto var 0, consuming the
+  // single slack so slacks for 4 and 5 must both be false (feasible: y=1, z=4,
+  // w=5).
+  for (const ConstraintProto& ct : initial_model.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kExactlyOne) {
+      for (const int lit : ct.exactly_one().literals()) {
+        if (lit >= 3) {
+          EXPECT_FALSE(context.LiteralIsTrue(lit));
+        }
+      }
+    }
+  }
+}
+
+TEST(ExpandAllDiffTest, DoesNotExpandLargeDomainAllDiff) {
+  CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 40 ] }
+    variables { domain: [ 0, 40 ] }
+    variables { domain: [ 0, 40 ] }
+    constraints {
+      all_diff {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        values: [ 0, 1, 1, 2, 2, 0 ]
+      }
+    }
+  )pb");
+  Model model;
+  PresolveContext context(&model, &initial_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
+
+  bool has_all_diff = false;
+  bool has_at_most_one = false;
+  for (const ConstraintProto& ct : initial_model.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kAllDiff) has_all_diff = true;
+    if (ct.constraint_case() == ConstraintProto::kAtMostOne) {
+      has_at_most_one = true;
+    }
+  }
+  EXPECT_TRUE(has_all_diff);
+  EXPECT_FALSE(has_at_most_one);
 }
 
 TEST(ExpandInverseTest, CountInvolution) {
@@ -2198,6 +3397,60 @@ TEST(TableExpandTest, UsedToFail) {
   EXPECT_EQ(INFEASIBLE, response.status());
 }
 
+TEST(TableExpandTest, LargeInt64ValuesInEnforcedTable) {
+  // Value 3000000000 exceeds INT32_MAX; truncating to int32_t falls outside the
+  // variable domain and would falsely forbid the enforced tuple.
+  const CpModelProto out_of_domain_truncation_model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 3000000000, 3000000001 ] }
+    constraints {
+      enforcement_literal: -1
+      table {
+        exprs { vars: 1 coeffs: 1 }
+        values: 3000000000
+      }
+    }
+    objective { vars: 0 coeffs: 1 }
+  )pb");
+  const CpSolverResponse out_of_domain_response = SolveWithParameters(
+      out_of_domain_truncation_model, "cp_model_presolve:false");
+  ASSERT_EQ(out_of_domain_response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(out_of_domain_response.solution(0), 0);
+  EXPECT_EQ(out_of_domain_response.solution(1), 3000000000);
+
+  // Value -1966646743685194926 truncates to int32_t -1343404206, which lies
+  // inside variable 1's domain and used to produce an infeasible solution when
+  // presolve was disabled.
+  const CpModelProto in_domain_truncation_model = ParseTextProtoOrDie(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables {
+      domain: [
+        -2000000000000000000,
+        1,
+        2000000000000000000,
+        2000000000000000001
+      ]
+    }
+    constraints {
+      enforcement_literal: -1
+      table { vars: 1 values: -1966646743685194926 }
+    }
+    search_strategy {
+      variable_selection_strategy: CHOOSE_LOWEST_MIN
+      exprs { offset: 152611499891835901 }
+    }
+    floating_point_objective { vars: 1 coeffs: 1 offset: 5.2570550136088467 }
+  )pb");
+  EXPECT_EQ(
+      SolveWithParameters(in_domain_truncation_model, "cp_model_presolve:true")
+          .status(),
+      CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(
+      SolveWithParameters(in_domain_truncation_model, "cp_model_presolve:false")
+          .status(),
+      CpSolverStatus::OPTIMAL);
+}
+
 TEST(LinMaxExpansionTest, SimpleEnumeration) {
   CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 5 ] }
@@ -2239,7 +3492,7 @@ TEST(LinMaxExpansionTest, GoldenTest) {
   Model model;
   model.GetOrCreate<SatParameters>()->set_max_lin_max_size_for_expansion(4);
   PresolveContext context(&model, &initial_model, nullptr);
-  ExpandCpModel(&context);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
 
   const CpModelProto expected_model = ParseTestProto(R"pb(
     variables { domain: 0 domain: 5 }
@@ -2248,18 +3501,46 @@ TEST(LinMaxExpansionTest, GoldenTest) {
     variables { domain: 0 domain: 1 }
     constraints {}
     constraints {
-      linear { vars: 0 vars: 1 coeffs: 1 coeffs: -2 domain: -1 domain: 5 }
+      linear {
+        vars: 0
+        vars: 1
+        coeffs: 1
+        coeffs: -2
+        domain: -1
+        domain: 4611686018427387903
+      }
     }
     constraints {
-      linear { vars: 0 vars: 2 coeffs: 1 coeffs: -1 domain: -4 domain: 5 }
+      linear {
+        vars: 0
+        vars: 2
+        coeffs: 1
+        coeffs: -1
+        domain: -4
+        domain: 4611686018427387903
+      }
     }
     constraints {
       enforcement_literal: 3
-      linear { vars: 0 vars: 1 coeffs: 1 coeffs: -2 domain: -10 domain: -1 }
+      linear {
+        vars: 0
+        vars: 1
+        coeffs: 1
+        coeffs: -2
+        domain: -4611686018427387903
+        domain: -1
+      }
     }
     constraints {
       enforcement_literal: -4
-      linear { vars: 0 vars: 2 coeffs: 1 coeffs: -1 domain: -6 domain: -4 }
+      linear {
+        vars: 0
+        vars: 2
+        coeffs: 1
+        coeffs: -1
+        domain: -4611686018427387903
+        domain: -4
+      }
     }
   )pb");
   EXPECT_THAT(initial_model, testing::EqualsProto(expected_model));
@@ -2283,7 +3564,7 @@ TEST(LinMaxExpansionTest, GoldenTestWithEnforcementLiterals) {
   Model model;
   model.GetOrCreate<SatParameters>()->set_max_lin_max_size_for_expansion(4);
   PresolveContext context(&model, &initial_model, nullptr);
-  ExpandCpModel(&context);
+  EXPECT_EQ(ExpandCpModel(&context), kOk);
 
   const CpModelProto expected_model = ParseTestProto(R"pb(
     variables { domain: 0 domain: 5 }
@@ -2295,11 +3576,25 @@ TEST(LinMaxExpansionTest, GoldenTestWithEnforcementLiterals) {
     constraints {}
     constraints {
       enforcement_literal: 3
-      linear { vars: 0 vars: 1 coeffs: 1 coeffs: -2 domain: -1 domain: 5 }
+      linear {
+        vars: 0
+        vars: 1
+        coeffs: 1
+        coeffs: -2
+        domain: -1
+        domain: 4611686018427387903
+      }
     }
     constraints {
       enforcement_literal: 3
-      linear { vars: 0 vars: 2 coeffs: 1 coeffs: -1 domain: -4 domain: 5 }
+      linear {
+        vars: 0
+        vars: 2
+        coeffs: 1
+        coeffs: -1
+        domain: -4
+        domain: 4611686018427387903
+      }
     }
     constraints {
       enforcement_literal: 3
@@ -2311,11 +3606,25 @@ TEST(LinMaxExpansionTest, GoldenTestWithEnforcementLiterals) {
     }
     constraints {
       enforcement_literal: 4
-      linear { vars: 0 vars: 1 coeffs: 1 coeffs: -2 domain: -10 domain: -1 }
+      linear {
+        vars: 0
+        vars: 1
+        coeffs: 1
+        coeffs: -2
+        domain: -4611686018427387903
+        domain: -1
+      }
     }
     constraints {
       enforcement_literal: 5
-      linear { vars: 0 vars: 2 coeffs: 1 coeffs: -1 domain: -6 domain: -4 }
+      linear {
+        vars: 0
+        vars: 2
+        coeffs: 1
+        coeffs: -1
+        domain: -4611686018427387903
+        domain: -4
+      }
     }
   )pb");
   EXPECT_THAT(initial_model, testing::EqualsProto(expected_model));
@@ -2372,7 +3681,7 @@ TEST(FinalExpansionForLinearConstraintTest, ComplexLinearExpansion) {
   Model model;
   PresolveContext context(&model, &initial_model, nullptr);
 
-  context.InitializeNewDomains();
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
   context.LoadAndClampSolutionHint();
 
   FinalExpansionForLinearConstraint(&context);
@@ -2443,7 +3752,7 @@ TEST(FinalExpansionForLinearConstraintTest, ComplexLinearExpansionWithInteger) {
       ->set_encode_complex_linear_constraint_with_integer(true);
   PresolveContext context(&model, &initial_model, nullptr);
 
-  context.InitializeNewDomains();
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
   context.LoadAndClampSolutionHint();
 
   FinalExpansionForLinearConstraint(&context);
@@ -2496,7 +3805,7 @@ TEST(FinalExpansionForLinearConstraintTest,
   model.GetOrCreate<SatParameters>()->set_enumerate_all_solutions(true);
   PresolveContext context(&model, &initial_model, nullptr);
 
-  context.InitializeNewDomains();
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
   context.LoadAndClampSolutionHint();
 
   FinalExpansionForLinearConstraint(&context);
@@ -2556,6 +3865,207 @@ TEST(FinalExpansionForLinearConstraintTest,
   EXPECT_THAT(context.solution_crush().GetVarValues(),
               ::testing::ElementsAre(1, 5, 1, 0, 0, 1, 1));
   EXPECT_TRUE(context.DebugTestHintFeasibility());
+}
+
+TEST(ExpandCpModelOverflowTest,
+     SkipsReservoirCircuitAndCumulativeReservoirOnOverflow) {
+  const CpModelProto reservoir_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 2000000000000000000 ] }
+    variables { domain: [ -2000000000000000000, 0 ] }
+    constraints {
+      reservoir {
+        min_level: -2000000000000000000
+        max_level: 2000000000000000000
+        time_exprs { vars: 0 coeffs: 1 }
+        time_exprs { vars: 1 coeffs: 1 }
+        level_changes { vars: 2 coeffs: 1 }
+        level_changes { vars: 3 coeffs: 1 }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(reservoir_model), "");
+  SatParameters params;
+  params.set_expand_reservoir_using_circuit(true);
+  const CpSolverResponse r1 = SolveWithParameters(reservoir_model, params);
+  ASSERT_EQ(r1.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(reservoir_model, r1.solution()));
+
+  const CpModelProto cumulative_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1500000000000000000 ] }
+    variables { domain: [ 0, 1500000000000000000 ] }
+    constraints {
+      interval {
+        start { vars: 0 coeffs: 1 offset: 1000000000000000000 }
+        size { offset: 1 }
+        end { vars: 0 coeffs: 1 offset: 1000000000000000001 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 1 coeffs: 1 offset: 1000000000000000000 }
+        size { offset: 1 }
+        end { vars: 1 coeffs: 1 offset: 1000000000000000001 }
+      }
+    }
+    constraints {
+      cumulative {
+        intervals: [ 0, 1 ]
+        demands { offset: 1 }
+        demands { offset: 1 }
+        capacity { offset: 1 }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(cumulative_model), "");
+  SatParameters cum_params;
+  cum_params.set_encode_cumulative_as_reservoir(true);
+  const CpSolverResponse r2 = SolveWithParameters(cumulative_model, cum_params);
+  ASSERT_EQ(r2.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(cumulative_model, r2.solution()));
+}
+
+TEST(ExpandCpModelOverflowTest,
+     ComplexLinearSlackAndUnusedElementIndexFallbackOnOverflow) {
+  // Complex linear constraint whose sum + slack range exceeds kint64max / 2
+  // falls back to Boolean encoding instead of integer slack.
+  const CpModelProto complex_lin_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 2000000000000000000 ] }
+    variables { domain: [ 0, 2000000000000000000 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 0, 10, 1000000000000000000, 3000000000000000000 ]
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(complex_lin_model), "");
+  SatParameters slack_params;
+  slack_params.set_encode_complex_linear_constraint_with_integer(true);
+  const CpSolverResponse r1 =
+      SolveWithParameters(complex_lin_model, slack_params);
+  ASSERT_EQ(r1.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(complex_lin_model, r1.solution()));
+
+  // Variable element with an unused index shifted near kint64max / 2 via offset
+  // (so mapping_ct would exceed kint64max / 2) falls back to the standard
+  // element expansion.
+  const CpModelProto element_model = ParseTestProto(R"pb(
+    variables { domain: [ 4611686018427387901, 4611686018427387903 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 3, 5 ] }
+    variables { domain: [ 6, 8 ] }
+    variables { domain: [ 9, 10 ] }
+    constraints {
+      element {
+        linear_index { vars: 0 coeffs: 1 offset: -4611686018427387901 }
+        linear_target { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        exprs { vars: 3 coeffs: 1 }
+        exprs { vars: 4 coeffs: 1 }
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(element_model), "");
+  SatParameters expand_only_params;
+  expand_only_params.set_cp_model_presolve(false);
+  const CpSolverResponse r2 =
+      SolveWithParameters(element_model, expand_only_params);
+  ASSERT_EQ(r2.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(element_model, r2.solution()));
+}
+
+TEST(ExpandCpModelTest,
+     ExpandEnforcedAtMostOneAndExactlyOneRemapsNonRepresentatives) {
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      enforcement_literal: [ 2 ]
+      at_most_one { literals: [ 3, 4 ] }
+    }
+    constraints {
+      enforcement_literal: [ 2 ]
+      exactly_one { literals: [ 3, 4 ] }
+    }
+  )pb");
+  Model model;
+  PresolveContext context(&model, &working_model, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  // Demote both an enforcement literal (v2 = ~v0) and a constraint literal
+  // (v4 = ~v1) before ExpandCpModel() converts enforced AMO/EXO to linear.
+  ASSERT_EQ(context.StoreBooleanEqualityRelation(2, NegatedRef(0)), kOk);
+  ASSERT_EQ(context.StoreBooleanEqualityRelation(4, NegatedRef(1)), kOk);
+
+  ASSERT_EQ(ExpandCpModel(&context), kOk);
+
+  const CpModelProto expected_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      enforcement_literal: [ -1 ]
+      linear {
+        vars: [ 1, 3 ]
+        coeffs: [ 1, -1 ]
+        domain: [ 0, 1 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ -1 ]
+      linear {
+        vars: [ 1, 3 ]
+        coeffs: [ 1, -1 ]
+        domain: [ 0, 0 ]
+      }
+    }
+  )pb");
+  EXPECT_THAT(working_model, testing::EqualsProto(expected_model));
+}
+
+TEST(ExpandCpModelTest, ExpandEnforcedElementBeforeInverseDemotingLiteral) {
+  // Expanding the enforced element emits an enforced exactly_one referencing
+  // v2; expanding the inverse next merges v2 = ~v0 before
+  // ExpandAllEnforcedAtMostOneAndExactlyOne() converts the enforced
+  // exactly_one to linear.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      enforcement_literal: [ 2 ]
+      element {
+        target: 1
+        vars: [ 2, 2, 0 ]
+      }
+    }
+    constraints {
+      inverse {
+        f_direct: [ 0, 2 ]
+        f_inverse: [ 1, 2 ]
+      }
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+  absl::btree_set<std::vector<int>> solutions_with_presolve;
+  const CpSolverResponse with_presolve =
+      SolveAndCheck(initial_model, "", &solutions_with_presolve);
+  ASSERT_EQ(with_presolve.status(), CpSolverStatus::OPTIMAL);
+
+  absl::btree_set<std::vector<int>> solutions_without_presolve;
+  const CpSolverResponse without_presolve = SolveAndCheck(
+      initial_model, "cp_model_presolve: false", &solutions_without_presolve);
+  ASSERT_EQ(without_presolve.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(solutions_with_presolve, solutions_without_presolve);
+  EXPECT_FALSE(solutions_with_presolve.empty());
 }
 
 }  // namespace

@@ -299,7 +299,8 @@ ImpactRecorder::ImpactRecorder(
       current_log_space_(0.0),
       impacts_(size_),
       original_min_(size_, 0LL),
-      domain_iterators_(new IntVarIterator*[size_]),
+      domain_iterators_(
+          std::make_unique_for_overwrite<IntVarIterator*[]>(size_)),
       display_level_(display_level),
       current_var_(kUninitializedVarIndex),
       current_value_(0),
@@ -921,6 +922,17 @@ Decision* DefaultIntegerSearch::ImpactNext(Solver* solver) {
 std::string DefaultPhaseStatString(DecisionBuilder* db) {
   DefaultIntegerSearch* const dis = dynamic_cast<DefaultIntegerSearch*>(db);
   return dis != nullptr ? dis->StatString() : "";
+}
+
+DecisionBuilder* Solver::MakeDefaultPhase(const std::vector<IntVar*>& vars) {
+  DefaultPhaseParameters parameters;
+  return MakeDefaultPhase(vars, parameters);
+}
+
+DecisionBuilder* Solver::MakeDefaultPhase(
+    const std::vector<IntVar*>& vars,
+    const DefaultPhaseParameters& parameters) {
+  return RevAlloc(new DefaultIntegerSearch(this, vars, parameters));
 }
 
 }  // namespace operations_research

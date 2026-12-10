@@ -29,7 +29,6 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
-#include "absl/numeric/bits.h"
 #include "absl/random/bit_gen_ref.h"
 #include "absl/random/distributions.h"
 #include "absl/random/random.h"
@@ -195,7 +194,7 @@ CompactVectorVector<int, Literal> SampleForEquivalences(
     // If this assignment is not possible, skip.
     const uint64_t compatible = ~incompatible;
     if (compatible == 0) continue;
-    num_compatibles += absl::popcount(compatible);
+    num_compatibles += std::popcount(compatible);
 
     // Start with special case for classes of size 2.
     // We expect this to be quite frequent.
@@ -453,7 +452,7 @@ CpModelProto CpModelUsingLargeAnds(const BinaryCircuit& circuit,
   for (const BinaryGate& main_gate : circuit.gates) {
     std::vector<std::pair<int, int>> assignment;
     assignment.push_back(
-        {main_gate.target, absl::popcount(main_gate.type) == 1 ? 1 : 0});
+        {main_gate.target, std::popcount(main_gate.type) == 1 ? 1 : 0});
     for (int i = 0; i < assignment.size(); ++i) {
       const auto [target, value] = assignment[i];
       const int g = defining_gate[target];
@@ -535,7 +534,7 @@ CpModelProto CpModelUsingLargeAnds(const BinaryCircuit& circuit,
 
     if (!and_gates[v].empty()) {
       // Encode large and gate.
-      const int main_value = absl::popcount(type) == 1 ? 1 : 0;
+      const int main_value = std::popcount(type) == 1 ? 1 : 0;
       auto* bool_or = cp_model.add_constraints()->mutable_bool_or();
       bool_or->add_literals(main_value == 1 ? v : NegatedRef(v));
       for (const auto [var, value] : and_gates[v]) {
@@ -1900,7 +1899,7 @@ AdditionDecompositionResult ValidateAdditionCandidates(
   const uint64_t mask = m == 64 ? ~uint64_t{0} : (uint64_t{1} << m) - 1;
   for (auto& [node, term] : validated) {
     const uint64_t negated = -term & mask;
-    if (absl::popcount(negated) < absl::popcount(term)) {
+    if (std::popcount(negated) < std::popcount(term)) {
       offset += term;
       term = negated;
       node = final.AddNegationOf(node);

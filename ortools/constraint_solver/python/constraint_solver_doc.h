@@ -278,8 +278,6 @@ R"doc(Returns true if this and 'container' both represent the same V* -> E
 map. Runs in linear time; requires that the == operator on the type E
 is well defined.)doc";
 
-static const char *mkd_doc_operations_research_AssignmentContainer_operator_ne = R"doc()doc";
-
 static const char *mkd_doc_operations_research_AssignmentElement = R"doc()doc";
 
 static const char *mkd_doc_operations_research_AssignmentElement_Activate = R"doc()doc";
@@ -556,8 +554,6 @@ static const char *mkd_doc_operations_research_Assignment_objective_elements = R
 static const char *mkd_doc_operations_research_Assignment_operator_assign = R"doc()doc";
 
 static const char *mkd_doc_operations_research_Assignment_operator_eq = R"doc()doc";
-
-static const char *mkd_doc_operations_research_Assignment_operator_ne = R"doc()doc";
 
 static const char *mkd_doc_operations_research_Assignment_sequence_var_container = R"doc()doc";
 
@@ -1188,6 +1184,24 @@ static const char *mkd_doc_operations_research_DisjunctiveConstraint_transition_
 static const char *mkd_doc_operations_research_ExchangeAndMakeActive = R"doc()doc";
 
 static const char *mkd_doc_operations_research_ExchangePathStartEndsAndMakeActive = R"doc()doc";
+
+static const char *mkd_doc_operations_research_FalseConstraint = R"doc()doc";
+
+static const char *mkd_doc_operations_research_FalseConstraint_Accept = R"doc()doc";
+
+static const char *mkd_doc_operations_research_FalseConstraint_DebugString = R"doc()doc";
+
+static const char *mkd_doc_operations_research_FalseConstraint_FalseConstraint = R"doc()doc";
+
+static const char *mkd_doc_operations_research_FalseConstraint_FalseConstraint_2 = R"doc()doc";
+
+static const char *mkd_doc_operations_research_FalseConstraint_InitialPropagate = R"doc()doc";
+
+static const char *mkd_doc_operations_research_FalseConstraint_Post = R"doc()doc";
+
+static const char *mkd_doc_operations_research_FalseConstraint_Var = R"doc()doc";
+
+static const char *mkd_doc_operations_research_FalseConstraint_explanation = R"doc()doc";
 
 static const char *mkd_doc_operations_research_FixedDurationIntervalVar = R"doc()doc";
 
@@ -1828,8 +1842,6 @@ static const char *mkd_doc_operations_research_IntVarElement_min = R"doc()doc";
 
 static const char *mkd_doc_operations_research_IntVarElement_operator_eq = R"doc()doc";
 
-static const char *mkd_doc_operations_research_IntVarElement_operator_ne = R"doc()doc";
-
 static const char *mkd_doc_operations_research_IntVarElement_var = R"doc()doc";
 
 static const char *mkd_doc_operations_research_IntVarIterator =
@@ -2191,8 +2203,6 @@ static const char *mkd_doc_operations_research_IntervalVarElement_end_min = R"do
 
 static const char *mkd_doc_operations_research_IntervalVarElement_operator_eq = R"doc()doc";
 
-static const char *mkd_doc_operations_research_IntervalVarElement_operator_ne = R"doc()doc";
-
 static const char *mkd_doc_operations_research_IntervalVarElement_performed_max = R"doc()doc";
 
 static const char *mkd_doc_operations_research_IntervalVarElement_performed_min = R"doc()doc";
@@ -2465,7 +2475,23 @@ static const char *mkd_doc_operations_research_LinkStartVarIntervalVar_start = R
 
 static const char *mkd_doc_operations_research_LocalSearch = R"doc()doc";
 
-static const char *mkd_doc_operations_research_LocalSearchFilter = R"doc()doc";
+static const char *mkd_doc_operations_research_LocalSearchFilter =
+R"doc(Local Search Filters are used for fast neighbor pruning. Filtering a
+move is done in several phases:
+- in the Relax phase, filters determine which parts of their internals
+  will be changed by the candidate, and modify intermediary State
+- in the Accept phase, filters check that the candidate is feasible, -
+  if the Accept phase succeeds, the solver may decide to trigger a
+  Synchronize phase that makes filters change their internal
+  representation to the last candidate,
+- otherwise (Accept fails or the solver does not want to synchronize),
+  a Revert phase makes filters erase any intermediary State generated
+  by the Relax and Accept phases.
+A given filter has phases called with the following pattern:
+(Relax.Accept.Synchronize | Relax.Accept.Revert | Relax.Revert)*.
+Filters's Revert() is always called in the reverse order their
+Accept() was called, to allow late filters to use state done/undone by
+early filters' Accept()/Revert().)doc";
 
 static const char *mkd_doc_operations_research_LocalSearchFilter_2 =
 R"doc(Local Search Filters are used for fast neighbor pruning. Filtering a
@@ -2605,7 +2631,19 @@ static const char *mkd_doc_operations_research_LocalSearchMonitor_IsActive = R"d
 
 static const char *mkd_doc_operations_research_LocalSearchMonitor_LocalSearchMonitor = R"doc()doc";
 
-static const char *mkd_doc_operations_research_LocalSearchOperator = R"doc()doc";
+static const char *mkd_doc_operations_research_LocalSearchOperator =
+R"doc(The base class for all local search operators.
+
+A local search operator is an object that generates neighbors of the
+current solution.
+
+It has a Start() method which synchronizes the operator with the
+current assignment (solution). Then one can iterate over the neighbors
+using the MakeNextNeighbor method. This method returns an assignment
+which represents the incremental changes to the current solution. It
+also returns a second assignment representing the changes to the last
+solution defined by the neighborhood operator; this assignment is
+empty if the neighborhood operator cannot track this information.)doc";
 
 static const char *mkd_doc_operations_research_LocalSearchOperator_2 =
 R"doc(The base class for all local search operators.
@@ -4746,8 +4784,6 @@ static const char *mkd_doc_operations_research_SequenceVarElement_forward_sequen
 
 static const char *mkd_doc_operations_research_SequenceVarElement_operator_eq = R"doc()doc";
 
-static const char *mkd_doc_operations_research_SequenceVarElement_operator_ne = R"doc()doc";
-
 static const char *mkd_doc_operations_research_SequenceVarElement_unperformed = R"doc()doc";
 
 static const char *mkd_doc_operations_research_SequenceVarElement_var = R"doc()doc";
@@ -4884,9 +4920,9 @@ static const char *mkd_doc_operations_research_SimpleRevFIFO_chunks = R"doc()doc
 
 static const char *mkd_doc_operations_research_SimpleRevFIFO_pos = R"doc()doc";
 
-static const char *mkd_doc_operations_research_SimpleRevFIFO_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_reversible_data_h_127_3 = R"doc()doc";
+static const char *mkd_doc_operations_research_SimpleRevFIFO_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_reversible_data_h_129_3 = R"doc()doc";
 
-static const char *mkd_doc_operations_research_SimpleRevFIFO_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_reversible_data_h_127_3_CHUNK_SIZE = R"doc()doc";
+static const char *mkd_doc_operations_research_SimpleRevFIFO_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_reversible_data_h_129_3_CHUNK_SIZE = R"doc()doc";
 
 static const char *mkd_doc_operations_research_SmallRevBitSet = R"doc()doc";
 
@@ -5608,10 +5644,6 @@ of the path) are:```
   1 ->  2  -> [5] -> 4 with 3 inactive
 ```)doc";
 
-static const char *mkd_doc_operations_research_Solver_LocalSearchOperators_FULLPATHLNS =
-R"doc(Operator which relaxes one entire path and all inactive nodes, thus
-defining num_paths neighbors.)doc";
-
 static const char *mkd_doc_operations_research_Solver_LocalSearchOperators_INCREMENT =
 R"doc(Operator which defines one neighbor per variable. Each neighbor tries
 to increment by one the value of the corresponding variable. When a
@@ -5665,14 +5697,6 @@ Using Relocate with chain lengths of 1, 2 and 3 together is equivalent
 to the OrOpt operator on a path. The OrOpt operator is a limited
  version of 3Opt (breaks 3 arcs on a path).)doc";
 
-static const char *mkd_doc_operations_research_Solver_LocalSearchOperators_PATHLNS =
-R"doc(Operator which relaxes two sub-chains of three consecutive arcs each.
-Each sub-chain is defined by a start node and the next three arcs.
-Those six arcs are relaxed to build a new neighbor. PATHLNS explores
-all possible pairs of starting nodes and so defines n^2 neighbors, n
-being the number of nodes. Note that the two sub-chains can be part of
-the same path; they even may overlap.)doc";
-
 static const char *mkd_doc_operations_research_Solver_LocalSearchOperators_RELOCATE = R"doc(Relocate neighborhood with length of 1 (see OROPT comment).)doc";
 
 static const char *mkd_doc_operations_research_Solver_LocalSearchOperators_SIMPLELNS =
@@ -5711,11 +5735,6 @@ not be moved):```
   1 -> [4 -> 3  -> 2] -> 5
   1 ->  2 -> [4 -> 3] -> 5
 ```)doc";
-
-static const char *mkd_doc_operations_research_Solver_LocalSearchOperators_UNACTIVELNS =
-R"doc(Operator which relaxes all inactive nodes and one sub-chain of six
-consecutive arcs. That way the path can be improved by inserting
-inactive nodes or swapping arcs.)doc";
 
 static const char *mkd_doc_operations_research_Solver_LocalSearchProfile = R"doc(Returns local search profiling information in a human readable format.)doc";
 
@@ -6406,8 +6425,6 @@ static const char *mkd_doc_operations_research_Solver_MakeLocalSearchPhase_2 = R
 
 static const char *mkd_doc_operations_research_Solver_MakeLocalSearchPhase_3 = R"doc(Variant with a sub_decison_builder specific to the first solution.)doc";
 
-static const char *mkd_doc_operations_research_Solver_MakeLocalSearchPhase_4 = R"doc()doc";
-
 static const char *mkd_doc_operations_research_Solver_MakeLocalSearchPhaseParameters = R"doc(Local Search Phase Parameters)doc";
 
 static const char *mkd_doc_operations_research_Solver_MakeLocalSearchPhaseParameters_2 = R"doc()doc";
@@ -6448,6 +6465,8 @@ R"doc(expr in set. Propagation is lazy, i.e. this constraint does not
 creates holes in the domain of the variable.)doc";
 
 static const char *mkd_doc_operations_research_Solver_MakeMemberCt_2 = R"doc()doc";
+
+static const char *mkd_doc_operations_research_Solver_MakeMemberCt_3 = R"doc(expr should be in the list of allowed intervals.)doc";
 
 static const char *mkd_doc_operations_research_Solver_MakeMin = R"doc(std::min(vars))doc";
 
@@ -7523,11 +7542,11 @@ static const char *mkd_doc_operations_research_Solver_true_constraint = R"doc(Ca
 
 static const char *mkd_doc_operations_research_Solver_unchecked_solutions = R"doc(The number of unchecked solutions found by local search.)doc";
 
-static const char *mkd_doc_operations_research_Solver_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_constraint_solver_h_3172_3 = R"doc(interval of constants cached, inclusive:)doc";
+static const char *mkd_doc_operations_research_Solver_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_constraint_solver_h_3156_3 = R"doc(interval of constants cached, inclusive:)doc";
 
-static const char *mkd_doc_operations_research_Solver_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_constraint_solver_h_3172_3_MAX_CACHED_INT_CONST = R"doc()doc";
+static const char *mkd_doc_operations_research_Solver_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_constraint_solver_h_3156_3_MAX_CACHED_INT_CONST = R"doc()doc";
 
-static const char *mkd_doc_operations_research_Solver_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_constraint_solver_h_3172_3_MIN_CACHED_INT_CONST = R"doc()doc";
+static const char *mkd_doc_operations_research_Solver_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_constraint_solver_h_3156_3_MIN_CACHED_INT_CONST = R"doc()doc";
 
 static const char *mkd_doc_operations_research_Solver_use_fast_local_search = R"doc(Local search mode)doc";
 
@@ -7868,6 +7887,20 @@ static const char *mkd_doc_operations_research_TrailMarkerType_REVERSIBLE_ACTION
 static const char *mkd_doc_operations_research_TrailMarkerType_SENTINEL = R"doc()doc";
 
 static const char *mkd_doc_operations_research_TrailMarkerType_SIMPLE_MARKER = R"doc()doc";
+
+static const char *mkd_doc_operations_research_TrueConstraint = R"doc()doc";
+
+static const char *mkd_doc_operations_research_TrueConstraint_Accept = R"doc()doc";
+
+static const char *mkd_doc_operations_research_TrueConstraint_DebugString = R"doc()doc";
+
+static const char *mkd_doc_operations_research_TrueConstraint_InitialPropagate = R"doc()doc";
+
+static const char *mkd_doc_operations_research_TrueConstraint_Post = R"doc()doc";
+
+static const char *mkd_doc_operations_research_TrueConstraint_TrueConstraint = R"doc()doc";
+
+static const char *mkd_doc_operations_research_TrueConstraint_Var = R"doc()doc";
 
 static const char *mkd_doc_operations_research_UnsortedNullableRevBitset =
 R"doc(This class represents a reversible bitset. It is meant to represent a

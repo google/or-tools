@@ -28,7 +28,6 @@
 #include <functional>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/types/span.h"
 #include "ortools/sat/clause.h"
 #include "ortools/sat/cp_model.pb.h"
@@ -285,7 +284,7 @@ class IntegerSearchHelper {
   //
   // Tricky: return false if the model is UNSAT or if the assumptions are UNSAT.
   // One can distinguish with sat_solver->UnsatStatus().
-  ABSL_MUST_USE_RESULT bool BeforeTakingDecision();
+  [[nodiscard]] bool BeforeTakingDecision();
 
   // Calls the decision heuristics and extracts a non-fixed literal.
   // Note that we do not want to copy the function here.

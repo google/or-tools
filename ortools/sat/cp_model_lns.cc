@@ -56,6 +56,7 @@
 #include "ortools/sat/model.h"
 #include "ortools/sat/rins.h"
 #include "ortools/sat/sat_parameters.pb.h"
+#include "ortools/sat/sat_status.h"
 #include "ortools/sat/scheduling_model.h"
 #include "ortools/sat/subsolver.h"
 #include "ortools/sat/synchronization.h"
@@ -351,23 +352,27 @@ void NeighborhoodGeneratorHelper::RecomputeHelperData() {
 
     // When the model is unsat, we abort any update.
     // This shouldn't matter as it should be dealt with elsewhere.
-    if (!copier.ImportVariables(model_proto_with_only_variables_)) return;
+    if (copier.ImportVariables(model_proto_with_only_variables_).unsat()) {
+      return;
+    }
     if (ignored_constraints.empty()) {
-      if (!copier.ImportAndSimplifyConstraints(model_proto_)) return;
+      if (!copier.ImportAndSimplifyConstraints(model_proto_).ok()) return;
     } else {
       auto active_constraints = [&ignored_constraints](int c) {
         return !ignored_constraints.contains(c);
       };
-      if (!copier.ImportAndSimplifyConstraints(
-              model_proto_, /*first_copy=*/false, active_constraints)) {
+      if (!copier
+               .ImportAndSimplifyConstraints(model_proto_, /*first_copy=*/false,
+                                             active_constraints)
+               .ok()) {
         return;
       }
     }
-    if (!copier.ImportObjective(model_proto_,
-                                /*clear_internal_fields=*/false)) {
+    if (copier.ImportObjective(model_proto_, /*clear_internal_fields=*/false)
+            .unsat()) {
       return;
     }
-    if (!copier.FinishCopy(model_proto_)) return;
+    if (copier.FinishCopy(model_proto_).unsat()) return;
   }
 
   // We copied the model successfully, so commit.
@@ -877,14 +882,13 @@ void InsertPrecedencesFromSortedListOfNonOverlapingIntervals(
   }
 }
 
-bool IsPresent(const ConstraintProto& interval_ct,
+bool IsPresent(const ConstraintProto& ct,
                const CpSolverResponse& initial_solution) {
-  if (interval_ct.enforcement_literal().size() != 1) return true;
-
-  const int enforcement_ref = interval_ct.enforcement_literal(0);
-  const int enforcement_var = PositiveRef(enforcement_ref);
-  const int64_t value = initial_solution.solution(enforcement_var);
-  return RefIsPositive(enforcement_ref) == (value == 1);
+  for (const int enforcement_ref : ct.enforcement_literal()) {
+    const int value = initial_solution.solution(PositiveRef(enforcement_ref));
+    if (RefIsPositive(enforcement_ref) != (value == 1)) return false;
+  }
+  return true;
 }
 
 void InsertNoOverlapPrecedences(
@@ -892,6 +896,9 @@ void InsertNoOverlapPrecedences(
     const CpSolverResponse& initial_solution, const CpModelProto& model_proto,
     int no_overlap_index,
     absl::flat_hash_set<std::pair<int, int>>* precedences) {
+  if (!IsPresent(model_proto.constraints(no_overlap_index), initial_solution)) {
+    return;
+  }
   std::vector<Demand> demands;
   const NoOverlapConstraintProto& no_overlap =
       model_proto.constraints(no_overlap_index).no_overlap();
@@ -1025,6 +1032,9 @@ void InsertCumulativePrecedences(
     const CpSolverResponse& initial_solution, const CpModelProto& model_proto,
     int cumulative_index, absl::BitGenRef random,
     absl::flat_hash_set<std::pair<int, int>>* precedences) {
+  if (!IsPresent(model_proto.constraints(cumulative_index), initial_solution)) {
+    return;
+  }
   const CumulativeConstraintProto& cumulative =
       model_proto.constraints(cumulative_index).cumulative();
 
@@ -1104,6 +1114,10 @@ void InsertNoOverlap2dPrecedences(
     const CpSolverResponse& initial_solution, const CpModelProto& model_proto,
     int no_overlap_2d_index,
     absl::flat_hash_set<std::pair<int, int>>* precedences) {
+  if (!IsPresent(model_proto.constraints(no_overlap_2d_index),
+                 initial_solution)) {
+    return;
+  }
   std::vector<Demand> demands;
   const NoOverlap2DConstraintProto& no_overlap_2d =
       model_proto.constraints(no_overlap_2d_index).no_overlap_2d();
@@ -1514,6 +1528,20 @@ absl::Span<const double> NeighborhoodGenerator::Synchronize() {
       ++num_not_fully_solved_in_batch;
     }
 
+    if (data.presolve_limit_reached) {
+      const double bumped =
+          std::max(presolve_deterministic_limit_,
+                   std::max(1e-4, 2.0 * data.presolve_deterministic_limit));
+      presolve_deterministic_limit_ =
+          std::min(max_presolve_deterministic_limit_, bumped);
+    } else if (data.presolve_deterministic_time <
+               0.25 * presolve_deterministic_limit_) {
+      presolve_deterministic_limit_ =
+          std::max({initial_presolve_deterministic_limit_,
+                    2.0 * data.presolve_deterministic_time,
+                    presolve_deterministic_limit_ * 0.95});
+    }
+
     // It seems to make more sense to compare the new objective to the base
     // solution objective, not the best one. However this causes issues in the
     // logic below because on some problems the neighborhood can always lead
@@ -1538,7 +1566,7 @@ absl::Span<const double> NeighborhoodGenerator::Synchronize() {
     // degrade the current average to forget old learnings.
     const double gain_per_time_unit =
         std::max(0.0, static_cast<double>(best_objective_improvement.value())) /
-        (1.0 + data.deterministic_time);
+        (5.0 + data.deterministic_time);
     if (num_calls_ <= 100) {
       current_average_ += (gain_per_time_unit - current_average_) / num_calls_;
     } else {
@@ -1564,7 +1592,7 @@ absl::Span<const double> NeighborhoodGenerator::Synchronize() {
 
     // We do not want the limit to go too high. Intuitively, the goal is to try
     // out a lot of neighborhoods, not just spend a lot of time on a few.
-    deterministic_limit_ = std::min(60.0, deterministic_limit_);
+    deterministic_limit_ = std::min(300.0, deterministic_limit_);
   }
 
   solve_data_.clear();
@@ -2242,7 +2270,7 @@ Neighborhood LocalBranchingLpBasedNeighborhoodGenerator::Generate(
 
   // TODO(user): This is a lot longer than a normal LNS, so it might cause
   // issues with the current round-robin selection based on number of calls.
-  params->set_max_deterministic_time(10);
+  params->set_max_deterministic_time(30);
   model.GetOrCreate<TimeLimit>()->ResetLimitFromParameters(*params);
   if (global_time_limit_ != nullptr) {
     global_time_limit_->UpdateLocalLimit(model.GetOrCreate<TimeLimit>());
@@ -2295,6 +2323,8 @@ Neighborhood LocalBranchingLpBasedNeighborhoodGenerator::Generate(
     if (response.status() == CpSolverStatus::INFEASIBLE) {
       data.status = CpSolverStatus::INFEASIBLE;
       AddSolveData(data);
+      // Already accounted for in AddSolveData().
+      data.deterministic_time = 0.0;
       return helper_.NoNeighborhood();
     }
 
@@ -2307,6 +2337,8 @@ Neighborhood LocalBranchingLpBasedNeighborhoodGenerator::Generate(
       // other neighborhoods for that. Let's abort early.
       data.status = CpSolverStatus::OPTIMAL;  // We cannot improve.
       AddSolveData(data);
+      // Already accounted for in AddSolveData().
+      data.deterministic_time = 0.0;
       return helper_.NoNeighborhood();
     }
   }
@@ -3092,6 +3124,7 @@ Neighborhood RelaxationInducedNeighborhoodGenerator::Generate(
     return neighborhood;
   }
   neighborhood.source_info = reduced_domains.source_info;
+  neighborhood.emphasis_lp = reduced_domains.emphasis_lp;
 
   absl::ReaderMutexLock graph_lock(helper_.graph_mutex_);
   // Fix the variables in the local model.
@@ -3128,7 +3161,7 @@ Neighborhood RelaxationInducedNeighborhoodGenerator::Generate(
       new_domain = Domain::FromValues(
           {domain.ClosestValue(lb), domain.ClosestValue(ub)});
     }
-    FillDomainInProto(domain, neighborhood.delta.mutable_variables(var));
+    FillDomainInProto(new_domain, neighborhood.delta.mutable_variables(var));
     neighborhood.is_reduced = true;
   }
   neighborhood.is_generated = true;
@@ -3137,10 +3170,13 @@ Neighborhood RelaxationInducedNeighborhoodGenerator::Generate(
 
 bool NeighborhoodGenerator::SolveData::operator<(const SolveData& o) const {
   return std::tie(status, difficulty, deterministic_limit, deterministic_time,
-                  initial_best_objective, base_objective, new_objective) <
+                  presolve_deterministic_limit, presolve_deterministic_time,
+                  presolve_limit_reached, initial_best_objective,
+                  base_objective, new_objective) <
          std::tie(o.status, o.difficulty, o.deterministic_limit,
-                  o.deterministic_time, o.initial_best_objective,
-                  o.base_objective, o.new_objective);
+                  o.deterministic_time, o.presolve_deterministic_limit,
+                  o.presolve_deterministic_time, o.presolve_limit_reached,
+                  o.initial_best_objective, o.base_objective, o.new_objective);
 }
 
 }  // namespace sat

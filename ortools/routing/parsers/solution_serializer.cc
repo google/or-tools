@@ -20,7 +20,6 @@
 #include <string_view>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/ascii.h"
@@ -185,7 +184,7 @@ std::string Solution::SerializeToCARPLIBString() const {
       std::string type;
       switch (event.type) {
         case Solution::Event::Type::kStart:
-          ABSL_FALLTHROUGH_INTENDED;
+          [[fallthrough]];
         case Solution::Event::Type::kEnd:
           CHECK_EQ(event.arc.tail(), event.arc.head());
           depot = event.arc.tail();
@@ -193,7 +192,7 @@ std::string Solution::SerializeToCARPLIBString() const {
           break;
         case Solution::Event::Type::kServeArc:
         case Solution::Event::Type::kServeEdge:
-          ABSL_FALLTHROUGH_INTENDED;
+          [[fallthrough]];
         case Solution::Event::Type::kServeNode:
           // The only difference is in the arc: when serving a node, both the
           // head and the tail are the node being served.
@@ -284,7 +283,7 @@ std::string Solution::SerializeToNEARPLIBString() const {
           }
           break;
         case Solution::Event::Type::kServeArc:
-          ABSL_FALLTHROUGH_INTENDED;
+          [[fallthrough]];
         case Solution::Event::Type::kServeEdge:
           CHECK(!event.arc_name.empty())
               << "Arc " << event.arc.tail() << "-" << event.arc.head()

@@ -21,7 +21,6 @@
 #include <string>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/cleanup/cleanup.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -530,7 +529,7 @@ MPSolutionResponse GurobiSolveProto(LazyMutableCopy<MPModelRequest> request,
       response.set_status_str(
           "The model may actually be unbounded: Gurobi returned "
           "GRB_INF_OR_UNBD");
-      ABSL_FALLTHROUGH_INTENDED;
+      [[fallthrough]];
     case GRB_INFEASIBLE:
       response.set_status(MPSOLVER_INFEASIBLE);
       break;

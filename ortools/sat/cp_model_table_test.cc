@@ -25,6 +25,7 @@
 #include "ortools/sat/model.h"
 #include "ortools/sat/presolve_context.h"
 #include "ortools/sat/sat_parameters.pb.h"
+#include "ortools/sat/sat_status.h"
 
 namespace operations_research {
 namespace sat {
@@ -53,9 +54,9 @@ TEST(TableTest, DuplicateVariablesInTable) {
 
   Model model;
   PresolveContext context(&model, &model_proto, nullptr);
-  context.InitializeNewDomains();
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
 
-  CanonicalizeTable(&context, model_proto.mutable_constraints(0));
+  NormalizeTable(&context, model_proto.mutable_constraints(0));
 
   const CpModelProto expected_presolved_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 2 ] }
@@ -72,9 +73,10 @@ TEST(TableTest, DuplicateVariablesInTable) {
     }
   )pb");
   EXPECT_THAT(expected_presolved_model, testing::EqualsProto(model_proto));
+  EXPECT_FALSE(TableNeedsNormalization(model_proto.constraints(0), context));
 }
 
-TEST(TableTest, CanonicalizeTableFixedColumns) {
+TEST(TableTest, NormalizeTableFixedColumns) {
   CpModelProto model_proto = ParseTestProto(R"pb(
     variables { domain: [ 0, 2 ] }
     variables { domain: [ 1, 1 ] }
@@ -95,9 +97,11 @@ TEST(TableTest, CanonicalizeTableFixedColumns) {
 
   Model model;
   PresolveContext context(&model, &model_proto, nullptr);
-  context.InitializeNewDomains();
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_TRUE(TableNeedsNormalization(model_proto.constraints(0), context));
 
-  CanonicalizeTable(&context, model_proto.mutable_constraints(0));
+  NormalizeTable(&context, model_proto.mutable_constraints(0));
+  EXPECT_FALSE(TableNeedsNormalization(model_proto.constraints(0), context));
 
   const CpModelProto expected_presolved_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 2 ] }
@@ -138,9 +142,9 @@ TEST(TableTest, NormalizeNoRemove) {
 
   Model model;
   PresolveContext context(&model, &model_proto, nullptr);
-  context.InitializeNewDomains();
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
 
-  CanonicalizeTable(&context, model_proto.mutable_constraints(0));
+  NormalizeTable(&context, model_proto.mutable_constraints(0));
 
   const CpModelProto expected_presolved_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 2 ] }
@@ -279,6 +283,37 @@ TEST(FullyCompressTuplesTest, ConvertAnyValueRepresentation2) {
   const auto result = FullyCompressTuples(domain_sizes, &tuples);
   const std::vector<std::vector<absl::InlinedVector<int64_t, 2>>>& expected = {
       {{0}, {}, {3}, {}},
+  };
+  EXPECT_EQ(result, expected);
+}
+
+TEST(CompressTuplesTest, PreserveFirstColumn) {
+  const std::vector<int64_t> domain_sizes = {2, 2};
+  std::vector<std::vector<int64_t>> tuples = {
+      {0, 0},
+      {0, 1},
+      {1, 0},
+      {1, 1},
+  };
+  CompressTuples(domain_sizes, &tuples, /*compress_first_column=*/false);
+  const std::vector<std::vector<int64_t>> expected_tuples = {
+      {0, kTableAnyValue},
+      {1, kTableAnyValue},
+  };
+  EXPECT_EQ(tuples, expected_tuples);
+}
+
+TEST(FullyCompressTuplesTest, PreserveFirstColumn) {
+  const std::vector<int64_t> domain_sizes = {4, 4, 4, 4};
+  std::vector<std::vector<int64_t>> tuples = {
+      {0, 0, 0, 0}, {0, 1, 0, 0}, {1, 0, 0, 0}, {1, 1, 0, 0},
+      {0, 0, 2, 0}, {0, 1, 2, 0}, {1, 0, 2, 0}, {1, 1, 2, 0},
+  };
+  const auto result = FullyCompressTuples(domain_sizes, &tuples,
+                                          /*compress_first_column=*/false);
+  const std::vector<std::vector<absl::InlinedVector<int64_t, 2>>> expected = {
+      {{0}, {0, 1}, {0, 2}, {0}},
+      {{1}, {0, 1}, {0, 2}, {0}},
   };
   EXPECT_EQ(result, expected);
 }

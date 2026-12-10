@@ -16,10 +16,12 @@
 
 #include <stdint.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -29,9 +31,11 @@
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/container/inlined_vector.h"
 #include "absl/functional/any_invocable.h"
 #include "absl/numeric/int128.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "ortools/base/strong_vector.h"
 #include "ortools/sat/clause.h"
@@ -42,8 +46,12 @@
 #include "ortools/sat/linear_constraint_manager.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_literal.h"
+#include "ortools/sat/sat_parameters.pb.h"
+#include "ortools/sat/sat_trail.h"
 #include "ortools/sat/synchronization.h"
+#include "ortools/util/bitset.h"
 #include "ortools/util/strong_integers.h"
+#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {
@@ -115,6 +123,10 @@ struct CutTerm {
 };
 
 // Our cuts are always of the form linear_expression <= rhs.
+//
+// Value of CutData::first_slack when the cut contains no LP slack variable.
+const IntegerVariable kNoSlackVariable(
+    std::numeric_limits<IntegerVariable::ValueType>::max());
 struct CutData {
   // We need level zero bounds and LP relaxation values to fill a CutData.
   // Returns false if we encounter any integer overflow.
@@ -137,6 +149,7 @@ struct CutData {
   bool AllCoefficientsArePositive() const;
   void ComplementForPositiveCoefficients();
   void ComplementForSmallerLpValues();
+  void RemoveZeroTerms();
 
   // Computes and returns the cut violation.
   double ComputeViolation() const;
@@ -145,6 +158,13 @@ struct CutData {
   // This sorts terms by decreasing lp values and fills both
   // num_relevant_entries and max_magnitude.
   void SortRelevantEntries();
+
+  // Terms whose variable is >= first_slack are LP row slacks that will be
+  // substituted by their row when the cut is converted back to a linear
+  // constraint. Returns the largest absolute coefficient that `term` can put
+  // on a structural variable after this substitution, i.e. |expr_coeff| times
+  // the infinity norm of the row for a slack and just |expr_coeff| otherwise.
+  IntegerValue SubstitutedInfinityNorm(const CutTerm& term) const;
 
   std::string DebugString() const;
 
@@ -156,6 +176,12 @@ struct CutData {
   // Only filled after SortRelevantEntries().
   IntegerValue max_magnitude;
   int num_relevant_entries;
+
+  // See SubstitutedInfinityNorm(). slack_infinity_norms[(var - first_slack) /
+  // 2] is the infinity norm of the LP row of the slack variable `var`. By
+  // default there are no slacks.
+  IntegerVariable first_slack = kNoSlackVariable;
+  absl::InlinedVector<IntegerValue, 8> slack_infinity_norms;
 };
 
 // Stores temporaries used to build or manipulate a CutData.
@@ -170,11 +196,10 @@ class CutDataBuilder {
   // is the only case we need.
   //
   // Return num_merges.
-  int AddOrMergeBooleanTerms(absl::Span<CutTerm> terms, IntegerValue t,
-                             CutData* cut);
+  int AddOrMergeBooleanTerms(absl::Span<CutTerm> terms, CutData* cut);
 
  private:
-  bool MergeIfPossible(IntegerValue t, CutTerm& to_add, CutTerm& target);
+  bool MergeIfPossible(CutTerm& to_add, CutTerm& target);
 
   absl::flat_hash_map<IntegerVariable, int> bool_index_;
   absl::flat_hash_map<IntegerVariable, int> secondary_bool_index_;
@@ -190,29 +215,43 @@ class CutDataBuilder {
 // We use a class to reuse memory of the tmp terms.
 class ImpliedBoundsProcessor {
  public:
-  // We will only replace IntegerVariable appearing in lp_vars_.
-  ImpliedBoundsProcessor(absl::Span<const IntegerVariable> lp_vars_,
+  explicit ImpliedBoundsProcessor(Model* model)
+      : integer_trail_(model->GetOrCreate<IntegerTrail>()),
+        implied_bounds_(model->GetOrCreate<ImpliedBounds>()),
+        integer_encoder_(model->GetOrCreate<IntegerEncoder>()),
+        implications_(model->GetOrCreate<BinaryImplicationGraph>()),
+        trail_(model->GetOrCreate<Trail>()),
+        time_limit_(model->GetOrCreate<TimeLimit>()) {}
+
+  // Convenience constructor for tests with a fixed set of LP variables.
+  ImpliedBoundsProcessor(absl::Span<const IntegerVariable> lp_vars,
                          IntegerTrail* integer_trail,
                          ImpliedBounds* implied_bounds)
-      : lp_vars_(lp_vars_.begin(), lp_vars_.end()),
+      : default_lp_vars_(lp_vars.begin(), lp_vars.end()),
         integer_trail_(integer_trail),
         implied_bounds_(implied_bounds) {}
 
-  // See if some of the implied bounds equations are violated and add them to
-  // the IB cut pool if that is the case.
+  // Recomputes the implied-bound cache for the LP variables in `lp_vars` and
+  // separates any implied-bound equations violated by `lp_values` into the IB
+  // cut pool.
   //
-  // Important: This must be called before we process any constraints with a
-  // different lp_values or level zero bounds.
+  // Important: This must be called before processing any constraints with a
+  // different LP component, `lp_values`, or level-zero bounds.
   void RecomputeCacheAndSeparateSomeImpliedBoundCuts(
+      absl::Span<const IntegerVariable> lp_vars,
       const util_intops::StrongVector<IntegerVariable, double>& lp_values);
+
+  void RecomputeCacheAndSeparateSomeImpliedBoundCuts(
+      const util_intops::StrongVector<IntegerVariable, double>& lp_values) {
+    RecomputeCacheAndSeparateSomeImpliedBoundCuts(default_lp_vars_, lp_values);
+  }
 
   // This assumes the term is simple: expr[0] = var - LB / UB - var. We use an
   // implied lower bound on this expr, independently of the term.coeff sign.
   //
   // If possible, returns true and expresses X = bool_term + slack_term.
   // If coeff of X is positive, then all coeffs will be positive here.
-  bool DecomposeWithImpliedLowerBound(const CutTerm& term,
-                                      IntegerValue factor_t, CutTerm& bool_term,
+  bool DecomposeWithImpliedLowerBound(const CutTerm& term, CutTerm& bool_term,
                                       CutTerm& slack_term);
 
   // This assumes the term is simple: expr[0] = var - LB / UB - var. We use
@@ -221,8 +260,7 @@ class ImpliedBoundsProcessor {
   // If possible, returns true and expresses X = bool_term + slack_term.
   // If coeff of X is positive, then bool_term will have a positive coeff but
   // slack_term will have a negative one.
-  bool DecomposeWithImpliedUpperBound(const CutTerm& term,
-                                      IntegerValue factor_t, CutTerm& bool_term,
+  bool DecomposeWithImpliedUpperBound(const CutTerm& term, CutTerm& bool_term,
                                       CutTerm& slack_term);
 
   // We are about to apply the super-additive function f() to the CutData. Use
@@ -231,17 +269,27 @@ class ImpliedBoundsProcessor {
   //
   // This should lead to stronger cuts even if the norms might be worse.
   std::tuple<int, int, int> PostprocessWithImpliedBound(
-      const std::function<IntegerValue(IntegerValue)>& f, IntegerValue factor_t,
-      CutData* cut);
+      const std::function<IntegerValue(IntegerValue)>& f, CutData* cut,
+      IntegerValue max_safe_coeff =
+          IntegerValue(std::numeric_limits<int64_t>::max()));
 
   // Precomputes quantities used by all cut generation.
   // This allows doing that once rather than 6 times.
   // Return false if there are no exploitable implied bounds.
   bool CacheDataForCut(IntegerVariable first_slack, CutData* cut);
 
-  bool TryToExpandWithLowerImpliedbound(IntegerValue factor_t, bool complement,
-                                        CutTerm* term, absl::int128* rhs,
+  // Returns an upper bound on the integer value X can reach when any fractional
+  // implied-bound Boolean active in the LP is rounded up to its bound while
+  // keeping its non-negative implied-bound slack fixed.
+  IntegerValue ImpliedRoundedUpValue(const CutTerm& term) const;
+
+  bool TryToExpandWithLowerImpliedbound(bool complement, CutTerm* term,
+                                        absl::int128* rhs,
                                         std::vector<CutTerm>* new_bool_terms);
+
+  bool TryToExpandWithImpliedBound(bool try_tight_upper_ib, bool complement,
+                                   CutTerm* term, absl::int128* rhs,
+                                   std::vector<CutTerm>* new_bool_terms);
 
   // This can be used to share the hash-map memory.
   CutDataBuilder* MutableCutBuilder() { return &cut_builder_; }
@@ -252,10 +300,6 @@ class ImpliedBoundsProcessor {
     tmp_terms_.clear();
     return &tmp_terms_;
   }
-
-  // Add a new variable that could be used in the new cuts.
-  // Note that the cache must be computed to take this into account.
-  void AddLpVariable(IntegerVariable var) { lp_vars_.insert(var); }
 
   // Once RecomputeCacheAndSeparateSomeImpliedBoundCuts() has been called,
   // we can get the best implied bound for each variable.
@@ -285,16 +329,57 @@ class ImpliedBoundsProcessor {
   BestImpliedBoundInfo GetCachedImpliedBoundInfo(IntegerVariable var) const;
 
   // As we compute the best implied bounds for each variable, we add violated
-  // cuts here.
+  // single-literal ("IB") and AMO-combined ("IB_AMO") implied-bound cuts into
+  // separate pools so they do not compete for Top-N slots.
   TopNCuts& IbCutPool() { return ib_cut_pool_; }
+  TopNCuts& AmoIbCutPool() { return amo_ib_cut_pool_; }
 
  private:
+  struct ActiveIbEntry {
+    Literal literal = Literal(kNoLiteralIndex);
+    IntegerVariable literal_view = kNoIntegerVariable;
+    IntegerValue diff = IntegerValue(0);
+    double bool_lp = 0.0;
+  };
+
+  bool HasLpVariable(IntegerVariable var) const {
+    return var >= 0 && var < lp_vars_.size() && lp_vars_[var];
+  }
+
+  // Must only be called on an unfixed [0, 1] literal view at level zero.
+  LiteralIndex GetLiteralIndexForView(IntegerVariable literal_view);
+
+  // Separates AMO-combined implied-bound cuts ("IB_AMO") for `var` at decision
+  // level zero using the active entries in `tmp_active_entries_`.
+  //
+  // Given level-zero bound `var >= lb` and implied lower bounds
+  // `l_i => var >= lb + diff_i` (diff_i > 0) for literals {l_1, ..., l_k}
+  // belonging to a stored At-Most-One constraint (sum_i l_i <= 1):
+  //   - If all l_i == 0, then var >= lb.
+  //   - If l_j == 1 (all other l_i == 0), then var >= lb + diff_j.
+  // Hence the combined inequality
+  //   var >= lb + sum_{i=1..k} diff_i * l_i   (sum_i diff_i * l_i - var <= -lb)
+  // is valid for all integer solutions and strictly dominates each individual
+  // implied-bound cut `var >= lb + diff_i * l_i` whenever multiple l_i are
+  // positive in the LP. Passing `var = NegationOf(x)` covers implied upper
+  // bounds on `x` identically.
+  //
+  // We only emit a cut when the AMO itself is respected by the current LP
+  // solution (`sum_i lp(l_i) <= 1 + tol`), so that LP violations of the AMO
+  // itself are left to clique/AMO cuts rather than turned into weak IB_AMO
+  // cuts.
+  void SeparateAmoImpliedBoundCuts(
+      IntegerVariable var, IntegerValue lb,
+      const util_intops::StrongVector<IntegerVariable, double>& lp_values);
+
   BestImpliedBoundInfo ComputeBestImpliedBound(
       IntegerVariable var,
       const util_intops::StrongVector<IntegerVariable, double>& lp_values);
 
-  absl::flat_hash_set<IntegerVariable> lp_vars_;
-  mutable absl::flat_hash_map<IntegerVariable, BestImpliedBoundInfo> cache_;
+  std::vector<IntegerVariable> default_lp_vars_;
+  SparseBitset<IntegerVariable> lp_vars_;
+  util_intops::StrongVector<IntegerVariable, BestImpliedBoundInfo> cache_;
+  SparseBitset<IntegerVariable> is_cached_;
 
   // Temporary data used by CacheDataForCut().
   std::vector<CutTerm> tmp_terms_;
@@ -302,10 +387,24 @@ class ImpliedBoundsProcessor {
   std::vector<BestImpliedBoundInfo> cached_data_;
 
   TopNCuts ib_cut_pool_ = TopNCuts(50);
+  TopNCuts amo_ib_cut_pool_ = TopNCuts(50);
+
+  // Cached PositiveOnlyIndex -> LiteralIndex mapping and reusable scratch
+  // buffers for SeparateAmoImpliedBoundCuts().
+  util_intops::StrongVector<PositiveOnlyIndex, LiteralIndex>
+      var_to_literal_index_;
+  std::vector<ActiveIbEntry> tmp_active_entries_;
+  std::vector<std::pair<int, int>> tmp_amo_entries_;
+  std::vector<std::pair<IntegerVariable, IntegerValue>> tmp_cut_terms_;
+  int64_t amo_ib_work_in_call_ = 0;
 
   // Data from the constructor.
   IntegerTrail* integer_trail_;
   ImpliedBounds* implied_bounds_;
+  IntegerEncoder* integer_encoder_ = nullptr;
+  BinaryImplicationGraph* implications_ = nullptr;
+  Trail* trail_ = nullptr;
+  TimeLimit* time_limit_ = nullptr;
 };
 
 // Visible for testing. Returns a function f on integers such that:
@@ -337,8 +436,7 @@ class ImpliedBoundsProcessor {
 // And that there is no dominance relation between any of these functions. So
 // it could be nice to try to generate a cut using different values of
 // max_scaling.
-IntegerValue GetFactorT(IntegerValue rhs_remainder, IntegerValue divisor,
-                        IntegerValue max_magnitude);
+IntegerValue GetFactorT(IntegerValue rhs_remainder, IntegerValue divisor);
 std::function<IntegerValue(IntegerValue)> GetSuperAdditiveRoundingFunction(
     IntegerValue rhs_remainder, IntegerValue divisor, IntegerValue t,
     IntegerValue max_scaling);
@@ -378,11 +476,66 @@ inline std::function<IntegerValue(IntegerValue)> ExtendNegativeFunction(
     std::function<IntegerValue(IntegerValue)> base_f, IntegerValue period) {
   const IntegerValue m = -base_f(-period);
   return [m, period, base_f](IntegerValue v) {
+    const IntegerValue q = FloorRatio(v, period);
     const IntegerValue r = PositiveRemainder(v, period);
-    const IntegerValue output_r = m + base_f(r - period);
-    return FloorRatio(v, period) * m + output_r;
+    const IntegerValue b = base_f(r - period);
+    return q >= 0 ? q * m + (m + b) : (q + 1) * m + b;
   };
 }
+
+struct CutPostprocessingStats {
+  int64_t num_lb_ibs = 0;
+  int64_t num_ub_ibs = 0;
+  int64_t num_merges = 0;
+  int64_t num_lifts = 0;
+  int64_t num_gubs = 0;
+  int64_t num_bumps = 0;
+
+  void Add(const CutPostprocessingStats& other) {
+    num_lb_ibs += other.num_lb_ibs;
+    num_ub_ibs += other.num_ub_ibs;
+    num_merges += other.num_merges;
+    num_lifts += other.num_lifts;
+    num_gubs += other.num_gubs;
+    num_bumps += other.num_bumps;
+  }
+
+  void AppendToStats(
+      absl::string_view prefix,
+      std::vector<std::pair<std::string, int64_t>>* stats) const {
+    stats->push_back({absl::StrCat(prefix, "num_implied_lb"), num_lb_ibs});
+    stats->push_back({absl::StrCat(prefix, "num_implied_ub"), num_ub_ibs});
+    stats->push_back({absl::StrCat(prefix, "num_merges"), num_merges});
+    stats->push_back({absl::StrCat(prefix, "num_lifting"), num_lifts});
+    stats->push_back({absl::StrCat(prefix, "num_gubs"), num_gubs});
+    stats->push_back({absl::StrCat(prefix, "num_bumps"), num_bumps});
+  }
+};
+
+// Before applying the super-additive rounding function f() (built by
+// GetSuperAdditiveRoundingFunction() for the given divisor, t and max_scaling)
+// to a cut, this relaxes negative coefficients k * divisor - eps up to the
+// exact multiple k * divisor (dropping the term when k == 0). Each relaxation
+// increases the rhs by eps * bound_diff, and we only do it while the function
+// rebuilt for the new rhs remainder keeps the same value as f() on the divisor
+// and on all the terms with a non-zero LP value (and while at least half of the
+// remaining rhs slack below the next multiple is kept). Since f(k * divisor) >
+// f(k * divisor - eps), this strengthens and sparsifies the rounded cut with
+// zero loss of LP violation.
+//
+// Returns the number of adjusted terms, and replaces *f by the function rebuilt
+// for the new rhs remainder when this number is positive.
+class ZeroLossCoefficientAdjuster {
+ public:
+  int Adjust(IntegerValue divisor, IntegerValue factor_t,
+             IntegerValue max_scaling, CutData* cut,
+             std::function<IntegerValue(IntegerValue)>* f);
+
+ private:
+  std::vector<IntegerValue> remainders_;
+  std::vector<IntegerValue> best_rs_;
+  std::vector<std::pair<int, IntegerValue>> adjusts_;
+};
 
 // Exploit AtMostOne from the model to derive stronger cuts.
 // In the MIP community, using amo in this context is known as GUB (generalized
@@ -393,45 +546,80 @@ class GUBHelper {
       : implications_(model->GetOrCreate<BinaryImplicationGraph>()),
         integer_encoder_(model->GetOrCreate<IntegerEncoder>()),
         integer_trail_(model->GetOrCreate<IntegerTrail>()),
-        shared_stats_(model->GetOrCreate<SharedStatistics>()) {}
+        shared_stats_(model->GetOrCreate<SharedStatistics>()),
+        time_limit_(model->GetOrCreate<TimeLimit>()) {}
   ~GUBHelper();
 
-  void ApplyWithPotentialBumpAndGUB(
+  // Applies implied-bound substitutions, applies f() to all terms and the RHS,
+  // and strengthens the cut using GUB (at-most-one) lifting and Boolean
+  // bumping. Returns true if the resulting cut has violation >=
+  // kMinCutViolation.
+  bool ApplyWithPostprocessing(
       const std::function<IntegerValue(IntegerValue)>& f, IntegerValue divisor,
-      CutData* cut);
+      ImpliedBoundsProcessor* ib_processor, CutData* cut);
 
-  // Stats on the last call to ApplyWithPotentialBumpAndGUB().
-  int last_num_lifts() const { return last_num_lifts_; }
-  int last_num_bumps() const { return last_num_bumps_; }
-  int last_num_gubs() const { return last_num_gubs_; }
+  // Stats on the last call to ApplyWithPostprocessing().
+  const CutPostprocessingStats& last_stats() const { return last_stats_; }
 
  private:
+  // Extracts simple Boolean terms that appear in at-most-one (AMO) constraints
+  // into literals_, counts uncomplemented occurrences per AMO in amo_count_,
+  // sorts complemented terms first (then by decreasing |original_coeff|), and
+  // deduplicates literals.
+  void ExtractAndSortAmoLiterals(const CutData& cut);
+
+  // Partitions AMO literals around a complemented "representative" 1 - X:
+  // if X + Y <= 1, we can rewrite -a(1 - X) + b*Y as -a(1 - X - Y) + (b - a)Y
+  // before applying f(), replacing f(b) with -f(-a) + f(b - a) >= f(b) by
+  // super-additivity. Also handles pairs of complemented literals in the same
+  // AMO by uncomplementing the second literal when beneficial.
+  void ApplyGubLifting(const std::function<IntegerValue(IntegerValue)>& f,
+                       IntegerValue divisor, IntegerValue f_divisor,
+                       absl::int128* original_rhs, CutData* cut);
+
+  // Strengthens the coefficient of a single Boolean term (or all Boolean terms
+  // in a single AMO simultaneously) by combining the two cuts derived from case
+  // analysis on X = 0 and X = 1:
+  //   terms + a * X <= b  =>  terms <= b (if X == 0), terms <= b - a (if X ==
+  //   1)
+  // Applying f() to both and recombining gives:
+  //   f(terms) + (f(b) - f(b - a)) * X <= f(b),
+  // which improves the coefficient of X from f(a) to f(b) - f(b - a) >= f(a).
+  void ApplyBump(const std::function<IntegerValue(IntegerValue)>& f,
+                 IntegerValue divisor, IntegerValue f_divisor,
+                 absl::int128 original_rhs, CutData* cut);
+
   BinaryImplicationGraph* implications_;
   IntegerEncoder* integer_encoder_;
   IntegerTrail* integer_trail_;
   SharedStatistics* shared_stats_;
+  TimeLimit* time_limit_;
 
   struct LiteralInCut {
     int index;
     Literal literal;
     IntegerValue original_coeff;
     bool complemented;
+    bool can_bump = true;
+    int lifted_amo = -1;
+    IntegerValue bumped_coeff = 0;
   };
 
   // One call stats.
-  int last_num_lifts_;
-  int last_num_bumps_;
-  int last_num_gubs_;
+  CutPostprocessingStats last_stats_;
 
   // Tmp data.
   std::vector<IntegerValue> initial_coeffs_;
+  std::vector<bool> used_in_gub_;
   std::vector<LiteralInCut> literals_;
   absl::flat_hash_set<Literal> already_seen_;
   absl::flat_hash_map<int, int> amo_count_;
+  absl::flat_hash_map<int, double> amo_score_;
 
   // Stats.
   int64_t num_improvements_ = 0;
-  int64_t num_todo_both_complements_ = 0;
+  int64_t num_duplicates_ = 0;
+  int64_t num_both_complements_ = 0;
 };
 
 // Given an upper bounded linear constraint, this function tries to transform it
@@ -467,12 +655,14 @@ struct RoundingOptions {
   IntegerValue max_scaling = IntegerValue(60);
   bool use_ib_before_heuristic = true;
   bool prefer_positive_ib = true;
+  bool use_tight_upper_ib = true;
 };
 class IntegerRoundingCutHelper {
  public:
   explicit IntegerRoundingCutHelper(Model* model)
       : gub_helper_(model),
-        shared_stats_(model->GetOrCreate<SharedStatistics>()) {}
+        shared_stats_(model->GetOrCreate<SharedStatistics>()),
+        time_limit_(model->GetOrCreate<TimeLimit>()) {}
 
   ~IntegerRoundingCutHelper();
 
@@ -487,18 +677,39 @@ class IntegerRoundingCutHelper {
   std::string Info() const { return absl::StrCat("ib_lift=", num_ib_used_); }
 
  private:
+  // Lazily caches unscaled safety terms for `cut_` and returns the largest safe
+  // unscaled scaling in [1, size], or 0 when none exceeds `max_scaling`.
+  IntegerValue GetCachedUnscaledOrSafeScaling(IntegerValue divisor,
+                                              IntegerValue size,
+                                              IntegerValue max_scaling);
+
   double GetScaledViolation(IntegerValue divisor, IntegerValue max_scaling,
                             IntegerValue remainder_threshold,
-                            const CutData& cut);
+                            bool unscaled_neg_slack, const CutData& cut);
 
   GUBHelper gub_helper_;
+  ZeroLossCoefficientAdjuster zero_loss_adjuster_;
   SharedStatistics* shared_stats_;
+  TimeLimit* time_limit_;
 
   // The helper is just here to reuse the memory for these vectors.
   std::vector<IntegerValue> divisors_;
   std::vector<IntegerValue> remainders_;
   std::vector<IntegerValue> rs_;
   std::vector<IntegerValue> best_rs_;
+
+  // Positions of the terms of cut_ that are not simple Booleans (the only ones
+  // that can be large-domain negative terms or implied-bound slacks). Filled
+  // once after SortRelevantEntries() and valid until postprocessing since
+  // complementation and coefficient adjustments do not reorder cut_.terms.
+  std::vector<int> large_domain_indices_;
+
+  // Divisor-independent bounds on cut_.terms for
+  // ComputeMaxSafeUnscaledScaling(), computed lazily in GetScaledViolation()
+  // while unscaled_terms_span_ < 0 (and set to kMaxIntegerValue on span
+  // overflow).
+  IntegerValue unscaled_terms_max_mag_ = IntegerValue(0);
+  IntegerValue unscaled_terms_span_ = IntegerValue(-1);
 
   int64_t num_ib_used_ = 0;
   CutData cut_;
@@ -508,25 +719,22 @@ class IntegerRoundingCutHelper {
 
   // Overall stats.
   int64_t total_num_dominating_f_ = 0;
-  int64_t total_num_pos_lifts_ = 0;
-  int64_t total_num_neg_lifts_ = 0;
   int64_t total_num_post_complements_ = 0;
-  int64_t total_num_overflow_abort_ = 0;
   int64_t total_num_coeff_adjust_ = 0;
-  int64_t total_num_merges_ = 0;
-  int64_t total_num_bumps_ = 0;
-  int64_t total_num_final_complements_ = 0;
-
+  int64_t total_num_zero_loss_adjust_ = 0;
   int64_t total_num_initial_ibs_ = 0;
   int64_t total_num_initial_merges_ = 0;
+  CutPostprocessingStats postprocessing_stats_;
 };
 
 // Helper to find knapsack cover cuts.
 class CoverCutHelper {
  public:
   explicit CoverCutHelper(Model* model)
-      : gub_helper_(model),
-        shared_stats_(model->GetOrCreate<SharedStatistics>()) {}
+      : parameters_(*model->GetOrCreate<SatParameters>()),
+        gub_helper_(model),
+        shared_stats_(model->GetOrCreate<SharedStatistics>()),
+        time_limit_(model->GetOrCreate<TimeLimit>()) {}
 
   ~CoverCutHelper();
 
@@ -589,7 +797,8 @@ class CoverCutHelper {
   // This looks at base_ct_ and reorders the terms so that the first ones are in
   // the cover. Returns zero if no interesting cover was found.
   template <class CompareAdd, class CompareRemove>
-  int GetCoverSize(int relevant_size);
+  int GetCoverSize(int relevant_size,
+                   const ImpliedBoundsProcessor* ib_processor);
 
   // Same as GetCoverSize() but only look at Booleans, and use a different
   // heuristic.
@@ -598,12 +807,16 @@ class CoverCutHelper {
   template <class Compare>
   int MinimizeCover(int cover_size, absl::int128 slack);
 
+  const SatParameters& parameters_;
   GUBHelper gub_helper_;
+  ZeroLossCoefficientAdjuster zero_loss_adjuster_;
   SharedStatistics* shared_stats_;
+  TimeLimit* time_limit_;
 
   // Here to reuse memory, cut_ is both the input and the output.
   CutData cut_;
   CutData temp_cut_;
+  std::vector<int> large_domain_indices_;
 
   // Hack to not sort twice.
   bool has_bool_base_ct_ = false;
@@ -617,13 +830,9 @@ class CoverCutHelper {
   struct CutStats {
     int64_t num_cuts = 0;
     int64_t num_initial_ibs = 0;
-    int64_t num_lb_ibs = 0;
-    int64_t num_ub_ibs = 0;
-    int64_t num_merges = 0;
-    int64_t num_bumps = 0;
-    int64_t num_lifting = 0;
-    int64_t num_gubs = 0;
     int64_t num_overflow_aborts = 0;
+    int64_t num_zero_loss_adjusts = 0;
+    CutPostprocessingStats postprocessing_stats;
   };
   CutStats flow_stats_;
   CutStats cover_stats_;
@@ -640,7 +849,8 @@ class BoolRLTCutHelper {
   explicit BoolRLTCutHelper(Model* model)
       : product_detector_(model->GetOrCreate<ProductDetector>()),
         shared_stats_(model->GetOrCreate<SharedStatistics>()),
-        lp_values_(model->GetOrCreate<ModelLpValues>()) {};
+        lp_values_(model->GetOrCreate<ModelLpValues>()),
+        time_limit_(model->GetOrCreate<TimeLimit>()) {};
   ~BoolRLTCutHelper();
 
   // Precompute data according to the current lp relaxation.
@@ -672,6 +882,7 @@ class BoolRLTCutHelper {
   ProductDetector* product_detector_;
   SharedStatistics* shared_stats_;
   ModelLpValues* lp_values_;
+  TimeLimit* time_limit_;
 
   int64_t num_tried_ = 0;
   int64_t num_tried_factors_ = 0;

@@ -32,6 +32,7 @@
 // To be sure, you should benchmark your use case.
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -41,7 +42,6 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
-#include "absl/base/casts.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/numeric/bits.h"
@@ -130,7 +130,7 @@ void RadixSortTpl(absl::Span<T> values) {
   for (const T value : values) {
     for (int p = 0; p < num_passes; ++p) {
       ++count_ptr[(p << radix_width) +
-                  ((absl::bit_cast<U>(value) >> (radix_width * p)) &
+                  ((std::bit_cast<U>(value) >> (radix_width * p)) &
                    kRadixMask)];
     }
   }
@@ -193,7 +193,7 @@ void RadixSortTpl(absl::Span<T> values) {
     uint32_t* const cur_count_ptr = count_ptr + (pass << radix_width);
     const T* const from_end = from + size;
     for (T* ptr = from; ptr < from_end; ++ptr) {
-      to[cur_count_ptr[(absl::bit_cast<U>(*ptr) >> radix) & kRadixMask]++] =
+      to[cur_count_ptr[(std::bit_cast<U>(*ptr) >> radix) & kRadixMask]++] =
           *ptr;
     }
     std::swap(from, to);
@@ -256,7 +256,7 @@ int NumBitsForZeroTo(T max_value) {
   } else {
     using U = std::make_unsigned_t<T>;
     DCHECK_GE(max_value, 0);
-    return std::numeric_limits<U>::digits - absl::countl_zero<U>(max_value);
+    return absl::bit_width(static_cast<U>(max_value));
   }
 }
 

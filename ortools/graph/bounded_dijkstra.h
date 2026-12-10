@@ -22,7 +22,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/types/span.h"
 #include "ortools/base/strong_int.h"
@@ -236,7 +235,7 @@ class BoundedDijkstraWrapper {
   // source to the node.
   std::vector<ArcIndex> ArcPathTo(NodeIndex node) const;
 
-  ABSL_DEPRECATED("Use ArcPathTo() instead.")
+  [[deprecated("Use ArcPathTo() instead.")]]
   std::vector<ArcIndex> ArcPathToNode(NodeIndex node) const {
     return ArcPathTo(node);
   }

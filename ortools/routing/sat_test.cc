@@ -12,7 +12,6 @@
 // limitations under the License.
 
 #include <cstdint>
-#include <limits>
 #include <string>
 #include <vector>
 
@@ -23,6 +22,7 @@
 #include "absl/time/time.h"
 #include "google/protobuf/duration.pb.h"
 #include "gtest/gtest.h"
+#include "ortools/base/dump_vars.h"
 #include "ortools/base/gmock.h"
 #include "ortools/base/path.h"
 #include "ortools/base/types.h"
@@ -62,6 +62,7 @@ TEST(CPSATSearchTest, SolveTSPModel) {
   for (bool use_scaling : {false, true}) {
     for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
       for (bool use_generalized_cp_sat : {false, true}) {
+        SCOPED_TRACE(DUMP_VARS(use_scaling, use_cp, use_generalized_cp_sat));
         RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
         if (use_generalized_cp_sat) {
           parameters.set_use_generalized_cp_sat(BOOL_TRUE);
@@ -100,6 +101,7 @@ TEST(CPSATSearchTest, SolveTSPModel) {
 TEST(CPSATSearchTest, SolveTSPModelWithDisjointTimeWindows) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
     for (bool use_generalized_cp_sat : {false, true}) {
+      SCOPED_TRACE(DUMP_VARS(use_cp, use_generalized_cp_sat));
       RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
       if (use_generalized_cp_sat) {
         parameters.set_use_generalized_cp_sat(BOOL_TRUE);
@@ -116,14 +118,9 @@ TEST(CPSATSearchTest, SolveTSPModelWithDisjointTimeWindows) {
       Dimension* dim = model.GetMutableDimension("dim");
       dim->SetSpanCostCoefficientForAllVehicles(10);
       for (int i = 0; i < 3; ++i) {
-        dim->CumulVar(i)->SetRange(0, 100);
-        Solver* const solver = model.solver();
         // Nodes cannot be reached in [1,2]; since the route starts at 0, there
         // will be extra span cost.
-        const std::vector<int64_t> starts = {1};
-        const std::vector<int64_t> ends = {2};
-        solver->AddConstraint(
-            solver->MakeNotMemberCt(dim->CumulVar(i), starts, ends));
+        dim->SetCumulVarDomain(i, Domain::FromIntervals({{0, 0}, {3, 100}}));
       }
       std::vector<const Assignment*> solutions;
       const Assignment* const assignment =
@@ -140,6 +137,7 @@ TEST(CPSATSearchTest, SolveTSPModelWithDisjointTimeWindows) {
 TEST(CPSATSearchTest, SolveTSPModelWithSoftUB) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
     for (bool use_generalized_cp_sat : {false, true}) {
+      SCOPED_TRACE(DUMP_VARS(use_cp, use_generalized_cp_sat));
       RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
       if (use_generalized_cp_sat) {
         parameters.set_use_generalized_cp_sat(BOOL_TRUE);
@@ -182,6 +180,7 @@ TEST(CPSATSearchTest, SolveTSPModelWithSoftUB) {
 TEST(CPSATSearchTest, SolveTSPModelWithSoftLB) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
     for (bool use_generalized_cp_sat : {false, true}) {
+      SCOPED_TRACE(DUMP_VARS(use_cp, use_generalized_cp_sat));
       RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
       if (use_generalized_cp_sat) {
         parameters.set_use_generalized_cp_sat(BOOL_TRUE);
@@ -224,6 +223,7 @@ TEST(CPSATSearchTest, SolveTSPModelWithSoftLB) {
 TEST(CPSATSearchTest, SolveTSPModelWithSoftLBAndUB) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
     for (bool use_generalized_cp_sat : {false, true}) {
+      SCOPED_TRACE(DUMP_VARS(use_cp, use_generalized_cp_sat));
       RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
       if (use_generalized_cp_sat) {
         parameters.set_use_generalized_cp_sat(BOOL_TRUE);
@@ -311,6 +311,7 @@ TEST(CPSATSearchTest, SolveTSPWithUnperformedModel) {
 // singleton with kNoPenalty penalty) are properly handled in the cp-sat model.
 TEST(CPSATSearchTest, SolveTSPWithDelayedActiveNodes) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
+    SCOPED_TRACE(DUMP_VARS(use_cp));
     RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
     // generalized_cp_sat will detect penalties properly
     parameters.set_use_cp_sat(BOOL_TRUE);
@@ -340,6 +341,7 @@ TEST(CPSATSearchTest, SolveTSPWithDelayedActiveNodes) {
 TEST(CPSATSearchTest, SolveVRPWithSoftLBAndUB) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
     for (bool use_generalized_cp_sat : {false, true}) {
+      SCOPED_TRACE(DUMP_VARS(use_cp, use_generalized_cp_sat));
       RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
       if (use_generalized_cp_sat) {
         parameters.set_use_generalized_cp_sat(BOOL_TRUE);
@@ -384,6 +386,8 @@ TEST(CPSATSearchTest, SolveVRPCallbacks) {
   for (bool report_intermediate_cp_sat_solutions : {false, true}) {
     for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
       for (bool use_generalized_cp_sat : {false, true}) {
+        SCOPED_TRACE(DUMP_VARS(report_intermediate_cp_sat_solutions, use_cp,
+                               use_generalized_cp_sat));
         RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
         parameters.set_report_intermediate_cp_sat_solutions(
             report_intermediate_cp_sat_solutions);
@@ -758,6 +762,7 @@ TEST(CPSATSearchTest, SolveTSPWithWindowsModelDifferentSlacks) {
 TEST(CPSATSearchTest, SolveTSPWithPickupAndDelivery) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
     for (bool use_generalized_cp_sat : {false, true}) {
+      SCOPED_TRACE(DUMP_VARS(use_cp, use_generalized_cp_sat));
       RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
       if (use_generalized_cp_sat) {
         parameters.set_use_generalized_cp_sat(BOOL_TRUE);
@@ -818,6 +823,7 @@ TEST(CPSATSearchTest, SolveTSPWithPickupAndDelivery) {
 // given initial solution with a solution limit.
 TEST(CPSATSearchTest, SolveTSPModelWithSatImprovement) {
   for (bool use_generalized_cp_sat : {false, true}) {
+    SCOPED_TRACE(DUMP_VARS(use_generalized_cp_sat));
     RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
     if (use_generalized_cp_sat) {
       parameters.set_use_generalized_cp_sat(BOOL_TRUE);
@@ -917,6 +923,7 @@ TEST(CPSATSearchTest, SolveUnconstrainedVRPModel) {
 TEST(CPSATSearchTest, SolveConstrainedVehicleVRPModel) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
     for (bool use_generalized_cp_sat : {false, true}) {
+      SCOPED_TRACE(DUMP_VARS(use_cp, use_generalized_cp_sat));
       RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
       if (use_generalized_cp_sat) {
         parameters.set_use_generalized_cp_sat(BOOL_TRUE);
@@ -1654,6 +1661,8 @@ TEST(RoutingSearchTest, SolveCapacitatedVRPModelWithMaxActiveVehicles) {
               use_generalized_cp_sat == BOOL_FALSE) {
             continue;
           }
+          SCOPED_TRACE(DUMP_VARS(max_active_vehicles, use_cp, use_cp_sat,
+                                 use_generalized_cp_sat));
           RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
           parameters.set_use_cp_sat(use_cp_sat);
           parameters.set_use_generalized_cp_sat(use_generalized_cp_sat);
@@ -1698,6 +1707,7 @@ TEST(RoutingSearchTest, SolveVRPModelWithUnboundCumuls) {
             use_generalized_cp_sat == BOOL_FALSE) {
           continue;
         }
+        SCOPED_TRACE(DUMP_VARS(use_cp, use_cp_sat, use_generalized_cp_sat));
         RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
         parameters.set_use_cp_sat(use_cp_sat);
         parameters.set_use_generalized_cp_sat(use_generalized_cp_sat);
@@ -1835,6 +1845,104 @@ TEST(RoutingSearchTest, SlowRestoreAndTimeLimits) {
     EXPECT_LT(absl::Now() - start_time,
               absl::Seconds(kTimeLimitSeconds) + /*slack*/ absl::Seconds(1));
   }
+}
+
+TEST(RoutingSearchTest, InterruptDuringModelPopulation) {
+  for (bool use_generalized_cp_sat : {false, true}) {
+    SCOPED_TRACE(DUMP_VARS(use_generalized_cp_sat));
+    RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+    parameters.set_use_cp(BOOL_FALSE);
+    if (use_generalized_cp_sat) {
+      parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+    } else {
+      parameters.set_use_cp_sat(BOOL_TRUE);
+    }
+    constexpr int kNumNodes = 80;
+    constexpr int kNumVehicles = 4;
+    IndexManager manager(kNumNodes, kNumVehicles, NodeIndex(0));
+    Model model(manager);
+    int num_cost_evaluations = 0;
+    bool arm_interrupt_on_evaluation = false;
+    const int cost_callback = model.RegisterTransitCallback(
+        [&model, &num_cost_evaluations, &arm_interrupt_on_evaluation](
+            int64_t from_index, int64_t to_index) -> int64_t {
+          if (arm_interrupt_on_evaluation && ++num_cost_evaluations == 500) {
+            *model.GetMutableCPSatInterrupt() = true;
+          }
+          return from_index == to_index ? 0 : 10;
+        });
+    model.SetArcCostEvaluatorOfAllVehicles(cost_callback);
+    for (int pair = 0; pair < 20; ++pair) {
+      const int64_t pickup = manager.NodeToIndex(NodeIndex(1 + 2 * pair));
+      const int64_t delivery = manager.NodeToIndex(NodeIndex(2 + 2 * pair));
+      model.AddPickupAndDelivery(pickup, delivery);
+    }
+    model.CloseModelWithParameters(parameters);
+    arm_interrupt_on_evaluation = true;
+    SearchStats stats;
+    Assignment sat_solution(model.solver());
+    EXPECT_FALSE(SolveModelWithSat(&model, &stats, parameters,
+                                   /*initial_solution=*/nullptr,
+                                   &sat_solution));
+    EXPECT_TRUE(model.GetMutableCPSatInterrupt()->load());
+    EXPECT_EQ(stats.num_cp_sat_calls_in_routing, 0);
+    EXPECT_EQ(stats.num_generalized_cp_sat_calls_in_routing, 0);
+  }
+}
+
+TEST(RoutingSearchTest, LargeGeneralizedModelRespectsTightTimeLimit) {
+  RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+  parameters.set_use_cp(BOOL_FALSE);
+  parameters.set_use_cp_sat(BOOL_TRUE);
+  parameters.mutable_time_limit()->set_nanos(20'000'000);  // 20ms.
+
+  constexpr int kNumNodes = 250;
+  constexpr int kNumVehicles = 4;
+  IndexManager manager(kNumNodes, kNumVehicles, NodeIndex(0));
+  Model model(manager);
+  for (int vehicle = 0; vehicle < kNumVehicles; ++vehicle) {
+    const int cost_callback = model.RegisterTransitCallback(
+        [vehicle](int64_t from_index, int64_t to_index) -> int64_t {
+          return from_index == to_index ? 0 : (vehicle + 1) * 10;
+        });
+    model.SetArcCostEvaluatorOfVehicle(cost_callback, vehicle);
+  }
+  const int demand_callback =
+      model.RegisterUnaryTransitCallback([](int64_t) -> int64_t { return 1; });
+  model.AddDimension(demand_callback, /*slack_max=*/100, /*capacity=*/1000,
+                     /*fix_start_cumul_to_zero=*/true, "time");
+  for (int pair = 0; pair < 100; ++pair) {
+    const int64_t pickup = manager.NodeToIndex(NodeIndex(1 + 2 * pair));
+    const int64_t delivery = manager.NodeToIndex(NodeIndex(2 + 2 * pair));
+    model.AddPickupAndDelivery(pickup, delivery);
+  }
+
+  const absl::Time start_time = absl::Now();
+  const Assignment* solution = model.SolveWithParameters(parameters);
+  const absl::Duration elapsed = absl::Now() - start_time;
+  EXPECT_EQ(solution, nullptr);
+  EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_FAIL_TIMEOUT);
+  EXPECT_LT(elapsed, absl::Seconds(5));
+}
+
+TEST(RoutingSearchTest, InfeasibleModelWithTimeLimitReportsRoutingFail) {
+  RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+  parameters.set_use_cp(BOOL_FALSE);
+  parameters.set_use_cp_sat(BOOL_TRUE);
+  parameters.mutable_time_limit()->set_seconds(10);
+
+  IndexManager manager(/*num_nodes=*/3, /*num_vehicles=*/1, NodeIndex(0));
+  Model model(manager);
+  const int demand_callback =
+      model.RegisterUnaryTransitCallback([&manager](int64_t index) -> int64_t {
+        return manager.IndexToNode(index) == NodeIndex(0) ? 0 : 10;
+      });
+  model.AddDimension(demand_callback, /*slack_max=*/0, /*capacity=*/15,
+                     /*fix_start_cumul_to_zero=*/true, "capacity");
+
+  const Assignment* solution = model.SolveWithParameters(parameters);
+  EXPECT_EQ(solution, nullptr);
+  EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_FAIL);
 }
 
 }  // namespace

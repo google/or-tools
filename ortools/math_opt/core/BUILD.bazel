@@ -295,7 +295,6 @@ or_cc_test(
         ":non_streamable_solver_init_arguments",
         "//ortools/base:gmock_main",
         "//ortools/math_opt:parameters_cc_proto",
-        "@abseil-cpp//absl/base:core_headers",
     ],
 )
 
@@ -392,6 +391,59 @@ or_cc_test(
         ":inverted_bounds",
         "//ortools/base:gmock_main",
         "@abseil-cpp//absl/status",
+    ],
+)
+
+# A minimal, proto-free representation of LPs, used by binary size sensitive
+# LP solver paths (e.g. labs/lite_glop_solve.h). See
+# //third_party/ortools/ortools/math_opt/validators:lp_model_validator for
+# validation.
+or_cc_library(
+    name = "lp_model",
+    srcs = ["lp_model.cc"],
+    hdrs = ["lp_model.h"],
+    deps = [
+        "@abseil-cpp//absl/base:core_headers",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "lp_model_test",
+    srcs = ["lp_model_test.cc"],
+    deps = [
+        ":lp_model",
+        "//ortools/base:gmock_main",
+        "@abseil-cpp//absl/strings:string_view",
+    ],
+)
+
+or_cc_library(
+    name = "lp_model_proto",
+    srcs = ["lp_model_proto.cc"],
+    hdrs = ["lp_model_proto.h"],
+    deps = [
+        ":lp_model",
+        "//ortools/math_opt:model_cc_proto",
+        "//ortools/math_opt:sparse_containers_cc_proto",
+        "@abseil-cpp//absl/base:core_headers",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+        "@protobuf",
+    ],
+)
+
+or_cc_test(
+    name = "lp_model_proto_test",
+    srcs = ["lp_model_proto_test.cc"],
+    deps = [
+        ":lp_model",
+        ":lp_model_proto",
+        "//ortools/base:gmock_main",
+        "//ortools/math_opt:model_cc_proto",
+        "//ortools/math_opt:sparse_containers_cc_proto",
+        "@abseil-cpp//absl/strings:string_view",
     ],
 )
 

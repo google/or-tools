@@ -88,8 +88,6 @@ struct Rectangle {
 
   bool operator==(const Rectangle& other) const = default;
 
-  bool operator!=(const Rectangle& other) const { return !(other == *this); }
-
   static Rectangle GetEmpty() {
     return Rectangle{.x_min = IntegerValue(0),
                      .x_max = IntegerValue(0),

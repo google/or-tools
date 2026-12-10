@@ -75,8 +75,8 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/strings/string_view.h"
+#include "absl/time/clock.h"
 #include "absl/time/time.h"
-#include "ortools/base/timer.h"
 
 namespace operations_research {
 
@@ -215,26 +215,18 @@ class DistributionStat : public Stat {
 // Statistic on the distribution of a sequence of running times.
 // Also provides some facility to measure such time with the CPU cycle counter.
 //
-// TODO(user): Since we inherit from DistributionStat, we currently store the
-// sum of CPU cycles as a double internally. A better option is to use int64_t
-// because with the 53 bits of precision of a double, we will run into an issue
-// if the sum of times reaches 52 days for a 2GHz processor.
+// Statistic on the distribution of a sequence of running times, stored in
+// seconds.
 class TimeDistribution : public DistributionStat {
  public:
-  explicit TimeDistribution(absl::string_view name)
-      : DistributionStat(name), timer_() {}
+  explicit TimeDistribution(absl::string_view name) : DistributionStat(name) {}
   TimeDistribution() : TimeDistribution("") {}
   TimeDistribution(absl::string_view name, StatsGroup* group)
-      : DistributionStat(name, group), timer_() {}
+      : DistributionStat(name, group) {}
   std::string ValueAsString() const override;
 
   // Time distributions have a high priority to be displayed first.
   int Priority() const override { return 100; }
-
-  // Internally the TimeDistribution stores CPU cycles (to do a bit less work
-  // on each StopTimerAndAddElapsedTime()). Use this function to convert
-  // all the statistics of DistributionStat into seconds.
-  static double CyclesToSeconds(double num_cycles);
 
   // Adds a time in seconds to this distribution.
   void AddTimeInSec(double seconds);
@@ -242,25 +234,22 @@ class TimeDistribution : public DistributionStat {
     AddTimeInSec(absl::ToDoubleSeconds(duration));
   }
 
-  // Adds a time in CPU cycles to this distribution.
-  void AddTimeInCycles(double cycles);
-
   // Starts the timer in preparation of a StopTimerAndAddElapsedTime().
-  inline void StartTimer() { timer_.Restart(); }
+  inline void StartTimer() { start_ns_ = absl::GetCurrentTimeNanos(); }
 
   // Adds the elapsed time since the last StartTimer() to the distribution and
-  // returns this time in CPU cycles.
+  // returns this time in seconds.
   inline double StopTimerAndAddElapsedTime() {
-    const double cycles = static_cast<double>(timer_.GetCycles());
-    AddToDistribution(cycles);
-    return cycles;
+    const double seconds = (absl::GetCurrentTimeNanos() - start_ns_) * 1e-9;
+    AddToDistribution(seconds);
+    return seconds;
   }
 
  private:
-  // Converts and prints a number of cycles in an human readable way using the
-  // proper time unit depending on the value (ns, us, ms, s, m or h).
-  static std::string PrintCyclesAsTime(double cycles);
-  CycleTimer timer_;
+  // Converts and prints a duration in seconds in a human readable way using
+  // the proper time unit depending on the value (ns, us, ms, s, m or h).
+  static std::string PrintSecondsAsTime(double sec);
+  int64_t start_ns_ = 0;
 };
 
 // Statistic on the distribution of a sequence of ratios, displayed as %.
@@ -326,9 +315,9 @@ class EnabledScopedTimeDistributionUpdater {
   EnabledScopedTimeDistributionUpdater& operator=(
       const EnabledScopedTimeDistributionUpdater&) = delete;
   ~EnabledScopedTimeDistributionUpdater() {
-    const double cycles = stat_->StopTimerAndAddElapsedTime();
+    const double seconds = stat_->StopTimerAndAddElapsedTime();
     if (also_update_ != nullptr) {
-      also_update_->AddTimeInCycles(cycles);
+      also_update_->AddTimeInSec(seconds);
     }
   }
 

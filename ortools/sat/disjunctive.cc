@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "absl/cleanup/cleanup.h"
+#include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/types/span.h"
@@ -26,6 +27,7 @@
 #include "ortools/sat/all_different.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
+#include "ortools/sat/integer_expr.h"
 #include "ortools/sat/intervals.h"
 #include "ortools/sat/linear_propagation.h"
 #include "ortools/sat/model.h"
@@ -46,19 +48,49 @@ namespace sat {
 void AddDisjunctive(const std::vector<Literal>& enforcement_literals,
                     const std::vector<IntervalVariable>& intervals,
                     Model* model) {
+  IntervalsRepository* repository = model->GetOrCreate<IntervalsRepository>();
+
+  // Having duplicate here can happen with cp_model_presolve:false.
+  std::vector<IntervalVariable> unique_intervals;
+  unique_intervals.reserve(intervals.size());
+  {
+    absl::flat_hash_set<IntervalVariable> seen_intervals;
+    for (const IntervalVariable var : intervals) {
+      const auto [_, inserted] = seen_intervals.insert(var);
+      if (inserted) {
+        unique_intervals.push_back(var);
+      } else {
+        std::vector<Literal> enforcements = enforcement_literals;
+        if (repository->IsOptional(var)) {
+          enforcements.push_back(repository->PresenceLiteral(var));
+        }
+        AddConditionalAffinePrecedence(enforcements, repository->Size(var),
+                                       IntegerValue(0), model);
+        AddConditionalAffinePrecedence(enforcements, repository->End(var),
+                                       repository->Start(var), model);
+      }
+    }
+  }
+  if (unique_intervals.size() <= 1) return;
+
   // Depending on the parameters, create all pairs of conditional precedences.
   // TODO(user): create them dynamically instead?
   const auto& params = *model->GetOrCreate<SatParameters>();
-  if (intervals.size() <=
-          params.max_size_to_create_precedence_literals_in_disjunctive() &&
+  // Only skip DisjunctiveSimplePrecedences below when pairwise precedence
+  // literals are actually created (no enforcement literals and within size
+  // limit). Otherwise no disjunctive propagator would enforce no_overlap
+  // during FIXED_SEARCH before the first conflict.
+  const bool precedence_literals_created =
       params.use_strong_propagation_in_disjunctive() &&
-      enforcement_literals.empty()) {
-    AddDisjunctiveWithBooleanPrecedencesOnly(intervals, model);
+      enforcement_literals.empty() &&
+      static_cast<int64_t>(unique_intervals.size()) <=
+          params.max_size_to_create_precedence_literals_in_disjunctive();
+  if (precedence_literals_created) {
+    AddDisjunctiveWithBooleanPrecedencesOnly(unique_intervals, model);
   }
 
   bool is_all_different = true;
-  IntervalsRepository* repository = model->GetOrCreate<IntervalsRepository>();
-  for (const IntervalVariable var : intervals) {
+  for (const IntervalVariable var : unique_intervals) {
     if (repository->IsOptional(var) || repository->MinSize(var) != 1 ||
         repository->MaxSize(var) != 1) {
       is_all_different = false;
@@ -67,8 +99,8 @@ void AddDisjunctive(const std::vector<Literal>& enforcement_literals,
   }
   if (is_all_different) {
     std::vector<AffineExpression> starts;
-    starts.reserve(intervals.size());
-    for (const IntervalVariable interval : intervals) {
+    starts.reserve(unique_intervals.size());
+    for (const IntervalVariable interval : unique_intervals) {
       starts.push_back(repository->Start(interval));
     }
     AddAllDifferentOnBounds(enforcement_literals, starts, model);
@@ -76,20 +108,23 @@ void AddDisjunctive(const std::vector<Literal>& enforcement_literals,
   }
 
   auto* watcher = model->GetOrCreate<GenericLiteralWatcher>();
-  if (intervals.size() > 2 && params.use_combined_no_overlap() &&
+  if (unique_intervals.size() > 2 && params.use_combined_no_overlap() &&
       enforcement_literals.empty()) {
-    model->GetOrCreate<CombinedDisjunctive<true>>()->AddNoOverlap(intervals);
-    model->GetOrCreate<CombinedDisjunctive<false>>()->AddNoOverlap(intervals);
+    model->GetOrCreate<CombinedDisjunctive<true>>()->AddNoOverlap(
+        unique_intervals);
+    model->GetOrCreate<CombinedDisjunctive<false>>()->AddNoOverlap(
+        unique_intervals);
     return;
   }
 
   SchedulingConstraintHelper* helper = repository->GetOrCreateHelper(
-      enforcement_literals, intervals, /*register_as_disjunctive_helper=*/true);
+      enforcement_literals, unique_intervals,
+      /*register_as_disjunctive_helper=*/enforcement_literals.empty());
 
   // Experiments to use the timetable only to propagate the disjunctive.
   if (/*DISABLES_CODE*/ (false && enforcement_literals.empty())) {
     const AffineExpression one(IntegerValue(1));
-    std::vector<AffineExpression> demands(intervals.size(), one);
+    std::vector<AffineExpression> demands(unique_intervals.size(), one);
     SchedulingDemandHelper* demands_helper =
         repository->GetOrCreateDemandHelper(helper, demands);
 
@@ -100,14 +135,14 @@ void AddDisjunctive(const std::vector<Literal>& enforcement_literals,
     return;
   }
 
-  if (intervals.size() == 2) {
+  if (unique_intervals.size() == 2) {
     DisjunctiveWithTwoItems* propagator = new DisjunctiveWithTwoItems(helper);
     helper->Register(propagator, /*priority=*/1);
     model->TakeOwnership(propagator);
   } else {
     // We decided to create the propagators in this particular order, but it
     // shouldn't matter much because of the different priorities used.
-    if (!params.use_strong_propagation_in_disjunctive()) {
+    if (!precedence_literals_created) {
       // This one will not propagate anything if we added all precedence
       // literals since the linear propagator will already do that in that case.
       for (const bool time_direction : {true, false}) {
@@ -476,27 +511,27 @@ bool DisjunctiveOverloadChecker::Propagate() {
 
   absl::Span<TaskTime> window_span =
       absl::MakeSpan(helper_->GetScratchTaskTimeVector1());
-
-  // We use this to detect precedences between tasks that must cause a push.
-  TaskTime task_with_max_end_min = {0, kMinIntegerValue};
-
-  // We will process the task by increasing shifted_end_max, thus consuming task
-  // from the end of that vector.
+  int window_size = 0;
+  TaskTime* const window = window_span.data();
   absl::Span<const CachedTaskBounds>
       task_by_increasing_negated_shifted_end_max =
           helper_->TaskByIncreasingNegatedShiftedEndMax();
 
+  // We use this to detect precedences between tasks that must cause a push.
+  TaskTime task_with_max_end_min = {0, kMinIntegerValue};
+
   // Split problem into independent parts.
   //
-  // Many propagators in this file use the same approach, we start by processing
-  // the tasks by increasing shifted start-min, packing everything to the left.
-  // We then process each "independent" set of tasks separately. A task is
-  // independent from the one before it, if its start-min wasn't pushed.
+  // Many propagators in this file use the same approach, we start by
+  // processing the tasks by increasing shifted start-min, packing everything
+  // to the left. We then process each "independent" set of tasks separately.
+  // A task is independent from the one before it, if its start-min wasn't
+  // pushed.
   //
-  // This way, we get one or more windows [window_start, window_end] so that for
-  // all tasks in the window, [start_min, end_min] is inside the window, and the
-  // end min of any set of tasks to the left is <= window_start, and the
-  // start_min of any task to the right is >= window_end.
+  // This way, we get one or more windows [window_start, window_end] so that
+  // for all tasks in the window, [start_min, end_min] is inside the window,
+  // and the end min of any set of tasks to the left is <= window_start, and
+  // the start_min of any task to the right is >= window_end.
 
   // We keep the best end_min for present tasks only and present tasks plus at
   // most a single optional task.
@@ -504,9 +539,7 @@ bool DisjunctiveOverloadChecker::Propagate() {
   IntegerValue end_min_with_one_optional = kMinIntegerValue;
 
   IntegerValue relevant_end;
-  int window_size = 0;
   int relevant_size = 0;
-  TaskTime* const window = window_span.data();
   for (const auto [task, presence_lit, start_min] :
        helper_->TaskByIncreasingShiftedStartMin()) {
     if (helper_->IsAbsent(presence_lit)) continue;
@@ -581,7 +614,8 @@ bool DisjunctiveOverloadChecker::Propagate() {
 
     // Process current window.
     // We don't need to process the end of the window (after relevant_size)
-    // because these intervals can be greedily assembled in a feasible solution.
+    // because these intervals can be greedily assembled in a feasible
+    // solution.
     if (relevant_size > 0 &&
         !PropagateSubwindow(window_span.subspan(0, relevant_size), relevant_end,
                             &task_by_increasing_negated_shifted_end_max)) {
@@ -959,6 +993,11 @@ bool DisjunctiveDetectablePrecedences::Push(IntegerValue task_set_end_min,
                                             int t, TaskSet& task_set) {
   const int critical_index = task_set.GetCriticalIndex();
   const absl::Span<const TaskSet::Entry> sorted_tasks = task_set.SortedTasks();
+  DeterministicTimer<{.scale = 6.9e-07}> timer(
+      time_limit_,
+      (sorted_tasks.size() - critical_index) *
+          (helper_->CurrentDecisionLevel() == 0 && helper_->IsPresent(t) ? 2
+                                                                         : 1));
   helper_->ResetReason();
 
   // We need:
@@ -1227,7 +1266,7 @@ bool DisjunctivePrecedences::Propagate() {
 
 bool DisjunctivePrecedences::PropagateSubwindow(absl::Span<TaskTime> window) {
   // This function can be slow, so count it in the dtime.
-  DeterministicTimer<{.scale = 5e-8}> timer(time_limit_);
+  DeterministicTimer<{.scale = 1.9e-07}> timer(time_limit_);
   int64_t num_hash_lookup = 0;
   auto cleanup = ::absl::MakeCleanup(
       [&timer, &num_hash_lookup]() { timer.Advance(num_hash_lookup); });
@@ -1449,8 +1488,8 @@ bool DisjunctiveNotLast::Propagate() {
       const IntegerValue start_max = -negated_start_max;
 
       // Note that we add tasks whose presence is still unknown here.
-      if (start_max < window_start) continue;
       if (start_max >= window_end) break;
+      if (start_max < window_start) continue;
       if (helper_->IsAbsent(t)) continue;
       start_max_window.push_back({t, helper_->EndMax(t)});
     }
@@ -1745,19 +1784,22 @@ bool DisjunctiveEdgeFinding::PropagateSubwindow(
   // TODO(user): it should be faster to initialize it all at once rather
   // than calling AddOrUpdate() n times.
   const int window_size = window.size();
-  event_size_.clear();
-  theta_tree_.Reset(window_size);
-  for (int event = 0; event < window_size; ++event) {
-    const TaskTime task_time = window[event];
-    const int task = task_time.task_index;
-    const IntegerValue energy_min = helper_->SizeMin(task);
-    event_size_.push_back(energy_min);
-    if (is_gray_[task]) {
-      theta_tree_.AddOrUpdateOptionalEvent(event, task_time.time, energy_min);
-    } else {
-      non_gray_task_to_event_[task] = event;
-      theta_tree_.AddOrUpdateEvent(event, task_time.time, energy_min,
-                                   energy_min);
+  {
+    DeterministicTimer<{.scale = 7.3e-08}> timer(time_limit_, window_size);
+    event_size_.clear();
+    theta_tree_.Reset(window_size);
+    for (int event = 0; event < window_size; ++event) {
+      const TaskTime task_time = window[event];
+      const int task = task_time.task_index;
+      const IntegerValue energy_min = helper_->SizeMin(task);
+      event_size_.push_back(energy_min);
+      if (is_gray_[task]) {
+        theta_tree_.AddOrUpdateOptionalEvent(event, task_time.time, energy_min);
+      } else {
+        non_gray_task_to_event_[task] = event;
+        theta_tree_.AddOrUpdateEvent(event, task_time.time, energy_min,
+                                     energy_min);
+      }
     }
   }
 

@@ -83,6 +83,18 @@ TEST(ValidateParameters, UseSharedTreeSearch) {
   EXPECT_THAT(ValidateParameters(params), HasSubstr("only be set on workers"));
 }
 
+TEST(ValidateParameters, SharedTreeWorkerMinDtimeBeforeSync) {
+  SatParameters params;
+  params.set_shared_tree_worker_min_dtime_before_sync(-1);
+
+  EXPECT_THAT(ValidateParameters(params), HasSubstr("non-negative"));
+
+  params.set_shared_tree_worker_min_dtime_before_sync(
+      std::numeric_limits<double>::infinity());
+
+  EXPECT_THAT(ValidateParameters(params), HasSubstr("not finite"));
+}
+
 TEST(ValidateParameters, NaNs) {
   const google::protobuf::Descriptor& descriptor = *SatParameters::descriptor();
   const google::protobuf::Reflection& reflection =
@@ -117,6 +129,75 @@ TEST(ValidateParameters, ValidateSubsolvers) {
 
   params.add_subsolver_params()->set_name("not_defined");
   EXPECT_THAT(ValidateParameters(params), IsEmpty());
+}
+
+TEST(ValidateParameters, MipTightPrecisionAtMostWantedPrecision) {
+  {
+    SatParameters params;
+    EXPECT_THAT(ValidateParameters(params), IsEmpty());
+  }
+  {
+    SatParameters params;
+    params.set_mip_wanted_precision(1e-6);
+    params.set_mip_tight_precision(1e-6);
+    EXPECT_THAT(ValidateParameters(params), IsEmpty());
+  }
+  {
+    SatParameters params;
+    params.set_mip_wanted_precision(0.0);
+    params.set_mip_tight_precision(0.0);
+    EXPECT_THAT(ValidateParameters(params), IsEmpty());
+  }
+  {
+    // Default `mip_tight_precision` (1e-9) exceeds `mip_wanted_precision = 0`.
+    SatParameters params;
+    params.set_mip_wanted_precision(0.0);
+    EXPECT_THAT(ValidateParameters(params),
+                AllOf(HasSubstr("mip_tight_precision"),
+                      HasSubstr("mip_wanted_precision")));
+  }
+  {
+    SatParameters params;
+    params.set_mip_wanted_precision(1e-6);
+    params.set_mip_tight_precision(1e-5);
+    EXPECT_THAT(ValidateParameters(params),
+                AllOf(HasSubstr("mip_tight_precision"),
+                      HasSubstr("mip_wanted_precision")));
+  }
+}
+
+TEST(ValidateParameters, LbTreeSearchParameters) {
+  {
+    SatParameters params;
+    params.set_lb_tree_search_num_dives(0);
+    EXPECT_THAT(
+        ValidateParameters(params),
+        AllOf(HasSubstr("lb_tree_search_num_dives"), HasSubstr("positive")));
+  }
+  {
+    SatParameters params;
+    params.set_lb_tree_search_num_dives(-1);
+    EXPECT_THAT(
+        ValidateParameters(params),
+        AllOf(HasSubstr("lb_tree_search_num_dives"), HasSubstr("positive")));
+  }
+  {
+    SatParameters params;
+    params.set_lb_tree_search_num_dives(1);
+    EXPECT_THAT(ValidateParameters(params), IsEmpty());
+  }
+  {
+    SatParameters params;
+    params.set_lb_tree_search_num_initial_restarts(-1);
+    EXPECT_THAT(ValidateParameters(params),
+                AllOf(HasSubstr("lb_tree_search_num_initial_restarts"),
+                      HasSubstr("non-negative")));
+  }
+  {
+    SatParameters params;
+    params.set_lb_tree_search_num_initial_restarts(0);
+    EXPECT_THAT(ValidateParameters(params), IsEmpty());
+  }
 }
 
 }  // namespace

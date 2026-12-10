@@ -320,8 +320,8 @@ void GLPKInterface::SetCoefficient(MPConstraint* const constraint,
       (sync_status_ == MODEL_SYNCHRONIZED ||
        !constraint->ContainsNewVariables())) {
     const int size = constraint->coefficients_.size();
-    std::unique_ptr<int[]> indices(new int[size + 1]);
-    std::unique_ptr<double[]> coefs(new double[size + 1]);
+    auto indices = std::make_unique_for_overwrite<int[]>(size + 1);
+    auto coefs = std::make_unique_for_overwrite<double[]>(size + 1);
     ExtractOneConstraint(constraint, indices.get(), coefs.get());
   }
 }
@@ -400,8 +400,9 @@ void GLPKInterface::ExtractOldConstraints() {
       solver_->ComputeMaxConstraintSize(0, last_constraint_index_);
   // The first entry in the following arrays is dummy, to be
   // consistent with glpk API.
-  std::unique_ptr<int[]> indices(new int[max_constraint_size + 1]);
-  std::unique_ptr<double[]> coefs(new double[max_constraint_size + 1]);
+  auto indices = std::make_unique_for_overwrite<int[]>(max_constraint_size + 1);
+  auto coefs =
+      std::make_unique_for_overwrite<double[]>(max_constraint_size + 1);
 
   for (int i = 0; i < last_constraint_index_; ++i) {
     MPConstraint* const ct = solver_->constraints_[i];
@@ -464,9 +465,11 @@ void GLPKInterface::ExtractNewConstraints() {
 
       // The first entry in the following arrays is dummy, to be
       // consistent with glpk API.
-      std::unique_ptr<int[]> variable_indices(new int[num_coefs + 1]);
-      std::unique_ptr<int[]> constraint_indices(new int[num_coefs + 1]);
-      std::unique_ptr<double[]> coefs(new double[num_coefs + 1]);
+      auto variable_indices =
+          std::make_unique_for_overwrite<int[]>(num_coefs + 1);
+      auto constraint_indices =
+          std::make_unique_for_overwrite<int[]>(num_coefs + 1);
+      auto coefs = std::make_unique_for_overwrite<double[]>(num_coefs + 1);
       int k = 1;
       for (int i = 0; i < solver_->constraints_.size(); ++i) {
         MPConstraint* ct = solver_->constraints_[i];
@@ -487,8 +490,10 @@ void GLPKInterface::ExtractNewConstraints() {
           last_constraint_index_, total_num_rows);
       // The first entry in the following arrays is dummy, to be
       // consistent with glpk API.
-      std::unique_ptr<int[]> indices(new int[max_constraint_size + 1]);
-      std::unique_ptr<double[]> coefs(new double[max_constraint_size + 1]);
+      auto indices =
+          std::make_unique_for_overwrite<int[]>(max_constraint_size + 1);
+      auto coefs =
+          std::make_unique_for_overwrite<double[]>(max_constraint_size + 1);
       for (int i = last_constraint_index_; i < total_num_rows; i++) {
         ExtractOneConstraint(solver_->constraints_[i], indices.get(),
                              coefs.get());
@@ -731,8 +736,10 @@ double GLPKInterface::ComputeExactConditionNumber() const {
   const int num_rows = glp_get_num_rows(lp_);
   const int num_cols = glp_get_num_cols(lp_);
   // GLPK indexes everything starting from 1 instead of 0.
-  std::unique_ptr<double[]> row_scaling_factor(new double[num_rows + 1]);
-  std::unique_ptr<double[]> column_scaling_factor(new double[num_cols + 1]);
+  auto row_scaling_factor =
+      std::make_unique_for_overwrite<double[]>(num_rows + 1);
+  auto column_scaling_factor =
+      std::make_unique_for_overwrite<double[]>(num_cols + 1);
   for (int row = 1; row <= num_rows; ++row) {
     row_scaling_factor[row] = glp_get_rii(lp_, row);
   }
@@ -750,8 +757,8 @@ double GLPKInterface::ComputeScaledBasisL1Norm(
     int num_rows, int num_cols, double* row_scaling_factor,
     double* column_scaling_factor) const {
   double norm = 0.0;
-  std::unique_ptr<double[]> values(new double[num_rows + 1]);
-  std::unique_ptr<int[]> indices(new int[num_rows + 1]);
+  auto values = std::make_unique_for_overwrite<double[]>(num_rows + 1);
+  auto indices = std::make_unique_for_overwrite<int[]>(num_rows + 1);
   for (int col = 1; col <= num_cols; ++col) {
     const int glpk_basis_status = glp_get_col_stat(lp_, col);
     // Take into account only basic columns.
@@ -809,7 +816,7 @@ double GLPKInterface::ComputeInverseScaledBasisL1Norm(
         break;
     }
   }
-  std::unique_ptr<double[]> right_hand_side(new double[num_rows + 1]);
+  auto right_hand_side = std::make_unique_for_overwrite<double[]>(num_rows + 1);
   double norm = 0.0;
   // Iteratively solve B x = e_k, where e_k is the kth unit vector.
   // The result of this computation is the kth column of B^-1.

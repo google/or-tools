@@ -30,6 +30,7 @@
 #include "ortools/base/stl_util.h"
 #include "ortools/port/proto_utils.h"
 #include "ortools/sat/cp_model.pb.h"
+#include "ortools/util/sorted_interval_list.h"
 
 namespace operations_research {
 namespace sat {
@@ -524,6 +525,231 @@ TEST(ComputeFloatObjectiveValueTest, ExactWithLargeInt64Solution) {
   EXPECT_EQ(ComputeFloatObjectiveValue(proto, solution), 1.0);
 }
 
+TEST(AffineExprTest, ConstAndVarHelpers) {
+  constexpr AffineExpr c = AffineExpr::Const(42);
+  EXPECT_EQ(c.var, -1);
+  EXPECT_EQ(c.coeff, 0);
+  EXPECT_EQ(c.offset, 42);
+  EXPECT_TRUE(c.is_constant());
+  EXPECT_EQ(c.constant_value(), 42);
+
+  constexpr AffineExpr v = AffineExpr::Var(7);
+  EXPECT_EQ(v.var, 7);
+  EXPECT_EQ(v.coeff, 1);
+  EXPECT_EQ(v.offset, 0);
+  EXPECT_FALSE(v.is_constant());
+
+  AffineExpr scaled{.var = 5, .coeff = 0, .offset = 10};
+  EXPECT_TRUE(scaled.is_constant());
+  EXPECT_EQ(scaled.constant_value(), 10);
+}
+
+TEST(CpModelUtilsTest, ApplyToAllLinearExpressions) {
+  // Unperformed optional interval stub: mutable visitor must not materialize
+  // start/size/end submessages.
+  ConstraintProto unperformed_interval = ParseTestProto(R"pb(
+    enforcement_literal: [ 0 ]
+    interval {}
+  )pb");
+  int visited = 0;
+  ApplyToAllLinearExpressions(
+      [&](LinearExpressionProto* /*expr*/) { ++visited; },
+      &unperformed_interval);
+  EXPECT_EQ(visited, 0);
+  EXPECT_FALSE(unperformed_interval.interval().has_start());
+  EXPECT_FALSE(unperformed_interval.interval().has_size());
+  EXPECT_FALSE(unperformed_interval.interval().has_end());
+
+  // Routes node expressions are visited by both mutable and const overloads.
+  ConstraintProto routes_ct = ParseTestProto(R"pb(
+    routes {
+      tails: [ 0 ]
+      heads: [ 1 ]
+      literals: [ 0 ]
+      dimensions {
+        exprs {
+          vars: [ 1 ]
+          coeffs: [ 2 ]
+          offset: 3
+        }
+      }
+    }
+  )pb");
+  int routes_visited = 0;
+  ApplyToAllLinearExpressions(
+      [&](LinearExpressionProto* expr) {
+        expr->set_offset(expr->offset() + 10);
+        ++routes_visited;
+      },
+      &routes_ct);
+  EXPECT_EQ(routes_visited, 1);
+  EXPECT_EQ(routes_ct.routes().dimensions(0).exprs(0).offset(), 13);
+
+  const ConstraintProto& const_routes = routes_ct;
+  int const_visited = 0;
+  ApplyToAllLinearExpressions(
+      [&](const LinearExpressionProto& expr) {
+        EXPECT_EQ(expr.offset(), 13);
+        ++const_visited;
+      },
+      const_routes);
+  EXPECT_EQ(const_visited, 1);
+
+  // Legacy table with vars populated should not visit exprs.
+  ConstraintProto legacy_table = ParseTestProto(R"pb(
+    table {
+      vars: [ 0, 1 ]
+      values: [ 0, 1 ]
+    }
+  )pb");
+  visited = 0;
+  ApplyToAllLinearExpressions(
+      [&](const LinearExpressionProto& /*expr*/) { ++visited; },
+      static_cast<const ConstraintProto&>(legacy_table));
+  EXPECT_EQ(visited, 0);
+}
+
+TEST(CpModelUtilsTest, SortedLiteralComplementaryHelpers) {
+  EXPECT_EQ(FindComplementaryVarInSortedLiterals({}), -1);
+  EXPECT_EQ(FindComplementaryVarInSortedLiterals({-3, -1}), -1);
+  EXPECT_EQ(FindComplementaryVarInSortedLiterals({0, 2}), -1);
+  EXPECT_EQ(FindComplementaryVarInSortedLiterals({-4, -2, 0, 2}), -1);
+  EXPECT_FALSE(SortedLiteralsHaveOppositePair({-4, -2, 0, 2}));
+
+  // NegatedRef(2) == -3, so {-5, -3, 0, 2, 5} has complementary var 2.
+  EXPECT_EQ(FindComplementaryVarInSortedLiterals({-5, -3, 0, 2, 5}), 2);
+  EXPECT_TRUE(SortedLiteralsHaveOppositePair({-5, -3, 0, 2, 5}));
+
+  EXPECT_FALSE(SortedLiteralsHaveOppositeAcross({}, {0, 1}));
+  EXPECT_FALSE(SortedLiteralsHaveOppositeAcross({-4, -2, 0}, {-3, 2, 5}));
+  // NegatedRef(-3) == 2 and NegatedRef(2) == -3.
+  EXPECT_TRUE(SortedLiteralsHaveOppositeAcross({-5, -3, 0}, {-2, 2, 4}));
+  EXPECT_TRUE(SortedLiteralsHaveOppositeAcross({-2, 2, 4}, {-5, -3, 0}));
+}
+
+TEST(CpModelUtilsTest, ApplyToAllIntervalIndicesWithFilter) {
+  auto remap = [](int* ref) { *ref = (*ref == 1) ? -1 : *ref + 10; };
+
+  ConstraintProto no_overlap =
+      ParseTestProto(R"pb(no_overlap { intervals: [ 0, 1, 2 ] })pb");
+  ApplyToAllIntervalIndices(remap, &no_overlap, /*filter=*/true);
+  EXPECT_THAT(no_overlap, testing::EqualsProto(R"pb(
+                no_overlap { intervals: [ 10, 12 ] }
+              )pb"));
+
+  ConstraintProto no_overlap_2d = ParseTestProto(R"pb(
+    no_overlap_2d {
+      x_intervals: [ 0, 1, 2 ]
+      y_intervals: [ 2, 0, 1 ]
+    }
+  )pb");
+  ApplyToAllIntervalIndices(remap, &no_overlap_2d, /*filter=*/true);
+  EXPECT_THAT(no_overlap_2d, testing::EqualsProto(R"pb(
+                no_overlap_2d {
+                  x_intervals: [ 10 ]
+                  y_intervals: [ 12 ]
+                }
+              )pb"));
+
+  ConstraintProto cumulative = ParseTestProto(R"pb(
+    cumulative {
+      capacity { offset: 5 }
+      intervals: [ 0, 1, 2 ]
+      demands { offset: 2 }
+      demands { offset: 3 }
+      demands { offset: 4 }
+    }
+  )pb");
+  ApplyToAllIntervalIndices(remap, &cumulative, /*filter=*/true);
+  EXPECT_THAT(cumulative, testing::EqualsProto(R"pb(
+                cumulative {
+                  capacity { offset: 5 }
+                  intervals: [ 10, 12 ]
+                  demands { offset: 2 }
+                  demands { offset: 4 }
+                }
+              )pb"));
+}
+
+TEST(ApplyToAllVariableIndicesTest, DoesNotPopulateUnsetIntervalSubmessages) {
+  ConstraintProto unperformed_interval_stub = ParseTestProto(R"pb(
+    enforcement_literal: [ -1 ]
+    interval {}
+  )pb");
+  ApplyToAllVariableIndices([](int* ref) { *ref += 1; },
+                            &unperformed_interval_stub);
+  EXPECT_FALSE(unperformed_interval_stub.interval().has_start());
+  EXPECT_FALSE(unperformed_interval_stub.interval().has_size());
+  EXPECT_FALSE(unperformed_interval_stub.interval().has_end());
+}
+
+TEST(AffineExprSolutionHelpersTest, ValueAt) {
+  const std::vector<int64_t> sol = {3, 9, -4};
+
+  EXPECT_EQ(AffineExpr::Const(42).ValueAt(sol), 42);
+  EXPECT_EQ((AffineExpr{0, 2, 1}).ValueAt(sol), 7);
+  EXPECT_EQ((AffineExpr{2, -3, 5}).ValueAt(sol), 17);
+}
+
+TEST(SafeAddDomainsTest, ValidatesFiniteShiftsAndRejectsOverflow) {
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  const Domain sentinel(42, 42);
+  Domain out = sentinel;
+
+  EXPECT_TRUE(SafeAddDomains(Domain(1, 5), Domain(10, 20), &out));
+  EXPECT_EQ(out, Domain(11, 25));
+  EXPECT_TRUE(SafeAddDomains(Domain(1, 5), Domain(10, 20), nullptr));
+
+  // Unbounded lhs endpoints remain unbounded while finite endpoints shift.
+  EXPECT_TRUE(SafeAddDomains(Domain(0, kMax), Domain(7, 7), &out));
+  EXPECT_EQ(out, Domain(7, kMax));
+  EXPECT_TRUE(SafeAddDomains(Domain(kMin, 10), Domain(-3, -3), &out));
+  EXPECT_EQ(out, Domain(kMin, 7));
+
+  // Rejection cases leave *out untouched.
+  out = sentinel;
+  EXPECT_FALSE(SafeAddDomains(Domain(), Domain(1, 2), &out));
+  EXPECT_FALSE(SafeAddDomains(Domain(1, 2), Domain(), &out));
+  EXPECT_FALSE(SafeAddDomains(Domain(1, 2), Domain(0, kMax), &out));
+  EXPECT_FALSE(SafeAddDomains(Domain(1, 2), Domain(kMin, 0), &out));
+  EXPECT_FALSE(SafeAddDomains(Domain(0, kMax - 5), Domain(10, 10), &out));
+  EXPECT_FALSE(SafeAddDomains(Domain(-kMax + 5, 0), Domain(-10, -10), &out));
+  // One-sided lhs with multi-interval rhs spanning negative and positive values
+  // must reject when the finite endpoint would saturate with the opposite rhs
+  // bound.
+  EXPECT_FALSE(SafeAddDomains(Domain(kMax - 5, kMax),
+                              Domain::FromIntervals({{-10, -5}, {10, 20}}),
+                              &out));
+  EXPECT_FALSE(SafeAddDomains(Domain(kMin, kMin + 5),
+                              Domain::FromIntervals({{-20, -10}, {5, 10}}),
+                              &out));
+  EXPECT_EQ(out, sentinel);
+}
+
+TEST(SafeAddLinearExpressionToLinearConstraintTest,
+     HandlesOverflowingShiftAndOneSidedBounds) {
+  // Shifting [5e18, 5e18] by +5e18 makes AdditionWith() return an empty domain
+  // instead of saturating; SafeAddLinearExpressionToLinearConstraint must
+  // return false without crashing.
+  LinearConstraintProto eq;
+  FillDomainInProto(int64_t{5000000000000000000}, &eq);
+  LinearExpressionProto large_offset;
+  large_offset.set_offset(-int64_t{5000000000000000000});
+  EXPECT_FALSE(SafeAddLinearExpressionToLinearConstraint(large_offset, 1, &eq));
+
+  // One-sided [0, max_int64] stays valid when shifted by a finite offset.
+  constexpr int64_t kMaxInt64 = std::numeric_limits<int64_t>::max();
+  LinearConstraintProto ge;
+  FillDomainInProto(0, kMaxInt64, &ge);
+  LinearExpressionProto expr;
+  expr.add_vars(0);
+  expr.add_coeffs(2);
+  expr.set_offset(-5);
+  EXPECT_TRUE(SafeAddLinearExpressionToLinearConstraint(expr, 1, &ge));
+  EXPECT_EQ(ge.domain(0), 5);
+  EXPECT_EQ(ge.domain(1), kMaxInt64);
+}
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

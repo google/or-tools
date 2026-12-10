@@ -14,6 +14,9 @@
 #include "ortools/math_opt/cpp/solution.h"
 
 #include <optional>
+#include <ostream>
+#include <sstream>
+#include <string>
 #include <utility>
 
 #include "absl/container/flat_hash_map.h"
@@ -23,6 +26,7 @@
 #include "absl/status/status_macros.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
+#include "ortools/math_opt/cpp/key_types.h"
 #include "ortools/math_opt/cpp/sparse_containers.h"
 #include "ortools/math_opt/cpp/variable_and_expressions.h"
 #include "ortools/math_opt/solution.pb.h"
@@ -32,6 +36,42 @@
 
 namespace operations_research {
 namespace math_opt {
+namespace {
+
+// Streams the entries of `status_map` in sorted key order. When `truncate` is
+// true, only the first kMaxPrint entries are printed, followed by
+// "...(size=N)" (the same format as PrintTo() for maps in matchers.h).
+template <typename Map>
+void StreamBasisStatusMap(std::ostream& out, const Map& status_map,
+                          const bool truncate) {
+  constexpr int kMaxPrint = 10;
+  int num_added = 0;
+  out << "{";
+  for (const auto key : SortedKeys(status_map)) {
+    if (num_added > 0) {
+      out << ", ";
+    }
+    if (truncate && num_added >= kMaxPrint) {
+      out << "...(size=" << status_map.size() << ")";
+      break;
+    }
+    out << "{" << key << ", " << status_map.at(key) << "}";
+    ++num_added;
+  }
+  out << "}";
+}
+
+// Streams `basis` to `out`. See Basis::ToString() for the meaning of
+// `truncate`.
+void StreamBasisTo(std::ostream& out, const Basis& basis, const bool truncate) {
+  out << "{variable_status: ";
+  StreamBasisStatusMap(out, basis.variable_status, truncate);
+  out << ", constraint_status: ";
+  StreamBasisStatusMap(out, basis.constraint_status, truncate);
+  out << ", basic_dual_feasibility: " << basis.basic_dual_feasibility << "}";
+}
+
+}  // namespace
 
 std::optional<absl::string_view> Enum<SolutionStatus>::ToOptString(
     SolutionStatus value) {
@@ -220,6 +260,17 @@ BasisProto Basis::Proto() const {
   *result.mutable_variable_status() = VariableBasisToProto(variable_status);
   result.set_basic_dual_feasibility(EnumToProto(basic_dual_feasibility));
   return result;
+}
+
+std::string Basis::ToString(const bool truncate) const {
+  std::ostringstream out;
+  StreamBasisTo(out, *this, truncate);
+  return out.str();
+}
+
+std::ostream& operator<<(std::ostream& out, const Basis& basis) {
+  StreamBasisTo(out, basis, /*truncate=*/false);
+  return out;
 }
 
 absl::StatusOr<Solution> Solution::FromProto(

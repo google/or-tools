@@ -23,6 +23,7 @@
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/presolve_context.h"
+#include "ortools/sat/sat_status.h"
 #include "ortools/util/sorted_interval_list.h"
 
 namespace operations_research {
@@ -50,7 +51,7 @@ TEST(CreateVariableEncodingLocalModelsTest, TrivialTest) {
   Model model;
   CpModelProto mapping_model;
   PresolveContext context(&model, &model_proto, &mapping_model);
-  context.InitializeNewDomains();
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
   context.ReadObjectiveFromProto();
   const std::vector<VariableEncodingLocalModel> local_models =
       CreateVariableEncodingLocalModels(&context);
@@ -85,7 +86,7 @@ TEST(CreateVariableEncodingLocalModelsTest, BasicTest) {
   Model model;
   CpModelProto mapping_model;
   PresolveContext context(&model, &model_proto, &mapping_model);
-  context.InitializeNewDomains();
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
   context.ReadObjectiveFromProto();
   const std::vector<VariableEncodingLocalModel> local_models =
       CreateVariableEncodingLocalModels(&context);
@@ -145,7 +146,7 @@ TEST(CreateVariableEncodingLocalModelsTest, OneBooleanUsedElsewhere) {
   Model model;
   CpModelProto mapping_model;
   PresolveContext context(&model, &model_proto, &mapping_model);
-  context.InitializeNewDomains();
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
   context.ReadObjectiveFromProto();
   const std::vector<VariableEncodingLocalModel> local_models =
       CreateVariableEncodingLocalModels(&context);
@@ -223,7 +224,7 @@ TEST(CreateVariableEncodingLocalModelsTest, TwoVars) {
   Model model;
   CpModelProto mapping_model;
   PresolveContext context(&model, &model_proto, &mapping_model);
-  context.InitializeNewDomains();
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
   context.ReadObjectiveFromProto();
   std::vector<VariableEncodingLocalModel> local_models =
       CreateVariableEncodingLocalModels(&context);
@@ -244,9 +245,9 @@ TEST(CreateVariableEncodingLocalModelsTest, TwoVars) {
   EXPECT_EQ(local_models[1].variable_coeff_in_objective, 0);
 
   absl::flat_hash_map<int, Domain> fully_encoded_domains;
-  bool changed = false;
-  CHECK(BasicPresolveAndGetFullyEncodedDomains(
-      &context, local_models[0], &fully_encoded_domains, &changed));
+  CHECK(!BasicPresolveAndGetFullyEncodedDomains(&context, local_models[0],
+                                                &fully_encoded_domains)
+             .unsat());
   EXPECT_THAT(
       fully_encoded_domains,
       UnorderedElementsAre(Pair(0, Domain(0, 0)), Pair(-1, Domain(1, 1))));
@@ -307,15 +308,15 @@ TEST(BasicPresolveAndGetFullyEncodedDomainsTest, EncodingWithBoolOr) {
   Model model;
   CpModelProto mapping_model;
   PresolveContext context(&model, &model_proto, &mapping_model);
-  context.InitializeNewDomains();
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
   context.ReadObjectiveFromProto();
   std::vector<VariableEncodingLocalModel> local_models =
       CreateVariableEncodingLocalModels(&context);
 
   absl::flat_hash_map<int, Domain> fully_encoded_domains;
-  bool changed = false;
-  CHECK(BasicPresolveAndGetFullyEncodedDomains(
-      &context, local_models[0], &fully_encoded_domains, &changed));
+  CHECK(!BasicPresolveAndGetFullyEncodedDomains(&context, local_models[0],
+                                                &fully_encoded_domains)
+             .unsat());
   EXPECT_THAT(fully_encoded_domains,
               UnorderedElementsAre(Pair(0, Domain(0)), Pair(1, Domain(1)),
                                    Pair(2, Domain(2)),
@@ -393,11 +394,11 @@ TEST(DetectAllEncodedComplexDomainTest, BasicTest) {
   Model model;
   CpModelProto mapping_model;
   PresolveContext context(&model, &model_proto, &mapping_model);
-  context.InitializeNewDomains();
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
   context.ReadObjectiveFromProto();
   std::vector<VariableEncodingLocalModel> local_models =
       CreateVariableEncodingLocalModels(&context);
-  ASSERT_TRUE(DetectAllEncodedComplexDomain(&context, local_models[0]));
+  ASSERT_EQ(DetectAllEncodedComplexDomain(&context, local_models[0]), kOk);
   context.WriteVariableDomainsToProto();
   const CpModelProto expected_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 1 ] }
@@ -449,6 +450,150 @@ TEST(DetectAllEncodedComplexDomainTest, BasicTest) {
     }
   )pb");
   EXPECT_THAT(context.WorkingModel(), testing::EqualsProto(expected_model));
+}
+
+TEST(MaybeTransferLinear1ToAnotherVariableTest,
+     PropagatesAbsorbedUnenforcedLinear1DomainToNewVar) {
+  // v0, v1 are Booleans; v2 = abs(v3) with v2 in [0, 5], v3 in [-5, 5].
+  // c0: v0 => v2 in [2, 4]; c1: v1 => v2 in [0, 3].
+  // When v0 is fixed to true before MaybeTransferLinear1ToAnotherVariable()
+  // runs, canonicalizing c0 absorbs [2, 4] into DomainOf(v2) and clears c0.
+  // Removing v2 and v2 = abs(v3) must propagate v2 in [2, 4] onto v3 (so
+  // DomainOf(v3) becomes [-4, -2] U [2, 4] rather than staying [-5, 5]).
+  CpModelProto model_proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ -5, 5 ] }
+    constraints {
+      enforcement_literal: [ 0 ]
+      linear {
+        vars: [ 2 ]
+        coeffs: [ 1 ]
+        domain: [ 2, 4 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 1 ]
+      linear {
+        vars: [ 2 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 3 ]
+      }
+    }
+    constraints {
+      lin_max {
+        target {
+          vars: [ 2 ]
+          coeffs: [ 1 ]
+        }
+        exprs {
+          vars: [ 3 ]
+          coeffs: [ 1 ]
+        }
+        exprs {
+          vars: [ 3 ]
+          coeffs: [ -1 ]
+        }
+      }
+    }
+  )pb");
+  Model model;
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &model_proto, &mapping_model);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+
+  ASSERT_EQ(context.SetLiteralToTrue(0), kOk);
+
+  VariableEncodingLocalModel local_model{
+      .var = 2,
+      .linear1_constraints = {0, 1},
+      .single_constraint_using_the_var_outside_the_local_model = 2,
+  };
+  ASSERT_EQ(MaybeTransferLinear1ToAnotherVariable(local_model, &context), kOk);
+  EXPECT_EQ(local_model.var, -1);
+  EXPECT_TRUE(context.VariableWasRemoved(2));
+  EXPECT_EQ(context.DomainOf(3), Domain::FromFlatIntervals({-4, -2, 2, 4}));
+  const ConstraintProto expected_c1 = ParseTestProto(R"pb(
+    enforcement_literal: [ 1 ]
+    linear {
+      vars: [ 3 ]
+      coeffs: [ 1 ]
+      domain: [ -3, -2, 2, 3 ]
+    }
+  )pb");
+  EXPECT_THAT(context.Constraint(1), testing::EqualsProto(expected_c1));
+}
+
+TEST(MaybeTransferLinear1ToAnotherVariableTest,
+     SkipsInfeasibleMultiEnforcedLinear1ReducedToBoolOr) {
+  // c0: v0 => v3 in [1, 2]; c1: (v1 /\ v2) => v3 in [9, 10] (infeasible with
+  // DomainOf(v3) == [0, 4], so CanonicalizeConstraint(1) rewrites c1 into
+  // bool_or(~v1, ~v2)). MaybeTransferLinear1ToAnotherVariable() must skip c1
+  // and still transfer c0 cleanly onto v4 via v3 = abs(v4).
+  CpModelProto model_proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 4 ] }
+    variables { domain: [ -4, 4 ] }
+    constraints {
+      enforcement_literal: [ 0 ]
+      linear {
+        vars: [ 3 ]
+        coeffs: [ 1 ]
+        domain: [ 1, 2 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 1, 2 ]
+      linear {
+        vars: [ 3 ]
+        coeffs: [ 1 ]
+        domain: [ 9, 10 ]
+      }
+    }
+    constraints {
+      lin_max {
+        target {
+          vars: [ 3 ]
+          coeffs: [ 1 ]
+        }
+        exprs {
+          vars: [ 4 ]
+          coeffs: [ 1 ]
+        }
+        exprs {
+          vars: [ 4 ]
+          coeffs: [ -1 ]
+        }
+      }
+    }
+  )pb");
+  Model model;
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &model_proto, &mapping_model);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+
+  VariableEncodingLocalModel local_model{
+      .var = 3,
+      .linear1_constraints = {0, 1},
+      .single_constraint_using_the_var_outside_the_local_model = 2,
+  };
+  ASSERT_EQ(MaybeTransferLinear1ToAnotherVariable(local_model, &context), kOk);
+  EXPECT_EQ(local_model.var, -1);
+  EXPECT_TRUE(context.VariableWasRemoved(3));
+  EXPECT_EQ(context.Constraint(1).constraint_case(), ConstraintProto::kBoolOr);
+  const ConstraintProto expected_c0 = ParseTestProto(R"pb(
+    enforcement_literal: [ 0 ]
+    linear {
+      vars: [ 4 ]
+      coeffs: [ 1 ]
+      domain: [ -2, -1, 1, 2 ]
+    }
+  )pb");
+  EXPECT_THAT(context.Constraint(0), testing::EqualsProto(expected_c0));
 }
 
 }  // namespace

@@ -52,8 +52,7 @@ class PyWrapLp(unittest.TestCase):
         input_proto = linear_solver_pb2.MPModelProto()
         text_format.Merge(TEXT_MODEL, input_proto)
         solver = pywraplp.Solver.CreateSolver("GLOP")
-        if not solver:
-            return
+        self.assertIsNotNone(solver)
         # For now, create the model from the proto by parsing the proto
         error = solver.LoadModelFromProto(input_proto)
         self.assertEqual(error, "")
@@ -116,12 +115,7 @@ class PyWrapLp(unittest.TestCase):
         sum_of_vars = sum([x1, x2, x3])
         c2 = solver.Add(sum_of_vars <= 100.0, "OtherConstraintName")
 
-        self.solve_and_print(
-            solver,
-            [x1, x2, x3],
-            [c0, c1, c2],
-            optimization_problem_type != pywraplp.Solver.PDLP_LINEAR_PROGRAMMING,
-        )
+        self.solve_and_verify(solver, [x1, x2, x3], [c0, c1, c2])
         self.assertAlmostEqual(sum_of_vars.solution_value(), 100.0)
 
     def run_linear_example_cpp_style_api(self, optimization_problem_type):
@@ -158,12 +152,7 @@ class PyWrapLp(unittest.TestCase):
         c2.SetCoefficient(x2, 2)
         c2.SetCoefficient(x3, 6)
 
-        self.solve_and_print(
-            solver,
-            [x1, x2, x3],
-            [c0, c1, c2],
-            optimization_problem_type != pywraplp.Solver.PDLP_LINEAR_PROGRAMMING,
-        )
+        self.solve_and_verify(solver, [x1, x2, x3], [c0, c1, c2])
 
     def run_mixed_integer_example_cpp_style_api(self, optimization_problem_type):
         """Example of simple mixed integer program with the C++ style API."""
@@ -191,7 +180,7 @@ class PyWrapLp(unittest.TestCase):
         c1.SetCoefficient(x1, 1)
         c1.SetCoefficient(x2, 0)
 
-        self.solve_and_print(solver, [x1, x2], [c0, c1], True)
+        self.solve_and_verify(solver, [x1, x2], [c0, c1])
 
     def run_boolean_example_cpp_style_api(self, optimization_problem_type):
         """Example of simple boolean program with the C++ style API."""
@@ -211,22 +200,16 @@ class PyWrapLp(unittest.TestCase):
         c0.SetCoefficient(x1, 1)
         c0.SetCoefficient(x2, 2)
 
-        self.solve_and_print(solver, [x1, x2], [c0], True)
+        self.solve_and_verify(solver, [x1, x2], [c0])
 
-    def solve_and_print(self, solver, variable_list, constraint_list, is_precise):
+    def solve_and_verify(self, solver, variable_list, constraint_list):
         """Solve the problem and verify the solution."""
         self.assertEqual(solver.NumVariables(), len(variable_list))
         self.assertEqual(solver.NumConstraints(), len(constraint_list))
 
         result_status = solver.Solve()
-
-        # The problem has an optimal solution.
         self.assertEqual(result_status, pywraplp.Solver.OPTIMAL)
-
-        # The solution looks legit (when using solvers other than
-        # GLOP_LINEAR_PROGRAMMING, verifying the solution is highly recommended!).
-        if is_precise:
-            self.assertTrue(solver.VerifySolution(1e-7, True))
+        self.assertTrue(solver.VerifySolution(1e-7, True))
 
         if not solver.IsMip():
             activities = solver.ComputeConstraintActivities()
@@ -234,27 +217,23 @@ class PyWrapLp(unittest.TestCase):
                 self.assertIsNotNone(constraint.dual_value())
                 self.assertIsNotNone(activities[constraint.index()])
 
-    def test_api(self):
-        all_names_and_problem_types = list(
-            linear_solver_pb2.MPModelRequest.SolverType.items()
+    def test_glop_linear_api(self):
+        self.run_linear_example_natural_language_api(
+            pywraplp.Solver.GLOP_LINEAR_PROGRAMMING
         )
-        for name, problem_type in all_names_and_problem_types:
-            with self.subTest(f"{name}: {problem_type}"):
-                if not pywraplp.Solver.SupportsProblemType(problem_type):
-                    continue
-                if name.startswith("GUROBI"):
-                    continue
-                if name.startswith("KNAPSACK"):
-                    continue
-                if not name.startswith("SCIP"):
-                    continue
-                if name.endswith("LINEAR_PROGRAMMING"):
-                    self.run_linear_example_natural_language_api(problem_type)
-                    self.run_linear_example_cpp_style_api(problem_type)
-                elif name.endswith("MIXED_INTEGER_PROGRAMMING"):
-                    self.run_mixed_integer_example_cpp_style_api(problem_type)
-                elif name.endswith("INTEGER_PROGRAMMING"):
-                    self.run_boolean_example_cpp_style_api(problem_type)
+        self.run_linear_example_cpp_style_api(pywraplp.Solver.GLOP_LINEAR_PROGRAMMING)
+
+    def test_bop_boolean_api(self):
+        self.run_boolean_example_cpp_style_api(pywraplp.Solver.BOP_INTEGER_PROGRAMMING)
+
+    def test_scip_mip_api(self):
+        if not pywraplp.Solver.SupportsProblemType(
+            pywraplp.Solver.SCIP_MIXED_INTEGER_PROGRAMMING
+        ):
+            self.skipTest("SCIP solver is not available.")
+        self.run_mixed_integer_example_cpp_style_api(
+            pywraplp.Solver.SCIP_MIXED_INTEGER_PROGRAMMING
+        )
 
     def test_set_hint(self):
         solver = pywraplp.Solver(

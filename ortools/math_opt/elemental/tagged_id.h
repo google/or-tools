@@ -14,6 +14,7 @@
 #ifndef ORTOOLS_MATH_OPT_ELEMENTAL_TAGGED_ID_H_
 #define ORTOOLS_MATH_OPT_ELEMENTAL_TAGGED_ID_H_
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -53,29 +54,8 @@ class TaggedId {
 
   static constexpr auto tag_value() { return tag; }
 
-  friend bool operator==(const TaggedId& lhs, const TaggedId& rhs) {
-    return lhs.id_ == rhs.id_;
-  }
-
-  friend bool operator!=(const TaggedId& lhs, const TaggedId& rhs) {
-    return lhs.id_ != rhs.id_;
-  }
-
-  friend bool operator<(const TaggedId& lhs, const TaggedId& rhs) {
-    return lhs.id_ < rhs.id_;
-  }
-
-  friend bool operator<=(const TaggedId& lhs, const TaggedId& rhs) {
-    return lhs.id_ <= rhs.id_;
-  }
-
-  friend bool operator>(const TaggedId& lhs, const TaggedId& rhs) {
-    return lhs.id_ > rhs.id_;
-  }
-
-  friend bool operator>=(const TaggedId& lhs, const TaggedId& rhs) {
-    return lhs.id_ >= rhs.id_;
-  }
+  friend constexpr std::strong_ordering operator<=>(
+      const TaggedId& lhs, const TaggedId& rhs) = default;
 
   // We don't support addition between `TaggedId`s: what does it mean to add
   // indices? We do support getting the next element id though.
@@ -169,19 +149,12 @@ class TaggedIdsConstView final {
       return tmp;
     }
 
-    friend bool operator==(const Iterator& lhs, const Iterator& rhs) {
-      return lhs.it_ == rhs.it_;
-    }
-    friend bool operator!=(const Iterator& lhs, const Iterator& rhs) {
-      return lhs.it_ != rhs.it_;
-    }
+    friend bool operator==(const Iterator& lhs, const Iterator& rhs) = default;
 
    private:
     typename Container::const_iterator it_ = {};
   };
-#if __cplusplus >= 202002L
   static_assert(std::forward_iterator<Iterator>);
-#endif
 
   const Container& container_;
 };

@@ -146,7 +146,9 @@ config_setting(
 proto_library(
     name = "linear_solver_proto",
     srcs = ["linear_solver.proto"],
-    deps = ["//ortools/util:optional_boolean_proto"],
+    deps = [
+        "//ortools/util:optional_boolean_proto",
+    ],
 )
 
 java_proto_library(
@@ -167,7 +169,9 @@ py_proto_library(
 proto_library(
     name = "iis_proto",
     srcs = ["iis.proto"],
-    deps = ["//ortools/util:status_proto"],
+    deps = [
+        "//ortools/util:status_proto",
+    ],
 )
 
 cc_proto_library(
@@ -231,66 +235,67 @@ or_cc_library(
     ],
 )
 
-# Solvers can be included or excluded using build flags.
-# Each solver has an associated bool_flag (e.g., :with_glpk) that controls its inclusion in the
-# following target.
+# Plugin-only bundle of all solver backends enabled via `:with_*` build flags.
+or_cc_library(
+    name = "enabled_solvers",
+    deps = (
+        select({
+            ":use_bop": [":linear_solver_bop"],
+            "//conditions:default": [],
+        }) +
+        select({
+            ":use_cbc": [":linear_solver_cbc"],
+            "//conditions:default": [],
+        }) +
+        select({
+            ":use_clp": [":linear_solver_clp"],
+            "//conditions:default": [],
+        }) +
+        select({
+            ":use_glop": [":linear_solver_glop"],
+            "//conditions:default": [],
+        }) +
+        select({
+            ":use_glpk": [":linear_solver_glpk"],
+            "//conditions:default": [],
+        }) +
+        select({
+            ":use_highs": [":linear_solver_highs"],
+            "//conditions:default": [],
+        }) +
+        select({
+            ":use_pdlp": [":linear_solver_pdlp"],
+            "//conditions:default": [],
+        }) +
+        select({
+            ":use_cp_sat": [":linear_solver_sat"],
+            "//conditions:default": [],
+        }) +
+        select({
+            ":use_scip": [":linear_solver_scip"],
+            "//conditions:default": [],
+        }) +
+        select({
+            ":use_cplex": [":linear_solver_cplex"],
+            "//conditions:default": [],
+        }) + select({
+            ":use_gurobi": [":linear_solver_gurobi"],
+            "//conditions:default": [],
+        }) + select({
+            ":use_xpress": [":linear_solver_xpress"],
+            "//conditions:default": [],
+        })
+    ),
+)
+
+# Umbrella library combining the core linear_solver API with all enabled solver
+# plugins.
 or_cc_library(
     name = "linear_solver",
-    tags = [
-        "not_build:arm",
-        "not_run:arm",
-    ],
     deps = [
-        ":linear_solver_cc_proto",
+        ":enabled_solvers",
         ":linear_solver_lib",
-        "//ortools/base",
-        "//ortools/linear_solver/proto_solver:proto_utils",
-        "//ortools/linear_solver/proto_solver:sat_proto_solver",
-        "//ortools/port:proto_utils",
-        "//ortools/sat:cp_model_cc_proto",
-        "//ortools/sat:cp_model_solver",
-        "//ortools/util:lazy_mutable_copy",
-        "@abseil-cpp//absl/base:core_headers",
-        "@abseil-cpp//absl/log:check",
-        "@abseil-cpp//absl/status",
-    ] + select({
-        ":use_bop": [":linear_solver_bop"],
-        "//conditions:default": [],
-    }) + select({
-        ":use_cbc": [":linear_solver_cbc"],
-        "//conditions:default": [],
-    }) + select({
-        ":use_clp": [":linear_solver_clp"],
-        "//conditions:default": [],
-    }) + select({
-        ":use_cplex": [":linear_solver_cplex"],
-        "//conditions:default": [],
-    }) + select({
-        ":use_glop": [":linear_solver_glop"],
-        "//conditions:default": [],
-    }) + select({
-        ":use_glpk": [":linear_solver_glpk"],
-        "//conditions:default": [],
-    }) + select({
-        ":use_gurobi": [":linear_solver_gurobi"],
-        "//conditions:default": [],
-    }) + select({
-        ":use_pdlp": [":linear_solver_pdlp"],
-        "//conditions:default": [],
-    }) + select({
-        ":use_cp_sat": [":linear_solver_sat"],
-        "//conditions:default": [],
-    }) + select({
-        ":use_scip": [":linear_solver_scip"],
-        "//conditions:default": [],
-    }) + select({
-        ":use_highs": [":linear_solver_highs"],
-        "//conditions:default": [],
-    }) + select({
-        ":use_xpress": [":linear_solver_xpress"],
-        "//conditions:default": [],
-    }),
-    alwayslink = 1,  # Important! Library is used via dependency injection.
+    ],
 )
 
 or_cc_library(
@@ -325,6 +330,10 @@ or_cc_test(
     name = "xpress_interface_test",
     srcs = ["xpress_interface_test.cc"],
     copts = ["-fexceptions"] + SAFE_FP_CODE,
+    target_compatible_with = select({
+        ":use_xpress": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     deps = [
         ":linear_solver_callback",
         ":linear_solver_lib",
@@ -423,11 +432,13 @@ or_cc_test(
     name = "scip_callback_test",
     srcs = ["scip_callback_test.cc"],
     deps = [
+        ":linear_solver_callback",
         ":linear_solver_lib",
         ":linear_solver_scip",
         ":scip_callback",
         "//ortools/base:gmock",
         "//ortools/base:gmock_main",
+        "@abseil-cpp//absl/log:check",
     ],
 )
 
@@ -535,11 +546,9 @@ or_cc_library(
         ":linear_solver_lib",
         "//ortools/base:timer",
         "//ortools/linear_solver/proto_solver:gurobi_proto_solver",
-        "//ortools/linear_solver/proto_solver:proto_utils",
         "//ortools/util:lazy_mutable_copy",
         "//ortools/util:status_streaming",
         "//ortools/util:time_limit",
-        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/flags:flag",
@@ -562,6 +571,10 @@ or_cc_library(
         "not_build:arm",
         "not_run:arm",
     ],
+    target_compatible_with = select({
+        ":use_gurobi": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     deps = [
         "//ortools/third_party_solvers:gurobi_environment",
         "@abseil-cpp//absl/flags:flag",
@@ -739,12 +752,10 @@ or_cc_library(
         ":linear_solver_cc_proto",
         "//ortools/base:accurate_sum",
         "//ortools/base:map_util",
-        "//ortools/port:file",
         "//ortools/port:proto_utils",
         "//ortools/util:fp_utils",
         "//ortools/util:lazy_mutable_copy",
         "@abseil-cpp//absl/container:flat_hash_map",
-        "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
@@ -753,7 +764,6 @@ or_cc_library(
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/strings:string_view",
-        "@abseil-cpp//absl/types:optional",
         "@protobuf",
     ],
 )
@@ -765,9 +775,14 @@ or_cc_binary(
         "not_build:arm",
         "not_run:arm",
     ],
+    target_compatible_with = select({
+        "@platforms//os:emscripten": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     deps = [
-        ":linear_solver",
+        ":enabled_solvers",
         ":linear_solver_cc_proto",
+        ":linear_solver_lib",
         ":model_exporter",
         ":solve_mp_model",
         "//ortools/base",
@@ -779,6 +794,7 @@ or_cc_binary(
         "//ortools/sat:cp_model_cc_proto",
         "//ortools/sat:cp_model_solver",
         "//ortools/util:file_util",
+        "//ortools/util:fp_roundtrip_conv",
         "//ortools/util:sigint",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/log",
@@ -796,6 +812,10 @@ or_cc_library(
     name = "scip_helper_macros",
     srcs = ["scip_helper_macros.cc"],
     hdrs = ["scip_helper_macros.h"],
+    target_compatible_with = select({
+        ":use_scip": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     deps = [
         "//ortools/base:status_builder",
         "@abseil-cpp//absl/base",
@@ -826,9 +846,9 @@ or_cc_test(
     name = "linear_solver_test",
     srcs = ["linear_solver_test.cc"],
     deps = [
-        ":linear_solver",
         ":linear_solver_cc_proto",
         ":linear_solver_glop",
+        ":linear_solver_lib",
         ":solve_mp_model",
         "//ortools/base:gmock_main",
         "@abseil-cpp//absl/status",
@@ -841,30 +861,11 @@ or_cc_library(
     srcs = ["solve_mp_model.cc"],
     hdrs = ["solve_mp_model.h"],
     deps = [
-        ":linear_solver",
         ":linear_solver_cc_proto",
+        ":linear_solver_lib",
         "//ortools/util:lazy_mutable_copy",
         "//ortools/util:solve_interrupter",
         "@abseil-cpp//absl/base:nullability",
-    ],
-)
-
-# Universal target (except Gurobi). Only available for internal testing.
-# If you feel like you really want to depend on this target, talk to
-# or-core-team@google.com.
-or_cc_library(
-    name = "linear_solver_all",
-    deps = [
-        ":linear_solver_bop",
-        ":linear_solver_cbc",
-        ":linear_solver_clp",
-        ":linear_solver_glop",
-        ":linear_solver_glpk",
-        ":linear_solver_highs",
-        ":linear_solver_lib",
-        ":linear_solver_pdlp",
-        ":linear_solver_sat",
-        ":linear_solver_scip",
     ],
 )
 

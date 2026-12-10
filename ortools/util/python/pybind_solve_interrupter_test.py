@@ -12,10 +12,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import gc
+import threading
+import time
+
 from absl.testing import absltest
 
 from ortools.util.python import (pybind_solve_interrupter,
                                  pybind_solve_interrupter_testing)
+
+
+class _ReentrantFinalizer:
+    """Touches `parent` on finalization to verify mutex is not held."""
+
+    def __init__(self, parent: pybind_solve_interrupter.PySolveInterrupter) -> None:
+        self._parent = parent
+
+    def __del__(self) -> None:
+        dummy = pybind_solve_interrupter.PySolveInterrupter()
+        self._parent.remove_trigger_target(dummy)
 
 
 class PybindPySolveInterrupterTest(absltest.TestCase):
@@ -142,6 +157,300 @@ class PybindPySolveInterrupterTest(absltest.TestCase):
         source.interrupt()
         self.assertTrue(pybind_solve_interrupter_testing.IsInterrupted(source))
         self.assertFalse(pybind_solve_interrupter_testing.IsInterrupted(target))
+
+    def test_interruption_callback_called_on_interrupt(self) -> None:
+        interrupter = pybind_solve_interrupter.PySolveInterrupter()
+        call_count = 0
+
+        def callback() -> None:
+            nonlocal call_count
+            call_count += 1
+
+        callback_id = interrupter.add_interruption_callback(callback)
+        self.assertEqual(call_count, 0)
+        interrupter.interrupt()
+        self.assertEqual(call_count, 1)
+        interrupter.interrupt()
+        self.assertEqual(call_count, 1)
+        interrupter.remove_interruption_callback(callback_id)
+
+    def test_interruption_callback_called_when_already_interrupted(self) -> None:
+        interrupter = pybind_solve_interrupter.PySolveInterrupter()
+        interrupter.interrupt()
+        call_count = 0
+
+        def callback() -> None:
+            nonlocal call_count
+            call_count += 1
+
+        callback_id = interrupter.add_interruption_callback(callback)
+        self.assertEqual(call_count, 1)
+        interrupter.remove_interruption_callback(callback_id)
+
+    def test_remove_interruption_callback_prevents_call(self) -> None:
+        interrupter = pybind_solve_interrupter.PySolveInterrupter()
+        call_count = 0
+
+        def callback() -> None:
+            nonlocal call_count
+            call_count += 1
+
+        callback_id = interrupter.add_interruption_callback(callback)
+        interrupter.remove_interruption_callback(callback_id)
+        interrupter.interrupt()
+        self.assertEqual(call_count, 0)
+
+    def test_callback_gc_and_sleep_no_deadlock_with_concurrent_interrupt(
+        self,
+    ) -> None:
+        """Verifies releasing GIL/thread state avoids GIL and STW GC deadlocks."""
+        interrupter = pybind_solve_interrupter.PySolveInterrupter()
+        callback_entered = threading.Event()
+        call_count = 0
+
+        def callback() -> None:
+            nonlocal call_count
+            call_count += 1
+            callback_entered.set()
+            # Yields the GIL in GIL builds and gives the second thread time to block
+            # on SolveInterrupter::mutex_ before triggering a Stop-The-World GC pause
+            # in free-threaded builds.
+            time.sleep(0.05)
+            gc.collect()
+
+        callback_id = interrupter.add_interruption_callback(callback)
+
+        def second_interrupter() -> None:
+            callback_entered.wait()
+            interrupter.interrupt()
+
+        t1 = threading.Thread(target=interrupter.interrupt)
+        t2 = threading.Thread(target=second_interrupter)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        interrupter.remove_interruption_callback(callback_id)
+        self.assertTrue(interrupter.interrupted)
+        self.assertEqual(call_count, 1)
+
+    def test_callback_gc_and_sleep_no_deadlock_with_add_remove_callback(
+        self,
+    ) -> None:
+        interrupter = pybind_solve_interrupter.PySolveInterrupter()
+        callback_entered = threading.Event()
+        cb1_calls = 0
+        cb2_calls = 0
+
+        def cb1() -> None:
+            nonlocal cb1_calls
+            cb1_calls += 1
+            callback_entered.set()
+            time.sleep(0.05)
+            gc.collect()
+
+        def cb2() -> None:
+            nonlocal cb2_calls
+            cb2_calls += 1
+
+        cb1_id = interrupter.add_interruption_callback(cb1)
+
+        def add_and_remove_cb2() -> None:
+            callback_entered.wait()
+            cb2_id = interrupter.add_interruption_callback(cb2)
+            interrupter.remove_interruption_callback(cb2_id)
+
+        def remove_cb1() -> None:
+            callback_entered.wait()
+            interrupter.remove_interruption_callback(cb1_id)
+
+        t1 = threading.Thread(target=interrupter.interrupt)
+        t2 = threading.Thread(target=add_and_remove_cb2)
+        t3 = threading.Thread(target=remove_cb1)
+        t1.start()
+        t2.start()
+        t3.start()
+        t1.join()
+        t2.join()
+        t3.join()
+
+        self.assertTrue(interrupter.interrupted)
+        self.assertEqual(cb1_calls, 1)
+        self.assertEqual(cb2_calls, 1)
+
+    def test_callback_gc_and_sleep_no_deadlock_with_trigger_targets(self) -> None:
+        source = pybind_solve_interrupter.PySolveInterrupter()
+        target = pybind_solve_interrupter.PySolveInterrupter()
+        other_target = pybind_solve_interrupter.PySolveInterrupter()
+        source.add_trigger_target(target)
+        callback_entered = threading.Event()
+        call_count = 0
+
+        def callback() -> None:
+            nonlocal call_count
+            call_count += 1
+            callback_entered.set()
+            time.sleep(0.05)
+            gc.collect()
+
+        callback_id = target.add_interruption_callback(callback)
+
+        def modify_targets() -> None:
+            callback_entered.wait()
+            source.add_trigger_target(other_target)
+            source.remove_trigger_target(other_target)
+
+        t1 = threading.Thread(target=source.interrupt)
+        t2 = threading.Thread(target=modify_targets)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        target.remove_interruption_callback(callback_id)
+        self.assertTrue(source.interrupted)
+        self.assertTrue(target.interrupted)
+        self.assertTrue(other_target.interrupted)
+        self.assertEqual(call_count, 1)
+
+    def test_concurrent_add_remove_callbacks_and_interrupt(self) -> None:
+        num_workers = 4
+        num_iterations = 40
+
+        def worker(
+            interrupter: pybind_solve_interrupter.PySolveInterrupter,
+            barrier: threading.Barrier,
+            errors: list[str],
+            errors_lock: threading.Lock,
+        ) -> None:
+            called = 0
+            removed = False
+            state_lock = threading.Lock()
+
+            def cb() -> None:
+                nonlocal called
+                with state_lock:
+                    if removed:
+                        with errors_lock:
+                            errors.append("callback invoked after removal")
+                    called += 1
+
+            barrier.wait()
+            cb_id = interrupter.add_interruption_callback(cb)
+            interrupter.remove_interruption_callback(cb_id)
+            with state_lock:
+                removed = True
+                if called > 1:
+                    with errors_lock:
+                        errors.append(f"callback invoked {called} times")
+
+        def trigger(
+            interrupter: pybind_solve_interrupter.PySolveInterrupter,
+            barrier: threading.Barrier,
+        ) -> None:
+            barrier.wait()
+            interrupter.interrupt()
+
+        for _ in range(num_iterations):
+            interrupter = pybind_solve_interrupter.PySolveInterrupter()
+            barrier = threading.Barrier(num_workers + 1)
+            errors: list[str] = []
+            errors_lock = threading.Lock()
+
+            threads = [
+                threading.Thread(
+                    target=worker, args=(interrupter, barrier, errors, errors_lock)
+                )
+                for _ in range(num_workers)
+            ]
+            threads.append(
+                threading.Thread(target=trigger, args=(interrupter, barrier))
+            )
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+            self.assertEmpty(errors)
+            self.assertTrue(interrupter.interrupted)
+
+    def test_concurrent_trigger_targets_and_interrupt(self) -> None:
+        num_workers = 4
+        num_iterations = 30
+
+        def worker(
+            source: pybind_solve_interrupter.PySolveInterrupter,
+            barrier: threading.Barrier,
+        ) -> None:
+            barrier.wait()
+            ephemeral = pybind_solve_interrupter.PySolveInterrupter()
+            finalizer = _ReentrantFinalizer(source)
+            ephemeral.add_interruption_callback(lambda f=finalizer: None)
+            source.add_trigger_target(ephemeral)
+            del finalizer
+            del ephemeral
+
+            kept = pybind_solve_interrupter.PySolveInterrupter()
+            source.add_trigger_target(kept)
+            source.remove_trigger_target(kept)
+
+        def trigger(
+            source: pybind_solve_interrupter.PySolveInterrupter,
+            barrier: threading.Barrier,
+        ) -> None:
+            barrier.wait()
+            source.interrupt()
+
+        for _ in range(num_iterations):
+            source = pybind_solve_interrupter.PySolveInterrupter()
+            barrier = threading.Barrier(num_workers + 1)
+
+            threads = [
+                threading.Thread(target=worker, args=(source, barrier))
+                for _ in range(num_workers)
+            ]
+            threads.append(threading.Thread(target=trigger, args=(source, barrier)))
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+            self.assertTrue(source.interrupted)
+
+    def test_concurrent_shared_references(self) -> None:
+        num_workers = 6
+        interrupter = pybind_solve_interrupter.PySolveInterrupter()
+        barrier = threading.Barrier(num_workers)
+        errors: list[str] = []
+        errors_lock = threading.Lock()
+
+        def worker(worker_idx: int) -> None:
+            barrier.wait()
+            for _ in range(100):
+                ref = pybind_solve_interrupter_testing.PySolveInterrupterReference(
+                    interrupter
+                )
+                if ref.use_count < 2:
+                    with errors_lock:
+                        errors.append(f"unexpected use_count: {ref.use_count}")
+                _ = ref.is_interrupted
+                _ = pybind_solve_interrupter_testing.IsInterrupted(interrupter)
+                _ = interrupter.interrupted
+                if worker_idx == 0:
+                    interrupter.interrupt()
+
+        threads = [
+            threading.Thread(target=worker, args=(i,)) for i in range(num_workers)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEmpty(errors)
+        self.assertTrue(interrupter.interrupted)
+        self.assertTrue(pybind_solve_interrupter_testing.IsInterrupted(interrupter))
 
 
 if __name__ == "__main__":

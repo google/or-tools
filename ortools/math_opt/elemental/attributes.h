@@ -312,7 +312,7 @@ template <typename AttrT>
 static constexpr int GetIndexIfAttr() {
   using Tuple = AllAttrTypeDescriptors;
   return ApplyOnIndexRange<std::tuple_size_v<Tuple>>([]<int... i>() {
-    return ((std::is_same_v<std::remove_cv_t<std::remove_reference_t<AttrT>>,
+    return ((std::is_same_v<std::remove_cvref_t<AttrT>,
                             typename std::tuple_element_t<i, Tuple>::AttrType>
                  ? (i + 1)
                  : 0) +
@@ -320,8 +320,8 @@ static constexpr int GetIndexIfAttr() {
   });
 }
 
-template <typename AttrT,
-          typename = std::enable_if_t<(GetIndexIfAttr<AttrT>() >= 0)>>
+template <typename AttrT>
+  requires(GetIndexIfAttr<AttrT>() >= 0)
 absl::string_view ToString(const AttrT attr) {
   using Descriptor =
       std::tuple_element_t<GetIndexIfAttr<AttrT>(), AllAttrTypeDescriptors>;
@@ -329,15 +329,15 @@ absl::string_view ToString(const AttrT attr) {
   return Descriptor::kAttrDescriptors[attr_index].name;
 }
 
-template <typename Sink, typename AttrT,
-          typename = std::enable_if_t<(GetIndexIfAttr<AttrT>() >= 0)>>
+template <typename Sink, typename AttrT>
+  requires(GetIndexIfAttr<AttrT>() >= 0)
 void AbslStringify(Sink& sink, const AttrT attr_type) {
   sink.Append(ToString(attr_type));
 }
 
 template <typename AttrT>
-std::enable_if_t<(GetIndexIfAttr<AttrT>() >= 0), std::ostream&> operator<<(
-    std::ostream& ostr, AttrT attr) {
+  requires(GetIndexIfAttr<AttrT>() >= 0)
+std::ostream& operator<<(std::ostream& ostr, AttrT attr) {
   ostr << ToString(attr);
   return ostr;
 }

@@ -21,6 +21,11 @@ package(default_visibility = [
     "//ortools/math_opt/solvers:__subpackages__",
 ])
 
+_USE_SCIP = select({
+    "//ortools/linear_solver:use_scip": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
 proto_library(
     name = "gscip_proto",
     srcs = ["gscip.proto"],
@@ -51,6 +56,7 @@ or_cc_library(
     name = "gscip_parameters",
     srcs = ["gscip_parameters.cc"],
     hdrs = ["gscip_parameters.h"],
+    target_compatible_with = _USE_SCIP,
     deps = [
         ":gscip_cc_proto",
         "@abseil-cpp//absl/log:check",
@@ -113,7 +119,7 @@ or_cc_library(
 
 or_cc_library(
     name = "gscip_testing",
-    testonly = 1,
+    testonly = True,
     srcs = ["gscip_testing.cc"],
     hdrs = ["gscip_testing.h"],
     deps = [
@@ -228,6 +234,7 @@ or_cc_library(
     name = "gscip_callback_result",
     srcs = ["gscip_callback_result.cc"],
     hdrs = ["gscip_callback_result.h"],
+    target_compatible_with = _USE_SCIP,
     deps = [
         "@abseil-cpp//absl/base:core_headers",
         "@scip",

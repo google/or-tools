@@ -524,7 +524,7 @@ bool VariablesShavingSolver::FindNextVar(State* state)
   return false;
 }
 
-void VariablesShavingSolver::CopyModelConnectedToVar(
+CopyStatus VariablesShavingSolver::CopyModelConnectedToVar(
     State* state, Model* local_model, CpModelProto* shaving_proto,
     bool* has_no_overlap_2d) ABSL_SHARED_LOCKS_REQUIRED(mutex_) {
   auto var_to_node = [](int var) { return var; };
@@ -579,9 +579,12 @@ void VariablesShavingSolver::CopyModelConnectedToVar(
   };
 
   std::vector<int> interval_mapping;
-  CopyModelAdvanced(model_proto_, /*clear_internal_fields=*/false, var_domains_,
-                    active_constraints, &interval_mapping, shaving_proto,
-                    local_model);
+  const CopyStatus copy_status = CopyModelAdvanced(
+      model_proto_, /*clear_internal_fields=*/false, var_domains_,
+      active_constraints, &interval_mapping, shaving_proto, local_model);
+  if (!copy_status.ok()) {
+    return copy_status;
+  }
 
   // Now copy the ignored constraints "partially".
   for (const int c : ignored_constraints) {
@@ -657,6 +660,8 @@ void VariablesShavingSolver::CopyModelConnectedToVar(
     FillDomainInProto(state->reduced_domain,
                       shaving_proto->mutable_variables(state->var_index));
   }
+
+  return kOk;
 }
 
 bool VariablesShavingSolver::ResetAndSolveModel(int64_t task_id, State* state,
@@ -666,14 +671,31 @@ bool VariablesShavingSolver::ResetAndSolveModel(int64_t task_id, State* state,
   *params = local_params_;
   params->set_random_seed(CombineSeed(local_params_.random_seed(), task_id));
 
+  auto report_unsat = [this, &state]() {
+    CpSolverResponse tmp_response;
+    tmp_response.set_status(CpSolverStatus::INFEASIBLE);
+    ProcessLocalResponse(tmp_response, *state);
+    return false;
+  };
+
   bool has_no_overlap_2d = false;
+  bool unsat_during_copy = false;
+  // This must be done before the model copy, since it resets the elapsed
+  // deterministic time of time_limit.
+  auto* time_limit = local_model->GetOrCreate<TimeLimit>();
+  shared_->time_limit->UpdateLocalLimit(time_limit);
   {
     absl::MutexLock lock(mutex_);
     if (!FindNextVar(state)) return false;
-    CopyModelConnectedToVar(state, local_model, shaving_proto,
-                            &has_no_overlap_2d);
+    const CopyStatus copy_status = CopyModelConnectedToVar(
+        state, local_model, shaving_proto, &has_no_overlap_2d);
+    if (copy_status.time_limit_reached()) return false;
+    if (copy_status.unsat()) {
+      unsat_during_copy = true;  // Report unsat after releasing lock.
+    }
     ++num_vars_tried_;
   }
+  if (unsat_during_copy) return report_unsat();
 
   // Use the current best solution as hint.
   {
@@ -690,8 +712,6 @@ bool VariablesShavingSolver::ResetAndSolveModel(int64_t task_id, State* state,
     }
   }
 
-  auto* time_limit = local_model->GetOrCreate<TimeLimit>();
-  shared_->time_limit->UpdateLocalLimit(time_limit);
   local_model->GetOrCreate<ModelSharedTimeLimit>()->DisableStop();
   time_limit->RegisterSecondaryExternalBooleanAsLimit(&stop_current_chunk_);
   time_limit->ChangeDeterministicLimit(
@@ -718,10 +738,7 @@ bool VariablesShavingSolver::ResetAndSolveModel(int64_t task_id, State* state,
     const CpSolverStatus presolve_status =
         PresolveCpModel(context.get(), &postsolve_mapping);
     if (presolve_status == CpSolverStatus::INFEASIBLE) {
-      CpSolverResponse tmp_response;
-      tmp_response.set_status(CpSolverStatus::INFEASIBLE);
-      ProcessLocalResponse(tmp_response, *state);
-      return false;
+      return report_unsat();
     }
   }
 
@@ -732,7 +749,9 @@ bool VariablesShavingSolver::ResetAndSolveModel(int64_t task_id, State* state,
     CpModelProto mapping_proto;
     auto context = std::make_unique<PresolveContext>(local_model, shaving_proto,
                                                      &mapping_proto);
-    context->InitializeNewDomains();
+    if (context->InitializeNewDomains().unsat()) {
+      return report_unsat();
+    }
     const int num_constraints = shaving_proto->constraints().size();
     std::vector<bool> useful_interval(num_constraints, false);
     std::vector<int> no_overalp_2d;

@@ -25,7 +25,6 @@
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/synchronization/mutex.h"
-#include "ortools/base/stl_util.h"
 #include "ortools/base/strong_int.h"
 #include "ortools/math_opt/storage/model_storage_types.h"
 
@@ -236,8 +235,8 @@ UpdateTrackers<Data>::GetUpdatedTrackers() {
     const absl::MutexLock lock(mutex_);
 
     // Flush removed trackers.
-    gtl::STLEraseAllFromSequenceIf(
-        &trackers_,
+    std::erase_if(
+        trackers_,
         [&](const IdDataPair& pair) ABSL_SHARED_LOCKS_REQUIRED(mutex_) {
           const auto found = pending_removed_trackers_.find(pair.first);
           if (found == pending_removed_trackers_.end()) {

@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -32,6 +33,7 @@
 
 #include "absl/algorithm/container.h"
 #include "absl/base/thread_annotations.h"
+#include "absl/cleanup/cleanup.h"
 #include "absl/container/btree_map.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
@@ -47,6 +49,7 @@
 #include "absl/strings/string_view.h"
 #include "absl/strings/strip.h"
 #include "absl/synchronization/mutex.h"
+#include "absl/time/time.h"
 #include "absl/types/span.h"
 #include "google/protobuf/arena.h"
 #include "google/protobuf/text_format.h"
@@ -74,7 +77,6 @@
 #include "ortools/sat/cp_model_symmetries.h"
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/diffn_util.h"
-#include "ortools/sat/feasibility_jump.h"
 #include "ortools/sat/feasibility_pump.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
@@ -90,6 +92,7 @@
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
+#include "ortools/sat/sat_status.h"
 #include "ortools/sat/scheduling_local_search.h"
 #include "ortools/sat/shaving_solver.h"
 #include "ortools/sat/solution_crush.h"
@@ -97,7 +100,10 @@
 #include "ortools/sat/subsolver.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/sat/util.h"
+#include "ortools/sat/violation_ls.h"
 #include "ortools/sat/work_assignment.h"
+#include "ortools/util/deterministic_time.h"
+#include "ortools/util/full_precision_inequalities.h"
 #include "ortools/util/logging.h"
 #include "ortools/util/random_engine.h"
 #include "ortools/util/sigint.h"
@@ -940,7 +946,8 @@ bool VarIsFixed(const CpModelProto& model_proto, int i) {
 // Note that we restrict the objective to be <= so that the hint is still
 // feasible. Alternatively, we could look for < hint value if we only want
 // better solutions.
-bool RestrictObjectiveUsingHint(CpModelProto* model_proto) {
+bool RestrictObjectiveUsingHint(CpModelProto* model_proto,
+                                TimeLimit* time_limit) {
   if (!model_proto->has_objective()) return true;
   if (!model_proto->has_solution_hint()) return true;
 
@@ -949,11 +956,14 @@ bool RestrictObjectiveUsingHint(CpModelProto* model_proto) {
   int num_filled = 0;
   std::vector<bool> filled(num_vars, false);
   std::vector<int64_t> solution(num_vars, 0);
-  for (int var = 0; var < num_vars; ++var) {
-    if (VarIsFixed(*model_proto, var)) {
-      solution[var] = model_proto->variables(var).domain(0);
-      filled[var] = true;
-      ++num_filled;
+  {
+    DeterministicTimer<{.scale = 2.0e-08}> timer(time_limit, num_vars);
+    for (int var = 0; var < num_vars; ++var) {
+      if (VarIsFixed(*model_proto, var)) {
+        solution[var] = model_proto->variables(var).domain(0);
+        filled[var] = true;
+        ++num_filled;
+      }
     }
   }
   const auto& hint_proto = model_proto->solution_hint();
@@ -1079,6 +1089,13 @@ bool SolutionHintIsCompleteAndFeasible(
       // Add it to the pool right away! Note that we already have a log in this
       // case, so we don't log anything more.
       manager->NewSolution(solution, "complete_hint");
+
+      // In interleaved multi-thread mode, solutions only become visible in the
+      // pool after a Synchronize(). Since no subsolver is running yet, we can
+      // synchronize now deterministically. Otherwise, if the search stops
+      // before the first synchronization (e.g. stop_after_first_solution), the
+      // response would be FEASIBLE but with an empty solution.
+      manager->Synchronize();
     } else if (logger != nullptr) {
       std::string message = "The solution hint is complete and is feasible.";
       if (model_proto.has_objective()) {
@@ -1271,7 +1288,7 @@ class FullProblemSolver : public SubSolver {
         // Configure time limit for chunk solving. Note that we do not want
         // to do that for the hint search for now.
         auto* params = local_model_.GetOrCreate<SatParameters>();
-        params->set_max_deterministic_time(1);
+        params->set_max_deterministic_time(3);
         time_limit->ResetLimitFromParameters(*params);
         shared_->time_limit->UpdateLocalLimit(time_limit);
       }
@@ -1332,12 +1349,16 @@ class FeasibilityPumpSolver : public SubSolver {
     shared_->stat_tables->AddTimingStat(*this);
   }
 
-  bool IsDone() override { return shared_->SearchIsDone(); }
+  bool IsDone() override {
+    if (shared_->SearchIsDone()) return true;
+    absl::MutexLock mutex_lock(mutex_);
+    return is_done_ && dtime_since_last_sync_ == 0.0;
+  }
 
   bool TaskIsAvailable() override {
     if (shared_->SearchIsDone()) return false;
     absl::MutexLock mutex_lock(mutex_);
-    return previous_task_is_completed_;
+    return !is_done_ && previous_task_is_completed_;
   }
 
   std::function<void()> GenerateTask(int64_t /*task_id*/) override {
@@ -1349,10 +1370,18 @@ class FeasibilityPumpSolver : public SubSolver {
       {
         absl::MutexLock mutex_lock(mutex_);
         if (solving_first_chunk_) {
+          // Count the deterministic time of the model loading.
+          auto* time_limit = local_model_->GetOrCreate<TimeLimit>();
+          const double init_dtime = time_limit->GetElapsedDeterministicTime();
           LoadFeasibilityPump(shared_->model_proto, local_model_.get());
+          dtime_since_last_sync_ += std::max(
+              0.0, time_limit->GetElapsedDeterministicTime() - init_dtime);
           // No new task will be scheduled for this worker if there is no
           // linear relaxation.
-          if (local_model_->Get<FeasibilityPump>() == nullptr) return;
+          if (local_model_->Get<FeasibilityPump>() == nullptr) {
+            is_done_ = true;
+            return;
+          }
           solving_first_chunk_ = false;
           // Abort first chunk and allow to schedule the next.
           previous_task_is_completed_ = true;
@@ -1361,16 +1390,29 @@ class FeasibilityPumpSolver : public SubSolver {
       }
 
       auto* time_limit = local_model_->GetOrCreate<TimeLimit>();
+      // Clear idle time spent waiting between interleaved chunks so
+      // TimeLimit's running_max_ safety buffer does not prematurely trip.
+      time_limit->ResetHistory();
+      if (time_limit->LimitReached()) {
+        absl::MutexLock mutex_lock(mutex_);
+        is_done_ = true;
+        return;
+      }
       const double saved_dtime = time_limit->GetElapsedDeterministicTime();
       auto* feasibility_pump = local_model_->Mutable<FeasibilityPump>();
       if (!feasibility_pump->Solve()) {
         shared_->response->NotifyThatImprovingProblemIsInfeasible(name());
       }
+      const bool fp_is_done = feasibility_pump->IsDone();
 
       {
         absl::MutexLock mutex_lock(mutex_);
         dtime_since_last_sync_ +=
             time_limit->GetElapsedDeterministicTime() - saved_dtime;
+        if (fp_is_done) {
+          is_done_ = true;
+          return;
+        }
       }
 
       // Abort if the problem is solved.
@@ -1402,6 +1444,7 @@ class FeasibilityPumpSolver : public SubSolver {
 
   double dtime_since_last_sync_ ABSL_GUARDED_BY(mutex_) = 0.0;
   bool previous_task_is_completed_ ABSL_GUARDED_BY(mutex_) = true;
+  bool is_done_ ABSL_GUARDED_BY(mutex_) = false;
 };
 
 // A Subsolver that generates LNS solves from a given neighborhood.
@@ -1450,6 +1493,8 @@ class LnsSolver : public SubSolver {
       data.task_id = task_id;
       data.difficulty = generator_->difficulty();
       data.deterministic_limit = generator_->deterministic_limit();
+      data.presolve_deterministic_limit =
+          generator_->presolve_deterministic_limit();
       data.initial_best_objective =
           shared_->response->GetBestSolutionObjective();
 
@@ -1474,11 +1519,17 @@ class LnsSolver : public SubSolver {
         // works.
         data.base_objective = data.initial_best_objective;
       }
+      data.new_objective = data.base_objective;
 
       Neighborhood neighborhood =
           generator_->Generate(base_response, data, random);
 
-      if (!neighborhood.is_generated) return;
+      if (!neighborhood.is_generated) {
+        // The generator might have done some work (e.g., solved an LP) which
+        // was not recorded with AddSolveData().
+        AddUnrecordedDeterministicTime(data.deterministic_time);
+        return;
+      }
 
       SatParameters local_params;
 
@@ -1495,7 +1546,8 @@ class LnsSolver : public SubSolver {
       }
       const std::string_view search_info =
           absl::StripPrefix(absl::string_view(local_params.name()), "lns_");
-      local_params.set_max_deterministic_time(data.deterministic_limit);
+      local_params.set_max_deterministic_time(
+          std::numeric_limits<double>::infinity());
 
       std::string source_info =
           neighborhood.source_info.empty() ? name() : neighborhood.source_info;
@@ -1513,8 +1565,47 @@ class LnsSolver : public SubSolver {
       TimeLimit* local_time_limit = local_model.GetOrCreate<TimeLimit>();
       local_time_limit->ResetLimitFromParameters(local_params);
       shared_->time_limit->UpdateLocalLimit(local_time_limit);
+      const double global_dtime_limit =
+          local_time_limit->GetDeterministicLimit();
+      local_time_limit->ChangeDeterministicLimit(
+          std::min(global_dtime_limit, data.presolve_deterministic_limit));
       // Don't let our LNS model stop the main solve.
       local_model.GetOrCreate<ModelSharedTimeLimit>()->DisableStop();
+
+      // Make sure that the deterministic time of this task is counted, even if
+      // we return before recording it with AddSolveData().
+      bool dtime_recorded = false;
+      absl::Cleanup record_dtime = [&] {
+        if (dtime_recorded) return;
+        AddUnrecordedDeterministicTime(
+            data.deterministic_time +
+            local_time_limit->GetElapsedDeterministicTime());
+      };
+
+      bool use_hint = true;
+      if (generator_->num_consecutive_non_improving_calls() > 10 &&
+          absl::Bernoulli(random, 0.5)) {
+        // If we seem to be stalling, let's try to solve without the hint in
+        // order to diversify our solution pool. Otherwise non-improving
+        // neighborhood will just return the base solution always.
+        use_hint = false;
+      }
+      if (neighborhood.is_simple &&
+          neighborhood.num_relaxed_variables_in_objective == 0) {
+        // If we didn't relax the objective, there can be no improving
+        // solution. However, we might have some diversity if there are
+        // multiple feasible solutions.
+        //
+        // TODO(user): How can we tweak the search to favor diversity.
+        if (generator_->num_consecutive_non_improving_calls() > 10) {
+          // We have been stalling, try to find diverse solutions?
+          use_hint = false;
+        } else {
+          // Just regenerate.
+          // Note that we do not change the difficulty.
+          return;
+        }
+      }
 
       // Presolve and solve the LNS fragment.
       size_t buffer_size;
@@ -1531,149 +1622,99 @@ class LnsSolver : public SubSolver {
 
       std::vector<int> variable_mapping;
       std::vector<int64_t> fixed_values;
-      {
-        bool use_hint = true;
-        if (generator_->num_consecutive_non_improving_calls() > 10 &&
-            absl::Bernoulli(random, 0.5)) {
-          // If we seem to be stalling, let's try to solve without the hint in
-          // order to diversify our solution pool. Otherwise non-improving
-          // neighborhood will just return the base solution always.
-          use_hint = false;
-        }
-        if (neighborhood.is_simple &&
-            neighborhood.num_relaxed_variables_in_objective == 0) {
-          // If we didn't relax the objective, there can be no improving
-          // solution. However, we might have some diversity if there are
-          // multiple feasible solutions.
-          //
-          // TODO(user): How can we tweak the search to favor diversity.
-          if (generator_->num_consecutive_non_improving_calls() > 10) {
-            // We have been stalling, try to find diverse solutions?
-            use_hint = false;
-          } else {
-            // Just regenerate.
-            // Note that we do not change the difficulty.
-            return;
-          }
-        }
+      const CopyStatus copy_status =
+          CopyLnsFragment(neighborhood, use_hint, local_params, &local_model,
+                          &lns_fragment, variable_mapping, fixed_values);
 
-        // TODO(user): the mapping removes fixed variables but the model
-        // copy can fix new ones. Should we update the mapping and do a new
-        // copy, and so on until a fixed point?
-        if (!GenerateMapping(neighborhood.delta, variable_mapping,
-                             fixed_values)) {
-          return;
-        }
-        absl::flat_hash_set<int> ignored_constraints;
-        if (local_params.lns_ignore_redundant_constraints() &&
-            helper_->scheduling_relaxation() != nullptr) {
-          for (const auto& problem :
-               helper_->scheduling_relaxation()->problems) {
-            ignored_constraints.insert(problem.redundant_cumulative.begin(),
-                                       problem.redundant_cumulative.end());
-          }
-        }
-        ModelCopy copier(&lns_fragment, &local_model, variable_mapping);
-        if (!copier.ImportVariables(neighborhood.delta)) return;
-
-        if (use_hint) {
-          if (neighborhood.delta.has_solution_hint()) {
-            copier.ImportSolutionHint(neighborhood.delta);
-          } else {
-            copier.ImportSolutionHint(helper_->ModelProto());
-          }
-        }
-
-        // Copy and simplify the constraints from the initial model.
-        if (!ignored_constraints.empty()) {
-          if (!copier.ImportAndSimplifyConstraints(helper_->ModelProto())) {
-            return;
-          }
-        } else {
-          auto active_constraints = [&ignored_constraints](int c) {
-            return !ignored_constraints.contains(c);
-          };
-          if (!copier.ImportAndSimplifyConstraints(helper_->ModelProto(),
-                                                   /*first_copy=*/false,
-                                                   active_constraints)) {
-            return;
-          }
-        }
-
-        // Copy and simplify the constraints from the delta model.
-        if (!neighborhood.delta.constraints().empty() &&
-            !copier.ImportAndSimplifyConstraints(neighborhood.delta)) {
-          return;
-        }
-
-        // Copy the rest of the model, except symmetries (we don't want to use
-        // the symmetry of the main problem in the LNS presolved problem).
-        if (!copier.ImportEverythingExceptVariablesConstraintsAndHint(
-                helper_->ModelProto(), /*clear_internal_fields=*/false,
-                /*copy_symmetry=*/false)) {
-          return;
-        }
-
-        if (!copier.FinishCopy(neighborhood.delta)) return;
-      }
-
-      lns_fragment.set_name(absl::StrCat("lns_", task_id, "_", source_info));
-
+      CpSolverStatus presolve_status = CpSolverStatus::UNKNOWN;
+      int num_vars_before_presolve = 0;
+      std::vector<int> postsolve_mapping;
       bool hint_feasible_before_presolve = false;
-      if (lns_parameters_base_.debug_crash_if_presolve_breaks_hint()) {
-        hint_feasible_before_presolve =
-            SolutionHintIsCompleteAndFeasible(lns_fragment, /*logger=*/nullptr);
+      CpModelProto debug_copy;
+      if (copy_status.ok()) {
+        lns_fragment.set_name(absl::StrCat("lns_", task_id, "_", source_info));
+
+        if (lns_parameters_base_.debug_crash_if_presolve_breaks_hint()) {
+          hint_feasible_before_presolve =
+              SolutionHintIsCompleteAndFeasible(lns_fragment);
+        }
+
+        // If we use a hint, we will restrict the objective to be <= to the one
+        // of the hint. This is helpful on some models where doing so can cause
+        // the presolve to restrict the domain of many variables. Note that the
+        // hint will still be feasible as we use <= and not <.
+        if (!RestrictObjectiveUsingHint(&lns_fragment, local_time_limit)) {
+          return;
+        }
+
+        if (absl::GetFlag(FLAGS_cp_model_dump_problematic_lns)) {
+          // We need to make a copy because the presolve is destructive.
+          // That is why we do not do that by default.
+          debug_copy = lns_fragment;
+        }
       }
 
-      // If we use a hint, we will restrict the objective to be <= to the one
-      // of the hint. This is helpful on some models where doing so can cause
-      // the presolve to restrict the domain of many variables. Note that the
-      // hint will still be feasible as we use <= and not <.
-      if (!RestrictObjectiveUsingHint(&lns_fragment)) {
+      if (copy_status.unsat()) {
+        presolve_status = CpSolverStatus::INFEASIBLE;
+      } else if (copy_status.ok()) {
+        if (absl::GetFlag(FLAGS_cp_model_dump_submodels)) {
+          // TODO(user): export the delta too if needed.
+          const std::string lns_name =
+              absl::StrCat(absl::GetFlag(FLAGS_cp_model_dump_prefix),
+                           lns_fragment.name(), ".pb.txt");
+          LOG(INFO) << "Dumping LNS model to '" << lns_name << "'.";
+          CHECK(WriteModelProtoToFile(lns_fragment, lns_name));
+        }
+
+        DCHECK_EQ(ValidateCpModel(lns_fragment), "");
+
+        num_vars_before_presolve = lns_fragment.variables_size();
+        auto context = std::make_unique<PresolveContext>(
+            &local_model, &lns_fragment, &mapping_proto);
+        if (!local_time_limit->LimitReached()) {
+          presolve_status = PresolveCpModel(context.get(), &postsolve_mapping);
+        }
+      }
+
+      // It is important to stop here to avoid using a model for which the copy
+      // or presolve was interrupted in the middle.
+      if (!copy_status.unsat() && (copy_status.time_limit_reached() ||
+                                   local_time_limit->LimitReached())) {
+        data.status = CpSolverStatus::UNKNOWN;
+        data.presolve_deterministic_time =
+            local_time_limit->GetElapsedDeterministicTime();
+        data.deterministic_time += data.presolve_deterministic_time;
+        data.presolve_limit_reached = true;
+        dtime_recorded = true;
+        generator_->AddSolveData(data);
         return;
       }
 
-      CpModelProto debug_copy;
-      if (absl::GetFlag(FLAGS_cp_model_dump_problematic_lns)) {
-        // We need to make a copy because the presolve is destructive.
-        // That is why we do not do that by default.
-        debug_copy = lns_fragment;
+      data.presolve_deterministic_time =
+          local_time_limit->GetElapsedDeterministicTime();
+      local_time_limit->ResetHistory();
+      local_time_limit->ChangeDeterministicLimit(std::min(
+          global_dtime_limit,
+          data.presolve_deterministic_time + data.deterministic_limit));
+      local_params.set_max_deterministic_time(data.deterministic_limit);
+      if (neighborhood.emphasis_lp) {
+        local_params.set_linearization_level(2);
+        if (lns_fragment.constraints_size() < 50'000) {
+          local_params.set_add_lp_constraints_lazily(false);
+        }
       }
+      *(local_model.GetOrCreate<SatParameters>()) = local_params;
 
-      if (absl::GetFlag(FLAGS_cp_model_dump_submodels)) {
-        // TODO(user): export the delta too if needed.
-        const std::string lns_name =
-            absl::StrCat(absl::GetFlag(FLAGS_cp_model_dump_prefix),
-                         lns_fragment.name(), ".pb.txt");
-        LOG(INFO) << "Dumping LNS model to '" << lns_name << "'.";
-        CHECK(WriteModelProtoToFile(lns_fragment, lns_name));
-      }
-
-      DCHECK_EQ(ValidateCpModel(lns_fragment), "");
-
-      const int num_vars_before_presolve = lns_fragment.variables_size();
-      std::vector<int> postsolve_mapping;
-
-      auto context = std::make_unique<PresolveContext>(
-          &local_model, &lns_fragment, &mapping_proto);
-      const CpSolverStatus presolve_status =
-          PresolveCpModel(context.get(), &postsolve_mapping);
-
-      // It is important to stop here to avoid using a model for which the
-      // presolve was interrupted in the middle.
-      if (local_time_limit->LimitReached()) return;
-
-      // Release the context.
-      context.reset(nullptr);
       neighborhood.delta.Clear();
 
       if (lns_parameters_base_.debug_crash_if_presolve_breaks_hint() &&
-          hint_feasible_before_presolve &&
-          !SolutionHintIsCompleteAndFeasible(lns_fragment,
-                                             /*logger=*/nullptr)) {
-        LOG(FATAL) << "Presolve broke a feasible LNS hint. The model name is '"
-                   << lns_fragment.name()
-                   << "' (use the --cp_model_dump_submodels flag to dump it).";
+          hint_feasible_before_presolve) {
+        if (!SolutionHintIsCompleteAndFeasible(lns_fragment)) {
+          LOG(FATAL)
+              << "Presolve broke a feasible LNS hint. The model name is '"
+              << lns_fragment.name()
+              << "' (use the --cp_model_dump_submodels flag to dump it).";
+        }
       }
 
       // TODO(user): Depending on the problem, we should probably use the
@@ -1688,7 +1729,14 @@ class LnsSolver : public SubSolver {
       if (presolve_status == CpSolverStatus::UNKNOWN) {
         // Sometimes when presolve is aborted in the middle, we don't want to
         // load the model as it might fail some DCHECK.
-        if (local_time_limit->LimitReached()) return;
+        if (local_time_limit->LimitReached()) {
+          data.status = CpSolverStatus::UNKNOWN;
+          data.deterministic_time +=
+              local_time_limit->GetElapsedDeterministicTime();
+          dtime_recorded = true;
+          generator_->AddSolveData(data);
+          return;
+        }
 
         LoadCpModel(lns_fragment, &local_model);
         QuickSolveWithHint(lns_fragment, &local_model);
@@ -1708,7 +1756,7 @@ class LnsSolver : public SubSolver {
         // for LNS, we don't really need it.
         if (presolve_status == CpSolverStatus::INFEASIBLE) {
           local_response_manager->NotifyThatImprovingProblemIsInfeasible(
-              "presolve");
+              copy_status.unsat() ? "copy" : "presolve");
         }
         local_response = local_response_manager->GetResponse();
         local_response.set_status(presolve_status);
@@ -1838,7 +1886,6 @@ class LnsSolver : public SubSolver {
         }
 
         // Finish filling the SolveData now that the local solve is done.
-        data.new_objective = data.base_objective;
         if (data.status == CpSolverStatus::OPTIMAL ||
             data.status == CpSolverStatus::FEASIBLE) {
           data.new_objective = IntegerValue(ComputeInnerObjective(
@@ -1865,6 +1912,7 @@ class LnsSolver : public SubSolver {
         }
       }
 
+      dtime_recorded = true;
       generator_->AddSolveData(data);
 
       if (VLOG_IS_ON(2) && display_lns_info) {
@@ -1899,7 +1947,7 @@ class LnsSolver : public SubSolver {
             ", #calls:", generator_->num_calls(),
             ", p:", fully_solved_proportion, "]");
       }
-      {
+      if (copy_status.ok()) {
         absl::MutexLock l(next_arena_size_mutex_);
         next_arena_size_ = arena.SpaceUsed();
       }
@@ -1915,15 +1963,99 @@ class LnsSolver : public SubSolver {
       sum += dtime;
       AddTaskDeterministicDuration(dtime);
     }
+    {
+      absl::MutexLock l(unrecorded_dtime_mutex_);
+      sum += unrecorded_dtime_;
+      AddTaskDeterministicDuration(unrecorded_dtime_);
+      unrecorded_dtime_ = 0.0;
+    }
     shared_->time_limit->AdvanceDeterministicTime(sum);
   }
 
  private:
+  // Copies and simplifies the LNS fragment from `helper_->ModelProto()` and
+  // `neighborhood.delta`, returning `kUnsat` if infeasibility is proven during
+  // mapping or copying, or `kCopyTimeLimitReached` if the presolve time limit
+  // is reached during constraint copying.
+  CopyStatus CopyLnsFragment(Neighborhood& neighborhood, bool use_hint,
+                             const SatParameters& local_params,
+                             Model* local_model, CpModelProto* lns_fragment,
+                             std::vector<int>& variable_mapping,
+                             std::vector<int64_t>& fixed_values) {
+    // TODO(user): the mapping removes fixed variables but the model copy
+    // can fix new ones. Should we update the mapping and do a new copy, and so
+    // on until a fixed point?
+    if (GenerateMapping(neighborhood.delta, variable_mapping, fixed_values,
+                        local_model->GetOrCreate<TimeLimit>())
+            .unsat()) {
+      return kUnsat;
+    }
+    absl::flat_hash_set<int> ignored_constraints;
+    if (local_params.lns_ignore_redundant_constraints() &&
+        helper_->scheduling_relaxation() != nullptr) {
+      for (const auto& problem : helper_->scheduling_relaxation()->problems) {
+        ignored_constraints.insert(problem.redundant_cumulative.begin(),
+                                   problem.redundant_cumulative.end());
+      }
+    }
+    ModelCopy copier(lns_fragment, local_model, variable_mapping);
+    if (copier.ImportVariables(neighborhood.delta).unsat()) return kUnsat;
+
+    if (use_hint) {
+      if (neighborhood.delta.has_solution_hint()) {
+        copier.ImportSolutionHint(neighborhood.delta);
+      } else {
+        copier.ImportSolutionHint(helper_->ModelProto());
+      }
+    }
+
+    // Copy and simplify the constraints from the initial model.
+    if (!ignored_constraints.empty()) {
+      if (const CopyStatus status =
+              copier.ImportAndSimplifyConstraints(helper_->ModelProto());
+          !status.ok()) {
+        return status;
+      }
+    } else {
+      auto active_constraints = [&ignored_constraints](int c) {
+        return !ignored_constraints.contains(c);
+      };
+      if (const CopyStatus status = copier.ImportAndSimplifyConstraints(
+              helper_->ModelProto(), /*first_copy=*/false, active_constraints);
+          !status.ok()) {
+        return status;
+      }
+    }
+
+    // Copy and simplify the constraints from the delta model.
+    if (!neighborhood.delta.constraints().empty()) {
+      if (const CopyStatus status =
+              copier.ImportAndSimplifyConstraints(neighborhood.delta);
+          !status.ok()) {
+        return status;
+      }
+    }
+
+    // Copy the rest of the model, except symmetries (we don't want to use the
+    // symmetry of the main problem in the LNS presolved problem).
+    if (copier
+            .ImportEverythingExceptVariablesConstraintsAndHint(
+                helper_->ModelProto(), /*clear_internal_fields=*/false,
+                /*copy_symmetry=*/false)
+            .unsat()) {
+      return kUnsat;
+    }
+
+    return copier.FinishCopy(neighborhood.delta);
+  }
+
   // Generates a mapping which removes fixed variables (except one fixed
-  // literal).
-  bool GenerateMapping(CpModelProto& proto_with_variables,
-                       std::vector<int>& variable_mapping,
-                       std::vector<int64_t>& fixed_values) {
+  // literal), or returns kUnsat if a variable domain is empty or equivalent
+  // literals are fixed to conflicting values.
+  FeasibilityStatus GenerateMapping(CpModelProto& proto_with_variables,
+                                    std::vector<int>& variable_mapping,
+                                    std::vector<int64_t>& fixed_values,
+                                    TimeLimit* time_limit) {
     int new_var_index = 0;
     std::vector<int> representatives;
     if (shared_->clauses != nullptr) {
@@ -1947,69 +2079,75 @@ class LnsSolver : public SubSolver {
       const int value = proto_with_variables.variables(var).domain(0);
       return RefIsPositive(ref) ? value : 1 - value;
     };
-    auto fix_literal = [&](int literal, int value) {
+    auto fix_literal = [&](int literal, int value) -> FeasibilityStatus {
       if (!RefIsPositive(literal)) {
         literal = PositiveRef(literal);
         value = 1 - value;
       }
       if (is_fixed(literal) && fixed_literal_value(literal) != value) {
-        return false;
+        return kUnsat;
       }
       auto* domain =
           proto_with_variables.mutable_variables(literal)->mutable_domain();
       domain->Clear();
       domain->Add(value);
       domain->Add(value);
-      return true;
+      return kOk;
     };
-    for (int i = 0; i < num_vars; ++i) {
-      if (proto_with_variables.variables(i).domain().empty()) return false;
-      if (is_fixed(i)) {
-        const int rep = get_representative(i);
-        if (rep != i) {
-          if (!fix_literal(rep, fixed_literal_value(i))) return false;
+    {
+      DeterministicTimer<{.scale = 1.6e-08}> timer(time_limit, num_vars);
+      for (int i = 0; i < num_vars; ++i) {
+        if (proto_with_variables.variables(i).domain().empty()) return kUnsat;
+        if (is_fixed(i)) {
+          const int rep = get_representative(i);
+          if (rep != i) {
+            if (fix_literal(rep, fixed_literal_value(i)).unsat()) return kUnsat;
+          }
         }
       }
     }
     for (int i = 0; i < num_vars; ++i) {
       const int rep = get_representative(i);
       if (rep != i && is_fixed(rep)) {
-        if (!fix_literal(i, fixed_literal_value(rep))) return false;
+        if (fix_literal(i, fixed_literal_value(rep)).unsat()) return kUnsat;
       }
     }
 
     int first_fixed_literal = -1;
     variable_mapping.assign(num_vars, kNoVariableMapping);
     fixed_values.reserve(num_vars);
-    for (int i = 0; i < num_vars; ++i) {
-      bool add_to_mapping = true;
-      if (is_fixed(i)) {
-        const int64_t value = proto_with_variables.variables(i).domain(0);
-        fixed_values.push_back(value);
-        add_to_mapping = false;
-        if (first_fixed_literal == -1 && (value == 0 || value == 1)) {
-          first_fixed_literal = i;
-          add_to_mapping = true;
-        }
-      } else {
-        fixed_values.push_back(kint64min);
-      }
-      if (add_to_mapping && variable_mapping[i] == kNoVariableMapping) {
-        const int rep = get_representative(i);
-        const int rep_var = PositiveRef(rep);
-        if (variable_mapping[rep_var] == kNoVariableMapping) {
-          variable_mapping[i] = new_var_index++;
-          variable_mapping[rep_var] = RefIsPositive(rep)
-                                          ? variable_mapping[i]
-                                          : NegatedRef(variable_mapping[i]);
+    {
+      DeterministicTimer<{.scale = 2.1e-08}> timer(time_limit, num_vars);
+      for (int i = 0; i < num_vars; ++i) {
+        bool add_to_mapping = true;
+        if (is_fixed(i)) {
+          const int64_t value = proto_with_variables.variables(i).domain(0);
+          fixed_values.push_back(value);
+          add_to_mapping = false;
+          if (first_fixed_literal == -1 && (value == 0 || value == 1)) {
+            first_fixed_literal = i;
+            add_to_mapping = true;
+          }
         } else {
-          variable_mapping[i] = RefIsPositive(rep)
-                                    ? variable_mapping[rep_var]
-                                    : NegatedRef(variable_mapping[rep_var]);
+          fixed_values.push_back(kint64min);
+        }
+        if (add_to_mapping && variable_mapping[i] == kNoVariableMapping) {
+          const int rep = get_representative(i);
+          const int rep_var = PositiveRef(rep);
+          if (variable_mapping[rep_var] == kNoVariableMapping) {
+            variable_mapping[i] = new_var_index++;
+            variable_mapping[rep_var] = RefIsPositive(rep)
+                                            ? variable_mapping[i]
+                                            : NegatedRef(variable_mapping[i]);
+          } else {
+            variable_mapping[i] = RefIsPositive(rep)
+                                      ? variable_mapping[rep_var]
+                                      : NegatedRef(variable_mapping[rep_var]);
+          }
         }
       }
     }
-    return true;
+    return kOk;
   }
 
   std::unique_ptr<NeighborhoodGenerator> generator_;
@@ -2021,6 +2159,18 @@ class LnsSolver : public SubSolver {
   // at roughly the right size. We will update it with the last size of the
   // latest LNS fragment.
   absl::Mutex next_arena_size_mutex_;
+
+  // The deterministic time of the tasks which was not recorded with
+  // AddSolveData() (e.g., because of an early return), since the last call to
+  // Synchronize().
+  absl::Mutex unrecorded_dtime_mutex_;
+  double unrecorded_dtime_ ABSL_GUARDED_BY(unrecorded_dtime_mutex_) = 0.0;
+
+  void AddUnrecordedDeterministicTime(double dtime) {
+    if (dtime <= 0.0) return;
+    absl::MutexLock l(unrecorded_dtime_mutex_);
+    unrecorded_dtime_ += dtime;
+  }
   int64_t next_arena_size_ ABSL_GUARDED_BY(next_arena_size_mutex_) =
       helper_->ModelProto().GetArena() == nullptr
           ? Neighborhood::kDefaultArenaSizePerVariable
@@ -2074,6 +2224,7 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
       "synchronization_agent", [shared]() {
         shared->response->Synchronize();
         shared->ls_hints->Synchronize();
+        shared->near_feasible->Synchronize();
         if (shared->bounds != nullptr) {
           shared->bounds->Synchronize();
         }
@@ -2334,7 +2485,7 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
     }
   }
 
-  // Active constraints management for feasibility jump and violation LS.
+  // Active constraints management for violation LS.
   std::function<bool(int)> active_constraints = nullptr;
   if (shared->scheduling_relaxation != nullptr &&
       shared->scheduling_relaxation->HasRedundantConstraints() &&
@@ -2350,148 +2501,100 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
     };
   }
 
-  // Add violation LS workers.
+  const bool has_objective = shared->model_proto.has_objective() &&
+                             !shared->model_proto.objective().vars().empty();
+
+  if (has_objective && shared->scheduling_relaxation != nullptr &&
+      name_filter.Keep("ls_scheduling")) {
+    interleaved_subsolvers.push_back(
+        std::make_unique<SchedulingLocalSearchSolver>(
+            "ls_scheduling", SubSolver::INCOMPLETE, shared->model_proto, params,
+            shared->time_limit, shared->response, shared->stat_tables,
+            shared->scheduling_relaxation.get()));
+  }
+
+  // Add violation LS workers (handling both finding an initial feasible
+  // solution and finding improving solutions).
   //
   // Compared to LNS, these are not re-entrant, so we need to schedule the
   // correct number for parallelism.
-  if (shared->model_proto.has_objective() &&
-      !shared->model_proto.objective().vars().empty()) {
-    // If not forced by the parameters, we want one LS every 3 threads that
-    // work on interleaved stuff. Note that by default there are many LNS
-    // subsolvers, so that shouldn't be too many.
-    const int num_thread_for_interleaved_workers =
-        params.num_workers() - full_worker_subsolvers.size();
-    int num_violation_ls = params.has_num_violation_ls()
-                               ? params.num_violation_ls()
-                               : (num_thread_for_interleaved_workers + 2) / 3;
+  const bool ls_find_first_solution = params.use_feasibility_jump();
+  const bool ls_improve_solutions =
+      has_objective && !params.use_lns_only() &&
+      (!params.has_num_violation_ls() || params.num_violation_ls() > 0);
 
-    // If there is no reentrant solver, maybe increase the number to reach max
-    // parallelism.
-    if (reentrant_interleaved_subsolvers.empty()) {
-      num_violation_ls =
-          std::max(num_violation_ls,
-                   num_thread_for_interleaved_workers -
-                       static_cast<int>(interleaved_subsolvers.size()));
-    }
+  int num_first_solution_threads_available =
+      std::max(0, params.num_workers() -
+                      static_cast<int>(full_worker_subsolvers.size()));
+  if (params.interleave_search() && params.num_workers() == 1) {
+    // TODO(user): the 1 should be a parameter.
+    num_first_solution_threads_available = 1;
+  }
 
-    const absl::string_view ls_name = "ls";
-    const absl::string_view lin_ls_name = "ls_lin";
+  const std::vector<SatParameters> first_solution_base_params =
+      name_filter.Filter(GetFirstSolutionBaseParams(params));
 
-    const int num_ls_lin =
-        name_filter.Keep(lin_ls_name) ? (num_violation_ls + 1) / 3 : 0;
-    const int num_ls_default =
-        name_filter.Keep(ls_name) ? num_violation_ls - num_ls_lin : 0;
-
-    if (num_ls_default > 0) {
-      std::shared_ptr<SharedLsStates> states = std::make_shared<SharedLsStates>(
-          ls_name, params, shared->stat_tables);
-      for (int i = 0; i < num_ls_default; ++i) {
-        SatParameters local_params = params;
-        local_params.set_random_seed(
-            CombineSeed(params.random_seed(), interleaved_subsolvers.size()));
-        local_params.set_feasibility_jump_linearization_level(0);
-        interleaved_subsolvers.push_back(
-            std::make_unique<FeasibilityJumpSolver>(
-                ls_name, SubSolver::INCOMPLETE, shared->model_proto,
-                local_params, states, shared->time_limit, shared->response,
-                shared->bounds.get(), shared->clauses.get(), shared->ls_hints,
-                shared->stat_tables, active_constraints));
-      }
-    }
-
-    if (shared->scheduling_relaxation != nullptr &&
-        name_filter.Keep("ls_scheduling")) {
-      interleaved_subsolvers.push_back(
-          std::make_unique<SchedulingLocalSearchSolver>(
-              "ls_scheduling", SubSolver::INCOMPLETE, shared->model_proto,
-              params, shared->time_limit, shared->response, shared->stat_tables,
-              shared->scheduling_relaxation.get()));
-    }
-
-    if (num_ls_lin > 0) {
-      std::shared_ptr<SharedLsStates> lin_states =
-          std::make_shared<SharedLsStates>(lin_ls_name, params,
-                                           shared->stat_tables);
-      for (int i = 0; i < num_ls_lin; ++i) {
-        SatParameters local_params = params;
-        local_params.set_random_seed(
-            CombineSeed(params.random_seed(), interleaved_subsolvers.size()));
-        local_params.set_feasibility_jump_linearization_level(2);
-        interleaved_subsolvers.push_back(
-            std::make_unique<FeasibilityJumpSolver>(
-                lin_ls_name, SubSolver::INCOMPLETE, shared->model_proto,
-                local_params, lin_states, shared->time_limit, shared->response,
-                shared->bounds.get(), shared->clauses.get(), shared->ls_hints,
-                shared->stat_tables, active_constraints));
+  int num_ls = 0;
+  if (ls_find_first_solution || ls_improve_solutions) {
+    if (ls_improve_solutions && params.has_num_violation_ls()) {
+      num_ls = params.num_violation_ls();
+    } else {
+      num_ls = (num_first_solution_threads_available + 2) / 3;
+      if (reentrant_interleaved_subsolvers.empty() &&
+          (ls_improve_solutions || first_solution_base_params.empty())) {
+        num_ls = std::max(num_ls,
+                          num_first_solution_threads_available -
+                              static_cast<int>(interleaved_subsolvers.size()));
       }
     }
   }
 
-  // Adds first solution subsolvers.
-  // We have two kinds, either full_worker_subsolvers or feasibility jump ones.
-  //
-  // These will be stopped and deleted as soon as the first solution is found,
-  // leaving the resource for the other subsolvers (if we have an objective).
-  {
-    int num_thread_available =
-        params.num_workers() - static_cast<int>(full_worker_subsolvers.size());
+  const int num_ls_lin =
+      (num_ls > 0 && name_filter.Keep("ls_lin")) ? (num_ls + 1) / 3 : 0;
+  const int num_ls_default =
+      (num_ls > 0 && name_filter.Keep("ls")) ? num_ls - num_ls_lin : 0;
 
-    // We reserve 1 thread for all interleaved subsolvers that can work without
-    // a first solution. If we have feasibility jump, because these will be
-    // interleaved, we don't do that.
-    if (!params.use_feasibility_jump() &&
-        num_interleaved_subsolver_that_do_not_need_solution > 0) {
-      --num_thread_available;
+  auto add_ls_subsolvers = [&](int count, absl::string_view ls_name,
+                               int linearization_level) {
+    if (count <= 0) return;
+    auto states =
+        std::make_shared<SharedLsStates>(ls_name, params, shared->stat_tables);
+    for (int i = 0; i < count; ++i) {
+      SatParameters local_params = params;
+      local_params.set_random_seed(
+          CombineSeed(params.random_seed(), interleaved_subsolvers.size()));
+      local_params.set_feasibility_jump_linearization_level(
+          linearization_level);
+      interleaved_subsolvers.push_back(std::make_unique<ViolationLsSolver>(
+          ls_name, ls_find_first_solution, ls_improve_solutions,
+          shared->model_proto, local_params, states, shared->time_limit,
+          shared->response, shared->bounds.get(), shared->clauses.get(),
+          shared->ls_hints, shared->stat_tables, active_constraints,
+          shared->near_feasible));
     }
-    num_thread_available = std::max(num_thread_available, 0);
-    // If we are in interleaved mode with one worker, num_thread_available is
-    // always zero. We force it to 1 so that we at least have a
-    // feasibility_jump subsolver.
-    if (params.interleave_search() && params.num_workers() == 1) {
-      // TODO(user): the 1 should be a parameter.
-      num_thread_available = 1;
-    }
+  };
+  add_ls_subsolvers(num_ls_default, "ls", /*linearization_level=*/0);
+  add_ls_subsolvers(num_ls_lin, "ls_lin", /*linearization_level=*/2);
 
-    const std::vector<SatParameters> all_params =
-        RepeatParameters(name_filter.Filter(GetFirstSolutionBaseParams(params)),
-                         num_thread_available);
-
-    std::shared_ptr<SharedLsStates> fj_states;
-    std::shared_ptr<SharedLsStates> fj_lin_states;
-
-    // Build the requested subsolvers.
-    for (const SatParameters& local_params : all_params) {
-      if (local_params.use_feasibility_jump()) {
-        // Create the SharedLsStates if not already done.
-        std::shared_ptr<SharedLsStates> states;
-        if (local_params.feasibility_jump_linearization_level() == 0) {
-          if (fj_states == nullptr) {
-            fj_states = std::make_shared<SharedLsStates>(
-                local_params.name(), params, shared->stat_tables);
-          }
-          states = fj_states;
-        } else {
-          if (fj_lin_states == nullptr) {
-            fj_lin_states = std::make_shared<SharedLsStates>(
-                local_params.name(), params, shared->stat_tables);
-          }
-          states = fj_lin_states;
-        }
-
-        interleaved_subsolvers.push_back(
-            std::make_unique<FeasibilityJumpSolver>(
-                local_params.name(), SubSolver::FIRST_SOLUTION,
-                shared->model_proto, local_params, states, shared->time_limit,
-                shared->response, shared->bounds.get(), shared->clauses.get(),
-                shared->ls_hints, shared->stat_tables, active_constraints));
-      } else {
-        first_solution_full_subsolvers.push_back(
-            std::make_unique<FullProblemSolver>(
-                local_params.name(), local_params,
-                /*split_in_chunks=*/local_params.interleave_search(), shared,
-                /*stop_on_first_solution=*/true));
-      }
-    }
+  // Add first solution subsolvers (stopped and deleted once a solution is
+  // found).
+  const int num_ls_first_solution =
+      ls_find_first_solution ? (num_ls_default + num_ls_lin) : 0;
+  int num_fs_threads =
+      num_first_solution_threads_available - num_ls_first_solution;
+  if (num_ls_first_solution == 0 &&
+      num_interleaved_subsolver_that_do_not_need_solution > 0 &&
+      !(params.interleave_search() && params.num_workers() == 1)) {
+    --num_fs_threads;
+  }
+  num_fs_threads = std::max(0, num_fs_threads);
+  for (const SatParameters& local_params :
+       RepeatParameters(first_solution_base_params, num_fs_threads)) {
+    first_solution_full_subsolvers.push_back(
+        std::make_unique<FullProblemSolver>(
+            local_params.name(), local_params,
+            /*split_in_chunks=*/local_params.interleave_search(), shared,
+            /*stop_on_first_solution=*/true));
   }
 
   // Add custom subsolvers.
@@ -2711,15 +2814,16 @@ void MergeParamsWithFlagsAndDefaults(SatParameters* params) {
   }
 }
 
-void FixVariablesToHintValue(const PartialVariableAssignment& solution_hint,
-                             PresolveContext* context, SolverLogger* logger) {
+FeasibilityStatus FixVariablesToHintValue(
+    const PartialVariableAssignment& solution_hint, PresolveContext* context,
+    SolverLogger* logger) {
   SOLVER_LOG(logger, "Fixing ", solution_hint.vars().size(),
              " variables to their value in the solution hint.");
-  context->InitializeNewDomains();
+  if (context->InitializeNewDomains().unsat()) return kUnsat;
   for (int i = 0; i < solution_hint.vars_size(); ++i) {
     const int var = solution_hint.vars(i);
     const int64_t value = solution_hint.values(i);
-    if (!context->IntersectDomainWith(var, Domain(value))) {
+    if (context->IntersectDomainWith(var, Domain(value)).unsat()) {
       const IntegerVariableProto& var_proto =
           context->WorkingModel().variables(var);
       const std::string var_name = var_proto.name().empty()
@@ -2730,9 +2834,10 @@ void FixVariablesToHintValue(const PartialVariableAssignment& solution_hint,
       SOLVER_LOG(logger, "Hint found infeasible when assigning variable '",
                  var_name, "' with domain ", var_domain.ToString(),
                  " the value ", value);
-      break;
+      return kUnsat;
     }
   }
+  return kOk;
 }
 
 class CpModelSolver {
@@ -2832,12 +2937,14 @@ class CpModelSolver {
   void AddSigintHandler();
   bool ValidateInputProto();
   bool CopyInputProto();
+  void AppendTimeoutResponseWithImpliedBounds();
 
   // Presolve.
   virtual bool Presolve();
-  void MaybeFixVariablesToHintValue(PresolveContext* context);
+  FeasibilityStatus MaybeFixVariablesToHintValue(PresolveContext* context);
   void AddFloatingPointObjectiveResponsePostprocessor();
-  bool FixAssumptionsIfNotSupported(PresolveContext* context);
+  FeasibilityStatus FixAssumptionsIfNotSupported(PresolveContext* context,
+                                                 FeasibilityStatus hint_status);
   virtual CpSolverStatus PresolveCpModel(PresolveContext* context);
 
   void InitializeDebugSolutionFromHint();
@@ -2930,7 +3037,8 @@ void CpModelSolver::AddSetTimingInResponsePostprocessor() {
   shared_response_manager_->AddResponsePostprocessor(
       [&, wall_timer, user_timer](CpSolverResponse* response) {
         response->set_wall_time(wall_timer->Get());
-        response->set_user_time(user_timer->Get());
+        response->set_user_time(
+            absl::ToDoubleSeconds(user_timer->GetDuration()));
         response->set_deterministic_time(
             shared_time_limit_->GetElapsedDeterministicTime());
       });
@@ -3003,8 +3111,94 @@ bool CpModelSolver::ValidateInputProto() {
   return true;
 }
 
+void CpModelSolver::AppendTimeoutResponseWithImpliedBounds() {
+  CpSolverResponse status_response;
+  if (!absl::GetFlag(FLAGS_cp_model_ignore_objective)) {
+    if (model_proto_.has_objective()) {
+      const CpObjectiveProto& obj = model_proto_.objective();
+      DCHECK_EQ(obj.vars_size(), obj.coeffs_size());
+      // Overflow-free: ValidateObjective() checks PossibleIntegerOverflow().
+      int64_t min_activity = 0;
+      int64_t max_activity = 0;
+      for (int i = 0; i < obj.vars_size(); ++i) {
+        const int var = obj.vars(i);
+        const int64_t coeff = obj.coeffs(i);
+        if (coeff == 0) continue;
+        const auto& var_domain = model_proto_.variables(var).domain();
+        DCHECK(!var_domain.empty());
+        const int64_t lb = var_domain[0];
+        const int64_t ub = var_domain[var_domain.size() - 1];
+        if (coeff > 0) {
+          min_activity += coeff * lb;
+          max_activity += coeff * ub;
+        } else {
+          min_activity += coeff * ub;
+          max_activity += coeff * lb;
+        }
+      }
+      Domain domain(min_activity, max_activity);
+      if (!obj.domain().empty()) {
+        const Domain intersected =
+            domain.IntersectionWith(ReadDomainFromProto(obj));
+        if (!intersected.IsEmpty()) {
+          domain = intersected;
+        }
+      }
+      const int64_t inner_lb = domain.Min();
+      const int64_t inner_ub = domain.Max();
+      const double best_bound = ScaleObjectiveValue(obj, inner_lb);
+      status_response.set_best_objective_bound(best_bound);
+      status_response.set_objective_value(ScaleObjectiveValue(obj, inner_ub));
+      status_response.set_inner_objective_lower_bound(inner_lb);
+      if (std::isfinite(best_bound)) {
+        shared_response_manager_->NotifyBestBound(best_bound);
+      }
+    } else if (model_proto_.has_floating_point_objective()) {
+      const FloatObjectiveProto& obj = model_proto_.floating_point_objective();
+      DCHECK_EQ(obj.vars_size(), obj.coeffs_size());
+      TightSum min_sum;
+      TightSum max_sum;
+      min_sum.Add(obj.offset());
+      max_sum.Add(obj.offset());
+      for (int i = 0; i < obj.vars_size(); ++i) {
+        const int var = obj.vars(i);
+        const double coeff = obj.coeffs(i);
+        if (coeff == 0.0) continue;
+        const auto& var_domain = model_proto_.variables(var).domain();
+        DCHECK(!var_domain.empty());
+        const int64_t lb = var_domain[0];
+        const int64_t ub = var_domain[var_domain.size() - 1];
+        if (coeff > 0.0) {
+          min_sum.AddProd(coeff, lb);
+          max_sum.AddProd(coeff, ub);
+        } else {
+          min_sum.AddProd(coeff, ub);
+          max_sum.AddProd(coeff, lb);
+        }
+      }
+      const double implied_min = min_sum.TightLowerBound();
+      const double implied_max = max_sum.TightUpperBound();
+      const double best_bound = obj.maximize() ? implied_max : implied_min;
+      const double worst_value = obj.maximize() ? implied_min : implied_max;
+      status_response.set_best_objective_bound(best_bound);
+      status_response.set_objective_value(worst_value);
+      status_response.set_inner_objective_lower_bound(kint64min);
+      if (std::isfinite(best_bound)) {
+        shared_response_manager_->NotifyBestBound(best_bound);
+      }
+    }
+  }
+  shared_response_manager_->FillSolveStatsInResponse(model_, &status_response);
+  shared_response_manager_->AppendResponseToBeMerged(status_response);
+}
+
 bool CpModelSolver::CopyInputProto() {
   if (!options_.copy_input_proto) return true;
+  if (shared_time_limit_->LimitReached()) {
+    SOLVER_LOG(logger_, "Stopped before initial copy.");
+    AppendTimeoutResponseWithImpliedBounds();
+    return false;
+  }
 
   SOLVER_LOG(logger_, "");
   SOLVER_LOG(logger_, "Initial ", CpModelStats(model_proto_));
@@ -3021,13 +3215,15 @@ bool CpModelSolver::CopyInputProto() {
   //
   // Note that this is the "presolve one", each worker will have its own.
   presolve_lrat_proof_handler_ = LratProofHandler::MaybeCreate(
-      model_, /*enable_rat_proofs=*/params_.cp_model_pure_sat_presolve());
+      model_, /*enable_rat_proofs=*/params_.cp_model_presolve() &&
+                  params_.cp_model_pure_sat_presolve());
   if (presolve_lrat_proof_handler_ != nullptr) {
     model_->Register<LratProofHandler>(presolve_lrat_proof_handler_.get());
   }
 
-  if (!CopyModel(model_proto_, /*clear_internal_fields=*/true,
-                 presolved_model_proto_, model_)) {
+  if (CopyModel(model_proto_, /*clear_internal_fields=*/true,
+                presolved_model_proto_, model_)
+          .unsat()) {
     const std::string info = "Problem proved infeasible during initial copy.";
     SOLVER_LOG(logger_, info);
     if (model_->Mutable<LratProofHandler>() != nullptr) {
@@ -3087,11 +3283,8 @@ bool CpModelSolver::Presolve() {
       solution_crush_proto_.get());
 
   // Checks for hints early in case they are forced to be hard constraints.
-  MaybeFixVariablesToHintValue(context.get());
-
-  // If the objective was a floating point one, do some postprocessing on the
-  // final response.
-  AddFloatingPointObjectiveResponsePostprocessor();
+  const FeasibilityStatus hint_status =
+      MaybeFixVariablesToHintValue(context.get());
 
   // For the case where the assumptions are currently not supported, we just
   // assume they are fixed, and will always report all of them in the UNSAT
@@ -3099,13 +3292,18 @@ bool CpModelSolver::Presolve() {
   //
   // If the mode is not degraded, we will hopefully report a small subset
   // in case there is no feasible solution under these assumptions.
-  if (!FixAssumptionsIfNotSupported(context.get())) {
+  if (FixAssumptionsIfNotSupported(context.get(), hint_status).unsat()) {
     shared_response_manager_->NotifyPresolveEnd(CpModelProto());
     return false;
   }
 
   // Do the actual presolve.
-  const CpSolverStatus presolve_status = PresolveCpModel(context.get());
+  CpSolverStatus presolve_status = CpSolverStatus::INFEASIBLE;
+  if (hint_status.unsat()) {
+    if (logger_->LoggingIsEnabled()) context->LogInfo();
+  } else {
+    presolve_status = PresolveCpModel(context.get());
+  }
 
   // Delete the presolve_lrat_proof_handler_.
   // This is needed to properly write the first proof file.
@@ -3119,6 +3317,24 @@ bool CpModelSolver::Presolve() {
   // Delete the context as soon as the presolve is done. Note that only
   // postsolve_mapping_ and mapping_proto_ are needed for postsolve.
   context.reset(nullptr);
+
+  // If presolve timed out and skipped finalization, stop immediately to avoid
+  // post-presolve symmetry detection and SharedClasses setup on an unfinalized
+  // model. Compute implied objective bounds directly from `model_proto_` rather
+  // than calling `InitializeObjective(*presolved_model_proto_)`, since
+  // `mapping_proto_->variables()` is not finalized and
+  // `AddFloatingPointObjectiveResponsePostprocessor()` has not been registered.
+  if (presolve_status == CpSolverStatus::UNKNOWN &&
+      shared_time_limit_->LimitReached()) {
+    SOLVER_LOG(logger_, "Stopped after presolve.");
+    AppendTimeoutResponseWithImpliedBounds();
+    shared_response_manager_->NotifyPresolveEnd(CpModelProto());
+    return false;
+  }
+
+  // If the objective was a floating point one, do some postprocessing on
+  // responses and best-bound callbacks.
+  AddFloatingPointObjectiveResponsePostprocessor();
 
   if (presolve_status != CpSolverStatus::UNKNOWN) {
     if (presolve_status == CpSolverStatus::INFEASIBLE &&
@@ -3147,14 +3363,17 @@ bool CpModelSolver::Presolve() {
   return true;
 }
 
-void CpModelSolver::MaybeFixVariablesToHintValue(PresolveContext* context) {
+FeasibilityStatus CpModelSolver::MaybeFixVariablesToHintValue(
+    PresolveContext* context) {
   // Note that this still uses the original user-given hint, which is not
   // clamped. We also don't have a hint for potential new variables created
   // during copy/canonicalization. But we should be able to recover their value
   // quite quickly when we fix the hint.
+  FeasibilityStatus status = kOk;
   if (params_.fix_variables_to_their_hinted_value() &&
       model_proto_.has_solution_hint()) {
-    FixVariablesToHintValue(model_proto_.solution_hint(), context, logger_);
+    status =
+        FixVariablesToHintValue(model_proto_.solution_hint(), context, logger_);
   }
 
   // If the hint is complete, we can use the solution checker to do more
@@ -3162,13 +3381,15 @@ void CpModelSolver::MaybeFixVariablesToHintValue(PresolveContext* context) {
   // are no duplicate variables in the solution hint, so we can just check the
   // size.
   hint_feasible_before_presolve_ = false;
-  if (!context->ModelIsUnsat()) {
+  if (!status.unsat()) {
     hint_feasible_before_presolve_ =
         SolutionHintIsCompleteAndFeasible(model_proto_, logger_);
   }
+  return status;
 }
 
-bool CpModelSolver::FixAssumptionsIfNotSupported(PresolveContext* context) {
+FeasibilityStatus CpModelSolver::FixAssumptionsIfNotSupported(
+    PresolveContext* context, FeasibilityStatus hint_status) {
   if (!model_proto_.assumptions().empty() &&
       (params_.num_workers() > 1 || model_proto_.has_objective() ||
        model_proto_.has_floating_point_objective() ||
@@ -3193,79 +3414,102 @@ bool CpModelSolver::FixAssumptionsIfNotSupported(PresolveContext* context) {
     // Clear them from the new proto.
     presolved_model_proto_->clear_assumptions();
 
-    context->InitializeNewDomains();
+    if (hint_status.unsat() || context->InitializeNewDomains().unsat()) {
+      CpSolverResponse status_response;
+      status_response.set_status(CpSolverStatus::INFEASIBLE);
+      shared_response_manager_->FillSolveStatsInResponse(model_,
+                                                         &status_response);
+      shared_response_manager_->AppendResponseToBeMerged(status_response);
+      return kUnsat;
+    }
     for (const int ref : model_proto_.assumptions()) {
-      if (!context->SetLiteralToTrue(ref)) {
+      if (context->SetLiteralToTrue(ref).unsat()) {
         CpSolverResponse status_response;
         status_response.set_status(CpSolverStatus::INFEASIBLE);
         status_response.add_sufficient_assumptions_for_infeasibility(ref);
         shared_response_manager_->FillSolveStatsInResponse(model_,
                                                            &status_response);
         shared_response_manager_->AppendResponseToBeMerged(status_response);
-        return false;
+        return kUnsat;
       }
     }
   }
-  return true;
+  return kOk;
 }
 
 void CpModelSolver::AddFloatingPointObjectiveResponsePostprocessor() {
-  if (model_proto_.has_floating_point_objective()) {
-    shared_response_manager_->AddFinalResponsePostprocessor(
-        [&](CpSolverResponse* response) {
-          const auto& float_obj = model_proto_.floating_point_objective();
+  if (!model_proto_.has_floating_point_objective()) return;
 
-          // Also copy the scaled objective which must be in the mapping model.
-          // This can be useful for some client, like if they want to do
-          // multi-objective optimization in stages.
-          if (mapping_proto_->has_objective()) {
-            const CpObjectiveProto& integer_obj = mapping_proto_->objective();
-            *response->mutable_integer_objective() = integer_obj;
-
-            // If requested, compute a correct lb from the one on the integer
-            // objective.
-            //
-            // Tricky: Because the conversion happened after some domain
-            // tightening, it is important to take the tighter domains "after"
-            // presolve (stored in mapping_proto_) to compute this lower
-            // bound without making unnecessary mistakes.
-            if (params_.mip_compute_true_objective_bound() &&
-                (response->status() == CpSolverStatus::OPTIMAL ||
-                 response->status() == CpSolverStatus::FEASIBLE ||
-                 response->status() == CpSolverStatus::UNKNOWN)) {
-              const int64_t integer_lb =
-                  response->inner_objective_lower_bound();
-              const double lb = ComputeTrueObjectiveLowerBound(
-                  model_proto_, *mapping_proto_, integer_lb);
-              SOLVER_LOG(logger_, "[Scaling] scaled_objective_bound: ",
-                         response->best_objective_bound(),
-                         " corrected_bound: ", lb,
-                         " delta: ", response->best_objective_bound() - lb);
-              response->set_best_objective_bound(lb);
-            }
-          }
-
-          if (response->solution().empty()) return;
-
-          // Compute the true objective of the best returned solution.
-          response->set_objective_value(
-              ComputeFloatObjectiveValue(float_obj, response->solution()));
-
-          // Check the absolute gap, and display warning if needed.
-          // TODO(user): Change status to IMPRECISE?
-          if (response->status() == CpSolverStatus::OPTIMAL) {
-            const double gap = std::abs(response->objective_value() -
-                                        response->best_objective_bound());
-            if (gap > params_.absolute_gap_limit()) {
-              SOLVER_LOG(logger_,
-                         "[Scaling] Warning: OPTIMAL was reported, yet the "
-                         "objective gap (",
-                         gap, ") is greater than requested absolute limit (",
-                         params_.absolute_gap_limit(), ").");
-            }
-          }
+  if (params_.mip_compute_true_objective_bound() &&
+      mapping_proto_->has_objective()) {
+    shared_response_manager_->SetBestBoundPostprocessor(
+        [&](int64_t integer_lb) {
+          CHECK(mapping_proto_->has_objective());
+          // If requested, compute a correct lb from the one on the integer
+          // objective.
+          //
+          // Tricky: Because the conversion happened after some domain
+          // tightening, it is important to take the tighter domains "after"
+          // presolve (stored in mapping_proto_) to compute this lower
+          // bound without making unnecessary mistakes.
+          return ComputeTrueObjectiveLowerBound(model_proto_, *mapping_proto_,
+                                                integer_lb);
         });
   }
+  shared_response_manager_->AddResponsePostprocessor(
+      [&](CpSolverResponse* response) {
+        const auto& float_obj = model_proto_.floating_point_objective();
+
+        // Also copy the scaled objective which must be in the mapping model.
+        // This can be useful for some client, like if they want to do
+        // multi-objective optimization in stages.
+        if (mapping_proto_->has_objective()) {
+          const CpObjectiveProto& integer_obj = mapping_proto_->objective();
+          *response->mutable_integer_objective() = integer_obj;
+        }
+
+        if (!response->solution().empty()) {
+          // Compute the true objective of the returned solution.
+          response->set_objective_value(
+              ComputeFloatObjectiveValue(float_obj, response->solution()));
+          if (mapping_proto_->has_objective()) {
+            response->set_inner_objective_value(ComputeInnerObjective(
+                mapping_proto_->objective(), response->solution()));
+          }
+        }
+      });
+  shared_response_manager_->AddFinalResponsePostprocessor(
+      [&](CpSolverResponse* response) {
+        if (mapping_proto_->has_objective() &&
+            params_.mip_compute_true_objective_bound() &&
+            (response->status() == CpSolverStatus::OPTIMAL ||
+             response->status() == CpSolverStatus::FEASIBLE ||
+             response->status() == CpSolverStatus::UNKNOWN)) {
+          const double scaled_bound =
+              ScaleObjectiveValue(mapping_proto_->objective(),
+                                  response->inner_objective_lower_bound());
+          const double lb = response->best_objective_bound();
+          SOLVER_LOG(logger_,
+                     "[Scaling] scaled_objective_bound: ", scaled_bound,
+                     " corrected_bound: ", lb, " delta: ", scaled_bound - lb);
+        }
+
+        if (response->solution().empty()) return;
+
+        // Check the absolute gap, and display warning if needed.
+        // TODO(user): Change status to IMPRECISE?
+        if (response->status() == CpSolverStatus::OPTIMAL) {
+          const double gap = std::abs(response->objective_value() -
+                                      response->best_objective_bound());
+          if (gap > params_.absolute_gap_limit()) {
+            SOLVER_LOG(logger_,
+                       "[Scaling] Warning: OPTIMAL was reported, yet the "
+                       "objective gap (",
+                       gap, ") is greater than requested absolute limit (",
+                       params_.absolute_gap_limit(), ").");
+          }
+        }
+      });
 }
 
 CpSolverStatus CpModelSolver::PresolveCpModel(PresolveContext* context) {
@@ -3299,6 +3543,9 @@ void CpModelSolver::DetectPresolvedModelSymmetry() {
     } else {
       TimeLimit time_limit;
       shared_time_limit_->UpdateLocalLimit(&time_limit);
+      // Count the deterministic time of the symmetry detection.
+      ScopedDeterministicTimeAccounting dtime_accounting(shared_time_limit_,
+                                                         &time_limit);
       DetectAndAddSymmetryToProto(params_, *presolved_model_proto_,
                                   presolved_model_proto_->mutable_symmetry(),
                                   logger_, &time_limit);
@@ -3397,12 +3644,27 @@ void CpModelSolver::AddSolutionPostsolveCallback() {
         });
     shared_response_manager_->AddResponsePostprocessor([&](CpSolverResponse*
                                                                response) {
-      // Map back the sufficient assumptions for infeasibility.
-      for (int& ref :
-           *(response->mutable_sufficient_assumptions_for_infeasibility())) {
-        ref = RefIsPositive(ref)
-                  ? postsolve_mapping_[ref]
-                  : NegatedRef(postsolve_mapping_[PositiveRef(ref)]);
+      // Map back the sufficient assumptions for infeasibility at the literal
+      // level using `mapping_proto_->assumptions()`, rather than through
+      // variable-level `postsolve_mapping_` (which breaks when multiple
+      // variables are merged onto one constant or representative).
+      if (!response->sufficient_assumptions_for_infeasibility().empty()) {
+        CHECK_EQ(presolved_model_proto_->assumptions_size(),
+                 mapping_proto_->assumptions_size());
+        absl::flat_hash_map<int, int> presolved_to_original_assumption;
+        presolved_to_original_assumption.reserve(
+            presolved_model_proto_->assumptions_size());
+        for (int i = 0; i < presolved_model_proto_->assumptions_size(); ++i) {
+          presolved_to_original_assumption.emplace(
+              presolved_model_proto_->assumptions(i),
+              mapping_proto_->assumptions(i));
+        }
+        for (int& ref :
+             *(response->mutable_sufficient_assumptions_for_infeasibility())) {
+          const auto it = presolved_to_original_assumption.find(ref);
+          CHECK(it != presolved_to_original_assumption.end());
+          ref = it->second;
+        }
       }
       if (!response->solution().empty() && model_proto_.has_objective()) {
         // Some postsolve transformation might "polish" the solution which
@@ -3410,14 +3672,11 @@ void CpModelSolver::AddSolutionPostsolveCallback() {
         // free variable to one of its implied bound with best objective.
         // So we need to recompute it.
         const CpObjectiveProto& objective = model_proto_.objective();
-        const double objective_value = ScaleObjectiveValue(
-            objective, ComputeInnerObjective(objective, response->solution()));
-        response->set_objective_value(objective_value);
-      }
-      if (!response->solution().empty() &&
-          model_proto_.has_floating_point_objective()) {
-        response->set_objective_value(ComputeFloatObjectiveValue(
-            model_proto_.floating_point_objective(), response->solution()));
+        const int64_t inner_objective_value =
+            ComputeInnerObjective(objective, response->solution());
+        response->set_inner_objective_value(inner_objective_value);
+        response->set_objective_value(
+            ScaleObjectiveValue(objective, inner_objective_value));
       }
     });
   } else {
@@ -3667,9 +3926,17 @@ class DirectSolverThread : public CpModelSolver {
     shared_time_limit_->Stop();
     thread_pool_.reset();
 
+    // `shared_time_limit_` belongs to `direct_solver_model_`, while
+    // `global_model_`'s ModelSharedTimeLimit is an independent limit (started
+    // earlier, tracking presolve deterministic time and external stop
+    // booleans). Checking both preserves any feasible solution found here if
+    // presolve aborted early on `global_model_`'s limit (safe after joining
+    // `thread_pool_`).
     if (limit_reached || shared_response_manager_->ProblemIsSolved() ||
         (shared_response_manager_->HasFeasibleSolution() &&
-         params_.stop_after_first_solution())) {
+         (params_.stop_after_first_solution() ||
+          global_model_->GetOrCreate<ModelSharedTimeLimit>()
+              ->LimitReached()))) {
       SolverLogger* logger = model_->GetOrCreate<SolverLogger>();
       logger->EnableLogging(params_.log_search_progress());
       logger->SetLogToStdOut(params_.log_to_stdout());
@@ -3813,6 +4080,14 @@ class DefaultCpModelSolver : public CpModelSolver {
       direct_solver_->GetVariableBounds(&direct_solver_lower_bounds_,
                                         &direct_solver_upper_bounds_);
       direct_solver_objective_bounds_ = direct_solver_->GetObjectiveBounds();
+      // Count the deterministic time of the direct solver.
+      shared_time_limit_->AdvanceDeterministicTime(
+          direct_solver_model_->GetOrCreate<TimeLimit>()
+              ->GetElapsedDeterministicTime());
+      if (response_.has_value()) {
+        response_->set_deterministic_time(
+            shared_time_limit_->GetElapsedDeterministicTime());
+      }
       direct_solver_.reset();
       direct_solver_model_.reset();
       if (response_.has_value()) {
@@ -3832,6 +4107,7 @@ class DefaultCpModelSolver : public CpModelSolver {
     if (params_.cp_model_direct_solve() && params_.num_workers() > 1 &&
         params_.cp_model_presolve() && !params_.check_lrat_proof() &&
         !params_.output_lrat_proof() && !params_.enumerate_all_solutions() &&
+        !shared_time_limit_->LimitReached() &&
         model_proto_.assumptions().empty()) {
       StartDirectSolver();
     }

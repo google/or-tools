@@ -36,6 +36,7 @@
 #include "ortools/sat/sat_trail.h"
 #include "ortools/util/sorted_interval_list.h"
 #include "ortools/util/strong_integers.h"
+#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {
@@ -336,6 +337,118 @@ TEST(IntegerTrailTest, LazyReason) {
   EXPECT_FALSE(
       p->Enqueue(IntegerLiteral::LowerOrEqual(a, IntegerValue(1)), {}, {}));
   EXPECT_TRUE(mock.called);
+}
+
+TEST(IntegerTrailTest, SameLazyLinearReason) {
+  Model model;
+  IntegerTrail* p = model.GetOrCreate<IntegerTrail>();
+  const IntegerVariable a = p->AddIntegerVariable(0, 10);
+  const IntegerVariable b = p->AddIntegerVariable(0, 10);
+  const IntegerVariable c = p->AddIntegerVariable(0, 10);
+  const IntegerVariable d = p->AddIntegerVariable(0, 10);
+
+  Trail* trail = model.GetOrCreate<Trail>();
+  trail->Resize(10);
+  trail->EnqueueSearchDecision(Literal(+1));
+  EXPECT_TRUE(p->Propagate(trail));
+
+  LazyReasonForTest explainer1;
+  LazyReasonForTest explainer2;
+  const int start = p->Index();
+
+  // Same explainer, id, and explicit trail_index_with_same_linear_reason.
+  EXPECT_TRUE(p->EnqueueWithLazyReason(IntegerLiteral::GreaterOrEqual(a, 1),
+                                       /*id=*/0, 0, &explainer1, start));
+  EXPECT_TRUE(p->EnqueueWithLazyReason(IntegerLiteral::GreaterOrEqual(b, 1),
+                                       /*id=*/0, 0, &explainer1, start));
+
+  // Same explainer and id, but no trail_index_with_same_linear_reason.
+  EXPECT_TRUE(p->EnqueueWithLazyReason(IntegerLiteral::GreaterOrEqual(c, 1),
+                                       /*id=*/0, 0, &explainer1));
+  EXPECT_TRUE(p->EnqueueWithLazyReason(IntegerLiteral::GreaterOrEqual(d, 1),
+                                       /*id=*/0, 0, &explainer1));
+
+  // Second propagation of explainer1/id=0 with a new start index.
+  const int start2 = p->Index();
+  EXPECT_TRUE(p->EnqueueWithLazyReason(IntegerLiteral::GreaterOrEqual(a, 2),
+                                       /*id=*/0, 0, &explainer1, start2));
+  // Different id with same start2.
+  EXPECT_TRUE(p->EnqueueWithLazyReason(IntegerLiteral::GreaterOrEqual(b, 2),
+                                       /*id=*/1, 0, &explainer1, start2));
+  // Different explainer with same start2 and id.
+  EXPECT_TRUE(p->EnqueueWithLazyReason(IntegerLiteral::GreaterOrEqual(c, 2),
+                                       /*id=*/0, 0, &explainer2, start2));
+  // Non-lazy reason.
+  EXPECT_TRUE(
+      p->Enqueue(IntegerLiteral::GreaterOrEqual(d, 2), {Literal(-1)}, {}));
+  ASSERT_EQ(p->Index(), start + 8);
+
+  EXPECT_FALSE(p->SameLazyLinearReason(start, start));
+  EXPECT_TRUE(p->SameLazyLinearReason(start, start + 1));
+  EXPECT_TRUE(p->SameLazyLinearReason(start + 1, start));
+
+  // Without explicit trail_index_with_same_linear_reason, never matches.
+  EXPECT_FALSE(p->SameLazyLinearReason(start, start + 2));
+  EXPECT_FALSE(p->SameLazyLinearReason(start + 2, start + 3));
+
+  // Different propagation start index, id, explainer, or non-lazy reason.
+  EXPECT_FALSE(p->SameLazyLinearReason(start, start + 4));
+  EXPECT_FALSE(p->SameLazyLinearReason(start + 4, start + 5));
+  EXPECT_FALSE(p->SameLazyLinearReason(start + 4, start + 6));
+  EXPECT_FALSE(p->SameLazyLinearReason(start + 4, start + 7));
+}
+
+TEST(IntegerTrailTest, LazyReasonAtLevelZeroDoesNotLeak) {
+  Model model;
+  IntegerTrail* p = model.GetOrCreate<IntegerTrail>();
+  IntegerVariable a = p->AddIntegerVariable(IntegerValue(1), IntegerValue(100));
+  Trail* trail = model.GetOrCreate<Trail>();
+  trail->Resize(10);
+
+  LazyReasonForTest mock;
+
+  // Redundant bound at level zero does not allocate a lazy reason.
+  EXPECT_TRUE(p->EnqueueWithLazyReason(
+      IntegerLiteral::GreaterOrEqual(a, IntegerValue(1)), 0, 0, &mock));
+  EXPECT_EQ(p->NumLazyReasons(), 0);
+  EXPECT_FALSE(mock.called);
+
+  // Tightening bounds at level zero does not retain lazy reasons.
+  for (int bound = 2; bound <= 50; ++bound) {
+    EXPECT_TRUE(p->EnqueueWithLazyReason(
+        IntegerLiteral::GreaterOrEqual(a, IntegerValue(bound)), 0, 0, &mock));
+  }
+  EXPECT_EQ(p->LowerBound(a), IntegerValue(50));
+  EXPECT_EQ(p->NumLazyReasons(), 0);
+  EXPECT_FALSE(mock.called);
+
+  // Level-1 decision + lazy reason + redundant lazy reason + backtrack to 0.
+  trail->EnqueueSearchDecision(Literal(+1));
+  EXPECT_TRUE(p->Propagate(trail));
+  EXPECT_TRUE(p->EnqueueWithLazyReason(
+      IntegerLiteral::GreaterOrEqual(a, IntegerValue(60)), 0, 0, &mock));
+  EXPECT_EQ(p->NumLazyReasons(), 1);
+  EXPECT_TRUE(p->EnqueueWithLazyReason(
+      IntegerLiteral::GreaterOrEqual(a, IntegerValue(55)), 0, 0, &mock));
+  EXPECT_EQ(p->NumLazyReasons(), 1);
+
+  trail->PrepareBacktrack(0);
+  p->Untrail(*trail, 0);
+  trail->Untrail(0);
+  EXPECT_EQ(p->NumLazyReasons(), 0);
+  EXPECT_EQ(p->LowerBound(a), IntegerValue(50));
+}
+
+TEST(IntegerTrailTest, LazyReasonConflictAtLevelZeroCallsExplainer) {
+  Model model;
+  IntegerTrail* p = model.GetOrCreate<IntegerTrail>();
+  IntegerVariable a = p->AddIntegerVariable(IntegerValue(1), IntegerValue(10));
+
+  LazyReasonForTest mock;
+  EXPECT_FALSE(p->EnqueueWithLazyReason(
+      IntegerLiteral::GreaterOrEqual(a, IntegerValue(11)), 0, 0, &mock));
+  EXPECT_TRUE(mock.called);
+  EXPECT_EQ(p->NumLazyReasons(), 0);
 }
 
 TEST(IntegerTrailTest, LiteralAndBoundReason) {
@@ -1309,6 +1422,158 @@ TEST(IntegerTrailTest, AppendNewBounds) {
   integer_trail->AppendNewBounds(&bounds);
   EXPECT_THAT(bounds, ElementsAre(IntegerLiteral::GreaterOrEqual(
                           var, IntegerValue(9))));
+}
+
+class UpperBoundCopyPropagator : public PropagatorInterface {
+ public:
+  UpperBoundCopyPropagator(IntegerVariable src, IntegerVariable dst,
+                           IntegerTrail* integer_trail)
+      : src_(src), dst_(dst), integer_trail_(integer_trail) {}
+
+  bool Propagate() final {
+    const IntegerValue ub = integer_trail_->UpperBound(src_);
+    if (ub < integer_trail_->UpperBound(dst_)) {
+      return integer_trail_->Enqueue(IntegerLiteral::LowerOrEqual(dst_, ub), {},
+                                     {});
+    }
+    return true;
+  }
+
+ private:
+  IntegerVariable src_;
+  IntegerVariable dst_;
+  IntegerTrail* integer_trail_;
+};
+
+TEST(GenericLiteralWatcherTest,
+     TimeLimitAbortAtLevelZeroDoesNotDropPropagators) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  auto* watcher = model.GetOrCreate<GenericLiteralWatcher>();
+  auto* time_limit = model.GetOrCreate<TimeLimit>();
+
+  // Register > 100 propagators so GenericLiteralWatcher::Propagate() hits its
+  // `test_limit > 100 && time_limit_->LimitReached()` check at level zero.
+  constexpr int kNumPropagators = 250;
+  const IntegerVariable trigger = model.Add(NewIntegerVariable(0, 1));
+  std::vector<IntegerVariable> dsts;
+  std::vector<UpperBoundCopyPropagator> propagators;
+  dsts.reserve(kNumPropagators);
+  propagators.reserve(kNumPropagators);
+  for (int i = 0; i < kNumPropagators; ++i) {
+    const IntegerVariable dst = model.Add(NewIntegerVariable(0, 10));
+    dsts.push_back(dst);
+    propagators.emplace_back(trigger, dst, integer_trail);
+  }
+  for (int i = 0; i < kNumPropagators; ++i) {
+    const int id = watcher->Register(&propagators[i]);
+    watcher->WatchUpperBound(trigger, id);
+  }
+  const Literal assumption(model.Add(NewBooleanVariable()), true);
+
+  ASSERT_TRUE(sat_solver->Propagate());
+
+  // Fix trigger = 0 at level 0 and propagate with time limit already reached.
+  ASSERT_TRUE(integer_trail->Enqueue(IntegerLiteral::LowerOrEqual(trigger, 0)));
+  const double saved_dlimit = time_limit->GetDeterministicLimit();
+  time_limit->ChangeDeterministicLimit(0.0);
+  ASSERT_TRUE(sat_solver->Propagate());
+
+  // Transition to level 1, restore the time limit, and reset to level 0.
+  ASSERT_TRUE(sat_solver->ResetWithGivenAssumptions({assumption}));
+  time_limit->ChangeDeterministicLimit(saved_dlimit);
+  ASSERT_TRUE(sat_solver->ResetToLevelZero());
+
+  // All propagators must still run after resuming at level 0.
+  for (int i = 0; i < kNumPropagators; ++i) {
+    EXPECT_EQ(integer_trail->UpperBound(dsts[i]), 0) << "at index " << i;
+  }
+}
+
+class RecordingIncrementalPropagator : public PropagatorInterface {
+ public:
+  bool Propagate() final {
+    ++num_full_propagates_;
+    return true;
+  }
+
+  bool IncrementalPropagate(absl::Span<const int> watch_indices) final {
+    for (const int idx : watch_indices) {
+      seen_watch_indices_.push_back(idx);
+    }
+    return true;
+  }
+
+  int num_full_propagates() const { return num_full_propagates_; }
+  const std::vector<int>& seen_watch_indices() const {
+    return seen_watch_indices_;
+  }
+
+ private:
+  int num_full_propagates_ = 0;
+  std::vector<int> seen_watch_indices_;
+};
+
+TEST(GenericLiteralWatcherTest,
+     TimeLimitAbortAtLevelZeroPreservesIncrementalWatchIndices) {
+  for (const bool with_untrail : {false, true}) {
+    Model model;
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+    auto* watcher = model.GetOrCreate<GenericLiteralWatcher>();
+    auto* time_limit = model.GetOrCreate<TimeLimit>();
+
+    // Register > 100 priority-0 propagators so GenericLiteralWatcher hits
+    // `test_limit > 100 && time_limit_->LimitReached()` before reaching the
+    // priority-1 incremental propagator.
+    constexpr int kNumPriorityZeroPropagators = 150;
+    const IntegerVariable trigger = model.Add(NewIntegerVariable(0, 1));
+    std::vector<UpperBoundCopyPropagator> p0_propagators;
+    p0_propagators.reserve(kNumPriorityZeroPropagators);
+    for (int i = 0; i < kNumPriorityZeroPropagators; ++i) {
+      const IntegerVariable dst = model.Add(NewIntegerVariable(0, 10));
+      p0_propagators.emplace_back(trigger, dst, integer_trail);
+    }
+    for (int i = 0; i < kNumPriorityZeroPropagators; ++i) {
+      const int id = watcher->Register(&p0_propagators[i]);
+      watcher->SetPropagatorPriority(id, 0);
+      watcher->WatchUpperBound(trigger, id);
+    }
+
+    RecordingIncrementalPropagator inc_propagator;
+    const int inc_id = watcher->Register(&inc_propagator);
+    watcher->SetPropagatorPriority(inc_id, 1);
+    const Literal lit1(model.Add(NewBooleanVariable()), true);
+    const Literal lit2(model.Add(NewBooleanVariable()), true);
+    watcher->WatchLiteral(lit1, inc_id, /*watch_index=*/7);
+    watcher->WatchLiteral(lit2, inc_id, /*watch_index=*/13);
+    const Literal assumption(model.Add(NewBooleanVariable()), true);
+
+    ASSERT_TRUE(sat_solver->Propagate());
+    const int initial_full_calls = inc_propagator.num_full_propagates();
+
+    // Fix trigger = 0 and lit1 = true at level 0, then abort on time limit.
+    ASSERT_TRUE(
+        integer_trail->Enqueue(IntegerLiteral::LowerOrEqual(trigger, 0)));
+    ASSERT_TRUE(sat_solver->AddUnitClause(lit1));
+    const double saved_dlimit = time_limit->GetDeterministicLimit();
+    time_limit->ChangeDeterministicLimit(0.0);
+    ASSERT_TRUE(sat_solver->Propagate());
+
+    if (with_untrail) {
+      ASSERT_TRUE(sat_solver->ResetWithGivenAssumptions({assumption}));
+    }
+
+    // Restore time limit and add a second level-0 literal before resuming.
+    time_limit->ChangeDeterministicLimit(saved_dlimit);
+    ASSERT_TRUE(sat_solver->ResetToLevelZero());
+    ASSERT_TRUE(sat_solver->AddUnitClause(lit2));
+    ASSERT_TRUE(sat_solver->Propagate());
+
+    EXPECT_EQ(inc_propagator.num_full_propagates(), initial_full_calls);
+    EXPECT_THAT(inc_propagator.seen_watch_indices(), ElementsAre(7, 13));
+  }
 }
 
 }  // namespace

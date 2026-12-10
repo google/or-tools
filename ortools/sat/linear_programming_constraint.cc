@@ -31,9 +31,11 @@
 #include "absl/cleanup/cleanup.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/flags/flag.h"
+#include "absl/hash/hash.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
+#include "absl/numeric/bits.h"
 #include "absl/numeric/int128.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
@@ -41,12 +43,14 @@
 #include "absl/types/span.h"
 #include "ortools/algorithms/binary_search.h"
 #include "ortools/base/log_severity.h"
+#include "ortools/base/mathutil.h"
 #include "ortools/base/strong_vector.h"
 #include "ortools/base/types.h"
 #include "ortools/glop/parameters.pb.h"
 #include "ortools/glop/revised_simplex.h"
 #include "ortools/glop/variables_info.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
+#include "ortools/lp_data/lp_data.h"
 #include "ortools/lp_data/lp_data_utils.h"
 #include "ortools/lp_data/lp_types.h"
 #include "ortools/lp_data/scattered_vector.h"
@@ -55,6 +59,8 @@
 #include "ortools/sat/cp_model_mapping.h"
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/cuts.h"
+#include "ortools/sat/debug_solution.h"
+#include "ortools/sat/flow_path_cuts.h"
 #include "ortools/sat/implied_bounds.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
@@ -70,8 +76,9 @@
 #include "ortools/sat/util.h"
 #include "ortools/sat/zero_half_cuts.h"
 #include "ortools/util/bitset.h"
+#include "ortools/util/deterministic_time.h"
+#include "ortools/util/fp_utils.h"
 #include "ortools/util/rev.h"
-#include "ortools/util/saturated_arithmetic.h"
 #include "ortools/util/strong_integers.h"
 #include "ortools/util/time_limit.h"
 
@@ -86,6 +93,30 @@ namespace sat {
 using glop::ColIndex;
 using glop::Fractional;
 using glop::RowIndex;
+
+namespace {
+
+// Maximum magnitude allowed before adding a 64x64 product to an absl::int128
+// accumulator: any product of two int64_t values has magnitude <= 2^126, so
+// |*result| <= 2^125 guarantees |*result + a * b| <= 3 * 2^125 < 2^127 - 1
+// without signed 128-bit overflow, while leaving >= 2^125 headroom for
+// subsequent variable shifting/complementation in CutData.
+constexpr absl::int128 kMaxSafeInt128 = absl::MakeInt128(int64_t{1} << 61, 0);
+
+inline bool AddProductTo128(IntegerValue a, IntegerValue b,
+                            absl::int128* result) {
+  if (*result > kMaxSafeInt128 || *result < -kMaxSafeInt128) return false;
+  *result += absl::int128(a.value()) * absl::int128(b.value());
+  return *result <= kMaxSafeInt128 && *result >= -kMaxSafeInt128;
+}
+
+inline IntegerValue NarrowToIntegerValue(absl::int128 value) {
+  DCHECK_GE(value, absl::int128(kMinIntegerValue.value()));
+  DCHECK_LE(value, absl::int128(kMaxIntegerValue.value()));
+  return IntegerValue(static_cast<int64_t>(value));
+}
+
+}  // namespace
 
 void ScatteredIntegerVector::ClearAndResize(int size) {
   if (is_sparse_) {
@@ -105,9 +136,7 @@ void ScatteredIntegerVector::ClearAndResize(int size) {
 }
 
 bool ScatteredIntegerVector::Add(glop::ColIndex col, IntegerValue value) {
-  const int64_t add = CapAdd(value.value(), dense_vector_[col].value());
-  if (add == kint64min || add == kint64max) return false;
-  dense_vector_[col] = IntegerValue(add);
+  if (!AddTo(value, &dense_vector_[col])) return false;
   if (is_sparse_ && is_zeros_[col]) {
     is_zeros_[col] = false;
     non_zeros_.push_back(col);
@@ -120,9 +149,8 @@ bool ScatteredIntegerVector::AddLinearExpressionMultiple(
     const IntegerValue multiplier, absl::Span<const glop::ColIndex> cols,
     absl::Span<const IntegerValue> coeffs, IntegerValue max_coeff_magnitude) {
   // Since we have the norm, this avoids checking each product below.
-  if (check_overflow) {
-    const IntegerValue prod = CapProdI(max_coeff_magnitude, multiplier);
-    if (AtMinOrMaxInt64(prod.value())) return false;
+  if constexpr (check_overflow) {
+    if (ProdOverflow(multiplier, max_coeff_magnitude)) return false;
   }
 
   IntegerValue* data = dense_vector_.data();
@@ -136,11 +164,8 @@ bool ScatteredIntegerVector::AddLinearExpressionMultiple(
         non_zeros_.push_back(col);
       }
       const IntegerValue product = multiplier * coeffs[i];
-      if (check_overflow) {
-        if (AddIntoOverflow(product.value(),
-                            data[col.value()].mutable_value())) {
-          return false;
-        }
+      if constexpr (check_overflow) {
+        if (!AddTo(product, &data[col.value()])) return false;
       } else {
         data[col.value()] += product;
       }
@@ -153,11 +178,8 @@ bool ScatteredIntegerVector::AddLinearExpressionMultiple(
     for (int i = 0; i < num_terms; ++i) {
       const glop::ColIndex col = cols[i];
       const IntegerValue product = multiplier * coeffs[i];
-      if (check_overflow) {
-        if (AddIntoOverflow(product.value(),
-                            data[col.value()].mutable_value())) {
-          return false;
-        }
+      if constexpr (check_overflow) {
+        if (!AddTo(product, &data[col.value()])) return false;
       } else {
         data[col.value()] += product;
       }
@@ -175,10 +197,10 @@ template bool ScatteredIntegerVector::AddLinearExpressionMultiple<false>(
     IntegerValue multiplier, absl::Span<const glop::ColIndex> cols,
     absl::Span<const IntegerValue> coeffs, IntegerValue max_coeff_magnitude);
 
-LinearConstraint ScatteredIntegerVector::ConvertToLinearConstraint(
-    absl::Span<const IntegerVariable> integer_variables,
-    IntegerValue upper_bound,
-    std::optional<std::pair<IntegerVariable, IntegerValue>> extra_term) {
+void ScatteredIntegerVector::PopulateLinearConstraintTerms(
+    absl::Span<const IntegerVariable> col_to_integer_variable,
+    std::optional<std::pair<IntegerVariable, IntegerValue>> extra_term,
+    LinearConstraint* result) {
   // We first do one pass to compute the exact size and not overallocate.
   int final_size = 0;
   if (is_sparse_) {
@@ -201,8 +223,7 @@ LinearConstraint ScatteredIntegerVector::ConvertToLinearConstraint(
   }
 
   // Allocate once.
-  LinearConstraint result;
-  result.resize(final_size);
+  result->resize(final_size);
 
   // Copy terms.
   int new_size = 0;
@@ -211,17 +232,17 @@ LinearConstraint ScatteredIntegerVector::ConvertToLinearConstraint(
     for (const glop::ColIndex col : non_zeros_) {
       IntegerValue coeff = dense_vector_[col];
       if (coeff == 0) continue;
-      result.vars[new_size] = integer_variables[col.value()];
+      result->vars[new_size] = col_to_integer_variable[col.value()];
 
       // Corner case if the extra term is part of the linear constraint.
       if (extra_term != std::nullopt &&
-          result.vars[new_size] == extra_term->first) {
+          result->vars[new_size] == extra_term->first) {
         coeff += extra_term->second;
         extra_term = std::nullopt;
         if (coeff == 0) continue;
       }
 
-      result.coeffs[new_size] = coeff;
+      result->coeffs[new_size] = coeff;
       ++new_size;
     }
   } else {
@@ -229,38 +250,71 @@ LinearConstraint ScatteredIntegerVector::ConvertToLinearConstraint(
     for (glop::ColIndex col(0); col < size; ++col) {
       IntegerValue coeff = dense_vector_[col];
       if (coeff == 0) continue;
-      result.vars[new_size] = integer_variables[col.value()];
+      result->vars[new_size] = col_to_integer_variable[col.value()];
 
       // Corner case if the extra term is part of the linear constraint.
       if (extra_term != std::nullopt &&
-          result.vars[new_size] == extra_term->first) {
+          result->vars[new_size] == extra_term->first) {
         coeff += extra_term->second;
         extra_term = std::nullopt;
         if (coeff == 0) continue;
       }
 
-      result.coeffs[new_size] = coeff;
+      result->coeffs[new_size] = coeff;
       ++new_size;
     }
   }
 
-  result.lb = kMinIntegerValue;
-  result.ub = upper_bound;
-
   if (extra_term != std::nullopt) {
-    result.vars[new_size] = extra_term->first;
-    result.coeffs[new_size] = extra_term->second;
+    result->vars[new_size] = extra_term->first;
+    result->coeffs[new_size] = extra_term->second;
     ++new_size;
   }
 
-  result.num_terms = new_size;
+  result->lb = kMinIntegerValue;
+  result->num_terms = new_size;
   CHECK_LE(new_size, final_size);
+}
+
+LinearConstraint ScatteredIntegerVector::ConvertToLinearConstraint(
+    absl::Span<const IntegerVariable> col_to_integer_variable,
+    IntegerValue upper_bound,
+    std::optional<std::pair<IntegerVariable, IntegerValue>> extra_term) {
+  LinearConstraint result;
+  PopulateLinearConstraintTerms(col_to_integer_variable, extra_term, &result);
+  result.ub = upper_bound;
   DivideByGCD(&result);
   return result;
 }
 
+bool ScatteredIntegerVector::ConvertToLinearConstraint(
+    absl::Span<const IntegerVariable> col_to_integer_variable,
+    absl::int128 upper_bound, LinearConstraint* result) {
+  PopulateLinearConstraintTerms(col_to_integer_variable,
+                                /*extra_term=*/std::nullopt, result);
+
+  int64_t gcd = 0;
+  for (int i = 0; i < result->num_terms; ++i) {
+    gcd = std::gcd(gcd, std::abs(result->coeffs[i].value()));
+    if (gcd == 1) break;
+  }
+  if (gcd > 1) {
+    for (int i = 0; i < result->num_terms; ++i) {
+      result->coeffs[i] /= IntegerValue(gcd);
+    }
+    upper_bound = MathUtil::FloorOfRatio(upper_bound, absl::int128(gcd));
+  }
+
+  if (upper_bound >= absl::int128(kMaxIntegerValue.value()) ||
+      upper_bound <= absl::int128(kMinIntegerValue.value())) {
+    return false;
+  }
+  result->ub = IntegerValue(static_cast<int64_t>(upper_bound));
+  return true;
+}
+
 void ScatteredIntegerVector::ConvertToCutData(
-    absl::int128 rhs, absl::Span<const IntegerVariable> integer_variables,
+    absl::int128 rhs, absl::Span<const IntegerVariable> col_to_integer_variable,
     absl::Span<const double> lp_solution, IntegerTrail* integer_trail,
     CutData* result) {
   result->terms.clear();
@@ -271,7 +325,7 @@ void ScatteredIntegerVector::ConvertToCutData(
     for (const glop::ColIndex col : non_zeros_) {
       const IntegerValue coeff = dense_vector[col.value()];
       if (coeff == 0) continue;
-      const IntegerVariable var = integer_variables[col.value()];
+      const IntegerVariable var = col_to_integer_variable[col.value()];
       CHECK(result->AppendOneTerm(var, coeff, lp_solution[col.value()],
                                   integer_trail->LevelZeroLowerBound(var),
                                   integer_trail->LevelZeroUpperBound(var)));
@@ -280,7 +334,7 @@ void ScatteredIntegerVector::ConvertToCutData(
     for (int col(0); col < dense_vector.size(); ++col) {
       const IntegerValue coeff = dense_vector[col];
       if (coeff == 0) continue;
-      const IntegerVariable var = integer_variables[col];
+      const IntegerVariable var = col_to_integer_variable[col];
       CHECK(result->AppendOneTerm(var, coeff, lp_solution[col],
                                   integer_trail->LevelZeroLowerBound(var),
                                   integer_trail->LevelZeroUpperBound(var)));
@@ -330,12 +384,12 @@ LinearProgrammingConstraint::LinearProgrammingConstraint(
       cover_cut_helper_(model),
       integer_rounding_cut_helper_(model),
       rlt_cut_helper_(model),
-      implied_bounds_processor_({}, integer_trail_,
-                                model->GetOrCreate<ImpliedBounds>()),
+      implied_bounds_processor_(model->GetOrCreate<ImpliedBoundsProcessor>()),
       dispatcher_(model->GetOrCreate<LinearProgrammingDispatcher>()),
       mirror_lp_variable_(*model->GetOrCreate<ModelLpVariableMapping>()),
       expanded_lp_solution_(*model->GetOrCreate<ModelLpValues>()),
-      expanded_reduced_costs_(*model->GetOrCreate<ModelReducedCosts>()) {
+      expanded_reduced_costs_(*model->GetOrCreate<ModelReducedCosts>()),
+      incomplete_solutions_(model->Mutable<SharedIncompleteSolutionManager>()) {
   // Tweak the default parameters to make the solve incremental.
   simplex_params_.set_use_dual_simplex(true);
   simplex_params_.set_primal_feasibility_tolerance(
@@ -368,7 +422,6 @@ LinearProgrammingConstraint::LinearProgrammingConstraint(
   ColIndex col{0};
   for (const IntegerVariable positive_variable : vars) {
     CHECK(VariableIsPositive(positive_variable));
-    implied_bounds_processor_.AddLpVariable(positive_variable);
     (*dispatcher_)[positive_variable] = this;
 
     if (cp_model_mapping_->GetProtoVariableFromIntegerVariable(
@@ -428,7 +481,112 @@ LinearProgrammingConstraint::~LinearProgrammingConstraint() {
                    num_root_level_skips_});
   stats.push_back({"LinearProgrammingConstraint/num_root_level_solves",
                    num_root_level_solves_});
+  if (num_continuous_completions_ > 0) {
+    stats.push_back({"LinearProgrammingConstraint/num_continuous_completions",
+                     num_continuous_completions_});
+    stats.push_back(
+        {"LinearProgrammingConstraint/num_continuous_completion_solutions",
+         num_continuous_completion_solutions_});
+  }
+  if (num_cut_overflows_ > 0) {
+    stats.push_back(
+        {"LinearProgrammingConstraint/num_cut_overflows", num_cut_overflows_});
+  }
+  if (num_trivial_infeasible_lp_constraints_ > 0) {
+    stats.push_back(
+        {"LinearProgrammingConstraint/num_trivial_infeasible_lp_constraints",
+         num_trivial_infeasible_lp_constraints_});
+  }
+  if (num_exact_lp_reason_aborts_ > 0) {
+    stats.push_back({"LinearProgrammingConstraint/num_exact_lp_reason_aborts",
+                     num_exact_lp_reason_aborts_});
+  }
+  if (num_exact_dual_ray_reason_aborts_ > 0) {
+    stats.push_back(
+        {"LinearProgrammingConstraint/num_exact_dual_ray_reason_aborts",
+         num_exact_dual_ray_reason_aborts_});
+  }
+  if (num_exact_dual_ray_not_infeasible_ > 0) {
+    stats.push_back(
+        {"LinearProgrammingConstraint/num_exact_dual_ray_not_infeasible",
+         num_exact_dual_ray_not_infeasible_});
+  }
   shared_stats_->AddStats(stats);
+}
+
+void LinearProgrammingConstraint::SubstituteEquivalentVariablesInObjective() {
+  if (constraint_manager_.SubstitutedVariables().empty()) return;
+
+  // Rewrite integer_objective_ in place using tmp_terms_ as a buffer.
+  bool need_substitution = false;
+  for (const auto [col, coeff] : integer_objective_) {
+    if (constraint_manager_.GetSubstitution(integer_variables_[col.value()],
+                                            nullptr)) {
+      need_substitution = true;
+      break;
+    }
+  }
+  if (!need_substitution) return;
+  objective_cp_is_part_of_lp_ = false;
+
+  tmp_terms_.clear();
+  for (const auto [col, coeff] : integer_objective_) {
+    const IntegerVariable var = integer_variables_[col.value()];
+    AffineExpression expr;
+    if (!constraint_manager_.GetSubstitution(var, &expr)) {
+      tmp_terms_.push_back({col, coeff});
+      continue;
+    }
+
+    // var == expr.var + expr.constant, with expr.var possibly negated.
+    integer_objective_offset_ += coeff * expr.constant;
+    const IntegerVariable rep = PositiveVariable(expr.var);
+    const glop::ColIndex rep_col = GetMirrorVariable(rep);
+    CHECK_NE(rep_col, glop::kInvalidCol);
+    tmp_terms_.push_back(
+        {rep_col, VariableIsPositive(expr.var) ? coeff : -coeff});
+  }
+
+  // Merge terms on the same column.
+  std::sort(tmp_terms_.begin(), tmp_terms_.end());
+  integer_objective_.clear();
+  for (const auto [col, coeff] : tmp_terms_) {
+    if (!integer_objective_.empty() && integer_objective_.back().first == col) {
+      integer_objective_.back().second += coeff;
+    } else {
+      integer_objective_.push_back({col, coeff});
+    }
+  }
+  int new_size = 0;
+  for (const auto& entry : integer_objective_) {
+    if (entry.second == 0) continue;
+    integer_objective_[new_size++] = entry;
+  }
+  integer_objective_.resize(new_size);
+}
+
+void LinearProgrammingConstraint::FillLpValuesOfSubstitutedVariables() {
+  for (const IntegerVariable var : constraint_manager_.SubstitutedVariables()) {
+    const glop::ColIndex col = GetMirrorVariable(var);
+    if (col == glop::kInvalidCol) continue;
+    AffineExpression expr;
+    CHECK(constraint_manager_.GetSubstitution(var, &expr));
+    const glop::ColIndex rep_col =
+        GetMirrorVariable(PositiveVariable(expr.var));
+    if (rep_col == glop::kInvalidCol) continue;
+
+    const double sign = VariableIsPositive(expr.var) ? 1.0 : -1.0;
+    const double value =
+        sign * lp_solution_[rep_col.value()] + ToDouble(expr.constant);
+    lp_solution_[col.value()] = value;
+    expanded_lp_solution_[var] = value;
+    expanded_lp_solution_[NegationOf(var)] = -value;
+
+    const double rc = sign * lp_reduced_cost_[rep_col.value()];
+    lp_reduced_cost_[col.value()] = rc;
+    expanded_reduced_costs_[var] = rc;
+    expanded_reduced_costs_[NegationOf(var)] = -rc;
+  }
 }
 
 void LinearProgrammingConstraint::AddLinearConstraint(LinearConstraint ct) {
@@ -479,9 +637,26 @@ void LinearProgrammingConstraint::RegisterWith(Model* model) {
   // Note that we always add LP constraint lazily if we have A LOT of them.
   // This is because currently on large problems with millions of constraints,
   // our LP is usually not fast enough anyway.
+  //
+  // Before that, we exploit any Boolean equivalences already detected during
+  // the loading of the model (i.e. by the initial probing).
+  if (constraint_manager_.UpdateBooleanEquivalences()) {
+    constraint_manager_.SimplifyAllConstraints();
+  }
   if (!parameters_.add_lp_constraints_lazily() &&
       constraint_manager_.num_constraints() < 1e6) {
     constraint_manager_.AddAllConstraintsToLp();
+  }
+  is_continuous_col_.assign(extended_integer_variables_.size(), false);
+  num_continuous_cols_ = 0;
+  if (const auto* continuous = model->Get<ContinuousVariables>();
+      continuous != nullptr && continuous->num_continuous > 0) {
+    for (int i = 0; i < extended_integer_variables_.size(); ++i) {
+      if (continuous->IsContinuous(extended_integer_variables_[i])) {
+        is_continuous_col_[i] = true;
+        ++num_continuous_cols_;
+      }
+    }
   }
   if (!CreateLpFromConstraintManager()) {
     model->GetOrCreate<SatSolver>()->NotifyThatModelIsUnsat();
@@ -526,10 +701,11 @@ void LinearProgrammingConstraint::SetObjectiveCoefficient(IntegerVariable ivar,
   integer_objective_.push_back({GetMirrorVariable(pos_var), coeff});
 }
 
-// TODO(user): As the search progresses, some variables might get fixed. Exploit
-// this to reduce the number of variables in the LP and in the
-// ConstraintManager? We might also detect during the search that two variables
-// are equivalent.
+// TODO(user): As the search progresses, some variables might get fixed or
+// substituted by an equivalent one (see BooleanViewEquivalences). The
+// constraint manager already removes them from the constraints, but they are
+// still columns of the LP (empty ones). We should remove them from
+// integer_variables_ and re-index the local ColIndex to keep a dense indexing.
 //
 // TODO(user): On TSP/VRP with a lot of cuts, this can take 20% of the overall
 // running time. We should be able to almost remove most of this from the
@@ -547,57 +723,70 @@ bool LinearProgrammingConstraint::CreateLpFromConstraintManager() {
 
   infinity_norms_.clear();
   const auto& all_constraints = constraint_manager_.AllConstraints();
-  for (const auto index : constraint_manager_.LpConstraints()) {
-    const LinearConstraint& ct = all_constraints[index].constraint;
-    if (ct.lb > ct.ub) {
-      VLOG(1) << "Trivial infeasible bound in an LP constraint";
-      return false;
+  {
+    DeterministicTimer2<{
+        .scale1 = 1.1e-07, .scale2 = 2.0e-08, .offset = 8.2e-07}>
+        timer(time_limit_);
+    for (const auto index : constraint_manager_.LpConstraints()) {
+      const LinearConstraint& ct = all_constraints[index].constraint;
+      if (ct.lb > ct.ub) {
+        ++num_trivial_infeasible_lp_constraints_;
+        VLOG(2) << "Trivial infeasible bound in an LP constraint";
+        return false;
+      }
+
+      integer_lp_.push_back(LinearConstraintInternal());
+      LinearConstraintInternal& new_ct = integer_lp_.back();
+      new_ct.lb = ct.lb;
+      new_ct.ub = ct.ub;
+      new_ct.lb_is_trivial = all_constraints[index].lb_is_trivial;
+      new_ct.ub_is_trivial = all_constraints[index].ub_is_trivial;
+
+      IntegerValue infinity_norm = 0;
+      new_ct.start_in_buffer = integer_lp_cols_.size();
+
+      // TODO(user): Make sure we don't have empty constraint!
+      // this currently can happen in some corner cases.
+      const int size = ct.num_terms;
+      new_ct.num_terms = size;
+      for (int i = 0; i < size; ++i) {
+        // We only use positive variables inside this class.
+        const IntegerVariable var = ct.vars[i];
+        const IntegerValue coeff = ct.coeffs[i];
+        infinity_norm = std::max(infinity_norm, IntTypeAbs(coeff));
+        integer_lp_cols_.push_back(GetMirrorVariable(var));
+        integer_lp_coeffs_.push_back(coeff);
+      }
+      infinity_norms_.push_back(infinity_norm);
+
+      // It is important to keep lp_data_ "clean".
+      DCHECK(std::is_sorted(
+          integer_lp_cols_.data() + new_ct.start_in_buffer,
+          integer_lp_cols_.data() + new_ct.start_in_buffer + new_ct.num_terms));
     }
-
-    integer_lp_.push_back(LinearConstraintInternal());
-    LinearConstraintInternal& new_ct = integer_lp_.back();
-    new_ct.lb = ct.lb;
-    new_ct.ub = ct.ub;
-    new_ct.lb_is_trivial = all_constraints[index].lb_is_trivial;
-    new_ct.ub_is_trivial = all_constraints[index].ub_is_trivial;
-
-    IntegerValue infinity_norm = 0;
-    new_ct.start_in_buffer = integer_lp_cols_.size();
-
-    // TODO(user): Make sure we don't have empty constraint!
-    // this currently can happen in some corner cases.
-    const int size = ct.num_terms;
-    new_ct.num_terms = size;
-    for (int i = 0; i < size; ++i) {
-      // We only use positive variables inside this class.
-      const IntegerVariable var = ct.vars[i];
-      const IntegerValue coeff = ct.coeffs[i];
-      infinity_norm = std::max(infinity_norm, IntTypeAbs(coeff));
-      integer_lp_cols_.push_back(GetMirrorVariable(var));
-      integer_lp_coeffs_.push_back(coeff);
-    }
-    infinity_norms_.push_back(infinity_norm);
-
-    // It is important to keep lp_data_ "clean".
-    DCHECK(std::is_sorted(
-        integer_lp_cols_.data() + new_ct.start_in_buffer,
-        integer_lp_cols_.data() + new_ct.start_in_buffer + new_ct.num_terms));
+    timer.Advance(integer_lp_.size(), integer_lp_cols_.size());
   }
 
   // We remove fixed variables from the objective. This should help the LP
-  // scaling, but also our integer reason computation.
+  // scaling, but also our integer reason computation. We also substitute
+  // equivalent variables, so that the substituted columns are empty.
+  SubstituteEquivalentVariablesInObjective();
   int new_size = 0;
   objective_infinity_norm_ = 0;
-  for (const auto& entry : integer_objective_) {
-    const IntegerVariable var = integer_variables_[entry.first.value()];
-    if (integer_trail_->IsFixedAtLevelZero(var)) {
-      integer_objective_offset_ +=
-          entry.second * integer_trail_->LevelZeroLowerBound(var);
-      continue;
+  {
+    DeterministicTimer<{.scale = 1.2e-08, .offset = 1.9e-07}> timer(
+        time_limit_, integer_objective_.size());
+    for (const auto& entry : integer_objective_) {
+      const IntegerVariable var = integer_variables_[entry.first.value()];
+      if (integer_trail_->IsFixedAtLevelZero(var)) {
+        integer_objective_offset_ +=
+            entry.second * integer_trail_->LevelZeroLowerBound(var);
+        continue;
+      }
+      objective_infinity_norm_ =
+          std::max(objective_infinity_norm_, IntTypeAbs(entry.second));
+      integer_objective_[new_size++] = entry;
     }
-    objective_infinity_norm_ =
-        std::max(objective_infinity_norm_, IntTypeAbs(entry.second));
-    integer_objective_[new_size++] = entry;
   }
   integer_objective_.resize(new_size);
 
@@ -701,16 +890,74 @@ void LinearProgrammingConstraint::DumpIntegerLp() {
 void LinearProgrammingConstraint::ComputeIntegerLpScalingFactors() {
   const int num_rows = integer_lp_.size();
   const int num_cols = integer_variables_.size();
-
-  // Assign vectors.
-  const double infinity = std::numeric_limits<double>::infinity();
-  row_factors_.assign(num_rows, 1.0);
-  col_factors_.assign(num_cols, 1.0);
+  DeterministicTimer2<{.scale1 = 2.5e-08, .scale2 = 4.1e-08}> timer(
+      time_limit_, num_cols, integer_lp_cols_.size());
 
   // Cache pointers to avoid refetching them.
   IntegerValue* coeffs = integer_lp_coeffs_.data();
   glop::ColIndex* cols = integer_lp_cols_.data();
+
+  // We only recompute the column scaling factors from scratch if the LP size
+  // changed a lot since the last time we did so. Otherwise, we keep them and
+  // just equilibrate the rows. This way, the scaled version of the rows that
+  // did not change is exactly the same as before, which allows the simplex to
+  // transfer more information (like the dual edge norms) between consecutive
+  // solves. This is also what most MIP solvers do when they add cuts.
+  const double infinity = std::numeric_limits<double>::infinity();
+  const auto& old_row_of_row = constraint_manager_.OldLpRowOfLpRow();
+  lp_scaling_is_incremental_ =
+      col_factors_.size() == num_cols && col_max_.size() == num_cols &&
+      old_row_of_row.size() == num_rows && !row_factors_.empty() &&
+      num_rows_at_last_full_scaling_ > 0 &&
+      num_rows <= 2 * num_rows_at_last_full_scaling_ &&
+      2 * num_rows >= num_rows_at_last_full_scaling_;
+  if (lp_scaling_is_incremental_) {
+    std::vector<double> new_row_factors(num_rows, 1.0);
+    const double* col_factors = col_factors_.data();
+    const double* col_max = col_max_.data();
+    const double max_allowed_ratio =
+        std::max(1e4, 2.0 * max_row_ratio_at_last_full_scaling_);
+    for (int row = 0; row < num_rows; ++row) {
+      const glop::RowIndex old_row = old_row_of_row[row];
+      if (old_row != glop::kInvalidRow &&
+          old_row.value() < row_factors_.size()) {
+        new_row_factors[row] = row_factors_[old_row.value()];
+        continue;
+      }
+      double max_scaled = 0.0;
+      double min_scaled = infinity;
+      const LinearConstraintInternal& ct = integer_lp_[RowIndex(row)];
+      for (int i = 0; i < ct.num_terms; ++i) {
+        const int index = ct.start_in_buffer + i;
+        const int col = cols[index].value();
+        if (col_max[col] == 0.0) {
+          lp_scaling_is_incremental_ = false;
+          break;
+        }
+        const double coeff = static_cast<double>(coeffs[index].value());
+        const double scaled = col_factors[col] * std::abs(coeff);
+        max_scaled = std::max(max_scaled, scaled);
+        min_scaled = std::min(min_scaled, scaled);
+      }
+      if (!lp_scaling_is_incremental_) break;
+      if (ct.num_terms == 0) continue;
+      if (max_scaled > max_allowed_ratio * min_scaled) {
+        lp_scaling_is_incremental_ = false;
+        break;
+      }
+      new_row_factors[row] = 1.0 / max_scaled;
+    }
+    if (lp_scaling_is_incremental_) {
+      row_factors_ = std::move(new_row_factors);
+      return;
+    }
+  }
+  num_rows_at_last_full_scaling_ = num_rows;
+
+  // Assign vectors.
+  row_factors_.assign(num_rows, 1.0);
   double* row_factors = row_factors_.data();
+  col_factors_.assign(num_cols, 1.0);
   double* col_factors = col_factors_.data();
 
   col_min_.assign(num_cols, infinity);
@@ -762,8 +1009,10 @@ void LinearProgrammingConstraint::ComputeIntegerLpScalingFactors() {
   }
 
   // Now we equilibrate (i.e. just divide by the max) the row
+  max_row_ratio_at_last_full_scaling_ = 1.0;
   for (int row = 0; row < num_rows; ++row) {
     double max_scaled = 0.0;
+    double min_scaled = infinity;
     const LinearConstraintInternal& ct = integer_lp_[RowIndex(row)];
     for (int i = 0; i < ct.num_terms; ++i) {
       const int index = ct.start_in_buffer + i;
@@ -771,9 +1020,14 @@ void LinearProgrammingConstraint::ComputeIntegerLpScalingFactors() {
       const double coeff = static_cast<double>(coeffs[index].value());
       const double scaled_magnitude = col_factors[col] * std::abs(coeff);
       max_scaled = std::max(max_scaled, scaled_magnitude);
+      min_scaled = std::min(min_scaled, scaled_magnitude);
     }
     if (ct.num_terms == 0) continue;
     row_factors[row] = 1.0 / max_scaled;
+    if (min_scaled > 0.0) {
+      max_row_ratio_at_last_full_scaling_ = std::max(
+          max_row_ratio_at_last_full_scaling_, max_scaled / min_scaled);
+    }
   }
 
   // And finally the columns.
@@ -797,6 +1051,8 @@ void LinearProgrammingConstraint::ComputeIntegerLpScalingFactors() {
 void LinearProgrammingConstraint::FillLpData() {
   const int num_rows = integer_lp_.size();
   const int num_cols = integer_variables_.size();
+  DeterministicTimer2<{.scale1 = 1.5e-08, .scale2 = 3.9e-08}> timer(
+      time_limit_, num_cols, integer_lp_cols_.size());
   IntegerValue* coeffs = integer_lp_coeffs_.data();
   glop::ColIndex* cols = integer_lp_cols_.data();
   double* row_factors = row_factors_.data();
@@ -936,9 +1192,8 @@ void LinearProgrammingConstraint::AddCutGenerator(CutGenerator generator) {
   cut_generators_.push_back(std::move(generator));
 }
 
-bool LinearProgrammingConstraint::IncrementalPropagate(
-    absl::Span<const int> watch_indices) {
-  if (!enabled_) return true;
+bool LinearProgrammingConstraint::OptimalConstraintsUseTooMuchMemory() const {
+  if (cumulative_optimal_constraint_sizes_.empty()) return false;
 
   // If we have a really deep branch, with a lot of LP explanation constraints,
   // we could take a quadratic amount of memory: O(num_var) per number of
@@ -948,17 +1203,29 @@ bool LinearProgrammingConstraint::IncrementalPropagate(
   //
   // Note that 100 Millions int32_t variables, with the int128 coefficients and
   // extra propagation vector is already a few GB.
-  if (!cumulative_optimal_constraint_sizes_.empty()) {
-    const double current_size =
-        static_cast<double>(cumulative_optimal_constraint_sizes_.back());
-    const double low_limit = 1e7;
-    if (current_size > low_limit) {
-      // We only propagate if we use less than 100 times the number of current
-      // integer literal enqueued.
-      const double num_enqueues = static_cast<double>(integer_trail_->Index());
-      if ((current_size - low_limit) > 100 * num_enqueues) return true;
-    }
-  }
+  const double current_size =
+      static_cast<double>(cumulative_optimal_constraint_sizes_.back());
+  const double low_limit = 1e7;
+  if (current_size <= low_limit) return false;
+
+  // The relative limit below is not enough on its own: in very deep branches
+  // the integer trail itself is huge, so the memory used by the explanations
+  // kept growing linearly with time (e.g. tens of GB after a few minutes on
+  // cost266-UUE with 32 workers, mostly in workers that almost never
+  // backtrack). So we also use an absolute limit of about 1-2 GB per LP.
+  const double high_limit = 1e8;
+  if (current_size > high_limit) return true;
+
+  // We only propagate if we use less than 100 times the number of current
+  // integer literal enqueued.
+  const double num_enqueues = static_cast<double>(integer_trail_->Index());
+  return (current_size - low_limit) > 100 * num_enqueues;
+}
+
+bool LinearProgrammingConstraint::IncrementalPropagate(
+    absl::Span<const int> watch_indices) {
+  if (!enabled_) return true;
+  if (OptimalConstraintsUseTooMuchMemory()) return true;
 
   if (!lp_solution_is_set_ || num_force_lp_call_on_next_propagate_ > 0) {
     return Propagate();
@@ -982,7 +1249,9 @@ bool LinearProgrammingConstraint::IncrementalPropagate(
     const double ub =
         ToDouble(integer_trail_->UpperBound(integer_variables_[index]));
     const double value = lp_solution_[index];
-    if (value < lb - kCpEpsilon || value > ub + kCpEpsilon) return Propagate();
+    if (value < lb - kCpEpsilon || value > ub + kCpEpsilon) {
+      return Propagate();
+    }
   }
 
   // TODO(user): The saved lp solution is still valid given the current variable
@@ -1016,6 +1285,8 @@ void LinearProgrammingConstraint::UpdateBoundsOfLpVariables() {
   const int num_vars = integer_variables_.size();
   Fractional* lb_with_slack = simplex_.MutableLowerBounds()->data();
   Fractional* ub_with_slack = simplex_.MutableUpperBounds()->data();
+  DeterministicTimer<{.scale = 8.0e-09, .offset = 3.3e-07}> timer(time_limit_,
+                                                                  num_vars);
   for (int i = 0; i < num_vars; i++) {
     const IntegerVariable cp_var = integer_variables_[i];
     const double lb =
@@ -1029,6 +1300,7 @@ void LinearProgrammingConstraint::UpdateBoundsOfLpVariables() {
 }
 
 bool LinearProgrammingConstraint::SolveLp() {
+  pending_continuous_completion_ = false;
   const int level = trail_->CurrentDecisionLevel();
   if (level == 0) {
     lp_at_level_zero_is_final_ = false;
@@ -1092,98 +1364,136 @@ bool LinearProgrammingConstraint::SolveLp() {
     lp_solution_level_ = trail_->CurrentDecisionLevel();
     const int num_vars = integer_variables_.size();
     const auto reduced_costs = simplex_.GetReducedCosts().const_view();
-    for (int i = 0; i < num_vars; i++) {
-      const glop::ColIndex col(i);
-      const IntegerVariable var = integer_variables_[i];
+    {
+      DeterministicTimer<{.scale = 2.1e-08, .offset = 1.7e-07}> timer(
+          time_limit_, num_vars);
+      for (int i = 0; i < num_vars; i++) {
+        const glop::ColIndex col(i);
+        const IntegerVariable var = integer_variables_[i];
 
-      const glop::Fractional value = GetVariableValueAtCpScale(col);
-      lp_solution_[i] = value;
-      expanded_lp_solution_[var] = value;
-      expanded_lp_solution_[NegationOf(var)] = -value;
+        const glop::Fractional value = GetVariableValueAtCpScale(col);
+        lp_solution_[i] = value;
+        expanded_lp_solution_[var] = value;
+        expanded_lp_solution_[NegationOf(var)] = -value;
 
-      const glop::Fractional rc =
-          scaler_.UnscaleReducedCost(col, reduced_costs[col]);
-      lp_reduced_cost_[i] = rc;
-      expanded_reduced_costs_[var] = rc;
-      expanded_reduced_costs_[NegationOf(var)] = -rc;
+        const glop::Fractional rc =
+            scaler_.UnscaleReducedCost(col, reduced_costs[col]);
+        lp_reduced_cost_[i] = rc;
+        expanded_reduced_costs_[var] = rc;
+        expanded_reduced_costs_[NegationOf(var)] = -rc;
+      }
     }
 
     // Let's fix the result in case of symmetry since the variables in symmetry
     // are actually not part of the LP, they will just be at their bounds.
-    for (const int orbit_index : orbit_indices_) {
-      const IntegerVariable sum_var = symmetrizer_->OrbitSumVar(orbit_index);
-      const double lp_value = expanded_lp_solution_[sum_var];
-      const absl::Span<const IntegerVariable> orbit =
-          symmetrizer_->Orbit(orbit_index);
+    {
+      DeterministicTimer<{.scale = 4.4e-08}> timer(time_limit_);
+      uint64_t orbit_vars = 0;
+      for (const int orbit_index : orbit_indices_) {
+        const IntegerVariable sum_var = symmetrizer_->OrbitSumVar(orbit_index);
+        const double lp_value = expanded_lp_solution_[sum_var];
+        const absl::Span<const IntegerVariable> orbit =
+            symmetrizer_->Orbit(orbit_index);
+        orbit_vars += orbit.size();
 
-      // At level zero, we want to focus on the cuts, and we split the value
-      // evenly across the whole orbit. However at positive level we don't do
-      // cuts and we want values that make more sense to follow heuristically.
-      // In particular, if the sum_var is at its lower/upper bounds, we want
-      // the same for all variables from the orbit. This partially addresses the
-      // TODO below.
-      bool to_lower = false;
-      bool to_upper = false;
-      if (trail_->CurrentDecisionLevel() > 0) {
-        const double lb =
-            static_cast<double>(integer_trail_->LowerBound(sum_var).value());
-        const double ub =
-            static_cast<double>(integer_trail_->UpperBound(sum_var).value());
-        if (std::abs(lp_value - lb) < 1e-2) {
-          to_lower = true;
-        } else if (std::abs(lp_value - ub) < 1e-2) {
-          to_upper = true;
-        }
-      }
-
-      // We assign sum / orbit_size to each variable.
-      // This is still an LP optimal, but not necessarily a good heuristic.
-      //
-      // TODO(user): using sum / orbit_size is good for the cut generation that
-      // might still use these variables, any violated cuts on the original
-      // problem where all variables in the orbit have the same value will
-      // result in a violated cut for the folded problem. However it is probably
-      // not so good for the heuristics that use the LP values. In particular
-      // it might result in LP values not even within the bounds of the
-      // individual variable since as we branch, we don't have an identical
-      // domain for all variables in an orbit. Maybe we can generate two
-      // solution vectors, one for the cuts and one for the heuristics, or we
-      // can add custom code to the cuts so that they don't depend on this.
-      const double even_split = lp_value / static_cast<double>(orbit.size());
-
-      // For the reduced costs, they are the same. There should be no
-      // complication there.
-      const double new_rc = expanded_reduced_costs_[sum_var];
-
-      for (const IntegerVariable var : orbit) {
-        const glop::ColIndex col = GetMirrorVariable(var);
-
-        double new_value = even_split;
-        if (to_lower) {
-          new_value =
-              static_cast<double>(integer_trail_->LowerBound(var).value());
-        } else if (to_upper) {
-          new_value =
-              static_cast<double>(integer_trail_->UpperBound(var).value());
+        // At level zero, we want to focus on the cuts, and we split the value
+        // evenly across the whole orbit. However at positive level we don't do
+        // cuts and we want values that make more sense to follow heuristically.
+        // In particular, if the sum_var is at its lower/upper bounds, we want
+        // the same for all variables from the orbit. This partially addresses
+        // the TODO below.
+        bool to_lower = false;
+        bool to_upper = false;
+        if (trail_->CurrentDecisionLevel() > 0) {
+          const double lb =
+              static_cast<double>(integer_trail_->LowerBound(sum_var).value());
+          const double ub =
+              static_cast<double>(integer_trail_->UpperBound(sum_var).value());
+          if (std::abs(lp_value - lb) < 1e-2) {
+            to_lower = true;
+          } else if (std::abs(lp_value - ub) < 1e-2) {
+            to_upper = true;
+          }
         }
 
-        lp_solution_[col.value()] = new_value;
-        expanded_lp_solution_[var] = new_value;
-        expanded_lp_solution_[NegationOf(var)] = -new_value;
+        // We assign sum / orbit_size to each variable.
+        // This is still an LP optimal, but not necessarily a good heuristic.
+        //
+        // TODO(user): using sum / orbit_size is good for the cut generation
+        // that might still use these variables, any violated cuts on the
+        // original problem where all variables in the orbit have the same value
+        // will result in a violated cut for the folded problem. However it is
+        // probably not so good for the heuristics that use the LP values. In
+        // particular it might result in LP values not even within the bounds of
+        // the individual variable since as we branch, we don't have an
+        // identical domain for all variables in an orbit. Maybe we can generate
+        // two solution vectors, one for the cuts and one for the heuristics, or
+        // we can add custom code to the cuts so that they don't depend on this.
+        const double even_split = lp_value / static_cast<double>(orbit.size());
 
-        lp_reduced_cost_[col.value()] = new_rc;
-        expanded_reduced_costs_[var] = new_rc;
-        expanded_reduced_costs_[NegationOf(var)] = -new_rc;
+        // For the reduced costs, they are the same. There should be no
+        // complication there.
+        const double new_rc = expanded_reduced_costs_[sum_var];
+
+        for (const IntegerVariable var : orbit) {
+          const glop::ColIndex col = GetMirrorVariable(var);
+
+          double new_value = even_split;
+          if (to_lower) {
+            new_value =
+                static_cast<double>(integer_trail_->LowerBound(var).value());
+          } else if (to_upper) {
+            new_value =
+                static_cast<double>(integer_trail_->UpperBound(var).value());
+          }
+
+          lp_solution_[col.value()] = new_value;
+          expanded_lp_solution_[var] = new_value;
+          expanded_lp_solution_[NegationOf(var)] = -new_value;
+
+          lp_reduced_cost_[col.value()] = new_rc;
+          expanded_reduced_costs_[var] = new_rc;
+          expanded_reduced_costs_[NegationOf(var)] = -new_rc;
+        }
       }
+      timer.Advance(orbit_vars);
     }
 
-    // Compute integrality.
+    // Similarly, the variables substituted by equivalent ones have empty
+    // columns, so we need to fill their values from their representative.
+    FillLpValuesOfSubstitutedVariables();
+
+    // Compute integrality. When continuous-like variables are present alongside
+    // discrete ones, consider the LP solution integer as soon as all discrete
+    // variables are integer so we still try basic rounding and completion.
+    // Track all_discrete_vars_integer separately so pure-continuous LPs (e.g.
+    // LNS subproblems with all discrete vars fixed) also try rounding and
+    // completion without changing SolutionIsInteger() branching behavior.
     lp_solution_is_integer_ = true;
-    for (const double value : lp_solution_) {
-      if (std::abs(value - std::round(value)) > kCpEpsilon) {
-        lp_solution_is_integer_ = false;
-        break;
+    bool all_vars_integer = true;
+    bool all_discrete_vars_integer = true;
+    const bool has_discrete_cols = num_continuous_cols_ < lp_solution_.size();
+    {
+      int num_checked = 0;
+      DeterministicTimer<{.scale = 2.6e-09}> timer(time_limit_);
+      for (int i = 0; i < lp_solution_.size(); ++i) {
+        ++num_checked;
+        const double value = lp_solution_[i];
+        if (std::abs(value - std::round(value)) > kCpEpsilon) {
+          all_vars_integer = false;
+          const bool is_continuous =
+              i < is_continuous_col_.size() && is_continuous_col_[i];
+          if (!is_continuous) {
+            all_discrete_vars_integer = false;
+            lp_solution_is_integer_ = false;
+            break;
+          }
+          if (!has_discrete_cols) {
+            lp_solution_is_integer_ = false;
+          }
+        }
       }
+      timer.Advance(num_checked);
     }
 
     // When we have an integer solution, it can be way faster to just check
@@ -1192,10 +1502,12 @@ bool LinearProgrammingConstraint::SolveLp() {
     //
     // And also sometimes, we don't even do the branching! like in
     // lb_tree_search or even probing.
-    if (parameters_.exploit_integer_lp_solution() &&
-        !parameters_.enumerate_all_solutions() && lp_solution_is_integer_ &&
+    const bool check_integer_solution =
         integer_solution_are_likely_feasible_ &&
-        cp_model_mapping_->ModelProto() != nullptr) {
+        (all_vars_integer || num_infeasible_continuous_rounding_ < 100);
+    if (parameters_.exploit_integer_lp_solution() &&
+        !parameters_.enumerate_all_solutions() && all_discrete_vars_integer &&
+        check_integer_solution && cp_model_mapping_->ModelProto() != nullptr) {
       const int num_proto_vars = cp_model_mapping_->NumProtoVariables();
       absl::Span<const IntegerVariable> proto_vars =
           cp_model_mapping_->GetVariableMapping();
@@ -1203,7 +1515,14 @@ bool LinearProgrammingConstraint::SolveLp() {
       for (int i = 0; i < num_proto_vars; ++i) {
         const IntegerVariable var = proto_vars[i];
         CHECK_NE(var, kNoIntegerVariable);
-        solution[i] = std::round(expanded_lp_solution_[var]);
+        if (integer_trail_->IsFixed(var)) {
+          solution[i] = integer_trail_->LowerBound(var).value();
+        } else {
+          solution[i] = std::clamp<int64_t>(
+              SafeDoubleToInt64(std::round(expanded_lp_solution_[var])),
+              integer_trail_->LowerBound(var).value(),
+              integer_trail_->UpperBound(var).value());
+        }
       }
       if (SolutionIsFeasible(*cp_model_mapping_->ModelProto(), solution)) {
         // TODO(user): Shall we report all such solution? hopefully there
@@ -1211,8 +1530,38 @@ bool LinearProgrammingConstraint::SolveLp() {
         //
         // TODO(user): This should be the best reachable solution in that
         // subtree, so we should likely backtrack right away.
+        if (!all_vars_integer) num_infeasible_continuous_rounding_ = 0;
         shared_response_manager_->NewSolution(
             solution, absl::StrCat(model_->Name(), " (lp)"), model_);
+      } else if (!all_vars_integer) {
+        // When discrete variables are integer but basic rounding of continuous
+        // variables is not immediately feasible, hand the discrete values to
+        // RINS/RENS before a feasible solution exists so LNS can try to
+        // complete the continuous variables without starving rins_lp later.
+        if (incomplete_solutions_ != nullptr &&
+            !shared_response_manager_->HasFeasibleSolution() &&
+            num_pushed_incomplete_solutions_ < 100) {
+          const auto* continuous = model_->Get<ContinuousVariables>();
+          std::vector<double> incomplete(
+              num_proto_vars, std::numeric_limits<double>::infinity());
+          for (int i = 0; i < num_proto_vars; ++i) {
+            const IntegerVariable var = proto_vars[i];
+            if (continuous != nullptr && continuous->IsContinuous(var)) {
+              continue;
+            }
+            incomplete[i] = static_cast<double>(solution[i]);
+          }
+          const size_t hash = absl::HashOf(incomplete);
+          if (hash != last_incomplete_solution_hash_) {
+            last_incomplete_solution_hash_ = hash;
+            ++num_pushed_incomplete_solutions_;
+            incomplete_solutions_->AddSolution(incomplete);
+          }
+        }
+        ++num_infeasible_continuous_rounding_;
+        if (num_continuous_cols_ > 0) {
+          pending_continuous_completion_ = true;
+        }
       } else {
         // We disable this if our integer solutions do not seem to be feasible.
         // TODO(user): find better heuristic?
@@ -1228,6 +1577,357 @@ bool LinearProgrammingConstraint::SolveLp() {
   }
 
   return true;
+}
+
+bool ContinuousLpCompleter::Init(absl::Span<const IntegerVariable> vars,
+                                 const std::vector<bool>& is_continuous,
+                                 absl::Span<const double> lp_values,
+                                 const IntegerTrail& integer_trail,
+                                 std::optional<size_t>& last_discrete_hash) {
+  num_cols_ = vars.size();
+  if (num_cols_ == 0 || num_cols_ >= 50'000 || lp_values.size() < num_cols_) {
+    return false;
+  }
+
+  lp_col_of_col_.assign(num_cols_, glop::kInvalidCol);
+  discrete_val_.assign(num_cols_, IntegerValue(0));
+  col_lb_.clear();
+  col_ub_.clear();
+  nudged_rows_.clear();
+  lp_.Clear();
+  std::vector<int64_t> discrete_key;
+
+  for (int c = 0; c < num_cols_; ++c) {
+    const IntegerVariable var = vars[c];
+    const IntegerValue lb = integer_trail.LowerBound(var);
+    const IntegerValue ub = integer_trail.UpperBound(var);
+    const bool is_cont =
+        c < is_continuous.size() && is_continuous[c] && lb < ub;
+    if (is_cont) {
+      lp_col_of_col_[c] = glop::ColIndex(col_lb_.size());
+      col_lb_.push_back(lb);
+      col_ub_.push_back(ub);
+    } else {
+      const IntegerValue val =
+          lb == ub ? lb
+                   : IntegerValue(std::clamp<int64_t>(
+                         SafeDoubleToInt64(std::round(lp_values[c])),
+                         lb.value(), ub.value()));
+      discrete_val_[c] = val;
+      discrete_key.push_back(val.value());
+    }
+  }
+  if (col_lb_.empty()) return false;
+
+  const size_t hash = absl::HashOf(discrete_key);
+  if (hash == last_discrete_hash) return false;
+  last_discrete_hash = hash;
+
+  for (int k = 0; k < col_lb_.size(); ++k) {
+    lp_.CreateNewVariable();
+  }
+  return true;
+}
+
+bool ContinuousLpCompleter::AddConstraint(
+    IntegerValue lb, IntegerValue ub, bool lb_is_trivial, bool ub_is_trivial,
+    absl::Span<const std::pair<glop::ColIndex, IntegerValue>> terms) {
+  if (lb_is_trivial && ub_is_trivial) return true;
+
+  IntegerValue discrete_act(0);
+  double cont_l1 = 0.0;
+  cont_terms_.clear();
+  for (const auto [col, coeff] : terms) {
+    if (coeff == 0) continue;
+    const int c = col.value();
+    DCHECK_GE(c, 0);
+    DCHECK_LT(c, num_cols_);
+    const glop::ColIndex lp_col = lp_col_of_col_[c];
+    if (lp_col != glop::kInvalidCol) {
+      cont_terms_.push_back({lp_col, coeff});
+      cont_l1 += std::abs(ToDouble(coeff));
+    } else {
+      discrete_act += coeff * discrete_val_[c];
+    }
+  }
+
+  if (cont_terms_.empty()) {
+    return (lb_is_trivial || discrete_act >= lb) &&
+           (ub_is_trivial || discrete_act <= ub);
+  }
+
+  if (cont_terms_.size() == 1) {
+    const int k = cont_terms_[0].first.value();
+    const IntegerValue coeff = cont_terms_[0].second;
+    if (coeff > 0) {
+      if (!lb_is_trivial) {
+        col_lb_[k] = std::max(col_lb_[k], CeilRatio(lb - discrete_act, coeff));
+      }
+      if (!ub_is_trivial) {
+        col_ub_[k] = std::min(col_ub_[k], FloorRatio(ub - discrete_act, coeff));
+      }
+    } else {
+      if (!ub_is_trivial) {
+        col_lb_[k] = std::max(col_lb_[k], CeilRatio(discrete_act - ub, -coeff));
+      }
+      if (!lb_is_trivial) {
+        col_ub_[k] =
+            std::min(col_ub_[k], FloorRatio(discrete_act - lb, -coeff));
+      }
+    }
+    return col_lb_[k] <= col_ub_[k];
+  }
+
+  const double rem_lb =
+      lb_is_trivial ? -glop::kInfinity : ToDouble(lb - discrete_act);
+  const double rem_ub =
+      ub_is_trivial ? glop::kInfinity : ToDouble(ub - discrete_act);
+
+  // Tighten inequalities and narrow eps-equalities inward by 0.5 * cont_l1
+  // (without crossing 0) so rounding continuous variables to the nearest
+  // integer stays inside [rem_lb, rem_ub].
+  double eff_lb = rem_lb;
+  double eff_ub = rem_ub;
+  if (rem_lb < rem_ub) {
+    const double margin = 0.5 * cont_l1;
+    if (!lb_is_trivial && rem_lb != 0.0) {
+      eff_lb += margin;
+      if (rem_lb < 0.0 && eff_lb > 0.0) eff_lb = 0.0;
+    }
+    if (!ub_is_trivial && rem_ub != 0.0) {
+      eff_ub -= margin;
+      if (rem_ub > 0.0 && eff_ub < 0.0) eff_ub = 0.0;
+    }
+    if (!lb_is_trivial && !ub_is_trivial && eff_lb > eff_ub) {
+      const double mid = 0.5 * (rem_lb + rem_ub);
+      eff_lb = mid;
+      eff_ub = mid;
+    }
+  }
+
+  const glop::RowIndex row = lp_.CreateNewConstraint();
+  for (const auto [lp_col, coeff] : cont_terms_) {
+    lp_.SetCoefficient(row, lp_col, ToDouble(coeff));
+  }
+  lp_.SetConstraintBounds(row, eff_lb, eff_ub);
+  if (eff_lb != rem_lb || eff_ub != rem_ub) {
+    nudged_rows_.push_back({row, rem_lb, rem_ub});
+  }
+  return true;
+}
+
+bool ContinuousLpCompleter::Solve(
+    absl::Span<const std::pair<glop::ColIndex, IntegerValue>> integer_objective,
+    TimeLimit* time_limit, absl::BitGenRef random,
+    std::vector<int64_t>* col_values, int64_t* num_simplex_iterations) {
+  const int num_cont_cols = col_lb_.size();
+  for (int k = 0; k < num_cont_cols; ++k) {
+    lp_.SetVariableBounds(glop::ColIndex(k), ToDouble(col_lb_[k]),
+                          ToDouble(col_ub_[k]));
+  }
+  for (const auto [col, coeff] : integer_objective) {
+    DCHECK_GE(col.value(), 0);
+    DCHECK_LT(col.value(), num_cols_);
+    const glop::ColIndex lp_col = lp_col_of_col_[col.value()];
+    if (lp_col != glop::kInvalidCol) {
+      lp_.SetObjectiveCoefficient(lp_col, ToDouble(coeff));
+    }
+  }
+
+  col_values->resize(num_cols_);
+  for (int c = 0; c < num_cols_; ++c) {
+    (*col_values)[c] = discrete_val_[c].value();
+  }
+
+  if (lp_.num_constraints() == glop::RowIndex(0)) {
+    for (int c = 0; c < num_cols_; ++c) {
+      const glop::ColIndex lp_col = lp_col_of_col_[c];
+      if (lp_col == glop::kInvalidCol) continue;
+      const int k = lp_col.value();
+      const double obj_coeff = lp_.objective_coefficients()[lp_col];
+      (*col_values)[c] =
+          obj_coeff < 0.0 ? col_ub_[k].value() : col_lb_[k].value();
+    }
+    return true;
+  }
+
+  lp_.CleanUp();
+  glop::LpScalingHelper scaler;
+  scaler.Scale(&lp_);
+
+  glop::RevisedSimplex completion_simplex;
+  glop::GlopParameters completion_params;
+  completion_params.set_use_dual_simplex(true);
+  completion_params.set_max_number_of_iterations(10000);
+  completion_simplex.SetParameters(completion_params);
+  completion_simplex.SetRandom(random);
+  const auto solve_lp = [&]() {
+    const auto solve_status = completion_simplex.Solve(lp_, *time_limit);
+    if (num_simplex_iterations != nullptr) {
+      *num_simplex_iterations += completion_simplex.GetNumberOfIterations();
+    }
+    return solve_status;
+  };
+  auto status = solve_lp();
+
+  bool exact_bounds_restored = false;
+  const auto restore_exact_bounds = [&]() {
+    for (const NudgedRow& nr : nudged_rows_) {
+      const double scale = scaler.VariableScalingFactorWithSlack(
+          glop::ColIndex(num_cont_cols + nr.row.value()));
+      lp_.SetConstraintBounds(
+          nr.row,
+          std::isinf(nr.orig_lb) ? -glop::kInfinity : nr.orig_lb * scale,
+          std::isinf(nr.orig_ub) ? glop::kInfinity : nr.orig_ub * scale);
+    }
+    exact_bounds_restored = true;
+  };
+
+  // If inward row margins caused infeasibility, restore exact bounds on
+  // nudged rows and retry once (warm-started from Pass 1).
+  if ((status.problem_status() == glop::ProblemStatus::PRIMAL_INFEASIBLE ||
+       status.problem_status() == glop::ProblemStatus::DUAL_UNBOUNDED) &&
+      !nudged_rows_.empty() && !time_limit->LimitReached()) {
+    restore_exact_bounds();
+    status = solve_lp();
+  }
+
+  const auto is_usable = [](const glop::SolveStatus& solve_status) {
+    return solve_status.Is<glop::SolveStatus::Optimal>() ||
+           solve_status.Is<glop::SolveStatus::Imprecise>() ||
+           solve_status.Is<glop::SolveStatus::PrimalFeasible>();
+  };
+  if (!is_usable(status)) return false;
+
+  // Glop can return IMPRECISE with a point that is far from satisfying the
+  // rows. Rounding such a point is useless, so we check the row activities of
+  // the unrounded point against the row bounds, in integer units.
+  const auto lp_point_satisfies_rows = [&]() {
+    int num_rows_off = 0;
+    double max_violation = 0.0;
+    for (glop::RowIndex row(0); row < lp_.num_constraints(); ++row) {
+      const double activity = scaler.UnscaleConstraintActivity(
+          row, completion_simplex.GetConstraintActivity(row));
+      const double lb = scaler.UnscaleConstraintActivity(
+          row, lp_.constraint_lower_bounds()[row]);
+      const double ub = scaler.UnscaleConstraintActivity(
+          row, lp_.constraint_upper_bounds()[row]);
+      double violation = 0.0;
+      double tolerance = 0.5;
+      if (activity < lb) {
+        violation = lb - activity;
+        tolerance += 1e-6 * std::abs(lb);
+      } else if (activity > ub) {
+        violation = activity - ub;
+        tolerance += 1e-6 * std::abs(ub);
+      }
+      if (violation > tolerance) ++num_rows_off;
+      max_violation = std::max(max_violation, violation);
+    }
+    if (num_rows_off > 0) {
+      VLOG(2) << "ContinuousLpCompleter: LP point violates " << num_rows_off
+              << " of " << lp_.num_constraints().value()
+              << " rows, max_violation=" << max_violation
+              << " status=" << status.problem_status();
+    }
+    return num_rows_off == 0;
+  };
+  bool point_is_ok = lp_point_satisfies_rows();
+  if (!point_is_ok && !exact_bounds_restored && !nudged_rows_.empty() &&
+      !time_limit->LimitReached()) {
+    // The inward margins can be what makes the LP numerically hard. Retry from
+    // scratch with the exact bounds.
+    restore_exact_bounds();
+    completion_simplex.ClearStateForNextSolve();
+    status = solve_lp();
+    if (!is_usable(status)) return false;
+    point_is_ok = lp_point_satisfies_rows();
+  }
+  if (!point_is_ok) return false;
+
+  for (int c = 0; c < num_cols_; ++c) {
+    const glop::ColIndex lp_col = lp_col_of_col_[c];
+    if (lp_col == glop::kInvalidCol) continue;
+    const int k = lp_col.value();
+    const double val = scaler.UnscaleVariableValue(
+        lp_col, completion_simplex.GetVariableValue(lp_col));
+    (*col_values)[c] =
+        std::clamp<int64_t>(SafeDoubleToInt64(std::round(val)),
+                            col_lb_[k].value(), col_ub_[k].value());
+  }
+  return true;
+}
+
+void LinearProgrammingConstraint::MaybeTryCompleteContinuousLpSolution() {
+  if (!pending_continuous_completion_) return;
+  pending_continuous_completion_ = false;
+  if (time_limit_->LimitReached()) return;
+  if (cp_model_mapping_->ModelProto() == nullptr) return;
+
+  const int num_cols = integer_variables_.size();
+  const auto& all_constraints = constraint_manager_.AllConstraints();
+  if (num_cols == 0 || num_cols >= 50'000 || all_constraints.size() >= 50'000) {
+    return;
+  }
+
+  ContinuousLpCompleter completer;
+  if (!completer.Init(integer_variables_, is_continuous_col_, lp_solution_,
+                      *integer_trail_, last_completion_discrete_hash_)) {
+    return;
+  }
+
+  std::vector<std::pair<glop::ColIndex, IntegerValue>> terms;
+  for (const auto& info : all_constraints) {
+    if (info.is_deletable) continue;
+    if (info.lb_is_trivial && info.ub_is_trivial) continue;
+    const LinearConstraint& ct = info.constraint;
+    terms.clear();
+    terms.reserve(ct.num_terms);
+    for (int i = 0; i < ct.num_terms; ++i) {
+      terms.push_back({GetMirrorVariable(ct.vars[i]), ct.coeffs[i]});
+    }
+    if (!completer.AddConstraint(ct.lb, ct.ub, info.lb_is_trivial,
+                                 info.ub_is_trivial, terms)) {
+      return;
+    }
+  }
+
+  ++num_continuous_completions_;
+  std::vector<int64_t> col_values;
+  if (!completer.Solve(integer_objective_, time_limit_, random_, &col_values)) {
+    return;
+  }
+
+  // Reconstruct full CpModelProto solution: keep discrete values (including
+  // substituted Booleans and symmetry orbits) from expanded_lp_solution_, and
+  // substitute the completed continuous values.
+  const int num_proto_vars = cp_model_mapping_->NumProtoVariables();
+  absl::Span<const IntegerVariable> proto_vars =
+      cp_model_mapping_->GetVariableMapping();
+  std::vector<int64_t> solution(num_proto_vars, 0);
+  for (int i = 0; i < num_proto_vars; ++i) {
+    const IntegerVariable var = proto_vars[i];
+    const IntegerVariable pos_var = PositiveVariable(var);
+    const glop::ColIndex col = GetMirrorVariable(pos_var);
+    if (col != glop::kInvalidCol && completer.IsContinuousCol(col.value())) {
+      const int64_t val = col_values[col.value()];
+      solution[i] = VariableIsPositive(var) ? val : -val;
+    } else if (integer_trail_->IsFixed(var)) {
+      solution[i] = integer_trail_->LowerBound(var).value();
+    } else {
+      solution[i] = std::clamp<int64_t>(
+          SafeDoubleToInt64(std::round(expanded_lp_solution_[var])),
+          integer_trail_->LowerBound(var).value(),
+          integer_trail_->UpperBound(var).value());
+    }
+  }
+
+  if (SolutionIsFeasible(*cp_model_mapping_->ModelProto(), solution)) {
+    num_infeasible_continuous_rounding_ = 0;
+    ++num_continuous_completion_solutions_;
+    shared_response_manager_->NewSolution(
+        solution, absl::StrCat(model_->Name(), " (lp_complete)"), model_);
+  }
 }
 
 bool LinearProgrammingConstraint::AnalyzeLp() {
@@ -1351,8 +2051,12 @@ bool LinearProgrammingConstraint::PreprocessCut(IntegerVariable first_slack,
   // Limited DP to compute first few reachable values.
   // Note that all coeffs are positive.
   reachable_.Reset();
-  for (const CutTerm& term : cut->terms) {
-    reachable_.Add(term.coeff.value());
+  {
+    DeterministicTimer<{.scale = 3.4e-08, .offset = 4.2e-07}> timer(
+        time_limit_, cut->terms.size());
+    for (const CutTerm& term : cut->terms) {
+      reachable_.Add(term.coeff.value());
+    }
   }
 
   // Extra propag since we know it is actually an equality constraint.
@@ -1364,16 +2068,18 @@ bool LinearProgrammingConstraint::PreprocessCut(IntegerVariable first_slack,
 
   bool some_fixed_terms = false;
   bool some_fractional_positions = false;
-  for (CutTerm& term : cut->terms) {
-    const absl::int128 magnitude128 = term.coeff.value();
-    const absl::int128 range =
-        absl::int128(term.bound_diff.value()) * magnitude128;
+  {
+    DeterministicTimer<{.scale = 1.1e-08, .offset = 1.0e-09}> timer(
+        time_limit_, cut->terms.size());
+    for (CutTerm& term : cut->terms) {
+      const absl::int128 magnitude128 = term.coeff.value();
+      const absl::int128 range =
+          absl::int128(term.bound_diff.value()) * magnitude128;
 
-    IntegerValue new_diff = term.bound_diff;
-    if (range > cut->rhs) {
-      new_diff = static_cast<int64_t>(cut->rhs / magnitude128);
-    }
-    {
+      IntegerValue new_diff = term.bound_diff;
+      if (range > cut->rhs) {
+        new_diff = static_cast<int64_t>(cut->rhs / magnitude128);
+      }
       // Extra propag since we know it is actually an equality constraint.
       absl::int128 rest128 =
           cut->rhs - absl::int128(new_diff.value()) * magnitude128;
@@ -1384,73 +2090,73 @@ bool LinearProgrammingConstraint::PreprocessCut(IntegerVariable first_slack,
         --new_diff;
         rest128 += magnitude128;
       }
-    }
 
-    if (new_diff < term.bound_diff) {
-      term.bound_diff = new_diff;
+      if (new_diff < term.bound_diff) {
+        term.bound_diff = new_diff;
 
-      const IntegerVariable var = term.expr_vars[0];
-      if (var < first_slack) {
-        // Normal variable.
-        ++total_num_cut_propagations_;
+        const IntegerVariable var = term.expr_vars[0];
+        if (var < first_slack) {
+          // Normal variable.
+          ++total_num_cut_propagations_;
 
-        // Note that at this stage we only have X - lb or ub - X.
-        if (term.expr_coeffs[0] == 1) {
-          // X + offset <= bound_diff
-          if (!integer_trail_->Enqueue(
-                  IntegerLiteral::LowerOrEqual(
-                      var, term.bound_diff - term.expr_offset),
-                  {}, {})) {
-            problem_proven_infeasible_by_cuts_ = true;
-            return false;
+          // Note that at this stage we only have X - lb or ub - X.
+          if (term.expr_coeffs[0] == 1) {
+            // X + offset <= bound_diff
+            if (!integer_trail_->Enqueue(
+                    IntegerLiteral::LowerOrEqual(
+                        var, term.bound_diff - term.expr_offset),
+                    {}, {})) {
+              problem_proven_infeasible_by_cuts_ = true;
+              return false;
+            }
+          } else {
+            CHECK_EQ(term.expr_coeffs[0], -1);
+            // offset - X <= bound_diff
+            if (!integer_trail_->Enqueue(
+                    IntegerLiteral::GreaterOrEqual(
+                        var, term.expr_offset - term.bound_diff),
+                    {}, {})) {
+              problem_proven_infeasible_by_cuts_ = true;
+              return false;
+            }
           }
         } else {
-          CHECK_EQ(term.expr_coeffs[0], -1);
-          // offset - X <= bound_diff
-          if (!integer_trail_->Enqueue(
-                  IntegerLiteral::GreaterOrEqual(
-                      var, term.expr_offset - term.bound_diff),
-                  {}, {})) {
-            problem_proven_infeasible_by_cuts_ = true;
-            return false;
-          }
-        }
-      } else {
-        // This is a tighter bound on one of the constraints! like a cut. Note
-        // that in some corner cases, a new cut can be merged and update the
-        // bounds of the constraint before this code.
-        const int slack_index = (var.value() - first_slack.value()) / 2;
-        const glop::RowIndex row = tmp_slack_rows_[slack_index];
-        const LinearConstraintManager::ConstraintIndex ct_index =
-            constraint_manager_.LpConstraints()[row.value()];
-        if (term.expr_coeffs[0] == 1) {
-          // slack = ct + offset <= bound_diff;
-          const IntegerValue new_ub = term.bound_diff - term.expr_offset;
-          if (constraint_manager_.UpdateConstraintUb(row, new_ub)) {
-            integer_lp_[row].ub =
-                constraint_manager_.AllConstraints()[ct_index].constraint.ub;
-            integer_lp_[row].ub_is_trivial =
-                constraint_manager_.AllConstraints()[ct_index].ub_is_trivial;
-          }
-        } else {
-          // slack = offset - ct <= bound_diff;
-          CHECK_EQ(term.expr_coeffs[0], -1);
-          const IntegerValue new_lb = term.expr_offset - term.bound_diff;
-          if (constraint_manager_.UpdateConstraintLb(row, new_lb)) {
-            integer_lp_[row].lb =
-                constraint_manager_.AllConstraints()[ct_index].constraint.lb;
-            integer_lp_[row].lb_is_trivial =
-                constraint_manager_.AllConstraints()[ct_index].lb_is_trivial;
+          // This is a tighter bound on one of the constraints! like a cut. Note
+          // that in some corner cases, a new cut can be merged and update the
+          // bounds of the constraint before this code.
+          const int slack_index = (var.value() - first_slack.value()) / 2;
+          const glop::RowIndex row = tmp_slack_rows_[slack_index];
+          const LinearConstraintManager::ConstraintIndex ct_index =
+              constraint_manager_.LpConstraints()[row.value()];
+          if (term.expr_coeffs[0] == 1) {
+            // slack = ct + offset <= bound_diff;
+            const IntegerValue new_ub = term.bound_diff - term.expr_offset;
+            if (constraint_manager_.UpdateConstraintUb(row, new_ub)) {
+              integer_lp_[row].ub =
+                  constraint_manager_.AllConstraints()[ct_index].constraint.ub;
+              integer_lp_[row].ub_is_trivial =
+                  constraint_manager_.AllConstraints()[ct_index].ub_is_trivial;
+            }
+          } else {
+            // slack = offset - ct <= bound_diff;
+            CHECK_EQ(term.expr_coeffs[0], -1);
+            const IntegerValue new_lb = term.expr_offset - term.bound_diff;
+            if (constraint_manager_.UpdateConstraintLb(row, new_lb)) {
+              integer_lp_[row].lb =
+                  constraint_manager_.AllConstraints()[ct_index].constraint.lb;
+              integer_lp_[row].lb_is_trivial =
+                  constraint_manager_.AllConstraints()[ct_index].lb_is_trivial;
+            }
           }
         }
       }
-    }
 
-    if (term.bound_diff == 0) {
-      some_fixed_terms = true;
-    } else {
-      if (term.IsFractional()) {
-        some_fractional_positions = true;
+      if (term.bound_diff == 0) {
+        some_fixed_terms = true;
+      } else {
+        if (term.IsFractional()) {
+          some_fractional_positions = true;
+        }
       }
     }
   }
@@ -1479,11 +2185,11 @@ bool LinearProgrammingConstraint::AddCutFromConstraints(
   // a bunch of fractional entries with small coefficients (relative to the one
   // of basis_col). We try to handle that in IntegerRoundingCut(), but it might
   // be better to add small multiples of the involved rows to get rid of them.
-  IntegerValue cut_ub;
+  absl::int128 cut_ub;
   if (!ComputeNewLinearConstraint(integer_multipliers, &tmp_scattered_vector_,
                                   &cut_ub)) {
     ++num_cut_overflows_;
-    VLOG(1) << "Issue, overflow!";
+    VLOG(2) << "Issue, overflow!";
     return false;
   }
 
@@ -1494,9 +2200,13 @@ bool LinearProgrammingConstraint::AddCutFromConstraints(
   // in principle be removed. Easy for cuts, but not so much for
   // implied_bounds_processor_. Note that in theory this could allow us to
   // use Literal directly without the need to have an IntegerVariable for them.
-  tmp_scattered_vector_.ConvertToCutData(
-      cut_ub.value(), extended_integer_variables_, lp_solution_, integer_trail_,
-      &base_ct_);
+  {
+    DeterministicTimer<{.scale = 1.4e-08, .offset = 6.0e-07}> timer(
+        time_limit_, tmp_scattered_vector_.num_non_zeros());
+    tmp_scattered_vector_.ConvertToCutData(cut_ub, extended_integer_variables_,
+                                           lp_solution_, integer_trail_,
+                                           &base_ct_);
+  }
 
   // If there are no integers (all Booleans), no need to try implied bounds
   // heuristics. By setting this to nullptr, we are a bit faster.
@@ -1504,25 +2214,42 @@ bool LinearProgrammingConstraint::AddCutFromConstraints(
   {
     bool some_ints = false;
     bool some_fractional_positions = false;
-    for (const CutTerm& term : base_ct_.terms) {
-      if (term.bound_diff > 1) some_ints = true;
-      if (term.IsFractional()) {
-        some_fractional_positions = true;
+    {
+      DeterministicTimer<{.scale = 6.1e-09}> timer(time_limit_,
+                                                   base_ct_.terms.size());
+      for (const CutTerm& term : base_ct_.terms) {
+        if (term.bound_diff > 1) some_ints = true;
+        if (term.IsFractional()) {
+          some_fractional_positions = true;
+        }
       }
     }
 
     // If all values are integers, we will not be able to cut anything.
     if (!some_fractional_positions) return false;
-    if (some_ints) ib_processor = &implied_bounds_processor_;
+    if (some_ints) ib_processor = implied_bounds_processor_;
   }
 
   // Add constraint slack.
   // This is important for correctness here.
+  //
+  // We also record the infinity norm of each slack's row so that the cut
+  // heuristics can bound the coefficients obtained once the slacks are
+  // substituted back by their rows in ConvertCutToLinearConstraint().
   const IntegerVariable first_slack(expanded_lp_solution_.size());
   CHECK_EQ(first_slack.value() % 2, 0);
   tmp_slack_rows_.clear();
+  base_ct_.first_slack = first_slack;
+  base_ct_.slack_infinity_norms.clear();
   for (const auto [row, coeff] : integer_multipliers) {
-    if (integer_lp_[row].lb == integer_lp_[row].ub) continue;
+    DCHECK_GT(infinity_norms_[row], 0);
+    if (coeff == 0 || integer_lp_[row].lb == integer_lp_[row].ub) continue;
+    if (tmp_slack_rows_.size() >=
+        static_cast<size_t>((kNoSlackVariable.value() - first_slack.value()) /
+                            2)) {
+      ++num_cut_overflows_;
+      return false;
+    }
 
     CutTerm entry;
     entry.coeff = coeff > 0 ? coeff : -coeff;
@@ -1546,11 +2273,24 @@ bool LinearProgrammingConstraint::AddCutFromConstraints(
     }
 
     base_ct_.terms.push_back(entry);
+    base_ct_.slack_infinity_norms.push_back(infinity_norms_[row]);
     tmp_slack_rows_.push_back(row);
   }
 
   // This also makes all coefficients positive.
   if (!PreprocessCut(first_slack, &base_ct_)) return false;
+
+  // Ensure complementing any subset of terms (including LP row slacks) in the
+  // cut generators below keeps rhs within kMaxSafeInt128.
+  {
+    absl::int128 max_span = base_ct_.rhs;
+    for (const CutTerm& term : base_ct_.terms) {
+      if (!AddProductTo128(term.coeff, term.bound_diff, &max_span)) {
+        ++num_cut_overflows_;
+        return false;
+      }
+    }
+  }
 
   // We cannot cut sum Bool <= 1.
   if (base_ct_.rhs == 1) return false;
@@ -1574,6 +2314,33 @@ bool LinearProgrammingConstraint::AddCutFromConstraints(
   bool at_least_one_added = false;
   DCHECK(base_ct_.AllCoefficientsArePositive());
 
+  // We do not want to add cuts that are too dense compared to the LP, because
+  // they slow down all the subsequent simplex iterations. We allow cuts that
+  // are up to twice the size of the problem constraints they are derived from,
+  // and otherwise we limit the density relative to the LP size.
+  //
+  // TODO(user): Tune this, and maybe make it a parameter. Note that a limit as
+  // low as max(500, 10 * avg_row_size) prevents neos-520729.mps.gz from being
+  // closed, while no limit at all makes the LP of bab5.mps.gz way too dense.
+  int max_cut_size = 0;
+  if (!integer_multipliers.empty() && !integer_lp_.empty()) {
+    const double avg_row_size = static_cast<double>(integer_lp_cols_.size()) /
+                                static_cast<double>(integer_lp_.size());
+    int max_from_inputs = 0;
+    const auto& lp_constraints = constraint_manager_.LpConstraints();
+    const auto& all_constraints = constraint_manager_.AllConstraints();
+    for (const auto [row, _] : integer_multipliers) {
+      const int row_size = integer_lp_[row].num_terms;
+      const bool is_deletable =
+          all_constraints[lp_constraints[row.value()]].is_deletable;
+      max_from_inputs =
+          std::max(max_from_inputs, is_deletable ? row_size : 2 * row_size);
+    }
+    const int num_cols = integer_variables_.size();
+    max_cut_size = std::max({500, num_cols / 20, max_from_inputs,
+                             static_cast<int>(10.0 * avg_row_size)});
+  }
+
   // Try RLT cuts.
   //
   // TODO(user): try this for more than just "base" constraints?
@@ -1581,7 +2348,7 @@ bool LinearProgrammingConstraint::AddCutFromConstraints(
     if (rlt_cut_helper_.TrySimpleSeparation(base_ct_)) {
       at_least_one_added |= PostprocessAndAddCut(
           absl::StrCat(name, "_RLT"), rlt_cut_helper_.Info(), first_slack,
-          rlt_cut_helper_.cut());
+          rlt_cut_helper_.cut(), max_cut_size);
     }
   }
 
@@ -1600,12 +2367,12 @@ bool LinearProgrammingConstraint::AddCutFromConstraints(
     if (cover_cut_helper_.TrySingleNodeFlow(base_ct_, ib_processor)) {
       at_least_one_added |= PostprocessAndAddCut(
           absl::StrCat(name, "_FF"), cover_cut_helper_.Info(), first_slack,
-          cover_cut_helper_.cut());
+          cover_cut_helper_.cut(), max_cut_size);
     }
     if (cover_cut_helper_.TrySimpleKnapsack(base_ct_, ib_processor)) {
       at_least_one_added |= PostprocessAndAddCut(
           absl::StrCat(name, "_K"), cover_cut_helper_.Info(), first_slack,
-          cover_cut_helper_.cut());
+          cover_cut_helper_.cut(), max_cut_size);
     }
 
     // This one needs to be called after TrySimpleKnapsack() in order to reuse
@@ -1614,7 +2381,7 @@ bool LinearProgrammingConstraint::AddCutFromConstraints(
                                                        ib_processor)) {
       at_least_one_added |= PostprocessAndAddCut(
           absl::StrCat(name, "_KL"), cover_cut_helper_.Info(), first_slack,
-          cover_cut_helper_.cut());
+          cover_cut_helper_.cut(), max_cut_size);
     }
   }
 
@@ -1622,42 +2389,86 @@ bool LinearProgrammingConstraint::AddCutFromConstraints(
   {
     base_ct_.ComplementForSmallerLpValues();
 
+    struct RoundingCandidate {
+      std::string name;
+      std::string info;
+      LinearConstraint cut;
+      double efficacy = 0.0;
+    };
+    std::array<RoundingCandidate, 3> candidates;
+    int num_candidates = 0;
+    auto maybe_add_candidate = [&](absl::string_view suffix) {
+      std::string cand_name = absl::StrCat(name, suffix);
+      std::string info =
+          VLOG_IS_ON(2) ? integer_rounding_cut_helper_.Info() : std::string();
+      LinearConstraint converted_cut;
+      if (!ConvertCutToLinearConstraint(cand_name, info, first_slack,
+                                        integer_rounding_cut_helper_.cut(),
+                                        max_cut_size, &converted_cut)) {
+        return;
+      }
+      if (DEBUG_MODE && !constraint_manager_.DebugCheckConstraint(
+                            converted_cut, /*only_check_ub=*/true)) {
+        LogCutViolatedByDebugSolution(cand_name, info, first_slack,
+                                      integer_rounding_cut_helper_.cut());
+      }
+      candidates[num_candidates++] = {std::move(cand_name), std::move(info),
+                                      std::move(converted_cut)};
+    };
+
     RoundingOptions options;
     options.max_scaling = parameters_.max_integer_rounding_scaling();
+    options.use_tight_upper_ib =
+        parameters_.use_tight_upper_implied_bounds_in_cuts();
     options.use_ib_before_heuristic = false;
     if (integer_rounding_cut_helper_.ComputeCut(options, base_ct_,
                                                 ib_processor)) {
-      at_least_one_added |= PostprocessAndAddCut(
-          absl::StrCat(name, "_R"), integer_rounding_cut_helper_.Info(),
-          first_slack, integer_rounding_cut_helper_.cut());
+      maybe_add_candidate("_R");
     }
 
-    options.use_ib_before_heuristic = true;
-    options.prefer_positive_ib = false;
-    if (ib_processor != nullptr && integer_rounding_cut_helper_.ComputeCut(
-                                       options, base_ct_, ib_processor)) {
-      at_least_one_added |= PostprocessAndAddCut(
-          absl::StrCat(name, "_RB"), integer_rounding_cut_helper_.Info(),
-          first_slack, integer_rounding_cut_helper_.cut());
+    if (ib_processor != nullptr) {
+      options.use_ib_before_heuristic = true;
+      options.prefer_positive_ib = false;
+      if (integer_rounding_cut_helper_.ComputeCut(options, base_ct_,
+                                                  ib_processor)) {
+        maybe_add_candidate("_RB");
+      }
+
+      options.prefer_positive_ib = true;
+      if (integer_rounding_cut_helper_.ComputeCut(options, base_ct_,
+                                                  ib_processor)) {
+        maybe_add_candidate("_RBP");
+      }
     }
 
-    options.use_ib_before_heuristic = true;
-    options.prefer_positive_ib = true;
-    if (ib_processor != nullptr && integer_rounding_cut_helper_.ComputeCut(
-                                       options, base_ct_, ib_processor)) {
-      at_least_one_added |= PostprocessAndAddCut(
-          absl::StrCat(name, "_RBP"), integer_rounding_cut_helper_.Info(),
-          first_slack, integer_rounding_cut_helper_.cut());
+    if (num_candidates > 1) {
+      for (int i = 0; i < num_candidates; ++i) {
+        candidates[i].efficacy =
+            candidates[i].cut.NormalizedViolation(expanded_lp_solution_);
+      }
+      std::stable_sort(
+          candidates.begin(), candidates.begin() + num_candidates,
+          [](const RoundingCandidate& a, const RoundingCandidate& b) {
+            return a.efficacy > b.efficacy;
+          });
+    }
+    for (int i = 0; i < num_candidates; ++i) {
+      RoundingCandidate& cand = candidates[i];
+      if (constraint_manager_.AddCut(std::move(cand.cut), std::move(cand.name),
+                                     std::move(cand.info))) {
+        at_least_one_added = true;
+        break;
+      }
     }
   }
 
   return at_least_one_added;
 }
 
-bool LinearProgrammingConstraint::PostprocessAndAddCut(
-    const std::string& name, const std::string& info,
-    IntegerVariable first_slack, const CutData& cut) {
-  if (cut.rhs > absl::int128(kint64max) || cut.rhs < absl::int128(kint64min)) {
+bool LinearProgrammingConstraint::ConvertCutToLinearConstraint(
+    absl::string_view name, absl::string_view info, IntegerVariable first_slack,
+    const CutData& cut, int max_cut_size, LinearConstraint* result) {
+  if (cut.rhs > kMaxSafeInt128 || cut.rhs < -kMaxSafeInt128) {
     VLOG(2) << "RHS overflow " << name << " " << info;
     ++num_cut_overflows_;
     return false;
@@ -1675,55 +2486,159 @@ bool LinearProgrammingConstraint::PostprocessAndAddCut(
 
   // Substitute any slack left.
   tmp_scattered_vector_.ClearAndResize(extended_integer_variables_.size());
-  IntegerValue cut_ub = static_cast<int64_t>(cut.rhs);
-  for (const CutTerm& term : cut.terms) {
-    if (term.coeff == 0) continue;
-    if (!AddProductTo(-term.coeff, term.expr_offset, &cut_ub)) {
-      VLOG(2) << "Overflow in conversion";
-      ++num_cut_overflows_;
-      return false;
-    }
-    for (int i = 0; i < 2; ++i) {
-      if (term.expr_coeffs[i] == 0) continue;
-      const IntegerVariable var = term.expr_vars[i];
-      const IntegerValue coeff =
-          CapProd(term.coeff.value(), term.expr_coeffs[i].value());
-      if (AtMinOrMaxInt64(coeff.value())) {
-        VLOG(2) << "Overflow in conversion";
+  absl::int128 cut_ub = cut.rhs;
+  {
+    DeterministicTimer<{.scale = 1.3e-08, .offset = 8.4e-07}> timer(
+        time_limit_);
+    uint64_t work2 = 0;
+    for (const CutTerm& term : cut.terms) {
+      if (term.coeff == 0) continue;
+      if (term.coeff.value() == std::numeric_limits<int64_t>::min() ||
+          !AddProductTo128(-term.coeff, term.expr_offset, &cut_ub)) {
+        VLOG(2) << "Overflow in conversion " << name << " " << info;
         ++num_cut_overflows_;
+        timer.Advance(work2);
         return false;
       }
-
-      // Simple copy for non-slack variables.
-      if (var < first_slack) {
-        const glop::ColIndex col = mirror_lp_variable_[PositiveVariable(var)];
-        if (VariableIsPositive(var)) {
-          tmp_scattered_vector_.Add(col, coeff);
-        } else {
-          tmp_scattered_vector_.Add(col, -coeff);
-        }
-        continue;
-      } else {
-        // Replace slack from LP constraints.
-        const int slack_index = (var.value() - first_slack.value()) / 2;
-        const glop::RowIndex row = tmp_slack_rows_[slack_index];
-        if (!tmp_scattered_vector_.AddLinearExpressionMultiple(
-                coeff, IntegerLpRowCols(row), IntegerLpRowCoeffs(row),
-                infinity_norms_[row])) {
-          VLOG(2) << "Overflow in slack removal";
+      for (int i = 0; i < 2; ++i) {
+        if (term.expr_coeffs[i] == 0) continue;
+        const IntegerVariable var = term.expr_vars[i];
+        IntegerValue coeff;
+        if (MulIntoOverflow(term.coeff, term.expr_coeffs[i], &coeff)) {
+          VLOG(2) << "Overflow in conversion " << name << " " << info;
           ++num_cut_overflows_;
+          timer.Advance(work2);
           return false;
+        }
+
+        // Simple copy for non-slack variables.
+        if (var < first_slack) {
+          const glop::ColIndex col = mirror_lp_variable_[PositiveVariable(var)];
+          if (!tmp_scattered_vector_.Add(
+                  col, VariableIsPositive(var) ? coeff : -coeff)) {
+            VLOG(2) << "Overflow in conversion " << name << " " << info;
+            ++num_cut_overflows_;
+            timer.Advance(work2);
+            return false;
+          }
+        } else {
+          // Replace slack from LP constraints.
+          const int slack_index = (var.value() - first_slack.value()) / 2;
+          const glop::RowIndex row = tmp_slack_rows_[slack_index];
+          work2 += IntegerLpRowCols(row).size();
+          if (!tmp_scattered_vector_.AddLinearExpressionMultiple(
+                  coeff, IntegerLpRowCols(row), IntegerLpRowCoeffs(row),
+                  infinity_norms_[row])) {
+            VLOG(2) << "Overflow in slack removal " << name << " " << info;
+            ++num_cut_overflows_;
+            timer.Advance(work2);
+            return false;
+          }
         }
       }
     }
+    timer.Advance(work2);
   }
 
   // TODO(user): avoid allocating memory if it turns out this is a duplicate of
   // something we already added. This tends to happen if the duplicate was
   // already a generated cut which is currently not part of the LP.
-  LinearConstraint converted_cut =
-      tmp_scattered_vector_.ConvertToLinearConstraint(
-          extended_integer_variables_, cut_ub);
+  {
+    DeterministicTimer<{.scale = 9.9e-09, .offset = 7.9e-07}> timer(
+        time_limit_, tmp_scattered_vector_.num_non_zeros());
+    if (!tmp_scattered_vector_.ConvertToLinearConstraint(
+            extended_integer_variables_, cut_ub, result)) {
+      VLOG(2) << "RHS overflow " << name << " " << info;
+      ++num_cut_overflows_;
+      return false;
+    }
+  }
+  if (result->num_terms == 0) {
+    ++num_bad_cuts_;
+    return false;
+  }
+  if (max_cut_size > 0 && result->num_terms > max_cut_size) {
+    return false;
+  }
+  return true;
+}
+
+// Identifies the generator of a cut that cuts off the loaded debug solution
+// (see --cp_model_load_debug_solution) before the DCHECK in
+// LinearConstraintManager::Add() fires, and logs everything needed to replay
+// it: the cut, the base constraint and the debug solution values of all the
+// variables involved (LP slacks are given by their row activity).
+void LinearProgrammingConstraint::LogCutViolatedByDebugSolution(
+    absl::string_view name, absl::string_view info, IntegerVariable first_slack,
+    const CutData& cut) const {
+  std::string values;
+  if (const DebugSolution* debug_solution = model_->Get<DebugSolution>();
+      debug_solution != nullptr) {
+    const auto& ivar_values = debug_solution->IntegerVariableValues();
+    std::vector<IntegerVariable> vars;
+    std::vector<IntegerVariable> slacks;
+    for (const CutData* data : {&cut, &base_ct_}) {
+      for (const CutTerm& term : data->terms) {
+        for (int i = 0; i < 2; ++i) {
+          if (term.expr_coeffs[i] == 0) continue;
+          const IntegerVariable var = PositiveVariable(term.expr_vars[i]);
+          if (var >= first_slack) {
+            slacks.push_back(var);
+          } else if (var < ivar_values.size()) {
+            vars.push_back(var);
+          }
+        }
+      }
+    }
+    std::sort(vars.begin(), vars.end());
+    vars.erase(std::unique(vars.begin(), vars.end()), vars.end());
+    for (const IntegerVariable var : vars) {
+      absl::StrAppend(&values, " V", var.value(), "=",
+                      ivar_values[var].value());
+    }
+    std::sort(slacks.begin(), slacks.end());
+    slacks.erase(std::unique(slacks.begin(), slacks.end()), slacks.end());
+    for (const IntegerVariable var : slacks) {
+      const int slack_index = (var.value() - first_slack.value()) / 2;
+      const glop::RowIndex row = tmp_slack_rows_[slack_index];
+      absl::int128 activity = 0;
+      bool known = true;
+      const auto cols = IntegerLpRowCols(row);
+      const auto coeffs = IntegerLpRowCoeffs(row);
+      for (int i = 0; i < cols.size(); ++i) {
+        const IntegerVariable col_var = integer_variables_[cols[i].value()];
+        if (col_var >= ivar_values.size()) {
+          known = false;
+          break;
+        }
+        activity += absl::int128(coeffs[i].value()) *
+                    absl::int128(ivar_values[col_var].value());
+      }
+      absl::StrAppend(&values, " V", var.value(), "(row ", row.value(), " in [",
+                      integer_lp_[row].lb.value(), ",",
+                      integer_lp_[row].ub.value(),
+                      "])=", known ? absl::StrCat(activity) : "?");
+    }
+  }
+  LOG(ERROR) << "Cut " << name << " " << info
+             << " is violated by the debug solution.\ncut: "
+             << cut.DebugString() << "\nbase: " << base_ct_.DebugString()
+             << "\ndebug solution values:" << values;
+}
+
+bool LinearProgrammingConstraint::PostprocessAndAddCut(
+    const std::string& name, const std::string& info,
+    IntegerVariable first_slack, const CutData& cut, int max_cut_size) {
+  LinearConstraint converted_cut;
+  if (!ConvertCutToLinearConstraint(name, info, first_slack, cut, max_cut_size,
+                                    &converted_cut)) {
+    return false;
+  }
+
+  if (DEBUG_MODE && !constraint_manager_.DebugCheckConstraint(
+                        converted_cut, /*only_check_ub=*/true)) {
+    LogCutViolatedByDebugSolution(name, info, first_slack, cut);
+  }
 
   // TODO(user): We probably generate too many cuts, keep best one only?
   // Note that we do need duplicate removal and maybe some orthogonality here?
@@ -1763,21 +2678,29 @@ void LinearProgrammingConstraint::AddCGCuts() {
     // Only consider fractional basis elements. We ignore elements that are
     // close to an integer to reduce the amount of positions we try.
     //
-    // TODO(user): We could just look at the diff with std::floor() in the hope
-    // that when we are just under an integer, the exact computation below will
-    // also be just under it.
+    // TODO(user): We could just look at the diff with std::floor() in the
+    // hope that when we are just under an integer, the exact computation
+    // below will also be just under it.
     const double fractionality = std::abs(lp_value - std::round(lp_value));
     if (fractionality < 0.01) continue;
 
     const double score = fractionality * (1.0 - fractionality) / norms[index];
     sorted_columns.push_back({index, score});
   }
-  absl::c_sort(sorted_columns, [](const std::pair<RowIndex, double>& a,
-                                  const std::pair<RowIndex, double>& b) {
+  const auto by_descending_score = [](const std::pair<RowIndex, double>& a,
+                                      const std::pair<RowIndex, double>& b) {
     return a.second > b.second;
-  });
+  };
+  if (sorted_columns.size() > 50) {
+    std::partial_sort(sorted_columns.begin(), sorted_columns.begin() + 50,
+                      sorted_columns.end(), by_descending_score);
+    sorted_columns.resize(50);
+  } else {
+    absl::c_sort(sorted_columns, by_descending_score);
+  }
 
   int num_added = 0;
+  int64_t dtime_num_entries = 0;
   for (const auto [index, _] : sorted_columns) {
     if (time_limit_->LimitReached()) return;
     // We multiply by row_factors_ directly, which might be slightly more
@@ -1801,6 +2724,7 @@ void LinearProgrammingConstraint::AddCGCuts() {
       }
     }
 
+    dtime_num_entries += tmp_lp_multipliers_.size();
     // Size 1 is already done with MIR.
     if (tmp_lp_multipliers_.size() <= 1) continue;
 
@@ -1830,14 +2754,18 @@ void LinearProgrammingConstraint::AddCGCuts() {
                        /*take_objective_into_account=*/false,
                        &tmp_integer_multipliers_);
       if (!tmp_integer_multipliers_.empty()) {
+        for (const auto [row, _] : tmp_integer_multipliers_) {
+          dtime_num_entries += integer_lp_[row].num_terms;
+        }
         if (AddCutFromConstraints("CG", tmp_integer_multipliers_)) {
           ++num_added;
         }
       }
     }
 
-    // Stop if we already added more than 10 cuts this round.
-    if (num_added > 10) break;
+    // Stop if we already added more than 10 cuts this round, or if we spent too
+    // much effort.
+    if (num_added > 10 || dtime_num_entries > 100'000) break;
   }
 }
 
@@ -1903,7 +2831,7 @@ void LinearProgrammingConstraint::AddObjectiveCut() {
 
     // If all values are integers, we will not be able to cut anything.
     if (!some_relevant_positions) return;
-    if (some_ints) ib_processor = &implied_bounds_processor_;
+    if (some_ints) ib_processor = implied_bounds_processor_;
   }
 
   // Note that the indexing will survive the complement of terms below.
@@ -1926,6 +2854,8 @@ void LinearProgrammingConstraint::AddObjectiveCut() {
   // Try rounding.
   RoundingOptions options;
   options.max_scaling = parameters_.max_integer_rounding_scaling();
+  options.use_tight_upper_ib =
+      parameters_.use_tight_upper_implied_bounds_in_cuts();
   base_ct_.ComplementForSmallerLpValues();
   if (integer_rounding_cut_helper_.ComputeCut(options, base_ct_,
                                               ib_processor)) {
@@ -1972,32 +2902,55 @@ void LinearProgrammingConstraint::AddMirCuts() {
     const double activity = simplex_.GetConstraintActivity(row);
     const double ct_lb = -ub_with_slack[num_cols + row.value()];
     const double ct_ub = -lb_with_slack[num_cols + row.value()];
-    if (activity > ct_ub - 1e-4 ||
-        status == glop::ConstraintStatus::AT_UPPER_BOUND ||
-        status == glop::ConstraintStatus::FIXED_VALUE) {
-      base_rows.push_back({row, IntegerValue(1)});
-    }
-    if (activity < ct_lb + 1e-4 ||
-        status == glop::ConstraintStatus::AT_LOWER_BOUND ||
-        status == glop::ConstraintStatus::FIXED_VALUE) {
-      base_rows.push_back({row, IntegerValue(-1)});
+    const bool tight_ub = activity > ct_ub - 1e-4 ||
+                          status == glop::ConstraintStatus::AT_UPPER_BOUND ||
+                          status == glop::ConstraintStatus::FIXED_VALUE;
+    const bool tight_lb = activity < ct_lb + 1e-4 ||
+                          status == glop::ConstraintStatus::AT_LOWER_BOUND ||
+                          status == glop::ConstraintStatus::FIXED_VALUE;
+    if (tight_ub || tight_lb) {
+      // Skip tight rows whose variables are all integral at bounds: MIR_1 has
+      // zero violation on them, and MIR_n row aggregation only pivots on
+      // variables strictly away from their bounds (which includes degenerate
+      // basic variables at an interior integer value).
+      bool has_fractional_or_interior = false;
+      for (const ColIndex col : IntegerLpRowCols(row)) {
+        const double lp_val = lp_solution_[col.value()];
+        if (std::abs(lp_val - std::round(lp_val)) > 1e-4) {
+          has_fractional_or_interior = true;
+          break;
+        }
+        if (simplex_.GetVariableStatus(col) == glop::VariableStatus::BASIC) {
+          const IntegerVariable var = integer_variables_[col.value()];
+          const double lb = ToDouble(integer_trail_->LevelZeroLowerBound(var));
+          const double ub = ToDouble(integer_trail_->LevelZeroUpperBound(var));
+          if (std::min(ub - lp_val, lp_val - lb) > 1e-2) {
+            has_fractional_or_interior = true;
+            break;
+          }
+        }
+      }
+      if (has_fractional_or_interior) {
+        if (tight_ub) base_rows.push_back({row, IntegerValue(1)});
+        if (tight_lb) base_rows.push_back({row, IntegerValue(-1)});
+      }
     }
 
     // For now, we use the dual values for the row "weights".
     //
-    // Note that we use the dual at LP scale so that it makes more sense when we
-    // compare different rows since the LP has been scaled.
+    // Note that we use the dual at LP scale so that it makes more sense when
+    // we compare different rows since the LP has been scaled.
     //
     // TODO(user): In Kati Wolter PhD "Implementation of Cutting Plane
     // Separators for Mixed Integer Programs" which describes SCIP's MIR cuts
-    // implementation (or at least an early version of it), a more complex score
-    // is used.
+    // implementation (or at least an early version of it), a more complex
+    // score is used.
     //
     // NOTE(user): Because we only consider tight rows under the current lp
-    // solution (i.e. non-basic rows), most should have a non-zero dual values.
-    // But there are some degenerate problems where these rows have a really low
-    // weight (or even zero), and having only weights of exactly zero in
-    // std::discrete_distribution will result in a crash.
+    // solution (i.e. non-basic rows), most should have a non-zero dual
+    // values. But there are some degenerate problems where these rows have a
+    // really low weight (or even zero), and having only weights of exactly
+    // zero in std::discrete_distribution will result in a crash.
     row_weights[row] =
         std::max(Fractional(1e-8), std::abs(simplex_.GetDualValue(row)));
   }
@@ -2014,7 +2967,7 @@ void LinearProgrammingConstraint::AddMirCuts() {
   const auto matrix = simplex_.MatrixWithSlack().view();
   for (const std::pair<RowIndex, IntegerValue>& entry : base_rows) {
     if (time_limit_->LimitReached()) break;
-    if (dtime_num_entries > 1e7) break;
+    if (dtime_num_entries > 1e6) break;
 
     const glop::RowIndex base_row = entry.first;
     const IntegerValue multiplier = entry.second;
@@ -2029,6 +2982,7 @@ void LinearProgrammingConstraint::AddMirCuts() {
     integer_multipliers = {entry};
     if ((multiplier > 0 && !integer_lp_[base_row].ub_is_trivial) ||
         (multiplier < 0 && !integer_lp_[base_row].lb_is_trivial)) {
+      dtime_num_entries += integer_lp_[base_row].num_terms;
       if (AddCutFromConstraints("MIR_1", integer_multipliers)) continue;
     }
 
@@ -2061,24 +3015,29 @@ void LinearProgrammingConstraint::AddMirCuts() {
       IntegerValue max_magnitude(0);
       weights.clear();
       std::vector<ColIndex> col_candidates;
-      for (const ColIndex col : non_zeros_.PositionsSetAtLeastOnce()) {
-        if (dense_cut[col] == 0) continue;
+      {
+        const auto cur_positions = non_zeros_.PositionsSetAtLeastOnce();
+        DeterministicTimer<{.scale = 2.0e-08, .offset = 3.3e-07}> timer(
+            time_limit_, cur_positions.size());
+        for (const ColIndex col : cur_positions) {
+          if (dense_cut[col] == 0) continue;
 
-        max_magnitude = std::max(max_magnitude, IntTypeAbs(dense_cut[col]));
-        const int col_degree = matrix.ColumnNumEntries(col).value();
-        if (col_degree <= 1) continue;
-        if (simplex_.GetVariableStatus(col) != glop::VariableStatus::BASIC) {
-          continue;
-        }
+          max_magnitude = std::max(max_magnitude, IntTypeAbs(dense_cut[col]));
+          const int col_degree = matrix.ColumnNumEntries(col).value();
+          if (col_degree <= 1) continue;
+          if (simplex_.GetVariableStatus(col) != glop::VariableStatus::BASIC) {
+            continue;
+          }
 
-        const IntegerVariable var = integer_variables_[col.value()];
-        const double lp_value = expanded_lp_solution_[var];
-        const double lb = ToDouble(integer_trail_->LevelZeroLowerBound(var));
-        const double ub = ToDouble(integer_trail_->LevelZeroUpperBound(var));
-        const double bound_distance = std::min(ub - lp_value, lp_value - lb);
-        if (bound_distance > 1e-2) {
-          weights.push_back(bound_distance);
-          col_candidates.push_back(col);
+          const IntegerVariable var = integer_variables_[col.value()];
+          const double lp_value = expanded_lp_solution_[var];
+          const double lb = ToDouble(integer_trail_->LevelZeroLowerBound(var));
+          const double ub = ToDouble(integer_trail_->LevelZeroUpperBound(var));
+          const double bound_distance = std::min(ub - lp_value, lp_value - lb);
+          if (bound_distance > 1e-2) {
+            weights.push_back(bound_distance);
+            col_candidates.push_back(col);
+          }
         }
       }
       if (col_candidates.empty()) break;
@@ -2089,39 +3048,45 @@ void LinearProgrammingConstraint::AddMirCuts() {
       // What rows can we add to eliminate var_to_eliminate?
       std::vector<RowIndex> possible_rows;
       weights.clear();
-      for (const auto entry_index : matrix.Column(var_to_eliminate)) {
-        const RowIndex row = matrix.EntryRow(entry_index);
-        const glop::Fractional coeff = matrix.EntryCoefficient(entry_index);
+      dtime_num_entries += matrix.ColumnNumEntries(var_to_eliminate).value();
+      {
+        DeterministicTimer<{.scale = 1.9e-08, .offset = 5.1e-07}> timer(
+            time_limit_, matrix.ColumnNumEntries(var_to_eliminate).value());
+        for (const auto entry_index : matrix.Column(var_to_eliminate)) {
+          const RowIndex row = matrix.EntryRow(entry_index);
+          const glop::Fractional coeff = matrix.EntryCoefficient(entry_index);
 
-        // We disallow all the rows that contain a variable that we already
-        // eliminated (or are about to). This means that we choose rows that
-        // form a "triangular" matrix on the position we choose to eliminate.
-        if (used_rows[row]) continue;
-        used_rows.Set(row);
+          // We disallow all the rows that contain a variable that we already
+          // eliminated (or are about to). This means that we choose rows that
+          // form a "triangular" matrix on the position we choose to eliminate.
+          if (used_rows[row]) continue;
+          used_rows.Set(row);
 
-        // Note that we consider all rows here, not only tight ones. This makes
-        // a big difference on problem like blp-ic98.pb.gz. We can also use the
-        // integrality of the slack when adding a non-tight row to derive good
-        // cuts. Also, non-tight row will have a low weight, so they should
-        // still be chosen after the tight ones in most situations.
-        bool add_row = false;
-        if (!integer_lp_[row].ub_is_trivial) {
-          if (coeff > 0.0) {
-            if (dense_cut[var_to_eliminate] < 0) add_row = true;
-          } else {
-            if (dense_cut[var_to_eliminate] > 0) add_row = true;
+          // Note that we consider all rows here, not only tight ones. This
+          // makes a big difference on problem like blp-ic98.pb.gz. We can also
+          // use the integrality of the slack when adding a non-tight row to
+          // derive good cuts. Also, non-tight row will have a low weight, so
+          // they should still be chosen after the tight ones in most
+          // situations.
+          bool add_row = false;
+          if (!integer_lp_[row].ub_is_trivial) {
+            if (coeff > 0.0) {
+              if (dense_cut[var_to_eliminate] < 0) add_row = true;
+            } else {
+              if (dense_cut[var_to_eliminate] > 0) add_row = true;
+            }
           }
-        }
-        if (!integer_lp_[row].lb_is_trivial) {
-          if (coeff > 0.0) {
-            if (dense_cut[var_to_eliminate] > 0) add_row = true;
-          } else {
-            if (dense_cut[var_to_eliminate] < 0) add_row = true;
+          if (!integer_lp_[row].lb_is_trivial) {
+            if (coeff > 0.0) {
+              if (dense_cut[var_to_eliminate] > 0) add_row = true;
+            } else {
+              if (dense_cut[var_to_eliminate] < 0) add_row = true;
+            }
           }
-        }
-        if (add_row) {
-          possible_rows.push_back(row);
-          weights.push_back(row_weights[row]);
+          if (add_row) {
+            possible_rows.push_back(row);
+            weights.push_back(row_weights[row]);
+          }
         }
       }
       if (possible_rows.empty()) break;
@@ -2163,9 +3128,10 @@ void LinearProgrammingConstraint::AddMirCuts() {
       for (std::pair<RowIndex, IntegerValue>& entry : integer_multipliers) {
         max_magnitude = std::max(max_magnitude, IntTypeAbs(entry.second));
       }
-      if (CapAdd(CapProd(max_magnitude.value(), std::abs(mult1.value())),
-                 CapProd(infinity_norms_[row_to_combine].value(),
-                         std::abs(mult2.value()))) == kint64max) {
+      IntegerValue bound = 0;
+      if (!AddProductTo(max_magnitude, IntTypeAbs(mult1), &bound) ||
+          !AddProductTo(infinity_norms_[row_to_combine], IntTypeAbs(mult2),
+                        &bound)) {
         break;
       }
 
@@ -2186,15 +3152,19 @@ void LinearProgrammingConstraint::AddMirCuts() {
       // iteration.
       if (i + 1 == kMaxAggregation) break;
 
-      for (ColIndex col : non_zeros_.PositionsSetAtLeastOnce()) {
-        dense_cut[col] *= mult1;
-      }
-      for (int i = 0; i < ct_to_combine.num_terms; ++i) {
-        const int index = ct_to_combine.start_in_buffer + i;
-        const ColIndex col = integer_lp_cols_[index];
-        const IntegerValue coeff = integer_lp_coeffs_[index];
-        non_zeros_.Set(col);
-        dense_cut[col] += coeff * mult2;
+      {
+        DeterministicTimer<{.scale = 1.0e-08, .offset = 1.6e-07}> timer(
+            time_limit_, ct_to_combine.num_terms);
+        for (const ColIndex col : non_zeros_.PositionsSetAtLeastOnce()) {
+          dense_cut[col] *= mult1;
+        }
+        for (int i = 0; i < ct_to_combine.num_terms; ++i) {
+          const int index = ct_to_combine.start_in_buffer + i;
+          const ColIndex col = integer_lp_cols_[index];
+          const IntegerValue coeff = integer_lp_coeffs_[index];
+          non_zeros_.Set(col);
+          dense_cut[col] += coeff * mult2;
+        }
       }
     }
   }
@@ -2215,16 +3185,20 @@ void LinearProgrammingConstraint::AddZeroHalfCuts() {
   // TODO(user): See if it makes sense to try to use implied bounds there.
   zero_half_cut_helper_.ProcessVariables(tmp_lp_values_, tmp_var_lbs_,
                                          tmp_var_ubs_);
-  for (glop::RowIndex row(0); row < integer_lp_.size(); ++row) {
-    // Even though we could use non-tight row, for now we prefer to use tight
-    // ones.
-    const auto status = simplex_.GetConstraintStatus(row);
-    if (status == glop::ConstraintStatus::BASIC) continue;
-    if (status == glop::ConstraintStatus::FREE) continue;
+  {
+    DeterministicTimer<{.scale = 5.1e-08, .offset = 4.3e-06}> timer(
+        time_limit_, integer_lp_.size());
+    for (glop::RowIndex row(0); row < integer_lp_.size(); ++row) {
+      // Even though we could use non-tight row, for now we prefer to use tight
+      // ones.
+      const auto status = simplex_.GetConstraintStatus(row);
+      if (status == glop::ConstraintStatus::BASIC) continue;
+      if (status == glop::ConstraintStatus::FREE) continue;
 
-    zero_half_cut_helper_.AddOneConstraint(
-        row, IntegerLpRowCols(row), IntegerLpRowCoeffs(row),
-        integer_lp_[row].lb, integer_lp_[row].ub);
+      zero_half_cut_helper_.AddOneConstraint(
+          row, IntegerLpRowCols(row), IntegerLpRowCoeffs(row),
+          integer_lp_[row].lb, integer_lp_[row].ub);
+    }
   }
   for (const std::vector<std::pair<RowIndex, IntegerValue>>& multipliers :
        zero_half_cut_helper_.InterestingCandidates(random_)) {
@@ -2238,11 +3212,61 @@ void LinearProgrammingConstraint::AddZeroHalfCuts() {
   }
 }
 
+void LinearProgrammingConstraint::AddFlowPathCuts() {
+  if (!objective_is_defined_) return;
+  if (time_limit_->LimitReached()) return;
+
+  bool has_non_binary = false;
+  for (const IntegerVariable var : integer_variables_) {
+    if (integer_trail_->LevelZeroLowerBound(var) + 1 <
+        integer_trail_->LevelZeroUpperBound(var)) {
+      has_non_binary = true;
+      break;
+    }
+  }
+  if (!has_non_binary) return;
+
+  tmp_lp_values_.clear();
+  tmp_var_lbs_.clear();
+  tmp_var_ubs_.clear();
+  for (const IntegerVariable var : integer_variables_) {
+    tmp_lp_values_.push_back(expanded_lp_solution_[var]);
+    tmp_var_lbs_.push_back(integer_trail_->LevelZeroLowerBound(var));
+    tmp_var_ubs_.push_back(integer_trail_->LevelZeroUpperBound(var));
+  }
+
+  if (!flow_path_cut_helper_.ProcessVariables(tmp_lp_values_, tmp_var_lbs_,
+                                              tmp_var_ubs_)) {
+    return;
+  }
+  const auto& all_constraints = constraint_manager_.AllConstraints();
+  const auto& lp_constraints = constraint_manager_.LpConstraints();
+  for (glop::RowIndex row(0); row < integer_lp_.size(); ++row) {
+    if (all_constraints[lp_constraints[row.value()]].is_deletable) continue;
+    if (simplex_.GetConstraintStatus(row) == glop::ConstraintStatus::FREE) {
+      continue;
+    }
+    flow_path_cut_helper_.AddOneConstraint(
+        row, IntegerLpRowCols(row), IntegerLpRowCoeffs(row),
+        integer_lp_[row].lb, integer_lp_[row].ub,
+        integer_lp_[row].lb_is_trivial, integer_lp_[row].ub_is_trivial);
+  }
+  constexpr int kMaxAddedCutsPerRound = 50;
+  int num_added = 0;
+  for (const absl::Span<const std::pair<RowIndex, IntegerValue>> multipliers :
+       flow_path_cut_helper_.InterestingCandidates(random_)) {
+    if (time_limit_->LimitReached()) break;
+    if (AddCutFromConstraints("FLOW_PATH", multipliers)) {
+      if (++num_added >= kMaxAddedCutsPerRound) break;
+    }
+  }
+}
+
 void LinearProgrammingConstraint::UpdateSimplexIterationLimit(
     const int64_t min_iter, const int64_t max_iter) {
   if (parameters_.linearization_level() < 2) return;
-  const int64_t num_degenerate_columns = CalculateDegeneracy();
-  const int64_t num_cols = simplex_.GetProblemNumCols().value();
+  int64_t num_cols = 0;
+  const int64_t num_degenerate_columns = CalculateDegeneracy(&num_cols);
   if (num_cols <= 0) {
     return;
   }
@@ -2253,13 +3277,15 @@ void LinearProgrammingConstraint::UpdateSimplexIterationLimit(
     // signal to increase the iterations or punish less for degeneracy compared
     // to the other part.
     if (is_degenerate_) {
-      next_simplex_iter_ /= std::max(int64_t{1}, decrease_factor);
+      next_simplex_iter_ =
+          (num_cols / 40) / std::max(int64_t{1}, decrease_factor);
     } else {
       next_simplex_iter_ *= 2;
     }
   } else if (simplex_.GetProblemStatus() == glop::ProblemStatus::OPTIMAL) {
     if (is_degenerate_) {
-      next_simplex_iter_ /= std::max(int64_t{1}, 2 * decrease_factor);
+      next_simplex_iter_ =
+          (num_cols / 40) / std::max(int64_t{1}, 2 * decrease_factor);
     } else {
       // This is the most common case. We use the size of the problem to
       // determine the limit and ignore the previous limit.
@@ -2277,6 +3303,10 @@ bool LinearProgrammingConstraint::Propagate() {
   num_force_lp_call_on_next_propagate_ = 0;
   if (!enabled_) return true;
   if (time_limit_->LimitReached()) return true;
+  if (trail_->CurrentDecisionLevel() > 0 &&
+      OptimalConstraintsUseTooMuchMemory()) {
+    return true;
+  }
   const int64_t timestamp_at_function_start = integer_trail_->num_enqueues();
 
   // Because of AlwaysCallAtLevelZero(), this function might be called many
@@ -2364,6 +3394,7 @@ bool LinearProgrammingConstraint::Propagate() {
         old_num_force < 3) {
       num_force_lp_call_on_next_propagate_ = old_num_force + 1;
       watcher_->CallAgainDuringThisPropagation();
+      MaybeTryCompleteContinuousLpSolution();
       return true;
     }
 
@@ -2374,8 +3405,8 @@ bool LinearProgrammingConstraint::Propagate() {
     if (parameters_.cut_level() > 0 &&
         (num_solves_ > 1 || !parameters_.add_lp_constraints_lazily())) {
       // This must be called first.
-      implied_bounds_processor_.RecomputeCacheAndSeparateSomeImpliedBoundCuts(
-          expanded_lp_solution_);
+      implied_bounds_processor_->RecomputeCacheAndSeparateSomeImpliedBoundCuts(
+          extended_integer_variables_, expanded_lp_solution_);
       if (parameters_.add_rlt_cuts()) {
         rlt_cut_helper_.Initialize(extended_integer_variables_);
       }
@@ -2389,6 +3420,7 @@ bool LinearProgrammingConstraint::Propagate() {
         problem_proven_infeasible_by_cuts_ = false;
         if (parameters_.add_objective_cut()) AddObjectiveCut();
         if (parameters_.add_mir_cuts()) AddMirCuts();
+        if (parameters_.add_flow_path_cuts()) AddFlowPathCuts();
         if (parameters_.add_cg_cuts()) AddCGCuts();
         if (parameters_.add_zero_half_cuts()) AddZeroHalfCuts();
         if (problem_proven_infeasible_by_cuts_) {
@@ -2405,7 +3437,9 @@ bool LinearProgrammingConstraint::Propagate() {
         }
       }
 
-      implied_bounds_processor_.IbCutPool().TransferToManager(
+      implied_bounds_processor_->IbCutPool().TransferToManager(
+          &constraint_manager_);
+      implied_bounds_processor_->AmoIbCutPool().TransferToManager(
           &constraint_manager_);
     }
 
@@ -2416,6 +3450,15 @@ bool LinearProgrammingConstraint::Propagate() {
       if (!CreateLpFromConstraintManager()) {
         sat_solver_->NotifyThatModelIsUnsat();
         return integer_trail_->ReportConflict({});
+      }
+
+      // If the scaling of the unchanged rows is the same as before, this
+      // allows the simplex to transfer the dual steepest edge norms of the
+      // previous solve instead of recomputing all of them, which can be the
+      // bottleneck on large LPs.
+      if (lp_scaling_is_incremental_) {
+        simplex_.SetOldRowIndicesForNextSolve(
+            constraint_manager_.OldLpRowOfLpRow());
       }
 
       // If we didn't add any new constraint, we delay the next Solve() since
@@ -2442,6 +3485,7 @@ bool LinearProgrammingConstraint::Propagate() {
     }
   }
 
+  MaybeTryCompleteContinuousLpSolution();
   return true;
 }
 
@@ -2464,41 +3508,56 @@ bool LinearProgrammingConstraint::ScalingCanOverflow(
     absl::Span<const std::pair<glop::RowIndex, double>> multipliers,
     int64_t overflow_cap) const {
   // We will bound separately the sum of coefficients and the rhs upper bound.
-  int64_t bound = 0;
-  int64_t rhs_bound = 0;
+  IntegerValue bound = 0;
+  IntegerValue rhs_bound = 0;
 
   // Start with the objective if requested.
   if (take_objective_into_account) {
     if (power >= 63) return true;
-    const int64_t factor = int64_t{1} << std::max(0, power);
-    bound = CapProd(factor, objective_infinity_norm_.value());
-    if (bound >= overflow_cap) return true;
+    const IntegerValue factor(int64_t{1} << std::max(0, power));
+    if (!AddProductTo(factor, objective_infinity_norm_, &bound) ||
+        bound >= overflow_cap) {
+      return true;
+    }
 
     // It is important to take the objective offset into account !!
-    rhs_bound = CapProd(factor, std::abs(integer_objective_offset_.value()));
+    if (!AddProductTo(factor, IntTypeAbs(integer_objective_offset_),
+                      &rhs_bound) ||
+        rhs_bound >= overflow_cap) {
+      return true;
+    }
   }
 
   // Then add the contribution of all the involved rows.
   const double factor_as_double = std::ldexp(1.0, power);
+  DeterministicTimer<{.scale = 1.7e-08, .offset = 1.0e-09}> timer(time_limit_);
+  uint64_t work_done = 0;
   for (const auto [row, double_coeff] : multipliers) {
+    ++work_done;
     const double magnitude =
         std::abs(std::round(double_coeff * factor_as_double));
-    if (std::isnan(magnitude)) return true;
-    if (magnitude >= static_cast<double>(kint64max)) {
+    if (std::isnan(magnitude) || magnitude >= static_cast<double>(kint64max)) {
+      timer.Advance(work_done);
       return true;
     }
 
-    const int64_t int_magnitude = static_cast<int64_t>(magnitude);
-    bound = CapAdd(bound, CapProd(int_magnitude, infinity_norms_[row].value()));
-    if (bound >= overflow_cap) return true;
+    const IntegerValue int_magnitude(static_cast<int64_t>(magnitude));
+    if (!AddProductTo(int_magnitude, infinity_norms_[row], &bound) ||
+        bound >= overflow_cap) {
+      timer.Advance(work_done);
+      return true;
+    }
 
     // The bound we use depends on the sign.
-    const int64_t relevant_bound =
-        std::abs(double_coeff > 0.0 ? integer_lp_[row].ub.value()
-                                    : integer_lp_[row].lb.value());
-    rhs_bound = CapAdd(rhs_bound, CapProd(int_magnitude, relevant_bound));
-    if (rhs_bound >= overflow_cap) return true;
+    const IntegerValue relevant_bound = IntTypeAbs(
+        double_coeff > 0.0 ? integer_lp_[row].ub : integer_lp_[row].lb);
+    if (!AddProductTo(int_magnitude, relevant_bound, &rhs_bound) ||
+        rhs_bound >= overflow_cap) {
+      timer.Advance(work_done);
+      return true;
+    }
   }
+  timer.Advance(work_done);
 
   return bound >= overflow_cap || rhs_bound >= overflow_cap;
 }
@@ -2506,12 +3565,16 @@ bool LinearProgrammingConstraint::ScalingCanOverflow(
 void LinearProgrammingConstraint::IgnoreTrivialConstraintMultipliers(
     std::vector<std::pair<RowIndex, double>>* lp_multipliers) {
   int new_size = 0;
-  for (const std::pair<RowIndex, double>& p : *lp_multipliers) {
-    const RowIndex row = p.first;
-    const Fractional lp_multi = p.second;
-    if (lp_multi > 0.0 && integer_lp_[row].ub_is_trivial) continue;
-    if (lp_multi < 0.0 && integer_lp_[row].lb_is_trivial) continue;
-    (*lp_multipliers)[new_size++] = p;
+  {
+    DeterministicTimer<{.scale = 9.1e-09, .offset = 3.0e-07}> timer(
+        time_limit_, lp_multipliers->size());
+    for (const std::pair<RowIndex, double>& p : *lp_multipliers) {
+      const RowIndex row = p.first;
+      const Fractional lp_multi = p.second;
+      if (lp_multi > 0.0 && integer_lp_[row].ub_is_trivial) continue;
+      if (lp_multi < 0.0 && integer_lp_[row].lb_is_trivial) continue;
+      (*lp_multipliers)[new_size++] = p;
+    }
   }
   lp_multipliers->resize(new_size);
 }
@@ -2535,7 +3598,7 @@ IntegerValue LinearProgrammingConstraint::ScaleMultipliers(
   }
   const int exp = std::ilogb(max_magnitude);
 
-  const int64_t overflow_cap = kint64max;
+  const int64_t overflow_cap = kMaxIntegerValue.value();
   if (ScalingCanOverflow(/*power=*/-exp, take_objective_into_account,
                          lp_multipliers, overflow_cap)) {
     ++num_scaling_issues_;
@@ -2565,11 +3628,16 @@ IntegerValue LinearProgrammingConstraint::ScaleMultipliers(
                           : 0;
   int64_t gcd = obj_scale;
   const double scaling_as_double = std::ldexp(1.0, power - exp);
-  for (const auto [row, double_coeff] : lp_multipliers) {
-    const IntegerValue coeff(std::round(double_coeff * scaling_as_double));
-    if (coeff != 0) {
-      gcd = std::gcd(gcd, std::abs(coeff.value()));
-      output->push_back({row, coeff});
+  {
+    DeterministicTimer<{.scale = 2.4e-08, .offset = 3.0e-07}> timer(
+        time_limit_, lp_multipliers.size());
+    for (const auto [row, double_coeff] : lp_multipliers) {
+      const IntegerValue coeff(
+          static_cast<int64_t>(std::round(double_coeff * scaling_as_double)));
+      if (coeff != 0) {
+        gcd = std::gcd(gcd, std::abs(coeff.value()));
+        output->push_back({row, coeff});
+      }
     }
   }
   if (gcd > 1) {
@@ -2584,194 +3652,420 @@ IntegerValue LinearProgrammingConstraint::ScaleMultipliers(
 template <bool check_overflow>
 bool LinearProgrammingConstraint::ComputeNewLinearConstraint(
     absl::Span<const std::pair<RowIndex, IntegerValue>> integer_multipliers,
-    ScatteredIntegerVector* scattered_vector, IntegerValue* upper_bound) const {
+    ScatteredIntegerVector* scattered_vector, absl::int128* upper_bound) const {
   // Initialize the new constraint.
   *upper_bound = 0;
   scattered_vector->ClearAndResize(extended_integer_variables_.size());
 
   // Compute the new constraint by taking the linear combination given by
   // integer_multipliers of the integer constraints in integer_lp_.
+  DeterministicTimer<{.scale = 5.7e-09, .offset = 3.1e-07}> timer(time_limit_);
+  uint64_t work2 = 0;
   for (const std::pair<RowIndex, IntegerValue>& term : integer_multipliers) {
     const RowIndex row = term.first;
     const IntegerValue multiplier = term.second;
     DCHECK_LT(row, integer_lp_.size());
+    if (multiplier == 0) continue;
 
     // Update the constraint.
+    work2 += IntegerLpRowCols(row).size();
     if (!scattered_vector->AddLinearExpressionMultiple<check_overflow>(
             multiplier, IntegerLpRowCols(row), IntegerLpRowCoeffs(row),
             infinity_norms_[row])) {
+      timer.Advance(work2);
       return false;
     }
 
     // Update the upper bound.
     const IntegerValue bound =
         multiplier > 0 ? integer_lp_[row].ub : integer_lp_[row].lb;
-    if (!AddProductTo(multiplier, bound, upper_bound)) return false;
+    if constexpr (check_overflow) {
+      if (!AddProductTo128(multiplier, bound, upper_bound)) {
+        timer.Advance(work2);
+        return false;
+      }
+    } else {
+      *upper_bound +=
+          absl::int128(multiplier.value()) * absl::int128(bound.value());
+    }
   }
+  timer.Advance(work2);
 
   return true;
 }
 
-// TODO(user): no need to update the multipliers.
-void LinearProgrammingConstraint::AdjustNewLinearConstraint(
-    std::vector<std::pair<glop::RowIndex, IntegerValue>>* integer_multipliers,
-    ScatteredIntegerVector* scattered_vector, IntegerValue* upper_bound) const {
-  const IntegerValue kMaxWantedCoeff(1e18);
-  bool adjusted = false;
-  for (std::pair<RowIndex, IntegerValue>& term : *integer_multipliers) {
-    const RowIndex row = term.first;
-    const IntegerValue multiplier = term.second;
-    if (multiplier == 0) continue;
+bool LinearProgrammingConstraint::AdjustSingleRow(
+    int idx, bool allow_sign_change, glop::ColIndex fixed_col,
+    absl::Span<const std::pair<glop::RowIndex, IntegerValue>>
+        integer_multipliers,
+    ScatteredIntegerVector* scattered_vector, IntegerValue* upper_bound,
+    bool* blocked_by_sign_change) const {
+  const IntegerValue kMaxWantedCoeff = kMaxIntegerValue - 1;
+  const RowIndex row = integer_multipliers[idx].first;
+  const IntegerValue initial_multiplier = integer_multipliers[idx].second;
+  if (initial_multiplier == 0 || infinity_norms_[row] == 0) return false;
+  const IntegerValue multiplier = tmp_adjust_multipliers_[idx];
 
-    // We will only allow change of the form "multiplier += to_add" with to_add
-    // in [-negative_limit, positive_limit].
-    //
-    // We do not want to_add * row to overflow.
-    IntegerValue negative_limit =
-        FloorRatio(kMaxWantedCoeff, infinity_norms_[row]);
-    IntegerValue positive_limit = negative_limit;
+  // We only allow changes of the form "multiplier += to_add" with to_add in
+  // [-neg_limit, pos_limit].
+  //
+  // We do not want to_add * row to overflow.
+  int64_t neg_limit = FloorRatio(kMaxWantedCoeff, infinity_norms_[row]).value();
+  int64_t pos_limit = neg_limit;
 
-    // Make sure we never change the sign of the multiplier, except if the
-    // row is an equality in which case we don't care.
-    if (integer_lp_[row].ub != integer_lp_[row].lb) {
-      if (multiplier > 0) {
-        negative_limit = std::min(negative_limit, multiplier);
-      } else {
-        positive_limit = std::min(positive_limit, -multiplier);
-      }
-    }
-
-    // Make sure upper_bound + to_add * row_bound never overflows.
-    const IntegerValue row_bound =
-        multiplier > 0 ? integer_lp_[row].ub : integer_lp_[row].lb;
-    if (row_bound != 0) {
-      const IntegerValue limit1 = FloorRatio(
-          std::max(IntegerValue(0), kMaxWantedCoeff - IntTypeAbs(*upper_bound)),
-          IntTypeAbs(row_bound));
-      const IntegerValue limit2 =
-          FloorRatio(kMaxWantedCoeff, IntTypeAbs(row_bound));
-      if ((*upper_bound > 0) == (row_bound > 0)) {  // Same sign.
-        positive_limit = std::min(positive_limit, limit1);
-        negative_limit = std::min(negative_limit, limit2);
-      } else {
-        negative_limit = std::min(negative_limit, limit1);
-        positive_limit = std::min(positive_limit, limit2);
-      }
-    }
-
-    // If we add the row to the scattered_vector, diff will indicate by how much
-    // |upper_bound - ImpliedLB(scattered_vector)| will change. That corresponds
-    // to increasing the multiplier by 1.
-    //
-    // At this stage, we are not sure computing sum coeff * bound will not
-    // overflow, so we use floating point numbers. It is fine to do so since
-    // this is not directly involved in the actual exact constraint generation:
-    // these variables are just used in an heuristic.
-    double common_diff = ToDouble(row_bound);
-    double positive_diff = 0.0;
-    double negative_diff = 0.0;
-
-    // TODO(user): we could relax a bit some of the condition and allow a sign
-    // change. It is just trickier to compute the diff when we allow such
-    // changes.
-    const LinearConstraintInternal& ct = integer_lp_[row];
-    for (int i = 0; i < ct.num_terms; ++i) {
-      const int index = ct.start_in_buffer + i;
-      const ColIndex col = integer_lp_cols_[index];
-      const IntegerValue coeff = integer_lp_coeffs_[index];
-      DCHECK_NE(coeff, 0);
-
-      // Moving a variable away from zero seems to improve the bound even
-      // if it reduces the number of non-zero. Note that this is because of
-      // this that positive_diff and negative_diff are not the same.
-      const IntegerValue current = (*scattered_vector)[col];
-      if (current == 0) {
-        const IntegerVariable var = integer_variables_[col.value()];
-        const IntegerValue lb = integer_trail_->LowerBound(var);
-        const IntegerValue ub = integer_trail_->UpperBound(var);
-        if (coeff > 0) {
-          positive_diff -= ToDouble(coeff) * ToDouble(lb);
-          negative_diff -= ToDouble(coeff) * ToDouble(ub);
-        } else {
-          positive_diff -= ToDouble(coeff) * ToDouble(ub);
-          negative_diff -= ToDouble(coeff) * ToDouble(lb);
-        }
-        continue;
-      }
-
-      // We don't want to change the sign of current (except if the variable is
-      // fixed, but in practice we should have removed any fixed variable, so we
-      // don't care here) or to have an overflow.
-      //
-      // Corner case:
-      //  - IntTypeAbs(current) can be larger than kMaxWantedCoeff!
-      //  - The code assumes that 2 * kMaxWantedCoeff do not overflow.
-      //
-      // Note that because we know that limit * abs_coeff will never overflow
-      // because we used infinity_norms_[row] above.
-      const IntegerValue abs_coeff = IntTypeAbs(coeff);
-      const IntegerValue current_magnitude = IntTypeAbs(current);
-      const IntegerValue overflow_threshold =
-          std::max(IntegerValue(0), kMaxWantedCoeff - current_magnitude);
-      if ((current > 0) == (coeff > 0)) {  // Same sign.
-        if (negative_limit * abs_coeff > current_magnitude) {
-          negative_limit = current_magnitude / abs_coeff;
-          if (positive_limit == 0 && negative_limit == 0) break;
-        }
-        if (positive_limit * abs_coeff > overflow_threshold) {
-          positive_limit = overflow_threshold / abs_coeff;
-          if (positive_limit == 0 && negative_limit == 0) break;
-        }
-      } else {
-        if (negative_limit * abs_coeff > overflow_threshold) {
-          negative_limit = overflow_threshold / abs_coeff;
-          if (positive_limit == 0 && negative_limit == 0) break;
-        }
-        if (positive_limit * abs_coeff > current_magnitude) {
-          positive_limit = current_magnitude / abs_coeff;
-          if (positive_limit == 0 && negative_limit == 0) break;
-        }
-      }
-
-      // This is how diff changes.
-      const IntegerVariable var = integer_variables_[col.value()];
-      const IntegerValue implied = current > 0
-                                       ? integer_trail_->LowerBound(var)
-                                       : integer_trail_->UpperBound(var);
-      if (implied != 0) {
-        common_diff -= ToDouble(coeff) * ToDouble(implied);
-      }
-    }
-
-    positive_diff += common_diff;
-    negative_diff += common_diff;
-
-    // Only add a multiple of this row if it tightens the final constraint.
-    // The positive_diff/negative_diff are supposed to be integers modulo the
-    // double precision, so we only add a multiple if they seem far away from
-    // zero.
-    IntegerValue to_add(0);
-    if (positive_diff <= -1.0 && positive_limit > 0) {
-      to_add = positive_limit;
-    }
-    if (negative_diff >= 1.0 && negative_limit > 0) {
-      // Pick this if it is better than the positive sign.
-      if (to_add == 0 ||
-          std::abs(ToDouble(negative_limit) * negative_diff) >
-              std::abs(ToDouble(positive_limit) * positive_diff)) {
-        to_add = -negative_limit;
-      }
-    }
-    if (to_add != 0) {
-      term.second += to_add;
-      *upper_bound += to_add * row_bound;
-      adjusted = true;
-      CHECK(scattered_vector
-                ->AddLinearExpressionMultiple</*check_overflow=*/false>(
-                    to_add, IntegerLpRowCols(row), IntegerLpRowCoeffs(row),
-                    infinity_norms_[row]));
+  // Make sure we never change the sign of the multiplier (relative to
+  // initial_multiplier), except if the row is an equality in which case we
+  // don't care.
+  const LinearConstraintInternal& ct = integer_lp_[row];
+  const bool use_ub = initial_multiplier > 0;
+  if (ct.ub != ct.lb) {
+    if (use_ub) {
+      neg_limit = std::min(neg_limit, std::max<int64_t>(0, multiplier.value()));
+    } else {
+      pos_limit =
+          std::min(pos_limit, std::max<int64_t>(0, -multiplier.value()));
     }
   }
+
+  // Make sure multiplier + to_add never overflows.
+  if (multiplier > 0) {
+    pos_limit = std::min(
+        pos_limit,
+        std::max<int64_t>(0, kMaxWantedCoeff.value() - multiplier.value()));
+  } else if (multiplier < 0) {
+    neg_limit = std::min(
+        neg_limit,
+        std::max<int64_t>(0, kMaxWantedCoeff.value() + multiplier.value()));
+  }
+
+  // Make sure upper_bound + to_add * row_bound never overflows.
+  const IntegerValue row_bound = use_ub ? ct.ub : ct.lb;
+  if (row_bound != 0) {
+    const int64_t abs_row_bound = std::abs(row_bound.value());
+    const int64_t max_step = kMaxWantedCoeff.value() / abs_row_bound;
+    pos_limit = std::min(pos_limit, max_step);
+    neg_limit = std::min(neg_limit, max_step);
+    if (*upper_bound != 0) {
+      const int64_t same_sign_limit =
+          std::max<int64_t>(
+              0, kMaxWantedCoeff.value() - std::abs(upper_bound->value())) /
+          abs_row_bound;
+      if ((*upper_bound > 0) == (row_bound > 0)) {  // Same sign.
+        pos_limit = std::min(pos_limit, same_sign_limit);
+      } else {
+        neg_limit = std::min(neg_limit, same_sign_limit);
+      }
+    }
+  }
+  if (pos_limit == 0 && neg_limit == 0) return false;
+
+  // Largest step in each direction that does not flip the sign of any non-fixed
+  // column's coefficient in scattered_vector.
+  int64_t pos_no_flip = pos_limit;
+  int64_t neg_no_flip = neg_limit;
+
+  // If we add the row to scattered_vector (increasing multiplier by 1),
+  // positive_diff indicates by how much upper_bound -
+  // ImpliedLB(scattered_vector) changes before any non-zero column coefficient
+  // flips sign; -negative_diff is the analogous change when decreasing
+  // multiplier by 1. Because !PossibleOverflow() holds on every LP row, all
+  // sums of coeff * bound fit in absl::int128 without overflow.
+  //
+  // Columns with 0 < |current| < |coeff| flip sign already on the first unit
+  // step (q = 0); their extra slack jump on step 1 and slope increase for
+  // steps > 1 are accumulated in *_q0_partial and *_q0_full.
+  absl::int128 common_diff = absl::int128(row_bound.value());
+  absl::int128 positive_diff = 0;
+  absl::int128 negative_diff = 0;
+  absl::int128 pos_q0_partial = 0;
+  absl::int128 pos_q0_full = 0;
+  absl::int128 neg_q0_partial = 0;
+  absl::int128 neg_q0_full = 0;
+  bool has_pos_kinks = false;
+  bool has_neg_kinks = false;
+
+  const int num_terms = ct.num_terms;
+  const ColIndex* const cols = integer_lp_cols_.data() + ct.start_in_buffer;
+  const IntegerValue* const coeffs =
+      integer_lp_coeffs_.data() + ct.start_in_buffer;
+  const ColBounds* const cached_bounds = tmp_col_bounds_.data();
+  const int64_t max_wanted = kMaxWantedCoeff.value();
+
+  DeterministicTimer<{.scale = 1.6e-08, .offset = 1.5e-09}> timer(time_limit_,
+                                                                  num_terms);
+  for (int i = 0; i < num_terms; ++i) {
+    const ColIndex col = cols[i];
+    if (col == fixed_col) return false;
+    const int64_t coeff = coeffs[i].value();
+    DCHECK_NE(coeff, 0);
+
+    const int64_t lb = cached_bounds[col.value()].lb;
+    const int64_t ub = cached_bounds[col.value()].ub;
+
+    // Moving a variable away from zero can still improve the bound even if it
+    // increases the number of non-zeros. Note that because of current == 0,
+    // positive_diff and negative_diff are not the same.
+    const int64_t current = (*scattered_vector)[col].value();
+    if (current == 0) {
+      if (coeff > 0) {
+        positive_diff -= absl::int128(coeff) * absl::int128(lb);
+        negative_diff -= absl::int128(coeff) * absl::int128(ub);
+      } else {
+        positive_diff -= absl::int128(coeff) * absl::int128(ub);
+        negative_diff -= absl::int128(coeff) * absl::int128(lb);
+      }
+      continue;
+    }
+
+    // Bound the step so (*scattered_vector)[col] stays within kMaxWantedCoeff,
+    // and either forbid changing the sign of current (when !allow_sign_change,
+    // except if lb == ub where the variable is fixed) or track sign-change
+    // kinks.
+    //
+    // Corner cases:
+    //  - std::abs(current) can be larger than kMaxWantedCoeff!
+    //  - pos_limit * abs_coeff and neg_limit * abs_coeff never overflow int64_t
+    //    because both limits were initialized using infinity_norms_[row] above.
+    const int64_t abs_coeff = std::abs(coeff);
+    const int64_t abs_current = std::abs(current);
+    const int64_t overflow_threshold =
+        std::max<int64_t>(0, max_wanted - abs_current);
+
+    if ((current > 0) == (coeff > 0)) {  // Same sign.
+      if (pos_limit * abs_coeff > overflow_threshold) {
+        pos_limit = overflow_threshold / abs_coeff;
+        pos_no_flip = std::min(pos_no_flip, pos_limit);
+        if (pos_limit == 0 && neg_limit == 0) return false;
+      }
+      if (lb != ub) {
+        if (abs_current < abs_coeff) {
+          // Subtracting coeff flips the sign of current on step 1 (q = 0).
+          neg_no_flip = 0;
+          const absl::int128 width = absl::int128(ub) - absl::int128(lb);
+          neg_q0_partial += absl::int128(abs_coeff - abs_current) * width;
+          neg_q0_full += absl::int128(abs_coeff) * width;
+        } else if (!allow_sign_change) {
+          if (neg_no_flip * abs_coeff > abs_current) {
+            neg_no_flip = abs_current / abs_coeff;
+          }
+        } else if (neg_limit * abs_coeff > abs_current) {
+          has_neg_kinks = true;
+        }
+      }
+    } else {
+      if (neg_limit * abs_coeff > overflow_threshold) {
+        neg_limit = overflow_threshold / abs_coeff;
+        neg_no_flip = std::min(neg_no_flip, neg_limit);
+        if (pos_limit == 0 && neg_limit == 0) return false;
+      }
+      if (lb != ub) {
+        if (abs_current < abs_coeff) {
+          // Adding coeff flips the sign of current on step 1 (q = 0).
+          pos_no_flip = 0;
+          const absl::int128 width = absl::int128(ub) - absl::int128(lb);
+          pos_q0_partial += absl::int128(abs_coeff - abs_current) * width;
+          pos_q0_full += absl::int128(abs_coeff) * width;
+        } else if (!allow_sign_change) {
+          if (pos_no_flip * abs_coeff > abs_current) {
+            pos_no_flip = abs_current / abs_coeff;
+          }
+        } else if (pos_limit * abs_coeff > abs_current) {
+          has_pos_kinks = true;
+        }
+      }
+    }
+
+    // This is how diff changes while current keeps its sign.
+    const int64_t implied = current > 0 ? lb : ub;
+    if (implied != 0) {
+      common_diff -= absl::int128(coeff) * absl::int128(implied);
+    }
+  }
+
+  positive_diff += common_diff;
+  negative_diff += common_diff;
+
+  // Only add a multiple of this row if it strictly tightens the constraint
+  // slack upper_bound - ImpliedLB(scattered_vector). Because lb <= ub on every
+  // column, negative_diff <= positive_diff, so at most one direction (+1 or -1)
+  // can improve the slack:
+  //  - When !allow_sign_change, the slack is linear on [0, *_no_flip], so the
+  //    best step is *_no_flip (and if *_no_flip == 0, we record whether a q = 0
+  //    sign flip would still tighten the constraint for a later pass).
+  //  - When allow_sign_change, we check that step 1 still improves slack after
+  //    any q = 0 sign flips, and compute the slope for steps > 1.
+  int64_t dir = 0;
+  int64_t limit = 0;
+  absl::int128 slope = 0;
+  bool has_kinks = false;
+  if (positive_diff < 0 && pos_limit > 0) {
+    if (!allow_sign_change) {
+      if (pos_no_flip == 0) {
+        if (positive_diff + pos_q0_partial < 0) *blocked_by_sign_change = true;
+        return false;
+      }
+      dir = 1;
+      limit = pos_no_flip;
+    } else {
+      if (positive_diff + pos_q0_partial >= 0) return false;
+      dir = 1;
+      limit = pos_limit;
+      slope = positive_diff + pos_q0_full;
+      has_kinks = has_pos_kinks;
+    }
+  } else if (negative_diff > 0 && neg_limit > 0) {
+    if (!allow_sign_change) {
+      if (neg_no_flip == 0) {
+        if (-negative_diff + neg_q0_partial < 0) *blocked_by_sign_change = true;
+        return false;
+      }
+      dir = -1;
+      limit = neg_no_flip;
+    } else {
+      if (-negative_diff + neg_q0_partial >= 0) return false;
+      dir = -1;
+      limit = neg_limit;
+      slope = -negative_diff + neg_q0_full;
+      has_kinks = has_neg_kinks;
+    }
+  } else {
+    return false;
+  }
+
+  // When allow_sign_change is true, slack(step) is convex and piecewise-linear
+  // on [1, limit]. Each column opposing d = dir * coeff with |current| >= |d|
+  // crosses zero between q = |current| / |d| and q + 1 (with r = |current| %
+  // |d|), increasing the unit-step slack change from q to q + 1 by partial_jump
+  // = (|d| - r) * (ub - lb), and the slope for steps > q + 1 by full_jump = |d|
+  // * (ub - lb). Sorting kinks by q and sweeping until the marginal change
+  // becomes >= 0 finds the exact integer minimizer on [1, limit].
+  int64_t best_step = limit;
+  if (allow_sign_change) {
+    if (slope >= 0 || limit == 1) {
+      best_step = 1;
+    } else if (has_kinks) {
+      tmp_kinks_.clear();
+      for (int i = 0; i < num_terms; ++i) {
+        const ColIndex col = cols[i];
+        const int64_t current = (*scattered_vector)[col].value();
+        if (current == 0) continue;
+        const int64_t d = dir * coeffs[i].value();
+        if ((current > 0) == (d > 0)) continue;
+
+        const int64_t abs_current = std::abs(current);
+        const int64_t abs_d = std::abs(d);
+        if (abs_current < abs_d || abs_current >= limit * abs_d) continue;
+
+        const int64_t lb = cached_bounds[col.value()].lb;
+        const int64_t ub = cached_bounds[col.value()].ub;
+        if (lb == ub) continue;
+
+        const int64_t q = abs_current / abs_d;
+        const int64_t r = abs_current % abs_d;
+        const absl::int128 width = absl::int128(ub) - absl::int128(lb);
+        tmp_kinks_.push_back(
+            {q, absl::int128(abs_d - r) * width, absl::int128(abs_d) * width});
+      }
+      if (!tmp_kinks_.empty()) {
+        std::sort(
+            tmp_kinks_.begin(), tmp_kinks_.end(),
+            [](const AdjustKink& a, const AdjustKink& b) { return a.q < b.q; });
+        for (int i = 0; i < tmp_kinks_.size();) {
+          const int64_t q = tmp_kinks_[i].q;
+          absl::int128 group_partial = 0;
+          absl::int128 group_full = 0;
+          while (i < tmp_kinks_.size() && tmp_kinks_[i].q == q) {
+            group_partial += tmp_kinks_[i].partial_jump;
+            group_full += tmp_kinks_[i].full_jump;
+            ++i;
+          }
+          if (slope + group_partial >= 0) {
+            best_step = q;
+            break;
+          }
+          slope += group_full;
+          if (slope >= 0) {
+            best_step = q + 1;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Apply the multiplier adjustment to both upper_bound and scattered_vector.
+  const IntegerValue to_add(dir * best_step);
+  if (to_add == 0) return false;
+  tmp_adjust_multipliers_[idx] += to_add;
+  *upper_bound += to_add * row_bound;
+  timer.Advance(num_terms);
+  scattered_vector->AddLinearExpressionMultiple</*check_overflow=*/false>(
+      to_add, IntegerLpRowCols(row), IntegerLpRowCoeffs(row),
+      infinity_norms_[row]);
+  return true;
+}
+
+void LinearProgrammingConstraint::AdjustNewLinearConstraint(
+    absl::Span<const std::pair<glop::RowIndex, IntegerValue>>
+        integer_multipliers,
+    ScatteredIntegerVector* scattered_vector, IntegerValue* upper_bound,
+    glop::ColIndex fixed_col) const {
+  const int num_rows = integer_multipliers.size();
+  if (num_rows == 0) return;
+
+  tmp_adjust_multipliers_.resize(num_rows);
+  for (int idx = 0; idx < num_rows; ++idx) {
+    tmp_adjust_multipliers_[idx] = integer_multipliers[idx].second;
+  }
+
+  const int num_cols = integer_variables_.size();
+  tmp_col_bounds_.resize(num_cols);
+  const IntegerVariable* const vars = integer_variables_.data();
+  ColBounds* const bounds = tmp_col_bounds_.data();
+  for (int c = 0; c < num_cols; ++c) {
+    const IntegerVariable var = vars[c];
+    bounds[c] = {integer_trail_->LowerBound(var).value(),
+                 integer_trail_->UpperBound(var).value()};
+  }
+
+  // Pass 0 tightens coefficients toward zero without crossing zero, avoiding
+  // premature overshoot on coarse rows before finer rows have had a chance to
+  // cancel residuals.
+  bool adjusted = false;
+  int first_sign_change_row = -1;
+  for (int idx = 0; idx < num_rows; ++idx) {
+    bool blocked_by_sign_change = false;
+    if (AdjustSingleRow(idx, /*allow_sign_change=*/false, fixed_col,
+                        integer_multipliers, scattered_vector, upper_bound,
+                        &blocked_by_sign_change)) {
+      adjusted = true;
+    } else if (!adjusted && first_sign_change_row == -1 &&
+               blocked_by_sign_change) {
+      first_sign_change_row = idx;
+    }
+  }
+
+  if (!adjusted && first_sign_change_row == -1) return;
+
+  // Subsequent passes allow sign changes via exact 1D convex piecewise-linear
+  // minimization to resolve sub-row-coefficient rounding residuals and
+  // inter-row coupling.
+  const int pass1_start = adjusted ? 0 : first_sign_change_row;
+  for (int pass = 0; pass < 2; ++pass) {
+    bool adjusted_in_pass = false;
+    const int start = (pass == 0) ? pass1_start : 0;
+    for (int idx = start; idx < num_rows; ++idx) {
+      bool unused = false;
+      if (AdjustSingleRow(idx, /*allow_sign_change=*/true, fixed_col,
+                          integer_multipliers, scattered_vector, upper_bound,
+                          &unused)) {
+        adjusted = true;
+        adjusted_in_pass = true;
+      }
+    }
+    if (!adjusted_in_pass) break;
+  }
+
   if (adjusted) ++num_adjusts_;
 }
 
@@ -2834,10 +4128,15 @@ bool LinearProgrammingConstraint::PropagateExactLpReason() {
   // TODO(user): Provide and use a sparse API in Glop to get the duals.
   const RowIndex num_rows = simplex_.GetProblemNumRows();
   tmp_lp_multipliers_.clear();
-  for (RowIndex row(0); row < num_rows; ++row) {
-    const double value = -simplex_.GetDualValue(row);
-    if (std::abs(value) < kZeroTolerance) continue;
-    tmp_lp_multipliers_.push_back({row, scaler_.UnscaleDualValue(row, value)});
+  {
+    DeterministicTimer<{.scale = 5.9e-09, .offset = 1.0e-09}> timer(
+        time_limit_, num_rows.value());
+    for (RowIndex row(0); row < num_rows; ++row) {
+      const double value = -simplex_.GetDualValue(row);
+      if (std::abs(value) < kZeroTolerance) continue;
+      tmp_lp_multipliers_.push_back(
+          {row, scaler_.UnscaleDualValue(row, value)});
+    }
   }
 
   // In this case, the LP lower bound matches the basic objective "constraint"
@@ -2868,14 +4167,16 @@ bool LinearProgrammingConstraint::PropagateExactLpReason() {
       ScaleMultipliers(tmp_lp_multipliers_, take_objective_into_account,
                        &tmp_integer_multipliers_);
   if (tmp_integer_multipliers_.empty()) {
-    VLOG(1) << simplex_.GetProblemStatus();
-    VLOG(1) << "Issue while computing the exact LP reason. Aborting.";
+    ++num_exact_lp_reason_aborts_;
+    VLOG(2) << simplex_.GetProblemStatus();
+    VLOG(2) << "Issue while computing the exact LP reason. Aborting.";
     return true;
   }
 
-  IntegerValue rc_ub;
-  CHECK(ComputeNewLinearConstraint</*check_overflow=*/false>(
-      tmp_integer_multipliers_, &tmp_scattered_vector_, &rc_ub));
+  absl::int128 rc_ub_128;
+  ComputeNewLinearConstraint</*check_overflow=*/false>(
+      tmp_integer_multipliers_, &tmp_scattered_vector_, &rc_ub_128);
+  IntegerValue rc_ub = NarrowToIntegerValue(rc_ub_128);
 
   std::optional<std::pair<IntegerVariable, IntegerValue>> extra_term =
       std::nullopt;
@@ -2886,14 +4187,18 @@ bool LinearProgrammingConstraint::PropagateExactLpReason() {
     // TODO(user): Maybe avoid this conversion.
     tmp_cols_.clear();
     tmp_coeffs_.clear();
-    for (const auto [col, coeff] : integer_objective_) {
-      tmp_cols_.push_back(col);
-      tmp_coeffs_.push_back(coeff);
+    {
+      DeterministicTimer<{.scale = 1.7e-08, .offset = 4.0e-08}> timer(
+          time_limit_, integer_objective_.size());
+      for (const auto [col, coeff] : integer_objective_) {
+        tmp_cols_.push_back(col);
+        tmp_coeffs_.push_back(coeff);
+      }
+      tmp_scattered_vector_
+          .AddLinearExpressionMultiple</*check_overflow=*/false>(
+              obj_scale, tmp_cols_, tmp_coeffs_, objective_infinity_norm_);
     }
-    CHECK(tmp_scattered_vector_
-              .AddLinearExpressionMultiple</*check_overflow=*/false>(
-                  obj_scale, tmp_cols_, tmp_coeffs_, objective_infinity_norm_));
-    CHECK(AddProductTo(-obj_scale, integer_objective_offset_, &rc_ub));
+    rc_ub -= obj_scale * integer_objective_offset_;
 
     // This will need to be added to the final constraint.
     extra_term = {objective_cp_, -obj_scale};
@@ -2909,28 +4214,36 @@ bool LinearProgrammingConstraint::PropagateExactLpReason() {
           integer_variables_[col.value()] == PositiveVariable(objective_cp_)) {
         extra_term = std::nullopt;
 
-        // Otherwise we should have objective_cp_is_part_of_lp_.
-        CHECK(!VariableIsPositive(objective_cp_));
-        if (!tmp_scattered_vector_.Add(col, obj_scale)) {
+        const IntegerValue coeff =
+            VariableIsPositive(objective_cp_) ? -obj_scale : obj_scale;
+        if (!tmp_scattered_vector_.Add(col, coeff)) {
           return true;  // Overflow: abort.
         }
       }
     }
   }
 
-  // TODO(user): It seems when the LP has a single variable and the equation is
-  // obj >= lower_bound, this removes it ? For now we disable this if the
-  // objective variable is part of the LP (i.e. single objective).
-  if (take_objective_into_account) {
-    AdjustNewLinearConstraint(&tmp_integer_multipliers_, &tmp_scattered_vector_,
-                              &rc_ub);
+  glop::ColIndex fixed_obj_col = glop::kInvalidCol;
+  if (extra_term == std::nullopt &&
+      PositiveVariable(objective_cp_) < mirror_lp_variable_.size()) {
+    const ColIndex col = mirror_lp_variable_[PositiveVariable(objective_cp_)];
+    if (col != glop::kInvalidCol && col < integer_variables_.size() &&
+        integer_variables_[col.value()] == PositiveVariable(objective_cp_)) {
+      fixed_obj_col = col;
+    }
   }
+  AdjustNewLinearConstraint(tmp_integer_multipliers_, &tmp_scattered_vector_,
+                            &rc_ub, fixed_obj_col);
 
   // Create the IntegerSumLE that will allow to propagate the objective and more
   // generally do the reduced cost fixing.
-  LinearConstraint explanation =
-      tmp_scattered_vector_.ConvertToLinearConstraint(
-          extended_integer_variables_, rc_ub, extra_term);
+  LinearConstraint explanation;
+  {
+    DeterministicTimer<{.scale = 8.0e-09, .offset = 2.8e-07}> timer(
+        time_limit_, tmp_scattered_vector_.num_non_zeros());
+    explanation = tmp_scattered_vector_.ConvertToLinearConstraint(
+        extended_integer_variables_, rc_ub, extra_term);
+  }
 
   // Corner case where prevent overflow removed all terms.
   if (explanation.num_terms == 0) {
@@ -2958,23 +4271,52 @@ bool LinearProgrammingConstraint::PropagateExactDualRay() {
   ScaleMultipliers(tmp_lp_multipliers_, /*take_objective_into_account=*/false,
                    &tmp_integer_multipliers_);
   if (tmp_integer_multipliers_.empty()) {
-    VLOG(1) << "Issue while computing the exact dual ray reason. Aborting.";
+    ++num_exact_dual_ray_reason_aborts_;
+    VLOG(2) << "Issue while computing the exact dual ray reason. Aborting.";
     return true;
   }
 
-  IntegerValue new_constraint_ub;
-  CHECK(ComputeNewLinearConstraint</*check_overflow=*/false>(
-      tmp_integer_multipliers_, &tmp_scattered_vector_, &new_constraint_ub));
+  absl::int128 new_constraint_ub_128;
+  ComputeNewLinearConstraint</*check_overflow=*/false>(
+      tmp_integer_multipliers_, &tmp_scattered_vector_, &new_constraint_ub_128);
+  IntegerValue new_constraint_ub = NarrowToIntegerValue(new_constraint_ub_128);
 
-  AdjustNewLinearConstraint(&tmp_integer_multipliers_, &tmp_scattered_vector_,
+  AdjustNewLinearConstraint(tmp_integer_multipliers_, &tmp_scattered_vector_,
                             &new_constraint_ub);
 
-  LinearConstraint explanation =
-      tmp_scattered_vector_.ConvertToLinearConstraint(
+  LinearConstraint explanation;
+  {
+    DeterministicTimer<{.scale = 5.7e-09, .offset = 1.0e-09}> timer(
+        time_limit_, tmp_scattered_vector_.num_non_zeros());
+    explanation = tmp_scattered_vector_.ConvertToLinearConstraint(
+        extended_integer_variables_, new_constraint_ub);
+  }
+
+  // Unlike PropagateExactLpReason(), a dual ray has no objective term anchoring
+  // its scale: if exact slack is positive (e.g. due to floating-point simplex
+  // tolerances), minimizing ub - ImpliedLB can scale all multipliers to zero
+  // and erase all unfixed variables instead of propagating bounds.
+  if (absl::int128(explanation.ub.value()) >=
+      GetImpliedLowerBound(explanation)) {
+    bool has_unfixed_var = false;
+    for (int i = 0; i < explanation.num_terms; ++i) {
+      if (!integer_trail_->IsFixed(explanation.vars[i])) {
+        has_unfixed_var = true;
+        break;
+      }
+    }
+    if (!has_unfixed_var) {
+      ComputeNewLinearConstraint</*check_overflow=*/false>(
+          tmp_integer_multipliers_, &tmp_scattered_vector_,
+          &new_constraint_ub_128);
+      new_constraint_ub = NarrowToIntegerValue(new_constraint_ub_128);
+      explanation = tmp_scattered_vector_.ConvertToLinearConstraint(
           extended_integer_variables_, new_constraint_ub);
+    }
+  }
 
   std::string message;
-  if (VLOG_IS_ON(1)) {
+  if (VLOG_IS_ON(2)) {
     // Unfortunately, we need to set this up before we std::move() it.
     message = absl::StrCat("LP exact dual ray not infeasible,",
                            " implied_lb: ", GetImpliedLowerBound(explanation),
@@ -2984,20 +4326,35 @@ bool LinearProgrammingConstraint::PropagateExactDualRay() {
   // This should result in a conflict if the precision is good enough.
   if (!PropagateLpConstraint(std::move(explanation))) return false;
 
-  VLOG(1) << message;
+  ++num_exact_dual_ray_not_infeasible_;
+  VLOG(2) << message;
   return true;
 }
 
-int64_t LinearProgrammingConstraint::CalculateDegeneracy() {
-  int num_non_basic_with_zero_rc = 0;
+int64_t LinearProgrammingConstraint::CalculateDegeneracy(int64_t* num_cols) {
+  int64_t num_non_basic = 0;
+  int64_t num_non_basic_with_zero_rc = 0;
   const auto reduced_costs = simplex_.GetReducedCosts().const_view();
-  for (const glop::ColIndex i : simplex_.GetNotBasicBitRow()) {
-    if (reduced_costs[i] == 0.0) {
-      num_non_basic_with_zero_rc++;
+  int num_checked = 0;
+  {
+    DeterministicTimer<{.scale = 7.3e-09, .offset = 5.2e-07}> timer(
+        time_limit_);
+    for (const glop::ColIndex i : simplex_.GetNotBasicBitRow()) {
+      ++num_checked;
+      if (simplex_.GetVariableStatus(i) == glop::VariableStatus::FIXED_VALUE) {
+        continue;
+      }
+      ++num_non_basic;
+      if (reduced_costs[i] == 0.0) {
+        ++num_non_basic_with_zero_rc;
+      }
     }
+    timer.Advance(num_checked);
   }
-  const int64_t num_cols = simplex_.GetProblemNumCols().value();
-  is_degenerate_ = num_non_basic_with_zero_rc >= 0.3 * num_cols;
+  const int64_t active_cols =
+      num_non_basic + simplex_.GetProblemNumRows().value();
+  if (num_cols != nullptr) *num_cols = active_cols;
+  is_degenerate_ = num_non_basic_with_zero_rc >= 0.3 * active_cols;
   return num_non_basic_with_zero_rc;
 }
 
@@ -3065,22 +4422,26 @@ void LinearProgrammingConstraint::UpdateAverageReducedCosts() {
   }
 
   // Accumulate reduced costs of all unassigned variables.
-  for (int i = 0; i < num_vars; i++) {
-    const IntegerVariable var = integer_variables_[i];
+  {
+    DeterministicTimer<{.scale = 6.9e-09, .offset = 3.4e-07}> timer(time_limit_,
+                                                                    num_vars);
+    for (int i = 0; i < num_vars; i++) {
+      const IntegerVariable var = integer_variables_[i];
 
-    // Skip fixed variables.
-    if (integer_trail_->IsFixed(var)) continue;
+      // Skip fixed variables.
+      if (integer_trail_->IsFixed(var)) continue;
 
-    // Skip reduced costs that are zero or close.
-    const double rc = lp_reduced_cost_[i];
-    if (std::abs(rc) < kCpEpsilon) continue;
+      // Skip reduced costs that are zero or close.
+      const double rc = lp_reduced_cost_[i];
+      if (std::abs(rc) < kCpEpsilon) continue;
 
-    if (rc < 0.0) {
-      sum_cost_down_[i] -= rc;
-      num_cost_down_[i]++;
-    } else {
-      sum_cost_up_[i] += rc;
-      num_cost_up_[i]++;
+      if (rc < 0.0) {
+        sum_cost_down_[i] -= rc;
+        num_cost_down_[i]++;
+      } else {
+        sum_cost_up_[i] += rc;
+        num_cost_up_[i]++;
+      }
     }
   }
 
@@ -3093,28 +4454,37 @@ void LinearProgrammingConstraint::UpdateAverageReducedCosts() {
   // Cache the new score (higher is better) using the average reduced costs
   // as a signal.
   positions_by_decreasing_rc_score_.clear();
-  for (int i = 0; i < num_vars; i++) {
-    // If only one direction exists, we take its value divided by 2, so that
-    // such variable should have a smaller cost than the min of the two sides
-    // except if one direction has a really high reduced cost.
-    const double a_up =
-        num_cost_up_[i] > 0 ? sum_cost_up_[i] / num_cost_up_[i] : 0.0;
-    const double a_down =
-        num_cost_down_[i] > 0 ? sum_cost_down_[i] / num_cost_down_[i] : 0.0;
-    if (num_cost_down_[i] > 0 && num_cost_up_[i] > 0) {
-      rc_scores_[i] = std::min(a_up, a_down);
-    } else {
-      rc_scores_[i] = 0.5 * (a_down + a_up);
-    }
+  {
+    DeterministicTimer<{.scale = 1.3e-08, .offset = 9.3e-07}> timer(time_limit_,
+                                                                    num_vars);
+    for (int i = 0; i < num_vars; i++) {
+      // If only one direction exists, we take its value divided by 2, so that
+      // such variable should have a smaller cost than the min of the two sides
+      // except if one direction has a really high reduced cost.
+      const double a_up =
+          num_cost_up_[i] > 0 ? sum_cost_up_[i] / num_cost_up_[i] : 0.0;
+      const double a_down =
+          num_cost_down_[i] > 0 ? sum_cost_down_[i] / num_cost_down_[i] : 0.0;
+      if (num_cost_down_[i] > 0 && num_cost_up_[i] > 0) {
+        rc_scores_[i] = std::min(a_up, a_down);
+      } else {
+        rc_scores_[i] = 0.5 * (a_down + a_up);
+      }
 
-    // We ignore scores of zero (i.e. no data) and will follow the default
-    // search heuristic if all variables are like this.
-    if (rc_scores_[i] > 0.0) {
-      positions_by_decreasing_rc_score_.push_back({-rc_scores_[i], i});
+      // We ignore scores of zero (i.e. no data) and will follow the default
+      // search heuristic if all variables are like this.
+      if (rc_scores_[i] > 0.0) {
+        positions_by_decreasing_rc_score_.push_back({-rc_scores_[i], i});
+      }
     }
   }
-  std::sort(positions_by_decreasing_rc_score_.begin(),
-            positions_by_decreasing_rc_score_.end());
+  {
+    const size_t n = positions_by_decreasing_rc_score_.size();
+    DeterministicTimer<{.scale = 6.7e-09, .offset = 1.6e-07}> timer(
+        time_limit_, n * absl::bit_width(n));
+    std::sort(positions_by_decreasing_rc_score_.begin(),
+              positions_by_decreasing_rc_score_.end());
+  }
 }
 
 std::function<IntegerLiteral()>
@@ -3132,6 +4502,9 @@ IntegerLiteral LinearProgrammingConstraint::LPReducedCostAverageDecision() {
     const int index = positions_by_decreasing_rc_score_[i].second;
     const IntegerVariable var = integer_variables_[index];
     if (integer_trail_->IsFixed(var)) continue;
+    if (index < is_continuous_col_.size() && is_continuous_col_[index]) {
+      continue;
+    }
     selected_index = index;
     rev_rc_start_ = i;
     break;

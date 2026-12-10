@@ -562,6 +562,257 @@ TEST(IsAfterCumulativeTest, BasicCase2) {
                                     /*expected_end_min=*/6));
 }
 
+// Regression test for https://github.com/google/or-tools/issues/5704.
+// When an optional task has demand > capacity_max, the conflict explanation in
+// CumulativeDualFeasibleEnergyConstraint must include the task's presence
+// literal so the solver infers absence rather than global UNSAT.
+TEST(CumulativeDualFeasibleEnergyTest,
+     OversizedOptionalTaskConflictUsesPresence) {
+  Model model;
+  const Literal present(model.Add(NewBooleanVariable()), true);
+  const IntervalVariable optional_task =
+      model.Add(NewOptionalInterval(0, 10, 1, present));
+  const IntervalVariable task = model.Add(NewInterval(0, 10, 1));
+
+  SchedulingConstraintHelper* helper =
+      model.GetOrCreate<IntervalsRepository>()->GetOrCreateHelper(
+          /*enforcement_literals=*/{}, {optional_task, task});
+  auto* demands = new SchedulingDemandHelper(
+      {AffineExpression(IntegerValue(6)), AffineExpression(IntegerValue(2))},
+      helper, &model);
+  model.TakeOwnership(demands);
+
+  AddCumulativeOverloadCheckerDff(AffineExpression(IntegerValue(5)), helper,
+                                  demands, &model);
+
+  auto* sat = model.GetOrCreate<SatSolver>();
+  ASSERT_TRUE(sat->Propagate());
+
+  // The optional task cannot be present, but the model remains feasible when it
+  // is absent.
+  (void)sat->EnqueueDecisionAndBackjumpOnConflict(present);
+  EXPECT_FALSE(sat->ModelIsUnsat());
+  EXPECT_TRUE(model.GetOrCreate<Trail>()->Assignment().LiteralIsFalse(present));
+}
+
+int64_t PropagateIsAfterCumulative(absl::Span<const CumulativeTasks> tasks,
+                                   absl::Span<const int64_t> offsets,
+                                   int64_t capacity_max,
+                                   int64_t var_upper_bound) {
+  Model model;
+  IntegerTrail* integer_trail = model.GetOrCreate<IntegerTrail>();
+  PrecedencesPropagator* precedences =
+      model.GetOrCreate<PrecedencesPropagator>();
+
+  const int num_tasks = tasks.size();
+  std::vector<IntervalVariable> interval_vars(num_tasks);
+  std::vector<AffineExpression> demands(num_tasks);
+  const AffineExpression capacity =
+      AffineExpression(integer_trail->AddIntegerVariable(
+          IntegerValue(capacity_max), IntegerValue(capacity_max)));
+
+  std::vector<int> subtasks(num_tasks);
+  std::vector<IntegerValue> integer_offsets(num_tasks);
+  for (int t = 0; t < num_tasks; ++t) {
+    interval_vars[t] = model.Add(
+        NewInterval(tasks[t].min_start, tasks[t].max_end, tasks[t].duration));
+    demands[t] = AffineExpression(IntegerValue(tasks[t].demand));
+    subtasks[t] = t;
+    integer_offsets[t] = IntegerValue(offsets[t]);
+  }
+  EXPECT_TRUE(precedences->Propagate());
+
+  auto* repo = model.GetOrCreate<IntervalsRepository>();
+  SchedulingConstraintHelper* helper =
+      repo->GetOrCreateHelper(/*enforcement_literals=*/{}, interval_vars);
+  SchedulingDemandHelper* demands_helper =
+      new SchedulingDemandHelper(demands, helper, &model);
+  model.TakeOwnership(demands_helper);
+
+  const IntegerVariable var = integer_trail->AddIntegerVariable(
+      IntegerValue(0), IntegerValue(var_upper_bound));
+  CumulativeIsAfterSubsetConstraint* propag =
+      new CumulativeIsAfterSubsetConstraint(var, capacity, subtasks,
+                                            integer_offsets, helper,
+                                            demands_helper, &model);
+  propag->RegisterWith(model.GetOrCreate<GenericLiteralWatcher>());
+  model.TakeOwnership(propag);
+
+  EXPECT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
+  return integer_trail->LowerBound(var).value();
+}
+
+// Regression test for https://github.com/google/or-tools/issues/5705.
+// Scaling demands and capacity by kDemandScale so total energy exceeds int64_t
+// must yield the exact same bound as the unscaled instance.
+TEST(IsAfterCumulativeTest, EnergyOverflowMatchesScaledDown) {
+  std::mt19937_64 rng(42);
+  // Keep sum(demands) * kDemandScale <= 5 * 20000 * 2e13 = 2e18 < kint64max / 2
+  // (respecting ValidateCumulativeConstraint's precondition) while total energy
+  // (~4 * 60 * 15000 * 2e13 = 7.2e19) overflows int64_t.
+  constexpr int64_t kDemandScale = 20'000'000'000'000LL;
+  for (int iter = 0; iter < 50; ++iter) {
+    const int num_tasks = absl::Uniform(rng, 2, 6);
+    // Keep capacity above the subset-sum DP threshold so both unscaled and
+    // scaled instances use capacity_max directly.
+    const int64_t capacity_max = absl::Uniform<int64_t>(rng, 10000, 20000);
+    std::vector<CumulativeTasks> small_tasks;
+    std::vector<CumulativeTasks> scaled_tasks;
+    std::vector<int64_t> offsets;
+    for (int t = 0; t < num_tasks; ++t) {
+      const int64_t duration = absl::Uniform<int64_t>(rng, 20, 100);
+      const int64_t demand =
+          absl::Uniform<int64_t>(rng, capacity_max / 2, capacity_max + 1);
+      const int64_t start_min = absl::Uniform<int64_t>(rng, 0, 50);
+      const int64_t end_max =
+          start_min + duration + absl::Uniform<int64_t>(rng, 0, 100);
+      small_tasks.push_back({duration, demand, start_min, end_max});
+      scaled_tasks.push_back(
+          {duration, demand * kDemandScale, start_min, end_max});
+      offsets.push_back(absl::Uniform<int64_t>(rng, 0, 20));
+    }
+    const int64_t small_bound = PropagateIsAfterCumulative(
+        small_tasks, offsets, capacity_max, /*var_upper_bound=*/10000);
+    const int64_t scaled_bound = PropagateIsAfterCumulative(
+        scaled_tasks, offsets, capacity_max * kDemandScale,
+        /*var_upper_bound=*/10000);
+    EXPECT_EQ(scaled_bound, small_bound) << "iter=" << iter;
+  }
+}
+
+// Regression test for https://github.com/google/or-tools/issues/5705.
+// When capacity_max <= 0 or every task has demand > capacity_max,
+// dp_.CurrentMax() is 0 and we must not divide by zero.
+TEST(IsAfterCumulativeTest, EveryDemandAboveCapacityNoDivByZero) {
+  std::mt19937_64 rng(42);
+  for (int iter = 0; iter < 50; ++iter) {
+    const int num_tasks = absl::Uniform(rng, 1, 5);
+    const int64_t capacity_max = absl::Uniform<int64_t>(rng, -2, 10);
+    const int64_t min_demand = std::max<int64_t>(0, capacity_max) + 1;
+    std::vector<CumulativeTasks> tasks;
+    std::vector<int64_t> offsets(num_tasks, 0);
+    for (int t = 0; t < num_tasks; ++t) {
+      const int64_t duration = absl::Uniform<int64_t>(rng, 1, 10);
+      const int64_t demand =
+          absl::Uniform<int64_t>(rng, min_demand, min_demand + 10);
+      const int64_t start_min = absl::Uniform<int64_t>(rng, 0, 10);
+      const int64_t end_max =
+          start_min + duration + absl::Uniform<int64_t>(rng, 0, 10);
+      tasks.push_back({duration, demand, start_min, end_max});
+    }
+    EXPECT_EQ(PropagateIsAfterCumulative(tasks, offsets, capacity_max,
+                                         /*var_upper_bound=*/100),
+              0)
+        << "iter=" << iter;
+  }
+}
+
+// Regression test for https://github.com/google/or-tools/issues/5705.
+// When the required end_min overflows IntegerValue (even with var_to_push_ up
+// to kMaxIntegerValue), Propagate() must report a conflict instead of
+// saturating below UpperBound.
+TEST(IsAfterCumulativeTest, BoundOverflowTriggersConflict) {
+  Model model;
+  IntegerTrail* integer_trail = model.GetOrCreate<IntegerTrail>();
+  PrecedencesPropagator* precedences =
+      model.GetOrCreate<PrecedencesPropagator>();
+
+  // Two tasks with duration kMaxIntegerValue / 2 + 100 starting at >= 100 and
+  // demand 1 each on capacity 1 require end_min > kMaxIntegerValue.
+  const int64_t duration = kMaxIntegerValue.value() / 2 + 100;
+  const int64_t max_end = kMaxIntegerValue.value();
+  const AffineExpression capacity(
+      integer_trail->AddIntegerVariable(IntegerValue(1), IntegerValue(1)));
+  std::vector<IntervalVariable> interval_vars = {
+      model.Add(NewInterval(100, max_end, duration)),
+      model.Add(NewInterval(100, max_end, duration)),
+  };
+  EXPECT_TRUE(precedences->Propagate());
+
+  auto* repo = model.GetOrCreate<IntervalsRepository>();
+  SchedulingConstraintHelper* helper =
+      repo->GetOrCreateHelper(/*enforcement_literals=*/{}, interval_vars);
+  SchedulingDemandHelper* demands_helper = new SchedulingDemandHelper(
+      {AffineExpression(IntegerValue(1)), AffineExpression(IntegerValue(1))},
+      helper, &model);
+  model.TakeOwnership(demands_helper);
+
+  const IntegerVariable var =
+      integer_trail->AddIntegerVariable(IntegerValue(0), kMaxIntegerValue);
+  CumulativeIsAfterSubsetConstraint* propag =
+      new CumulativeIsAfterSubsetConstraint(
+          var, capacity, /*subtasks=*/{0, 1},
+          /*offsets=*/{IntegerValue(0), IntegerValue(0)}, helper,
+          demands_helper, &model);
+  propag->RegisterWith(model.GetOrCreate<GenericLiteralWatcher>());
+  model.TakeOwnership(propag);
+
+  EXPECT_FALSE(model.GetOrCreate<SatSolver>()->Propagate());
+}
+
+TEST(CumulativeDualFeasibleEnergyConstraintTest, NegativeStartMinNoOverflow) {
+  CpModelProto model_proto;
+  {
+    auto* s = model_proto.add_variables();
+    s->set_name("s");
+    s->add_domain(-1);
+    s->add_domain(0);
+    auto* b = model_proto.add_variables();
+    b->set_name("b");
+    b->add_domain(0);
+    b->add_domain(1);
+  }
+  {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(0);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(0);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(3);
+    interval->mutable_size()->set_offset(3);
+  }
+  {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(0);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(0);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(3);
+    interval->mutable_size()->set_offset(3);
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(1);
+    auto* interval = ct->mutable_interval();
+    interval->mutable_start()->add_vars(0);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(0);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+  }
+  {
+    auto* cumul = model_proto.add_constraints()->mutable_cumulative();
+    cumul->mutable_capacity()->set_offset(1);
+    cumul->add_intervals(0);
+    cumul->add_intervals(1);
+    cumul->add_intervals(2);
+    cumul->add_demands()->set_offset(1);
+    cumul->add_demands();
+    cumul->add_demands()->set_offset(3);
+  }
+
+  Model model;
+  SatParameters params;
+  params.set_num_workers(1);
+  params.set_cp_model_presolve(false);
+  params.set_use_conservative_scale_overload_checker(true);
+  model.Add(NewSatParameters(params));
+  const CpSolverResponse response = SolveCpModel(model_proto, &model);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.solution(1), 0);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

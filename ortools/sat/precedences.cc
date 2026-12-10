@@ -31,6 +31,7 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
+#include "absl/numeric/bits.h"
 #include "absl/types/span.h"
 #include "ortools/base/log_severity.h"
 #include "ortools/base/mathutil.h"
@@ -48,6 +49,7 @@
 #include "ortools/sat/sat_trail.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/sat/util.h"
+#include "ortools/util/deterministic_time.h"
 #include "ortools/util/logging.h"
 #include "ortools/util/strong_integers.h"
 #include "ortools/util/time_limit.h"
@@ -88,6 +90,8 @@ LinearExpression2Index Linear2Indices::AddOrGet(
 void Linear2Watcher::NotifyBoundChanged(LinearExpression2 expr) {
   DCHECK(expr.IsCanonicalizedAndGcdReduced());
   ++timestamp_;
+  DeterministicTimer<{.scale = 7.4e-09, .offset = 3.1e-08}> timer(
+      time_limit_, propagator_ids_.size());
   for (const int id : propagator_ids_) {
     watcher_->CallOnNextPropagate(id);
   }
@@ -183,6 +187,7 @@ int RootLevelLinear2Bounds::AugmentSimpleRelations(IntegerVariable var,
 
   // Note that this never touches in_coeff_one_lookup_[var/NegationOf(var)],
   // so it should be safe to iterate on it.
+  DeterministicTimer<{.scale = 8.8e-08, .offset = 4.6e-08}> timer(time_limit_);
   int work_done = 0;
   for (const auto [a, a_index] : coeff_one_var_lookup_[var]) {
     CHECK_NE(PositiveVariable(a), var);
@@ -190,12 +195,16 @@ int RootLevelLinear2Bounds::AugmentSimpleRelations(IntegerVariable var,
     for (const auto [b, b_index] : coeff_one_var_lookup_[NegationOf(var)]) {
       if (PositiveVariable(b) == PositiveVariable(a)) continue;
       CHECK_NE(PositiveVariable(b), var);
-      if (++work_done > work_limit) return work_done;
+      if (++work_done > work_limit) {
+        timer.Advance(work_done);
+        return work_done;
+      }
 
       const LinearExpression2 candidate{a, b, 1, 1};
       AddUpperBound(candidate, a_ub + best_upper_bounds_[b_index]);
     }
   }
+  timer.Advance(work_done);
   return work_done;
 }
 
@@ -254,7 +263,12 @@ RootLevelLinear2Bounds::GetSortedNonTrivialUpperBounds() const {
       result.push_back({expr, ub});
     }
   }
-  std::sort(result.begin(), result.end());
+  {
+    const uint64_t n = result.size();
+    DeterministicTimer<{.scale = 1.0e-08, .offset = 6.3e-08}> timer(
+        time_limit_, n * absl::bit_width(n));
+    std::sort(result.begin(), result.end());
+  }
   return result;
 }
 
@@ -519,70 +533,86 @@ bool TransitivePrecedencesEvaluator::Build() {
   const std::vector<std::pair<LinearExpression2, IntegerValue>>
       root_relations_sorted =
           root_level_bounds_->GetSortedNonTrivialUpperBounds();
-  int max_node = 0;
-  for (const auto [expr, _] : root_relations_sorted) {
-    max_node = std::max(max_node, PositiveVariable(expr.vars[0]).value());
-    max_node = std::max(max_node, PositiveVariable(expr.vars[1]).value());
-  }
-  max_node++;  // For negation.
+  {
+    DeterministicTimer2<{.scale1 = 0.0e+00, .scale2 = 1.7e-07}> timer(
+        time_limit_);
+    int max_node = 0;
+    for (const auto [expr, _] : root_relations_sorted) {
+      max_node = std::max(max_node, PositiveVariable(expr.vars[0]).value());
+      max_node = std::max(max_node, PositiveVariable(expr.vars[1]).value());
+    }
+    max_node++;  // For negation.
 
-  // Is it a DAG?
-  // Get a topological order of the DAG formed by all the arcs that are present.
-  //
-  // TODO(user): This can fail if we don't have a DAG. But in the end we
-  // don't really need a topological order, just something that is close to
-  // one so that we can compute an approximated transitive closure in O(n^2) and
-  // not O(n^3). We could use a heuristic instead, like as long as there are
-  // nodes with an in-degree of zero, add them to the order and update the
-  // in-degrees of the others (by removing outgoing arcs). If there is a cycle
-  // (i.e. no node with no incoming arc), pick one with a small in-degree
-  // randomly.
-  DenseIntStableTopologicalSorter sorter(max_node);
-  for (const auto [expr, negated_offset] : root_relations_sorted) {
-    // Coefficients should be positive.
-    DCHECK_GT(expr.coeffs[0], 0);
-    DCHECK_GT(expr.coeffs[1], 0);
-
-    // TODO(user): Support negative offset?
+    // Is it a DAG?
+    // Get a topological order of the DAG formed by all the arcs that are
+    // present.
     //
-    // Note that if we only have >= 0 ones, if we do have a cycle, we could
-    // make sure all variables are the same, and otherwise, we have a DAG or a
-    // conflict.
-    const IntegerValue offset = -negated_offset;
-    if (offset < 0) continue;
+    // TODO(user): This can fail if we don't have a DAG. But in the end we
+    // don't really need a topological order, just something that is close to
+    // one so that we can compute an approximated transitive closure in O(n^2)
+    // and not O(n^3). We could use a heuristic instead, like as long as there
+    // are nodes with an in-degree of zero, add them to the order and update the
+    // in-degrees of the others (by removing outgoing arcs). If there is a cycle
+    // (i.e. no node with no incoming arc), pick one with a small in-degree
+    // randomly.
+    DenseIntStableTopologicalSorter sorter(max_node);
+    int edges_added = 0;
+    for (const auto [expr, negated_offset] : root_relations_sorted) {
+      // Coefficients should be positive.
+      DCHECK_GT(expr.coeffs[0], 0);
+      DCHECK_GT(expr.coeffs[1], 0);
 
-    if (expr.coeffs[0] != 1 || expr.coeffs[1] != 1) {
-      // TODO(user): Support non-1 coefficients.
-      continue;
-    }
+      // TODO(user): Support negative offset?
+      //
+      // Note that if we only have >= 0 ones, if we do have a cycle, we could
+      // make sure all variables are the same, and otherwise, we have a DAG or a
+      // conflict.
+      const IntegerValue offset = -negated_offset;
+      if (offset < 0) continue;
 
-    // We have two arcs.
-    sorter.AddEdge(expr.vars[0].value(), NegationOf(expr.vars[1]).value());
-    sorter.AddEdge(expr.vars[1].value(), NegationOf(expr.vars[0]).value());
-  }
-  int next;
-  bool graph_has_cycle = false;
-  topological_order_.clear();
-  while (sorter.GetNext(&next, &graph_has_cycle, nullptr)) {
-    topological_order_.push_back(IntegerVariable(next));
-    if (graph_has_cycle) {
-      is_dag_ = false;
-      return true;
+      if (expr.coeffs[0] != 1 || expr.coeffs[1] != 1) {
+        // TODO(user): Support non-1 coefficients.
+        continue;
+      }
+
+      // We have two arcs.
+      ++edges_added;
+      sorter.AddEdge(expr.vars[0].value(), NegationOf(expr.vars[1]).value());
+      sorter.AddEdge(expr.vars[1].value(), NegationOf(expr.vars[0]).value());
     }
+    int next;
+    bool graph_has_cycle = false;
+    topological_order_.clear();
+    while (sorter.GetNext(&next, &graph_has_cycle, nullptr)) {
+      topological_order_.push_back(IntegerVariable(next));
+      if (graph_has_cycle) {
+        is_dag_ = false;
+        timer.Advance(edges_added, topological_order_.size());
+        return true;
+      }
+    }
+    is_dag_ = !graph_has_cycle;
+    timer.Advance(edges_added, topological_order_.size());
   }
-  is_dag_ = !graph_has_cycle;
 
   // Let's get the transitive closure if it is cheap. This is also a way not to
   // add too many relations per call.
   int total_work = 0;
   const int kWorkLimit = params_->transitive_precedences_work_limit();
   if (kWorkLimit > 0) {
-    for (const IntegerVariable var : topological_order_) {
+    DeterministicTimer<{.scale = 1.9e-08, .offset = 4.9e-08}> timer(
+        time_limit_);
+    int i = 0;
+    for (; i < topological_order_.size(); ++i) {
       const int work = root_level_bounds_->AugmentSimpleRelations(
-          var, kWorkLimit - total_work);
+          topological_order_[i], kWorkLimit - total_work);
       total_work += work;
-      if (total_work >= kWorkLimit) break;
+      if (total_work >= kWorkLimit) {
+        ++i;
+        break;
+      }
     }
+    timer.Advance(i);
   }
 
   build_timestamp_ = root_level_bounds_->num_updates();
@@ -602,94 +632,144 @@ void TransitivePrecedencesEvaluator::ComputeFullPrecedences(
     std::vector<FullIntegerPrecedence>* output) {
   output->clear();
   Build();  // Will do nothing if we are up to date.
-  if (!is_dag_) return;
+  if (!is_dag_ || vars.empty()) return;
 
   // Compute all precedences.
-  // We loop over the nodes in topological order, and we maintain for all
-  // variables we encounter, the list of "to_consider" variables that are
-  // before.
   //
-  // TODO(user): use a vector of fixed size.
-  absl::flat_hash_set<IntegerVariable> is_interesting;
-  absl::flat_hash_set<IntegerVariable> to_consider(vars.begin(), vars.end());
-  absl::flat_hash_map<IntegerVariable,
-                      absl::flat_hash_map<IntegerVariable, IntegerValue>>
-      vars_before_with_offset;
-  absl::flat_hash_map<IntegerVariable, IntegerValue> tail_map;
+  // We loop over the nodes in topological order, and for each node we compute
+  // the final list of "vars" that are before it (with the best offset) by
+  // merging the lists of its predecessors, which are already final. Because
+  // the lists are created in order and never modified afterwards, we can store
+  // them in a CompactVectorVector, and we merge them using a dense scratch
+  // vector indexed by the "slot" of each distinct variable in `vars`.
+  //
+  // Note that Build() always creates at least one node, even if there are no
+  // relations (or no variables at all), so we cannot just use the number of
+  // integer variables here.
+  const int num_nodes = std::max<int>(
+      integer_trail_->NumIntegerVariables().value(), topological_order_.size());
+  std::vector<int> var_to_slot(num_nodes, -1);
+  int num_slots = 0;
+  for (const IntegerVariable var : vars) {
+    if (var_to_slot[var.value()] == -1) var_to_slot[var.value()] = num_slots++;
+  }
+  std::vector<int> position(num_nodes, -1);
+  for (int i = 0; i < topological_order_.size(); ++i) {
+    position[topological_order_[i].value()] = i;
+  }
+
+  // The (slot, offset) of all the slots before a node, for the nodes with a
+  // non-empty list.
+  CompactVectorVector<int, std::pair<int, IntegerValue>> vars_before;
+  std::vector<int> node_to_entry(num_nodes, -1);
+
+  // Only the nodes with at least one "relevant" predecessor, i.e. one that is
+  // in `vars` or has a non-empty list, can have a non-empty list. So we mark
+  // the successors of the relevant nodes, and skip the other nodes. This is
+  // indexed by position.
+  std::vector<bool> has_relevant_tail(topological_order_.size(), false);
+  const auto mark_successors = [&](IntegerVariable var, int pos) {
+    for (const auto [neg_succ_var, unused] :
+         root_level_bounds_->GetVariablesInSimpleRelation(var)) {
+      const int succ_pos = position[NegationOf(neg_succ_var).value()];
+      if (succ_pos > pos) has_relevant_tail[succ_pos] = true;
+    }
+  };
+  for (const IntegerVariable var : vars) {
+    const int pos = position[var.value()];
+    if (pos != -1) mark_successors(var, pos);
+  }
+
+  std::vector<IntegerValue> best_offset(num_slots, kMinIntegerValue);
+  std::vector<int> touched_slots;
+  const auto update = [&best_offset, &touched_slots](int slot,
+                                                     IntegerValue offset) {
+    // kMinIntegerValue is used as a sentinel for "not before". This is fine
+    // since we never call this with offsets <= kMinIntegerValue.
+    DCHECK_GT(offset, kMinIntegerValue);
+    if (best_offset[slot] == kMinIntegerValue) {
+      touched_slots.push_back(slot);
+      best_offset[slot] = offset;
+    } else {
+      best_offset[slot] = std::max(best_offset[slot], offset);
+    }
+  };
+
   TimeLimitCheckEveryNCalls time_limit_check(100, time_limit_);
-  for (const IntegerVariable tail_var : topological_order_) {
+  for (int head_pos = 0; head_pos < topological_order_.size(); ++head_pos) {
     if (time_limit_check.LimitReached()) return;
-    if (!to_consider.contains(tail_var) &&
-        !vars_before_with_offset.contains(tail_var)) {
-      continue;
-    }
+    if (!has_relevant_tail[head_pos]) continue;
+    const IntegerVariable head_var = topological_order_[head_pos];
 
-    // We copy the data for tail_var here, because the pointer is not stable.
-    // TODO(user): optimize when needed.
-    tail_map.clear();
-    {
-      const auto it = vars_before_with_offset.find(tail_var);
-      if (it != vars_before_with_offset.end()) {
-        tail_map = it->second;
-      }
-    }
+    // We look for tail_var + arc_offset <= head_var, for all tail_var before
+    // head_var in the topological order. Such relations are stored as
+    // tail_var + NegationOf(head_var) <= -arc_offset.
+    //
+    // We also remember the size of the list of the last tail in the
+    // topological order for the filtering heuristic below.
+    int last_tail_pos = -1;
+    int last_tail_size = 0;
+    touched_slots.clear();
+    for (const auto [tail_var, index] :
+         root_level_bounds_->GetVariablesInSimpleRelation(
+             NegationOf(head_var))) {
+      const int tail_pos = position[tail_var.value()];
+      if (tail_pos == -1 || tail_pos >= head_pos) continue;
+      const int tail_slot = var_to_slot[tail_var.value()];
+      const int tail_entry = node_to_entry[tail_var.value()];
+      if (tail_slot == -1 && tail_entry == -1) continue;
 
-    // We look for tail_var + offset <= head_var.
-    for (const auto [neg_head_var, index] :
-         root_level_bounds_->GetVariablesInSimpleRelation(tail_var)) {
-      const IntegerVariable head_var = NegationOf(neg_head_var);
       const IntegerValue arc_offset =
           -root_level_bounds_->GetUpperBoundNoTrail(index);
-
-      // No need to create an empty entry in this case.
-      if (tail_map.empty() && !to_consider.contains(tail_var)) continue;
-
-      auto& to_update = vars_before_with_offset[head_var];
-      for (const auto& [var_before, offset] : tail_map) {
-        if (!to_update.contains(var_before)) {
-          to_update[var_before] = arc_offset + offset;
-        } else {
-          to_update[var_before] =
-              std::max(arc_offset + offset, to_update[var_before]);
+      int tail_size = 0;
+      if (tail_entry != -1) {
+        const auto tail_list = vars_before[tail_entry];
+        tail_size = tail_list.size();
+        for (const auto& [slot, offset] : tail_list) {
+          // If the sum is too negative, the precedence is useless, and it is
+          // always safe to ignore one.
+          const IntegerValue new_offset = CapAddI(arc_offset, offset);
+          if (new_offset > kMinIntegerValue) update(slot, new_offset);
         }
       }
-      if (to_consider.contains(tail_var)) {
-        if (!to_update.contains(tail_var)) {
-          to_update[tail_var] = arc_offset;
-        } else {
-          to_update[tail_var] = std::max(arc_offset, to_update[tail_var]);
-        }
+      if (tail_slot != -1 && arc_offset > kMinIntegerValue) {
+        update(tail_slot, arc_offset);
       }
-
-      // Small filtering heuristic: if we have (before) < tail, and tail < head,
-      // we really do not need to list (before, tail) < head. We only need that
-      // if the list of variables before head contains some variables that are
-      // not already before tail.
-      if (to_update.size() > tail_map.size() + 1) {
-        is_interesting.insert(head_var);
-      } else {
-        is_interesting.erase(head_var);
+      if (tail_pos > last_tail_pos) {
+        last_tail_pos = tail_pos;
+        last_tail_size = tail_size;
       }
     }
+    if (touched_slots.empty()) continue;
 
-    // Extract the output for tail_var. Because of the topological ordering, the
-    // data for tail_var is already final now.
-    //
-    // TODO(user): Release the memory right away.
-    if (!is_interesting.contains(tail_var)) continue;
-    if (tail_map.size() == 1) continue;
-
-    FullIntegerPrecedence data;
-    data.var = tail_var;
-    IntegerValue min_offset = kMaxIntegerValue;
-    for (int i = 0; i < vars.size(); ++i) {
-      const auto offset_it = tail_map.find(vars[i]);
-      if (offset_it == tail_map.end()) continue;
-      data.indices.push_back(i);
-      data.offsets.push_back(offset_it->second);
-      min_offset = std::min(data.offsets.back(), min_offset);
+    // CompactVectorVector uses int indices.
+    if (vars_before.num_entries() + touched_slots.size() >
+        std::numeric_limits<int>::max()) {
+      return;
     }
-    output->push_back(std::move(data));
+    node_to_entry[head_var.value()] = vars_before.Add({});
+    mark_successors(head_var, head_pos);
+    for (const int slot : touched_slots) {
+      vars_before.AppendToLastVector(std::make_pair(slot, best_offset[slot]));
+    }
+
+    // Small filtering heuristic: if we have (before) < tail, and tail < head,
+    // we really do not need to list (before, tail) < head. We only need that
+    // if the list of variables before head contains some variables that are
+    // not already before tail.
+    const int head_size = touched_slots.size();
+    if (head_size > last_tail_size + 1) {
+      FullIntegerPrecedence data;
+      data.var = head_var;
+      for (int i = 0; i < vars.size(); ++i) {
+        const IntegerValue offset = best_offset[var_to_slot[vars[i].value()]];
+        if (offset == kMinIntegerValue) continue;
+        data.indices.push_back(i);
+        data.offsets.push_back(offset);
+      }
+      output->push_back(std::move(data));
+    }
+    for (const int slot : touched_slots) best_offset[slot] = kMinIntegerValue;
   }
 }
 
@@ -1149,20 +1229,26 @@ int GreaterThanAtLeastOneOfDetector::
         absl::MakeSpan(clause_bounds).subspan(start, end - start);
 
     if (bounds.size() <= 1) continue;
-    if (time_limit->LimitReached()) return num_added_constraints;
+    if (time_limit->LimitReached()) {
+      return num_added_constraints;
+    }
 
     // Detect set of incoming arcs for which at least one must be present.
     // TODO(user): Find more than one disjoint set of incoming arcs.
     // TODO(user): call MinimizeCoreWithPropagation() on the clause.
     solver->Backtrack(0);
-    if (solver->ModelIsUnsat()) return num_added_constraints;
+    if (solver->ModelIsUnsat()) {
+      return num_added_constraints;
+    }
     std::vector<Literal> clause;
     for (const VariableConditionalAffineBound& bound : bounds) {
       const Literal literal = bound.enforcement_literal;
       if (solver->Assignment().LiteralIsFalse(literal)) continue;
       const SatSolver::Status status =
           solver->EnqueueDecisionAndBacktrackOnConflict(literal.Negated());
-      if (status == SatSolver::INFEASIBLE) return num_added_constraints;
+      if (status == SatSolver::INFEASIBLE) {
+        return num_added_constraints;
+      }
       if (status == SatSolver::ASSUMPTIONS_UNSAT) {
         // We need to invert it, since a clause is not all false.
         clause = solver->GetLastIncompatibleDecisions();
@@ -1188,7 +1274,6 @@ int GreaterThanAtLeastOneOfDetector::
       ++num_added_constraints;
     }
   }
-
   solver->Backtrack(0);
   return num_added_constraints;
 }
@@ -1235,8 +1320,9 @@ int GreaterThanAtLeastOneOfDetector::AddGreaterThanAtLeastOneOfConstraints(
     // - The automatic clause detection might be a better approach and it
     //   could be combined with probing.
     for (const SatClause* const clause : clauses->AllClausesInCreationOrder()) {
-      if (time_limit->LimitReached()) return num_added_constraints;
-      if (solver->ModelIsUnsat()) return num_added_constraints;
+      if (time_limit->LimitReached() || solver->ModelIsUnsat()) {
+        return num_added_constraints;
+      }
       num_added_constraints += AddGreaterThanAtLeastOneOfConstraintsFromClause(
           clause->AsSpan(), model, implied_bounds_by_literal);
     }
@@ -1248,8 +1334,9 @@ int GreaterThanAtLeastOneOfDetector::AddGreaterThanAtLeastOneOfConstraints(
     const int num_booleans = solver->NumVariables();
     if (num_booleans < 1e6) {
       for (int i = 0; i < num_booleans; ++i) {
-        if (time_limit->LimitReached()) return num_added_constraints;
-        if (solver->ModelIsUnsat()) return num_added_constraints;
+        if (time_limit->LimitReached() || solver->ModelIsUnsat()) {
+          return num_added_constraints;
+        }
         num_added_constraints +=
             AddGreaterThanAtLeastOneOfConstraintsFromClause(
                 {Literal(BooleanVariable(i), true),
@@ -1623,6 +1710,7 @@ bool Linear2Bounds::MaybePropagate(LinearExpression2Index index,
                                    const LinearExpression2& expr,
                                    IntegerValue expr_ub) {
   DCHECK(expr.IsCanonicalizedAndGcdReduced());
+  if (index == kNoLinearExpression2Index) return true;
 
   const IntegerValue trail_lb = integer_trail_->LowerBound(expr);
   const IntegerValue slack = expr_ub - trail_lb;
@@ -1630,7 +1718,8 @@ bool Linear2Bounds::MaybePropagate(LinearExpression2Index index,
     const IntegerVariable var = expr.vars[i];
     const IntegerValue coeff = expr.coeffs[i];
     if (coeff == 0) continue;
-    const IntegerValue new_ub = integer_trail_->LowerBound(var) + slack / coeff;
+    const IntegerValue new_ub =
+        integer_trail_->LowerBound(var) + FloorRatio(slack, coeff);
     if (new_ub >= integer_trail_->UpperBound(var)) continue;
 
     std::vector<Literal> literal_reason;
@@ -1772,17 +1861,9 @@ bool Linear2Bounds::EnqueueLowerOrEqual(
     // TODO(user): create a Linear2 trail and enqueue this bound there.
     ++enqueue_individual_var_bounds_;
 
-    const ReasonIndex reason_index =
-        integer_trail_->AppendReasonToInternalBuffers(literal_reason,
-                                                      integer_reason);
-    if (reason_index >= saved_reasons_.size()) {
-      saved_reasons_.resize(reason_index + 1);
-    }
-
     // We require positive coefficients here.
     CHECK_GT(expr.coeffs[0], 0);
     CHECK_GT(expr.coeffs[1], 0);
-    saved_reasons_[reason_index] = expr;
 
     // This is a simple linear2 propagation with lazy reason.
     // It will be explained by Explain() below.
@@ -1791,6 +1872,32 @@ bool Linear2Bounds::EnqueueLowerOrEqual(
         integer_trail_->LowerBound(expr.vars[1]) * expr.coeffs[1];
     const IntegerValue linear_slack = ub - min_activity;
     CHECK_GE(linear_slack, 0);  // Conflict should already be dealt with.
+
+    bool pushes_something = false;
+    for (int i = 0; i < 2; ++i) {
+      const IntegerValue lb = integer_trail_->LowerBound(expr.vars[i]);
+      const IntegerValue div = linear_slack / expr.coeffs[i];
+      if (div < integer_trail_->UpperBound(expr.vars[i]) - lb) {
+        pushes_something = true;
+        break;
+      }
+    }
+    if (!pushes_something) return true;
+
+    int reason_id = -1;
+    if (trail_->CurrentDecisionLevel() == 0) {
+      level_zero_saved_reason_ = expr;
+    } else {
+      const ReasonIndex reason_index =
+          integer_trail_->AppendReasonToInternalBuffers(literal_reason,
+                                                        integer_reason);
+      if (reason_index >= saved_reasons_.size()) {
+        saved_reasons_.resize(reason_index + 1);
+      }
+      saved_reasons_[reason_index] = expr;
+      reason_id = reason_index.value();
+    }
+
     for (int i = 0; i < 2; ++i) {
       const IntegerValue lb = integer_trail_->LowerBound(expr.vars[i]);
       const IntegerValue div = linear_slack / expr.coeffs[i];
@@ -1799,8 +1906,8 @@ bool Linear2Bounds::EnqueueLowerOrEqual(
       const IntegerValue propagation_slack =
           (div + 1) * expr.coeffs[i] - linear_slack - 1;
       if (!integer_trail_->EnqueueWithLazyReason(
-              IntegerLiteral::LowerOrEqual(expr.vars[i], new_ub),
-              reason_index.value(), propagation_slack, this)) {
+              IntegerLiteral::LowerOrEqual(expr.vars[i], new_ub), reason_id,
+              propagation_slack, this)) {
         return false;
       }
     }
@@ -1840,6 +1947,11 @@ bool Linear2Bounds::EnqueueLowerOrEqual(
 
 void Linear2Bounds::Explain(int id, IntegerLiteral /*to_explain*/,
                             IntegerReason* reason) {
+  if (id < 0) {
+    reason->vars = level_zero_saved_reason_.non_zero_vars();
+    reason->coeffs = level_zero_saved_reason_.non_zero_coeffs();
+    return;
+  }
   const ReasonIndex reason_index(id);
   reason->boolean_literals_at_false =
       integer_trail_->LiteralReasonAsSpan(reason_index);

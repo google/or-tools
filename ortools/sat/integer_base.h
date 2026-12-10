@@ -123,8 +123,19 @@ inline IntegerValue CapAddI(IntegerValue a, IntegerValue b) {
   return IntegerValue(CapAdd(a.value(), b.value()));
 }
 
+using ::operations_research::MulIntoOverflow;
+
+// Computes *result = a * b, and returns true iff there is an overflow or if
+// the result is kint64min.
+inline bool MulIntoOverflow(IntegerValue a, IntegerValue b,
+                            IntegerValue* result) {
+  return MulIntoOverflow(a.value(), b.value(), result->mutable_value());
+}
+
+// Returns true iff t * value overflows or is kint64min.
 inline bool ProdOverflow(IntegerValue t, IntegerValue value) {
-  return AtMinOrMaxInt64(CapProd(t.value(), value.value()));
+  IntegerValue prod;
+  return MulIntoOverflow(t, value, &prod);
 }
 
 inline bool AtMinOrMaxInt64I(IntegerValue t) {
@@ -144,25 +155,28 @@ inline IntegerValue PositiveRemainder(IntegerValue dividend,
   return m < 0 ? m + positive_divisor : m;
 }
 
+// Computes *result += a, and returns false iff there is an overflow or if the
+// result is kint64min.
 inline bool AddTo(IntegerValue a, IntegerValue* result) {
-  if (AtMinOrMaxInt64I(a)) return false;
-  const IntegerValue add = CapAddI(a, *result);
-  if (AtMinOrMaxInt64I(add)) return false;
-  *result = add;
+  int64_t add = result->value();
+  if (AddIntoOverflow(a.value(), &add) ||
+      add == std::numeric_limits<int64_t>::min()) {
+    return false;
+  }
+  *result = IntegerValue(add);
   return true;
 }
 
-// Computes result += a * b, and return false iff there is an overflow.
+// Computes *result += a * b, and returns false iff a * b or the final result
+// overflows int64_t or equals kint64min.
 inline bool AddProductTo(IntegerValue a, IntegerValue b, IntegerValue* result) {
-  const IntegerValue prod = CapProdI(a, b);
-  if (AtMinOrMaxInt64I(prod)) return false;
-  const IntegerValue add = CapAddI(prod, *result);
-  if (AtMinOrMaxInt64I(add)) return false;
-  *result = add;
-  return true;
+  IntegerValue prod;
+  if (MulIntoOverflow(a, b, &prod)) return false;
+  return AddTo(prod, result);
 }
 
-// Computes result += a * a, and return false iff there is an overflow.
+// Computes *result += a * a, and returns false iff a * a or the final result
+// overflows int64_t or equals kint64min.
 inline bool AddSquareTo(IntegerValue a, IntegerValue* result) {
   return AddProductTo(a, a, result);
 }
@@ -237,9 +251,6 @@ struct IntegerLiteral {
 
   bool operator==(IntegerLiteral o) const {
     return var == o.var && bound == o.bound;
-  }
-  bool operator!=(IntegerLiteral o) const {
-    return var != o.var || bound != o.bound;
   }
 
   std::string DebugString() const {
@@ -482,7 +493,8 @@ inline std::pair<LinearExpression2, IntegerValue> EncodeDifferenceLowerThan(
   expr.coeffs[0] = a.coeff;
   expr.vars[1] = b.var;
   expr.coeffs[1] = -b.coeff;
-  IntegerValue rhs = ub + b.constant - a.constant;
+  // The parentheses are needed to prevent overflow.
+  IntegerValue rhs = ub + (b.constant - a.constant);
 
   // Canonicalize.
   expr.SimpleCanonicalization();
@@ -659,6 +671,30 @@ inline IntegerLiteral AffineExpression::LowerOrEqual(IntegerValue bound) const {
   return IntegerLiteral::LowerOrEqual(
       var, coeff == 1 ? bound - constant : FloorRatio(bound - constant, coeff));
 }
+
+// Tracks IntegerVariables identified by DetectContinuousVariables() as
+// "continuous-like" (large dense domain, only in linear constraints, and tiny
+// coefficient relative to every row's activity span).
+struct ContinuousVariables {
+  bool IsContinuous(IntegerVariable var) const {
+    const IntegerVariable pos = PositiveVariable(var);
+    return pos < is_continuous.size() && is_continuous[pos];
+  }
+
+  void MarkContinuous(IntegerVariable var) {
+    const IntegerVariable pos = PositiveVariable(var);
+    if (pos >= is_continuous.size()) {
+      is_continuous.resize(pos.value() + 1, false);
+    }
+    if (!is_continuous[pos]) {
+      is_continuous[pos] = true;
+      ++num_continuous;
+    }
+  }
+
+  util_intops::StrongVector<IntegerVariable, bool> is_continuous;
+  int num_continuous = 0;
+};
 
 }  // namespace sat
 }  // namespace operations_research

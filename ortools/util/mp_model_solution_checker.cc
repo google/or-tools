@@ -29,6 +29,7 @@
 #include "absl/types/span.h"
 #include "ortools/base/status_builder.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
+#include "ortools/sat/mip_model.pb.h"
 #include "ortools/sat/mp_model_wrapper.h"
 #include "ortools/util/fp_roundtrip_conv.h"
 #include "ortools/util/full_precision_inequalities.h"
@@ -60,49 +61,57 @@ class ConstraintChecker {
       const absl::Span<const double> solution ABSL_ATTRIBUTE_LIFETIME_BOUND)
       : add_violation_(add_violation), options_(options), solution_(solution) {}
 
-  absl::Status Check(const MPConstraintProto& constraint,
+  absl::Status Check(const sat::EnforcedLinearConstraintProto& constraint,
                      const absl::string_view message_prefix) {
+    const double ct_tolerance = constraint.tolerance();
     sum_.Clear();
-    for (int j = 0; j < constraint.var_index_size(); ++j) {
-      auto var_index = constraint.var_index(j);
+    for (int j = 0; j < constraint.vars().size(); ++j) {
+      const int var_index = constraint.vars(j);
       if (var_index < 0 || var_index >= solution_.size()) {
         return ortools::InvalidArgumentErrorBuilder()
                << "Invalid variable index " << var_index << " in "
                << message_prefix << " " << constraint.name();
       }
-      sum_.AddProd(constraint.coefficient(j),
-                   solution_[constraint.var_index(j)]);
+      sum_.AddProd(constraint.coeffs(j), solution_[var_index]);
     }
-    sum_.Add(options_.constraint_tolerance);
+    sum_.Add(ct_tolerance);
 
-    if (constraint.has_lower_bound() && sum_ < constraint.lower_bound()) {
-      // Skip tolerance.
-      sum_.Add(-options_.constraint_tolerance);
+    if (sum_ < constraint.lower_bound()) {
+      // Skip tolerances to report the exact activity.
+      sum_.Add(-ct_tolerance);
 
       const auto [lb, ub] = sum_.TightBounds();
       add_violation_(
-          absl::StrCat(message_prefix, " '", constraint.name(), "'",
+          absl::StrCat(message_prefix,
+                       (constraint.name().empty()
+                            ? ""
+                            : absl::StrCat(" '", constraint.name(), "'")),
                        " >= ", RoundTripDoubleFormat(constraint.lower_bound()),
                        " violated by ",
                        RoundTripDoubleFormat(constraint.lower_bound() - ub),
+                       " (> ", constraint.tolerance(), ")",
                        " exact activity in [", RoundTripDoubleFormat(lb), ", ",
                        RoundTripDoubleFormat(ub), "]"),
           constraint.lower_bound() - ub);
-      sum_.Add(options_.constraint_tolerance);
+      sum_.Add(ct_tolerance);
     }
-    // Subtract twice the tolerance in order to replace +tolerance by
+    // Subtract twice the tolerances in order to replace +tolerance by
     // -tolerance.
-    sum_.AddProd(-2, options_.constraint_tolerance);
-    if (constraint.has_upper_bound() && sum_ > constraint.upper_bound()) {
-      // Skip tolerance.
-      sum_.Add(options_.constraint_tolerance);
+    sum_.AddProd(PowerOfTwo(1), -ct_tolerance);
+    if (sum_ > constraint.upper_bound()) {
+      // Skip tolerances to report the exact activity.
+      sum_.Add(ct_tolerance);
 
       const auto [lb, ub] = sum_.TightBounds();
       add_violation_(
-          absl::StrCat(message_prefix, " '", constraint.name(), "'",
+          absl::StrCat(message_prefix,
+                       (constraint.name().empty()
+                            ? ""
+                            : absl::StrCat(" '", constraint.name(), "'")),
                        " <= ", RoundTripDoubleFormat(constraint.upper_bound()),
                        " violated by ",
                        RoundTripDoubleFormat(lb - constraint.upper_bound()),
+                       " (> ", constraint.tolerance(), ")",
                        " exact activity in [", RoundTripDoubleFormat(lb), ", ",
                        RoundTripDoubleFormat(ub), "]"),
           lb - constraint.upper_bound());
@@ -130,11 +139,6 @@ ConstraintChecker(const ViolationAdder&, const CheckerOptions&,
 absl::StatusOr<bool> SolutionIsFeasible(const sat::MPModelProtoWrapper& model,
                                         const absl::Span<const double> solution,
                                         const CheckerOptions& options) {
-  if (options.constraint_tolerance < 0) {
-    return ortools::InvalidArgumentErrorBuilder()
-           << "Constraint tolerance (" << options.constraint_tolerance
-           << ") is negative.";
-  }
   if (options.variable_tolerance < 0) {
     return ortools::InvalidArgumentErrorBuilder()
            << "Variable tolerance (" << options.variable_tolerance
@@ -171,7 +175,7 @@ absl::StatusOr<bool> SolutionIsFeasible(const sat::MPModelProtoWrapper& model,
                     kInf);
       continue;
     }
-    const MPVariableProto& var = model.variables(i);
+    const sat::MipVariableProto& var = model.variables(i);
     if (TightSum().Add(v).Add(options.variable_tolerance) < var.lower_bound() ||
         TightSum().Add(v).Add(-options.variable_tolerance) >
             var.upper_bound()) {
@@ -196,7 +200,7 @@ absl::StatusOr<bool> SolutionIsFeasible(const sat::MPModelProtoWrapper& model,
 
   ConstraintChecker checker(add_violation, options, solution);
   for (int i = 0; i < model.num_constraints(); ++i) {
-    const sat::EnforcedLinearConstraint& ct = model.constraints(i);
+    const sat::EnforcedLinearConstraintProto& ct = model.constraints(i);
     bool is_active = true;
     for (int k = 0; k < ct.enforcement_vars().size(); ++k) {
       const int enf_var = ct.enforcement_vars()[k];
@@ -208,7 +212,7 @@ absl::StatusOr<bool> SolutionIsFeasible(const sat::MPModelProtoWrapper& model,
     }
     if (!is_active) continue;
     ABSL_RETURN_IF_ERROR(
-        checker.Check(ct.proto(), absl::StrCat("indicator constraint ", i)));
+        checker.Check(ct, absl::StrCat("indicator constraint ", i)));
   }
   if (num_violations > 0 && options.logger != nullptr) {
     if (num_violations > options.max_logged_violations) {
@@ -220,9 +224,7 @@ absl::StatusOr<bool> SolutionIsFeasible(const sat::MPModelProtoWrapper& model,
                " violations with max error ",
                RoundTripDoubleFormat(max_observed_error),
                " with variable tolerance ",
-               RoundTripDoubleFormat(options.variable_tolerance),
-               " and constraint tolerance ",
-               RoundTripDoubleFormat(options.constraint_tolerance));
+               RoundTripDoubleFormat(options.variable_tolerance));
   }
   return num_violations == 0;
 }

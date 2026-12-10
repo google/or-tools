@@ -447,7 +447,6 @@ or_cc_library(
         ":lp_types",
         ":proto_utils",
         "//ortools/linear_solver:linear_solver_cc_proto",
-        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
@@ -698,7 +697,7 @@ or_cc_library(
 
 or_cc_library(
     name = "lp_test_utils",
-    testonly = 1,
+    testonly = True,
     srcs = ["lp_test_utils.cc"],
     hdrs = ["lp_test_utils.h"],
     copts = SAFE_FP_CODE,

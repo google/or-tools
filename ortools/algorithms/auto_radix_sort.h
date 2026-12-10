@@ -85,12 +85,6 @@ constexpr int kContainerSizeCutOff = 8 * sizeof(uint64_t);
 // fail at compile time.
 template <typename Container>
 constexpr void CheckContainer() {
-  // Also check that the underlying integer types are two's complement and
-  // wrap around on overflow, as the radix sort algorithm assumes this.
-  static_assert(~0 == -1, "Integers must be two's complement.");
-  static_assert(~uint64_t{0} + uint64_t{1} == 0,
-                "Unsigned integers must wrap.");
-
   static_assert(std::is_swappable_v<Container>, "Container must be swappable.");
   using BeginType = decltype(std::begin(std::declval<Container&>()));
   static_assert(

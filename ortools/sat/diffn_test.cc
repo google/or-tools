@@ -177,6 +177,109 @@ TEST(NonOverlappingRectanglesTest, CountSolutionsWithZeroAreaBoxes) {
   EXPECT_EQ(count, 2);
 }
 
+TEST(NonOverlappingRectanglesTest, ResetFixedBoxIndexOutOfBounds) {
+  CpModelProto model_proto;
+  {
+    auto* b = model_proto.add_variables();
+    b->set_name("b");
+    b->add_domain(0);
+    b->add_domain(1);
+    auto* z = model_proto.add_variables();
+    z->set_name("z");
+    z->add_domain(-1);
+    z->add_domain(0);
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(0);
+    auto* interval = ct->mutable_interval();
+    interval->mutable_start()->add_vars(1);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(1);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+  }
+  {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(1);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(1);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+  }
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(-1);
+    auto* interval = ct->mutable_interval();
+    interval->mutable_start()->add_vars(1);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_start()->set_offset(1);
+    interval->mutable_end()->add_vars(1);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_size()->add_vars(1);
+    interval->mutable_size()->add_coeffs(1);
+  }
+  {
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start();
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+  }
+  {
+    auto* diffn = model_proto.add_constraints()->mutable_no_overlap_2d();
+    diffn->add_x_intervals(0);
+    diffn->add_x_intervals(2);
+    diffn->add_x_intervals(1);
+    diffn->add_y_intervals(1);
+    diffn->add_y_intervals(3);
+    diffn->add_y_intervals(1);
+  }
+
+  Model model;
+  const CpSolverResponse response = SolveCpModel(model_proto, &model);
+  EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE)
+      << response.solution_info();
+}
+
+TEST(NonOverlappingRectanglesTest, EnergyCutGeneratorEmitsCuts) {
+  CpModelBuilder cp_model;
+  NoOverlap2DConstraint diffn = cp_model.AddNoOverlap2D();
+  LinearExpr obj;
+  for (int i = 0; i < 4; ++i) {
+    const BoolVar p = cp_model.NewBoolVar();
+    const IntVar x = cp_model.NewIntVar({0, 1});
+    const IntVar y = cp_model.NewIntVar({0, 1});
+    diffn.AddRectangle(cp_model.NewOptionalFixedSizeIntervalVar(x, 2, p),
+                       cp_model.NewOptionalFixedSizeIntervalVar(y, 2, p));
+    obj += (5 + i) * p;
+  }
+  for (int i = 0; i < 3; ++i) {
+    const BoolVar p = cp_model.NewBoolVar();
+    const IntVar x = cp_model.NewIntVar({0, 6});
+    const IntVar y = cp_model.NewIntVar({0, 2});
+    diffn.AddRectangle(cp_model.NewOptionalFixedSizeIntervalVar(x, 2, p),
+                       cp_model.NewOptionalFixedSizeIntervalVar(y, 2, p));
+    obj += 3 * p;
+  }
+  cp_model.Maximize(obj);
+
+  Model model;
+  SatParameters* params = model.GetOrCreate<SatParameters>();
+  params->set_num_workers(1);
+  params->set_linearization_level(2);
+  params->set_cp_model_presolve(false);
+  params->set_log_search_progress(true);
+  params->set_log_to_stdout(false);
+  params->set_log_to_response(true);
+  const CpSolverResponse response = SolveCpModel(cp_model.Build(), &model);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 17);
+  EXPECT_NE(response.solve_log().find("NoOverlap2dXEnergy"), std::string::npos)
+      << response.solve_log();
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

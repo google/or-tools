@@ -25,6 +25,7 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
+#include "absl/numeric/int128.h"
 #include "absl/types/span.h"
 #include "ortools/base/iterator_adaptors.h"
 #include "ortools/sat/2d_orthogonal_packing.h"
@@ -35,8 +36,10 @@
 #include "ortools/sat/scheduling_helpers.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/sat/util.h"
+#include "ortools/util/deterministic_time.h"
 #include "ortools/util/scheduling.h"
 #include "ortools/util/strong_integers.h"
+#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {
@@ -71,7 +74,8 @@ CumulativeEnergyConstraint::CumulativeEnergyConstraint(
     : capacity_(capacity),
       integer_trail_(model->GetOrCreate<IntegerTrail>()),
       helper_(helper),
-      demands_(demands) {
+      demands_(demands),
+      time_limit_(model->GetOrCreate<TimeLimit>()) {
   const int num_tasks = helper_->NumTasks();
   task_to_start_event_.resize(num_tasks);
 }
@@ -122,12 +126,14 @@ bool CumulativeEnergyConstraint::Propagate() {
 
   // Main loop: insert tasks by increasing end_max, check for overloads.
   const auto by_decreasing_end_max = helper_->TaskByDecreasingEndMax();
-  for (const auto [current_task, current_end] :
-       ::gtl::reversed_view(by_decreasing_end_max)) {
-    if (task_to_start_event_[current_task] == -1) continue;
+  {
+    DeterministicTimer<{.scale = 1.3e-07}> timer(time_limit_);
+    for (const auto [current_task, current_end] :
+         ::gtl::reversed_view(by_decreasing_end_max)) {
+      if (task_to_start_event_[current_task] == -1) continue;
 
-    // Add the current task to the tree.
-    {
+      // Add the current task to the tree.
+      timer.Advance(1);
       const int current_event = task_to_start_event_[current_task];
       const IntegerValue start_min = start_event_task_time_[current_event].time;
       const bool is_present = helper_->IsPresent(current_task);
@@ -142,106 +148,107 @@ bool CumulativeEnergyConstraint::Propagate() {
                                              start_min * capacity_max,
                                              demands_->EnergyMax(current_task));
       }
-    }
 
-    if (tree_has_mandatory_intervals) {
-      // Find the critical interval.
-      const IntegerValue envelope = theta_tree_.GetEnvelope();
-      const int critical_event =
-          theta_tree_.GetMaxEventWithEnvelopeGreaterThan(envelope - 1);
-      const IntegerValue window_start =
-          start_event_task_time_[critical_event].time;
-      const IntegerValue window_end = current_end;
-      const IntegerValue window_size = window_end - window_start;
-      if (window_size == 0) continue;
-      const IntegerValue new_capacity_min =
-          CeilRatio(envelope - window_start * capacity_max, window_size);
+      if (tree_has_mandatory_intervals) {
+        // Find the critical interval.
+        const IntegerValue envelope = theta_tree_.GetEnvelope();
+        const int critical_event =
+            theta_tree_.GetMaxEventWithEnvelopeGreaterThan(envelope - 1);
+        const IntegerValue window_start =
+            start_event_task_time_[critical_event].time;
+        const IntegerValue window_end = current_end;
+        const IntegerValue window_size = window_end - window_start;
+        if (window_size == 0) continue;
+        const IntegerValue new_capacity_min =
+            CeilRatio(envelope - window_start * capacity_max, window_size);
 
-      // Push the new capacity min, note that this can fail if it goes above the
-      // maximum capacity.
-      //
-      // TODO(user): We do not need the capacity max in the reason, but by using
-      // a lower one, we could maybe have propagated the minimum capacity more.
-      // Investigate.
-      if (new_capacity_min > integer_trail_->LowerBound(capacity_)) {
+        // Push the new capacity min, note that this can fail if it goes above
+        // the maximum capacity.
+        //
+        // TODO(user): We do not need the capacity max in the reason, but by
+        // using a lower one, we could maybe have propagated the minimum
+        // capacity more. Investigate.
+        if (new_capacity_min > integer_trail_->LowerBound(capacity_)) {
+          helper_->ResetReason();
+          for (int event = critical_event; event < num_events; event++) {
+            if (start_event_is_present_[event]) {
+              const int task = start_event_task_time_[event].task_index;
+              helper_->AddPresenceReason(task);
+              demands_->AddEnergyMinReason(task);
+              helper_->AddStartMinReason(task, window_start);
+              helper_->AddEndMaxReason(task, window_end);
+            }
+          }
+          if (capacity_.var == kNoIntegerVariable) {
+            return helper_->ReportConflict();
+          } else {
+            if (!helper_->PushIntegerLiteral(
+                    capacity_.GreaterOrEqual(new_capacity_min))) {
+              return false;
+            }
+          }
+        }
+      }
+
+      // Reduce energy of all tasks whose max energy would exceed an interval
+      // ending at current_end.
+      while (theta_tree_.GetOptionalEnvelope() > current_end * capacity_max) {
+        // Some task's max energy is too high, reduce its maximal energy.
+        // Explain with tasks present in the critical interval.
+        // If it is optional, it might get excluded, in that case,
+        // remove it from the tree.
+        // TODO(user): This could be done lazily.
+        // TODO(user): the same required task can have its energy pruned
+        // several times, making this algorithm O(n^2 log n). Is there a way
+        // to get the best pruning in one go? This looks like edge-finding not
+        // being able to converge in one pass, so it might not be easy.
         helper_->ResetReason();
+        int critical_event;
+        int event_with_new_energy_max;
+        IntegerValue new_energy_max;
+        theta_tree_.GetEventsWithOptionalEnvelopeGreaterThan(
+            current_end * capacity_max, &critical_event,
+            &event_with_new_energy_max, &new_energy_max);
+
+        const IntegerValue window_start =
+            start_event_task_time_[critical_event].time;
+
+        // TODO(user): Improve window_end using envelope of critical event.
+        const IntegerValue window_end = current_end;
+        timer.Advance(1);
         for (int event = critical_event; event < num_events; event++) {
           if (start_event_is_present_[event]) {
+            if (event == event_with_new_energy_max) continue;
             const int task = start_event_task_time_[event].task_index;
             helper_->AddPresenceReason(task);
-            demands_->AddEnergyMinReason(task);
             helper_->AddStartMinReason(task, window_start);
             helper_->AddEndMaxReason(task, window_end);
+            demands_->AddEnergyMinReason(task);
           }
         }
-        if (capacity_.var == kNoIntegerVariable) {
-          return helper_->ReportConflict();
+        if (capacity_.var != kNoIntegerVariable) {
+          helper_->AddIntegerReason(
+              integer_trail_->UpperBoundAsLiteral(capacity_.var));
+        }
+
+        const int task_with_new_energy_max =
+            start_event_task_time_[event_with_new_energy_max].task_index;
+        helper_->AddStartMinReason(task_with_new_energy_max, window_start);
+        helper_->AddEndMaxReason(task_with_new_energy_max, window_end);
+        if (!demands_->DecreaseEnergyMax(task_with_new_energy_max,
+                                         new_energy_max)) {
+          return false;
+        }
+
+        if (helper_->IsPresent(task_with_new_energy_max)) {
+          theta_tree_.AddOrUpdateEvent(
+              task_to_start_event_[task_with_new_energy_max],
+              start_event_task_time_[event_with_new_energy_max].time *
+                  capacity_max,
+              demands_->EnergyMin(task_with_new_energy_max), new_energy_max);
         } else {
-          if (!helper_->PushIntegerLiteral(
-                  capacity_.GreaterOrEqual(new_capacity_min))) {
-            return false;
-          }
+          theta_tree_.RemoveEvent(event_with_new_energy_max);
         }
-      }
-    }
-
-    // Reduce energy of all tasks whose max energy would exceed an interval
-    // ending at current_end.
-    while (theta_tree_.GetOptionalEnvelope() > current_end * capacity_max) {
-      // Some task's max energy is too high, reduce its maximal energy.
-      // Explain with tasks present in the critical interval.
-      // If it is optional, it might get excluded, in that case,
-      // remove it from the tree.
-      // TODO(user): This could be done lazily.
-      // TODO(user): the same required task can have its energy pruned
-      // several times, making this algorithm O(n^2 log n). Is there a way
-      // to get the best pruning in one go? This looks like edge-finding not
-      // being able to converge in one pass, so it might not be easy.
-      helper_->ResetReason();
-      int critical_event;
-      int event_with_new_energy_max;
-      IntegerValue new_energy_max;
-      theta_tree_.GetEventsWithOptionalEnvelopeGreaterThan(
-          current_end * capacity_max, &critical_event,
-          &event_with_new_energy_max, &new_energy_max);
-
-      const IntegerValue window_start =
-          start_event_task_time_[critical_event].time;
-
-      // TODO(user): Improve window_end using envelope of critical event.
-      const IntegerValue window_end = current_end;
-      for (int event = critical_event; event < num_events; event++) {
-        if (start_event_is_present_[event]) {
-          if (event == event_with_new_energy_max) continue;
-          const int task = start_event_task_time_[event].task_index;
-          helper_->AddPresenceReason(task);
-          helper_->AddStartMinReason(task, window_start);
-          helper_->AddEndMaxReason(task, window_end);
-          demands_->AddEnergyMinReason(task);
-        }
-      }
-      if (capacity_.var != kNoIntegerVariable) {
-        helper_->AddIntegerReason(
-            integer_trail_->UpperBoundAsLiteral(capacity_.var));
-      }
-
-      const int task_with_new_energy_max =
-          start_event_task_time_[event_with_new_energy_max].task_index;
-      helper_->AddStartMinReason(task_with_new_energy_max, window_start);
-      helper_->AddEndMaxReason(task_with_new_energy_max, window_end);
-      if (!demands_->DecreaseEnergyMax(task_with_new_energy_max,
-                                       new_energy_max)) {
-        return false;
-      }
-
-      if (helper_->IsPresent(task_with_new_energy_max)) {
-        theta_tree_.AddOrUpdateEvent(
-            task_to_start_event_[task_with_new_energy_max],
-            start_event_task_time_[event_with_new_energy_max].time *
-                capacity_max,
-            demands_->EnergyMin(task_with_new_energy_max), new_energy_max);
-      } else {
-        theta_tree_.RemoveEvent(event_with_new_energy_max);
       }
     }
   }
@@ -275,13 +282,16 @@ bool CumulativeIsAfterSubsetConstraint::Propagate() {
   IntegerValue best_bound = kMinIntegerValue;
 
   IntegerValue previous_time = kMaxIntegerValue;
-  IntegerValue energy_after_time(0);
+  // 128-bit accumulator: energy can exceed int64_t on valid models, whereas
+  // profile_height fits in int64_t by model preconditions.
+  absl::int128 energy_after_time = 0;
   IntegerValue profile_height(0);
 
   // If the capacity_max is low enough, we compute the exact possible subset
   // of reachable "sum of demands" of all tasks used in the energy. We will use
   // the highest reachable as the capacity max.
   const IntegerValue capacity_max = integer_trail_->UpperBound(capacity_);
+  if (capacity_max <= 0) return true;
   dp_.Reset(capacity_max.value());
 
   // We consider the energy after a given time.
@@ -300,7 +310,8 @@ bool CumulativeIsAfterSubsetConstraint::Propagate() {
 
     const IntegerValue time = profile[i].time;
     if (profile_height > 0) {
-      energy_after_time += profile_height * (previous_time - time);
+      energy_after_time += absl::int128(profile_height.value()) *
+                           (absl::int128(previous_time.value()) - time.value());
     }
     previous_time = time;
 
@@ -336,10 +347,18 @@ bool CumulativeIsAfterSubsetConstraint::Propagate() {
     // of any of the tasks considered here. TODO(user): Actually, we will push
     // using the last task, and the reason will be non-optimal, fix.
     if (energy_after_time == 0) continue;
-    DCHECK_GT(saved_capa_max, 0);
+    // No task of this suffix fits in the capacity (only possible in an
+    // infeasible state): skip energy bound and let other propagators fail.
+    if (saved_capa_max <= 0) continue;
     DCHECK_LT(saved_min_offset, kMaxIntegerValue);
+    const absl::int128 capa(saved_capa_max.value());
+    const absl::int128 min_duration_128 = (energy_after_time + capa - 1) / capa;
+    const IntegerValue min_duration(
+        min_duration_128 >= std::numeric_limits<int64_t>::max()
+            ? std::numeric_limits<int64_t>::max()
+            : static_cast<int64_t>(min_duration_128));
     const IntegerValue end_min_with_offset =
-        time + CeilRatio(energy_after_time, saved_capa_max) + saved_min_offset;
+        CapAddI(CapAddI(time, min_duration), saved_min_offset);
     if (end_min_with_offset > best_bound) {
       best_time = time;
       best_bound = end_min_with_offset;
@@ -347,42 +366,39 @@ bool CumulativeIsAfterSubsetConstraint::Propagate() {
   }
   DCHECK_EQ(profile_height, 0);
 
-  if (best_bound == kMinIntegerValue) return true;
-  if (best_bound > integer_trail_->LowerBound(var_to_push_)) {
-    // Compute the reason.
-    // It is just the reason for the energy after time.
-    helper_->ResetReason();
-    for (int t = 0; t < helper_->NumTasks(); ++t) {
-      if (!is_in_subtasks_[t]) continue;
-      if (!helper_->IsPresent(t)) continue;
+  if (best_bound <= integer_trail_->LowerBound(var_to_push_)) {
+    return true;
+  }
+  // Compute the reason.
+  // It is just the reason for the energy after time.
+  helper_->ResetReason();
+  for (int t = 0; t < helper_->NumTasks(); ++t) {
+    if (!is_in_subtasks_[t]) continue;
+    if (!helper_->IsPresent(t)) continue;
 
-      const IntegerValue size_min = helper_->SizeMin(t);
-      if (size_min == 0) continue;
+    const IntegerValue size_min = helper_->SizeMin(t);
+    if (size_min == 0) continue;
 
-      const IntegerValue demand_min = demands_->DemandMin(t);
-      if (demand_min == 0) continue;
+    const IntegerValue demand_min = demands_->DemandMin(t);
+    if (demand_min == 0) continue;
 
-      const IntegerValue end_min = helper_->EndMin(t);
-      if (end_min <= best_time) continue;
+    const IntegerValue end_min = helper_->EndMin(t);
+    if (end_min <= best_time) continue;
 
-      helper_->AddEndMinReason(t, std::min(best_time + size_min, end_min));
-      helper_->AddSizeMinReason(t);
-      helper_->AddPresenceReason(t);
-      demands_->AddDemandMinReason(t);
-    }
-    if (capacity_.var != kNoIntegerVariable) {
-      helper_->AddIntegerReason(
-          integer_trail_->UpperBoundAsLiteral(capacity_.var));
-    }
-
-    // Propagate.
-    if (!helper_->PushIntegerLiteral(
-            IntegerLiteral::GreaterOrEqual(var_to_push_, best_bound))) {
-      return false;
-    }
+    helper_->AddEndMinReason(t,
+                             std::min(CapAddI(best_time, size_min), end_min));
+    helper_->AddSizeMinReason(t);
+    helper_->AddPresenceReason(t);
+    demands_->AddDemandMinReason(t);
+  }
+  if (capacity_.var != kNoIntegerVariable) {
+    helper_->AddIntegerReason(
+        integer_trail_->UpperBoundAsLiteral(capacity_.var));
   }
 
-  return true;
+  // Propagate (or conflict if `best_bound > UpperBound(var_to_push_)`).
+  return helper_->PushIntegerLiteral(
+      IntegerLiteral::GreaterOrEqual(var_to_push_, best_bound));
 }
 
 void CumulativeIsAfterSubsetConstraint::RegisterWith(
@@ -547,9 +563,12 @@ bool CumulativeDualFeasibleEnergyConstraint::Propagate() {
                IntTypeAbs(helper_->TaskByIncreasingStartMin().front().time));
   if (start_end_magnitude == 0) return true;
 
-  const IntegerValue max_energy =
-      CapProdI(CapProdI(start_end_magnitude, capacity_max), num_events);
-  if (max_energy == kMaxIntegerValue) {
+  // Each task's SizeMin is at most 2 * start_end_magnitude, and initial
+  // envelope terms have |start_min| <= start_end_magnitude, so bounding
+  // max_energy by (1 + 2 * num_events) * start_end_magnitude prevents overflow.
+  const IntegerValue max_energy = CapProdI(
+      start_end_magnitude, CapAddI(IntegerValue(1), CapProdI(2, num_events)));
+  if (max_energy >= kMaxIntegerValue) {
     return true;
   }
 
@@ -594,6 +613,8 @@ bool CumulativeDualFeasibleEnergyConstraint::Propagate() {
     if (demands_->DemandMin(current_task) > capacity_max) {
       // Obvious conflict, we check here since we assume the demand for each
       // task to be lower than the capacity in the code downstream.
+      helper_->ResetReason();
+      helper_->AddPresenceReason(current_task);
       demands_->AddDemandMinReason(current_task);
 
       if (capacity_.var != kNoIntegerVariable) {

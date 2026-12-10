@@ -18,6 +18,8 @@
 #define ORTOOLS_MATH_OPT_CPP_SOLUTION_H_
 
 #include <optional>
+#include <ostream>
+#include <string>
 
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
@@ -230,6 +232,20 @@ struct Basis {
   // internal consistency of the referenced variables and constraints.
   BasisProto Proto() const;
 
+  // Returns a human-readable representation of the basis, with variable and
+  // constraint statuses printed in sorted key order.
+  //
+  // By default all entries are printed, which is what you want when comparing
+  // bases in tests. When `truncate` is true, each status map is truncated after
+  // 10 entries (`...(size=N)`); this is used when the basis is printed as part
+  // of a larger object (e.g. a Solution) so it does not dominate the output.
+  //
+  // operator<< and AbslStringify() print the same output as ToString() (no
+  // truncation).
+  std::string ToString(bool truncate = false) const;
+
+  friend bool operator==(const Basis& lhs, const Basis& rhs) = default;
+
   LinearConstraintMap<BasisStatus> constraint_status;
   VariableMap<BasisStatus> variable_status;
 
@@ -247,6 +263,13 @@ struct Basis {
   // populated in a Basis returned by a call to Solve().
   std::optional<SolutionStatus> basic_dual_feasibility;
 };
+
+std::ostream& operator<<(std::ostream& out, const Basis& basis);
+
+template <typename Sink>
+void AbslStringify(Sink& sink, const Basis& basis) {
+  sink.Append(basis.ToString());
+}
 
 // What is included in a solution depends on the kind of problem and solver.
 // The current common patterns are

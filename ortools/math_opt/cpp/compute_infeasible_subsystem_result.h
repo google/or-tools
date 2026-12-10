@@ -49,12 +49,7 @@ struct ModelSubset {
 
     bool empty() const { return !lower && !upper; }
 
-    friend bool operator==(const Bounds& lhs, const Bounds& rhs) {
-      return lhs.lower == rhs.lower && lhs.upper == rhs.upper;
-    }
-    friend bool operator!=(const Bounds& lhs, const Bounds& rhs) {
-      return !(lhs == rhs);
-    }
+    friend bool operator==(const Bounds& lhs, const Bounds& rhs) = default;
 
     bool lower = false;
     bool upper = false;
@@ -83,6 +78,9 @@ struct ModelSubset {
   // Returns a detailed string description of the contents of the model subset.
   // (not the component names, use `<<` for that instead).
   std::string ToString() const;
+
+  friend bool operator==(const ModelSubset& lhs,
+                         const ModelSubset& rhs) = default;
 
   absl::flat_hash_map<Variable, Bounds> variable_bounds;
   absl::flat_hash_set<Variable> variable_integrality;

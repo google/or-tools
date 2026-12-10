@@ -21,28 +21,39 @@ or_cc_library(
     name = "model_builder_helper",
     srcs = ["model_builder_helper.cc"],
     hdrs = ["model_builder_helper.h"],
-    copts = [
-        "-DUSE_HIGHS",
-        "-DUSE_PDLP",
-        "-DUSE_SCIP",
-    ],
+    local_defines = (
+        select({
+            "//ortools/linear_solver:use_glop": ["USE_GLOP"],
+            "//conditions:default": [],
+        }) +
+        select({
+            "//ortools/linear_solver:use_gurobi": ["USE_GUROBI"],
+            "//conditions:default": [],
+        }) +
+        select({
+            "//ortools/linear_solver:use_highs": ["USE_HIGHS"],
+            "//conditions:default": [],
+        }) +
+        select({
+            "//ortools/linear_solver:use_pdlp": ["USE_PDLP"],
+            "//conditions:default": [],
+        }) +
+        select({
+            "//ortools/linear_solver:use_scip": ["USE_SCIP"],
+            "//conditions:default": [],
+        })
+    ),
     tags = [
         "not_build:arm",
         "not_run:arm",
     ],
     deps = [
         "//ortools/base:file",
-        "//ortools/linear_solver:gurobi_util",
         "//ortools/linear_solver:linear_solver_cc_proto",
         "//ortools/linear_solver:linear_solver_lib",
         "//ortools/linear_solver:model_exporter",
         "//ortools/linear_solver:solve_mp_model",
-        "//ortools/linear_solver/proto_solver:glop_proto_solver",
-        "//ortools/linear_solver/proto_solver:gurobi_proto_solver",
-        "//ortools/linear_solver/proto_solver:highs_proto_solver",
-        "//ortools/linear_solver/proto_solver:pdlp_proto_solver",
         "//ortools/linear_solver/proto_solver:sat_proto_solver",
-        "//ortools/linear_solver/proto_solver:scip_proto_solver",
         "//ortools/lp_data:lp_parser",
         "//ortools/lp_data:mps_reader",
         "//ortools/util:solve_interrupter",
@@ -51,5 +62,31 @@ or_cc_library(
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings",
-    ],
+    ] + select({
+        "//ortools/linear_solver:use_glop": [
+            "//ortools/linear_solver/proto_solver:glop_proto_solver",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        "//ortools/linear_solver:use_gurobi": [
+            "//ortools/linear_solver:gurobi_util",
+            "//ortools/linear_solver/proto_solver:gurobi_proto_solver",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        "//ortools/linear_solver:use_highs": [
+            "//ortools/linear_solver/proto_solver:highs_proto_solver",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        "//ortools/linear_solver:use_pdlp": [
+            "//ortools/linear_solver/proto_solver:pdlp_proto_solver",
+        ],
+        "//conditions:default": [],
+    }) + select({
+        "//ortools/linear_solver:use_scip": [
+            "//ortools/linear_solver/proto_solver:scip_proto_solver",
+        ],
+        "//conditions:default": [],
+    }),
 )

@@ -59,6 +59,8 @@ build:linux --cxxopt=-std=c++20 --host_cxxopt=-std=c++20
 
 # Sets the default Apple platform to macOS.
 build --apple_platform_type=macos
+build:macos --copt=-mmacosx-version-min=10.15
+build:macos --linkopt=-mmacosx-version-min=10.15
 build:macos --features=-supports_dynamic_linker
 build:macos --cxxopt=-std=c++20 --host_cxxopt=-std=c++20
 
@@ -86,16 +88,20 @@ build:windows --enable_runfiles
 # Stop on first test error.
 build:ci --notest_keep_going
 
+# Disable sandbox directory recycling on CI to avoid `File exists` input-staging
+# collisions across sharded tests (e.g. //ortools/graph:one_tree_lower_bound_test).
+build:ci --noreuse_sandbox_directories
+
 # Show test errors.
 build:ci --test_output=errors
 
 # Skip tests that are too large to run on CI.
-build:ci --test_tag_filters=-noci
+build:ci --test_tag_filters=-oss:no_ci
 
 # Print information only about tests executed
 build:ci --test_summary=short
 
-# Options for nightly full test runs (includes slow tests tagged "noci").
+# Options for nightly full test runs (includes slow tests tagged "oss:no_ci").
 build:nightly --config=ci
 build:nightly --test_tag_filters=
 build:nightly --test_keep_going

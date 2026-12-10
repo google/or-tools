@@ -101,8 +101,9 @@ class LinearIncrementalEvaluator {
   bool VarIsConsistent(int var) const;
 
   // Intersect constraint bounds with [lb..ub].
+  // The constraint must not have enforcement literals.
   // Sets reduced to true if a reduction of the domain took place.
-  // Returns false if the model becomes UNSAT.
+  // Returns false if the domain becomes empty (meaning the model is UNSAT).
   bool ReduceBounds(int c, int64_t lb, int64_t ub, bool& reduced);
 
   // Model getters.
@@ -480,13 +481,14 @@ class LsEvaluator {
   std::vector<uint64_t> var_to_violation_delta_work_estimate_;
   CompactVectorVector<int> constraint_to_vars_;
   std::vector<bool> jump_value_optimal_;
-  TimeLimit* time_limit_;
 
   UnsafeDenseSet<int> violated_constraints_;
   std::vector<int> num_violated_constraint_per_var_ignoring_objective_;
 
   // Constraint index with changed violations.
   std::vector<int> last_update_violation_changes_;
+
+  TimeLimit* time_limit_;
 
   // Used for tracking the deterministic time without updating time_limit_.
   mutable TimeLimit dtime_;
@@ -544,18 +546,23 @@ class CompiledIntDivConstraint : public CompiledConstraintWithProto {
       absl::Span<const int64_t> solution) override;
 };
 
-// The violation of an int_mod constraint is defined as follows:
+// The violation of an int_mod constraint `target == expr0 % expr1` is the
+// minimum L1 change |target' - target| + |expr0' - expr0| needed to satisfy the
+// constraint (with fixed non-zero modulo expr1):
 //
-// if target and expr0 have the same sign:
+// Let rhs_value = value(expr0) % value(expr1).
+// If target and expr0 have the same sign:
 //   min(
-//     abs(value(target) - (value(expr0) % value(expr1))),
-//     abs(value(target)) + abs((value(expr0) % value(expr1)) - value(expr1)),
-//     abs(value(expr0) % value(expr1)) + abs(value(target) - value(expr1)),
+//     // Stay in the same period [0, |expr1| - 1] (or (-|expr1|, 0]):
+//     abs(target - rhs_value),
+//     // Wrap expr0 to the next multiple of expr1 (rhs' = 0, target' = 0):
+//     abs(target) + (abs(expr1) - abs(rhs_value)),
+//     // Wrap expr0 past 0 (|rhs'| = |expr1| - 1, |target'| <= |expr1| - 1):
+//     (abs(rhs_value) + 1) + abs((abs(expr1) - 1) - abs(target))
 //   )
 //
-// if target and expr0 have different signs:
-//   abs(target) + abs(expr0)
-// Note: the modulo (expr1) is always fixed.
+// If target and expr0 have different signs:
+//   abs(value(target)) + abs(value(expr0) % value(expr1))
 class CompiledIntModConstraint : public CompiledConstraintWithProto {
  public:
   explicit CompiledIntModConstraint(const ConstraintProto& ct_proto);
@@ -569,7 +576,8 @@ class CompiledIntModConstraint : public CompiledConstraintWithProto {
 // with the same value.
 class CompiledAllDiffConstraint : public CompiledConstraintWithProto {
  public:
-  explicit CompiledAllDiffConstraint(const ConstraintProto& ct_proto);
+  CompiledAllDiffConstraint(const ConstraintProto& ct_proto,
+                            TimeLimit* time_limit);
   ~CompiledAllDiffConstraint() override = default;
 
   int64_t ComputeViolationWhenEnforced(
@@ -577,6 +585,7 @@ class CompiledAllDiffConstraint : public CompiledConstraintWithProto {
 
  private:
   std::vector<int64_t> values_;
+  TimeLimit* time_limit_;
 };
 
 // This is more compact and faster to destroy than storing a
@@ -791,12 +800,14 @@ class CompiledReservoirConstraint : public CompiledConstraint {
                               LinearExpressionProto capacity,
                               std::vector<std::optional<int>> is_active,
                               std::vector<LinearExpressionProto> times,
-                              std::vector<LinearExpressionProto> demands)
+                              std::vector<LinearExpressionProto> demands,
+                              TimeLimit* time_limit)
       : enforcement_literals_(std::move(enforcement_literals)),
         capacity_(std::move(capacity)),
         is_active_(std::move(is_active)),
         times_(std::move(times)),
-        demands_(std::move(demands)) {
+        demands_(std::move(demands)),
+        time_limit_(time_limit) {
     const int num_events = times_.size();
     time_values_.resize(num_events, 0);
     demand_values_.resize(num_events, 0);
@@ -859,9 +870,11 @@ class CompiledReservoirConstraint : public CompiledConstraint {
 
   // This is filled by BuildProfileAndReturnViolation() and corresponds to the
   // value in the current solution.
-  int64_t capacity_value_;
+  bool is_enforced_ = false;
+  int64_t capacity_value_ = 0;
   std::vector<int64_t> time_values_;
   std::vector<int64_t> demand_values_;
+  TimeLimit* time_limit_;
 };
 
 // This encodes a scalar product constraint:

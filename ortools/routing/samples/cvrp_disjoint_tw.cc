@@ -32,6 +32,7 @@
 #include "absl/flags/flag.h"
 #include "absl/log/check.h"
 #include "absl/log/globals.h"
+#include "absl/log/log.h"
 #include "absl/random/random.h"
 #include "google/protobuf/text_format.h"
 #include "ortools/base/init_google.h"
@@ -43,19 +44,7 @@
 #include "ortools/routing/parsers/cvrptw_lib.h"
 #include "ortools/routing/routing.h"
 #include "ortools/routing/types.h"
-
-using operations_research::Assignment;
-using operations_research::Solver;
-using operations_research::routing::DefaultRoutingSearchParameters;
-using operations_research::routing::Dimension;
-using operations_research::routing::GetSeed;
-using operations_research::routing::IndexManager;
-using operations_research::routing::LocationContainer;
-using operations_research::routing::Model;
-using operations_research::routing::NodeIndex;
-using operations_research::routing::RandomDemand;
-using operations_research::routing::RoutingSearchParameters;
-using operations_research::routing::ServiceTimePlusTransition;
+#include "ortools/util/sorted_interval_list.h"
 
 ABSL_FLAG(int, vrp_orders, 100, "Number of nodes in the problem.");
 ABSL_FLAG(int, vrp_vehicles, 20, "Number of vehicles in the problem.");
@@ -73,13 +62,9 @@ const char* kCapacity = "Capacity";
 const int64_t kMaxNodesPerGroup = 10;
 const int64_t kSameVehicleCost = 1000;
 
-int main(int argc, char** argv) {
-  InitGoogle(argv[0], &argc, &argv, true);
-  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfo);
-  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_orders))
-      << "Specify an instance size greater than 0.";
-  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_vehicles))
-      << "Specify a non-null vehicle fleet size.";
+namespace operations_research::routing {
+
+void Main() {
   // VRP of size absl::GetFlag(FLAGS_vrp_size).
   // Nodes are indexed from 0 to absl::GetFlag(FLAGS_vrp_orders), the starts and
   // ends of the routes are at node 0.
@@ -135,27 +120,26 @@ int main(int argc, char** argv) {
         return time.Compute(manager.IndexToNode(i), manager.IndexToNode(j));
       }),
       kHorizon, kHorizon, /*fix_start_cumul_to_zero=*/false, kTime);
-  const Dimension& time_dimension = routing.GetDimensionOrDie(kTime);
+  Dimension* const time_dimension = routing.GetMutableDimension(kTime);
 
   // Adding disjoint time windows.
-  Solver* solver = routing.solver();
   std::mt19937 randomizer(
       GetSeed(absl::GetFlag(FLAGS_vrp_use_deterministic_random_seed)));
   for (int order = 1; order < manager.num_nodes(); ++order) {
-    std::vector<int64_t> forbid_points(2 * absl::GetFlag(FLAGS_vrp_windows), 0);
-    for (int i = 0; i < forbid_points.size(); ++i) {
-      forbid_points[i] = absl::Uniform<int32_t>(randomizer, 0, kHorizon);
+    std::vector<int64_t> window_points(2 * absl::GetFlag(FLAGS_vrp_windows), 0);
+    for (int i = 0; i < window_points.size(); ++i) {
+      window_points[i] = absl::Uniform<int32_t>(randomizer, 0, kHorizon);
     }
-    std::sort(forbid_points.begin(), forbid_points.end());
-    std::vector<int64_t> forbid_starts(1, 0);
-    std::vector<int64_t> forbid_ends;
-    for (int i = 0; i < forbid_points.size(); i += 2) {
-      forbid_ends.push_back(forbid_points[i]);
-      forbid_starts.push_back(forbid_points[i + 1]);
+    std::sort(window_points.begin(), window_points.end());
+    std::vector<ClosedInterval> allowed_intervals;
+    for (int i = 0; i < window_points.size(); i += 2) {
+      if (window_points[i] + 1 <= window_points[i + 1] - 1) {
+        allowed_intervals.emplace_back(window_points[i] + 1,
+                                       window_points[i + 1] - 1);
+      }
     }
-    forbid_ends.push_back(kHorizon);
-    solver->AddConstraint(solver->MakeNotMemberCt(
-        time_dimension.CumulVar(order), forbid_starts, forbid_ends));
+    time_dimension->SetCumulVarDomain(order,
+                                      Domain::FromIntervals(allowed_intervals));
   }
 
   // Adding penalty costs to allow skipping orders.
@@ -197,5 +181,17 @@ int main(int argc, char** argv) {
   } else {
     LOG(INFO) << "No solution found.";
   }
+}
+
+}  // namespace operations_research::routing
+
+int main(int argc, char** argv) {
+  InitGoogle(argv[0], &argc, &argv, true);
+  absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfo);
+  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_orders))
+      << "Specify an instance size greater than 0.";
+  CHECK_LT(0, absl::GetFlag(FLAGS_vrp_vehicles))
+      << "Specify a non-null vehicle fleet size.";
+  operations_research::routing::Main();
   return EXIT_SUCCESS;
 }

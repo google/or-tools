@@ -77,8 +77,6 @@
 #include <string>
 #include <vector>
 
-#include "absl/base/attributes.h"
-#include "absl/base/port.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
@@ -93,7 +91,7 @@ absl::StatusOr<MPModelProto> ModelProtoFromLpFormat(absl::string_view model);
 namespace glop {
 
 // Like ModelProtoFromLpFormat(), but outputs a glop::LinearProgram.
-ABSL_MUST_USE_RESULT bool ParseLp(absl::string_view model, LinearProgram* lp);
+[[nodiscard]] bool ParseLp(absl::string_view model, LinearProgram* lp);
 
 // Represents a constraint parsed from the LP file format (used by
 // LinearProgram::Dump()).

@@ -45,7 +45,7 @@ endif()
 if(RELEASE)
   set(CXX_RELEASE "")
 else()
-  set(CXX_RELEASE "-rc.1")
+  set(CXX_RELEASE "-rc.${RC_VERSION}")
 endif()
 
 #############
@@ -79,6 +79,9 @@ if(USE_GLOP)
 endif()
 if(USE_GLPK)
   list(APPEND OR_TOOLS_COMPILE_DEFINITIONS "USE_GLPK")
+endif()
+if(USE_GUROBI)
+  list(APPEND OR_TOOLS_COMPILE_DEFINITIONS "USE_GUROBI")
 endif()
 if(USE_HIGHS)
   list(APPEND OR_TOOLS_COMPILE_DEFINITIONS "USE_HIGHS")
@@ -224,6 +227,7 @@ function(ortools_cxx_test)
   target_link_libraries(${TEST_NAME} PRIVATE
     ${PROJECT_NAMESPACE}::ortools
     ${PROJECT_NAMESPACE}::base_gmock
+    $<$<TARGET_EXISTS:${PROJECT_NAMESPACE}::ortools_test_proto>:${PROJECT_NAMESPACE}::ortools_test_proto>
     ${TEST_LINK_LIBRARIES}
   )
   target_link_options(${TEST_NAME} PRIVATE ${TEST_LINK_OPTIONS})
@@ -526,156 +530,98 @@ foreach(dir IN LISTS protobuf_dirs)
   endif()
 endforeach()
 
-# Generate C++ OBJECT library from proto files,
-# e.g to generate an object library ortools_foo_proto
-# generate_proto_library(
-#   NAME
-#     ortools_foo
-#   FILES
-#     ortools/foo/foo.proto
-#     ortools/bar/bar.proto
-#  LINK_LIBRARIES
-#     ortools::ortools_core
-#   NO_ALIAS
-# )
-function(generate_proto_library)
-  set(options NO_ALIAS)
-  set(oneValueArgs NAME)
-  set(multiValueArgs FILES LINK_LIBRARIES)
-  cmake_parse_arguments(PROTO
-    "${options}"
-    "${oneValueArgs}"
-    "${multiValueArgs}"
-    ${ARGN}
-  )
-  if(NOT PROTO_NAME)
-    message(FATAL_ERROR "no NAME provided")
-  endif()
-  string(TOUPPER ${PROTO_NAME} PROTO_UPPER_NAME)
+include(generated/protos)
 
-  if(NOT PROTOC_PRG)
-    message(FATAL_ERROR "protoc binary not found.")
-  endif()
+if(NOT PROTOC_PRG)
+  message(FATAL_ERROR "protoc binary not found.")
+endif()
 
-  # Generate proto C++ files.
-  set(PROTO_HDRS)
-  set(PROTO_SRCS)
-  foreach(PROTO_FILE IN LISTS PROTO_FILES)
-    #message(STATUS "protoc proto(cc): ${PROTO_FILE}")
+set(PROTO_HDRS)
+set(PROTO_SRCS)
+foreach(PROTO_FILE IN LISTS ORTOOLS_CPP_PROTOS)
+  get_filename_component(PROTO_DIR ${PROTO_FILE} DIRECTORY)
+  get_filename_component(PROTO_NAME_WE ${PROTO_FILE} NAME_WE)
+  set(PROTO_HDR ${PROJECT_BINARY_DIR}/${PROTO_DIR}/${PROTO_NAME_WE}.pb.h)
+  set(PROTO_SRC ${PROJECT_BINARY_DIR}/${PROTO_DIR}/${PROTO_NAME_WE}.pb.cc)
+  add_custom_command(
+    OUTPUT ${PROTO_SRC} ${PROTO_HDR}
+    COMMAND ${PROTOC_PRG}
+      "--proto_path=${PROJECT_SOURCE_DIR}"
+      ${PROTO_DIRS}
+      "--cpp_out=dllexport_decl=OR_PROTO_DLL:${PROJECT_BINARY_DIR}"
+      ${PROTO_FILE}
+    DEPENDS ${PROJECT_SOURCE_DIR}/${PROTO_FILE} ${PROTOC_PRG}
+    COMMENT "Generate C++ protocol buffer for ${PROTO_FILE}"
+    VERBATIM)
+  list(APPEND PROTO_HDRS ${PROTO_HDR})
+  list(APPEND PROTO_SRCS ${PROTO_SRC})
+endforeach()
+
+ortools_cxx_library(
+  NAME
+    ortools_proto
+  TYPE
+    SHARED
+  SOURCES
+    ${PROTO_SRCS}
+    ${PROTO_HDRS}
+  COMPILE_DEFINITIONS
+    ${OR_TOOLS_COMPILE_DEFINITIONS}
+  COMPILE_OPTIONS
+    ${OR_TOOLS_COMPILE_OPTIONS}
+  LINK_OPTIONS
+    ${OR_TOOLS_LINK_OPTIONS}
+  LINK_LIBRARIES
+    ${ABSL_DEPS}
+    protobuf::libprotobuf
+)
+if(MSVC AND BUILD_SHARED_LIBS)
+  target_compile_definitions(ortools_proto INTERFACE "OR_PROTO_DLL=__declspec(dllimport)")
+  target_compile_definitions(ortools_proto PRIVATE "OR_PROTO_DLL=__declspec(dllexport)")
+else()
+  target_compile_definitions(ortools_proto PUBLIC "OR_PROTO_DLL=")
+endif()
+
+if(BUILD_CXX_TESTING AND ORTOOLS_CPP_TEST_PROTOS)
+  set(TEST_PROTO_HDRS)
+  set(TEST_PROTO_SRCS)
+  foreach(PROTO_FILE IN LISTS ORTOOLS_CPP_TEST_PROTOS)
     get_filename_component(PROTO_DIR ${PROTO_FILE} DIRECTORY)
     get_filename_component(PROTO_NAME_WE ${PROTO_FILE} NAME_WE)
     set(PROTO_HDR ${PROJECT_BINARY_DIR}/${PROTO_DIR}/${PROTO_NAME_WE}.pb.h)
     set(PROTO_SRC ${PROJECT_BINARY_DIR}/${PROTO_DIR}/${PROTO_NAME_WE}.pb.cc)
-    #message(STATUS "protoc hdr: ${PROTO_HDR}")
-    #message(STATUS "protoc src: ${PROTO_SRC}")
     add_custom_command(
       OUTPUT ${PROTO_SRC} ${PROTO_HDR}
       COMMAND ${PROTOC_PRG}
-      "--proto_path=${PROJECT_SOURCE_DIR}"
-      ${PROTO_DIRS}
-      "--cpp_out=dllexport_decl=OR_${PROTO_UPPER_NAME}_PROTO_DLL:${PROJECT_BINARY_DIR}"
-      ${PROTO_FILE}
-      DEPENDS ${PROTO_FILE} ${PROTOC_PRG}
-      COMMENT "Generate C++ protocol buffer for ${PROTO_FILE}"
+        "--proto_path=${PROJECT_SOURCE_DIR}"
+        ${PROTO_DIRS}
+        "--cpp_out=${PROJECT_BINARY_DIR}"
+        ${PROTO_FILE}
+      DEPENDS ${PROJECT_SOURCE_DIR}/${PROTO_FILE} ${PROTOC_PRG}
+      COMMENT "Generate C++ test protocol buffer for ${PROTO_FILE}"
       VERBATIM)
-    list(APPEND PROTO_HDRS ${PROTO_HDR})
-    list(APPEND PROTO_SRCS ${PROTO_SRC})
+    list(APPEND TEST_PROTO_HDRS ${PROTO_HDR})
+    list(APPEND TEST_PROTO_SRCS ${PROTO_SRC})
   endforeach()
 
-  # Create library
-  add_library(${PROTO_NAME}_proto OBJECT ${PROTO_SRCS} ${PROTO_HDRS})
-  target_compile_features(${PROTO_NAME}_proto PUBLIC cxx_std_20)
-  set_target_properties(${PROTO_NAME}_proto PROPERTIES
-    CXX_STANDARD 20
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-    POSITION_INDEPENDENT_CODE ON)
-  target_include_directories(${PROTO_NAME}_proto PRIVATE
-    ${PROJECT_SOURCE_DIR}
-    ${PROJECT_BINARY_DIR}
-    #$<TARGET_PROPERTY:protobuf::libprotobuf,INTERFACE_INCLUDE_DIRECTORIES>
+  ortools_cxx_library(
+    NAME
+      ortools_test_proto
+    TYPE
+      STATIC
+    SOURCES
+      ${TEST_PROTO_SRCS}
+      ${TEST_PROTO_HDRS}
+    COMPILE_DEFINITIONS
+      ${OR_TOOLS_COMPILE_DEFINITIONS}
+    COMPILE_OPTIONS
+      ${OR_TOOLS_COMPILE_OPTIONS}
+    LINK_LIBRARIES
+      ${PROJECT_NAMESPACE}::ortools_proto
+      protobuf::libprotobuf
+    TESTING
+    NO_INSTALL
   )
-  target_compile_definitions(${PROTO_NAME}_proto PUBLIC ${OR_TOOLS_COMPILE_DEFINITIONS})
-  if(MSVC AND BUILD_SHARED_LIBS)
-   target_compile_definitions(${PROTO_NAME}_proto INTERFACE "OR_${PROTO_UPPER_NAME}_PROTO_DLL=__declspec(dllimport)")
-   target_compile_definitions(${PROTO_NAME}_proto PRIVATE "OR_${PROTO_UPPER_NAME}_PROTO_DLL=__declspec(dllexport)")
-  else()
-   target_compile_definitions(${PROTO_NAME}_proto PUBLIC "OR_${PROTO_UPPER_NAME}_PROTO_DLL=")
-  endif()
-   target_compile_options(${PROTO_NAME}_proto PUBLIC ${OR_TOOLS_COMPILE_OPTIONS})
-   target_link_libraries(${PROTO_NAME}_proto PUBLIC protobuf::libprotobuf ${PROTO_LINK_LIBRARIES})
-   add_library(${PROJECT_NAMESPACE}::${PROTO_NAME}_proto ALIAS ${PROTO_NAME}_proto)
-endfunction()
-
-# Generate Protobuf cpp sources
-set(OR_TOOLS_PROTO_FILES)
-if(BUILD_CORE)
-  file(GLOB_RECURSE CORE_PROTO_FILES RELATIVE ${PROJECT_SOURCE_DIR}
-    "ortools/base/*.proto"
-    "ortools/port/*.proto"
-    "ortools/util/*.proto"
-    "ortools/algorithms/*.proto"
-    "ortools/graph/*.proto"
-    "ortools/bop/*.proto"
-    "ortools/glop/*.proto"
-    "ortools/sat/*.proto"
-    "ortools/set_cover/*.proto"
-    "ortools/linear_solver/*.proto")
-  list(APPEND OR_TOOLS_PROTO_FILES ${CORE_PROTO_FILES})
-endif()
-if(USE_PDLP OR BUILD_MATH_OPT)
-  file(GLOB_RECURSE PDLP_PROTO_FILES RELATIVE ${PROJECT_SOURCE_DIR}
-    "ortools/pdlp/*.proto")
-  list(APPEND OR_TOOLS_PROTO_FILES ${PDLP_PROTO_FILES})
-endif()
-
-# ORTools proto
-generate_proto_library(
-  NAME ortools
-  FILES ${OR_TOOLS_PROTO_FILES})
-
-# Packing
-if(BUILD_PACKING)
-  file(GLOB_RECURSE PACKING_PROTO_FILES RELATIVE ${PROJECT_SOURCE_DIR}
-    "ortools/packing/*.proto")
-  generate_proto_library(
-    NAME packing
-    FILES ${PACKING_PROTO_FILES}
-    LINK_LIBRARIES ${PROJECT_NAMESPACE}::ortools_proto)
-endif()
-
-# Routing proto
-if(BUILD_ROUTING)
-  file(GLOB_RECURSE ROUTING_PROTO_FILES RELATIVE ${PROJECT_SOURCE_DIR}
-    "ortools/constraint_solver/*.proto"
-    "ortools/routing/*.proto"
-    "ortools/routing/parsers/*.proto")
-  generate_proto_library(
-    NAME routing
-    FILES ${ROUTING_PROTO_FILES}
-    LINK_LIBRARIES ${PROJECT_NAMESPACE}::ortools_proto)
-endif()
-
-# Scheduling
-if(BUILD_SCHEDULING)
-  file(GLOB_RECURSE SCHEDULING_PROTO_FILES RELATIVE ${PROJECT_SOURCE_DIR}
-    "ortools/scheduling/*.proto")
-  generate_proto_library(
-    NAME scheduling
-    FILES ${SCHEDULING_PROTO_FILES}
-    LINK_LIBRARIES ${PROJECT_NAMESPACE}::ortools_proto)
-endif()
-
-# MathOpt proto
-if(BUILD_MATH_OPT)
-  file(GLOB_RECURSE MATH_OPT_PROTO_FILES RELATIVE ${PROJECT_SOURCE_DIR}
-    "ortools/math_opt/*.proto"
-    "ortools/math_opt/solvers/*.proto"
-  )
-  generate_proto_library(
-    NAME math_opt
-    FILES ${MATH_OPT_PROTO_FILES}
-    LINK_LIBRARIES ${PROJECT_NAMESPACE}::ortools_proto)
 endif()
 
 ###############
@@ -698,6 +644,7 @@ ortools_cxx_library(
   LINK_OPTIONS
     ${OR_TOOLS_LINK_OPTIONS}
   LINK_LIBRARIES
+    ${PROJECT_NAMESPACE}::ortools_proto
     absl::flags
     absl::strings
     protobuf::libprotobuf
@@ -715,74 +662,66 @@ if(XCODE)
 endif()
 
 # Generate sub library to avoid to have too many symbols
-if(BUILD_CORE)
-  set(CORE_SRCS)
-  foreach(SUBPROJECT IN ITEMS base port util algorithms graph
-    bop glop ${PDLP_DIR} sat set_cover third_party_solvers lp_data linear_solver
-  )
-    add_subdirectory(ortools/${SUBPROJECT})
-    list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_${SUBPROJECT}>)
-  endforeach()
+set(CORE_SRCS)
+foreach(SUBPROJECT IN ITEMS base port util algorithms graph
+  bop glop ${PDLP_DIR} sat set_cover third_party_solvers lp_data linear_solver
+)
+  add_subdirectory(ortools/${SUBPROJECT})
+  list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_${SUBPROJECT}>)
+endforeach()
 
-  if(USE_GLPK)
-    add_subdirectory(ortools/third_party_solvers/glpk)
-    list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_glpk>)
-  endif()
-
-  add_subdirectory(ortools/linear_solver/wrappers)
-  list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_linear_solver_wrappers>)
-
-  add_subdirectory(ortools/linear_solver/proto_solver)
-  list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_linear_solver_proto_solver>)
-
-  ortools_cxx_library(
-    NAME
-      ortools_core
-    TYPE
-      SHARED
-    SOURCES
-      ${CORE_SRCS}
-      $<TARGET_OBJECTS:ortools_proto>
-    COMPILE_DEFINITIONS
-      ${OR_TOOLS_COMPILE_DEFINITIONS}
-    COMPILE_OPTIONS
-      ${OR_TOOLS_COMPILE_OPTIONS}
-    LOCAL_COMPILE_DEFINITIONS
-      OR_EXPORT
-    LINK_LIBRARIES
-      ${CMAKE_DL_LIBS}
-      ZLIB::ZLIB
-      BZip2::BZip2
-      ${ABSL_DEPS}
-      protobuf::libprotobuf
-      ${RE2_DEPS}
-      ${COINOR_DEPS}
-      ${CPLEX_DEPS}
-      ${GLPK_DEPS}
-      ${HIGHS_DEPS}
-      ${PDLP_DEPS}
-      ${SCIP_DEPS}
-      Threads::Threads
-  )
-  if(WIN32)
-    target_link_libraries(ortools_core PUBLIC psapi.lib ws2_32.lib)
-  endif()
-  if(XCODE)
-    file(GENERATE
-      OUTPUT ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/core_version.cpp
-      CONTENT "namespace {char* core_version = \"${PROJECT_VERSION}\";}")
-    target_sources(ortools_core PRIVATE
-      ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/core_version.cpp)
-  endif()
-
-  if(MSVC AND BUILD_SHARED_LIBS)
-    target_compile_definitions(ortools_core PUBLIC "OR_ORTOOLS_PROTO_DLL=__declspec(dllimport)")
-  else()
-    target_compile_definitions(ortools_core PUBLIC "OR_ORTOOLS_PROTO_DLL=")
-  endif()
-
-  target_link_libraries(ortools PUBLIC ortools_core)
+if(USE_GLPK)
+  add_subdirectory(ortools/third_party_solvers/glpk)
+  list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_glpk>)
 endif()
+
+add_subdirectory(ortools/linear_solver/wrappers)
+list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_linear_solver_wrappers>)
+
+add_subdirectory(ortools/linear_solver/proto_solver)
+list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_linear_solver_proto_solver>)
+
+ortools_cxx_library(
+  NAME
+    ortools_core
+  TYPE
+    SHARED
+  SOURCES
+    ${CORE_SRCS}
+  COMPILE_DEFINITIONS
+    ${OR_TOOLS_COMPILE_DEFINITIONS}
+  COMPILE_OPTIONS
+    ${OR_TOOLS_COMPILE_OPTIONS}
+  LOCAL_COMPILE_DEFINITIONS
+    OR_EXPORT
+  LINK_LIBRARIES
+    ${PROJECT_NAMESPACE}::ortools_proto
+    ${CMAKE_DL_LIBS}
+    ZLIB::ZLIB
+    BZip2::BZip2
+    ${ABSL_DEPS}
+    protobuf::libprotobuf
+    ${RE2_DEPS}
+    ${COINOR_DEPS}
+    ${CPLEX_DEPS}
+    ${GLPK_DEPS}
+    ${HIGHS_DEPS}
+    ${PDLP_DEPS}
+    ${SCIP_DEPS}
+    Threads::Threads
+)
+if(WIN32)
+  target_link_libraries(ortools_core PUBLIC psapi.lib ws2_32.lib)
+endif()
+if(XCODE)
+  file(GENERATE
+    OUTPUT ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/core_version.cpp
+    CONTENT "namespace {char* core_version = \"${PROJECT_VERSION}\";}")
+  target_sources(ortools_core PRIVATE
+    ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/core_version.cpp)
+endif()
+
+target_link_libraries(ortools PUBLIC ortools_core)
 
 if(BUILD_MATH_OPT)
   add_subdirectory(ortools/gurobi)
@@ -812,7 +751,6 @@ if(BUILD_ROUTING)
     TYPE
       SHARED
     SOURCES
-      $<TARGET_OBJECTS:routing_proto>
       $<TARGET_OBJECTS:ortools_constraint_solver>
       $<TARGET_OBJECTS:ortools_routing_solver>
       $<TARGET_OBJECTS:ortools_routing_parsers>
@@ -821,13 +759,9 @@ if(BUILD_ROUTING)
     COMPILE_OPTIONS
       ${OR_TOOLS_COMPILE_OPTIONS}
     LINK_LIBRARIES
+      ortools::ortools_proto
       ortools::ortools_core
   )
-  if(MSVC AND BUILD_SHARED_LIBS)
-    target_compile_definitions(ortools_routing PUBLIC "OR_ROUTING_PROTO_DLL=__declspec(dllimport)")
-  else()
-    target_compile_definitions(ortools_routing PUBLIC "OR_ROUTING_PROTO_DLL=")
-  endif()
 
   if(XCODE)
     file(GENERATE

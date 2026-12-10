@@ -109,17 +109,18 @@ void PrintTo(const DualRay& dual_ray, std::ostream* const os) {
       << ", reduced_costs: " << Print(dual_ray.reduced_costs) << "}";
 }
 
-void PrintTo(const Basis& basis, std::ostream* const os) {
-  *os << "{variable_status: " << Print(basis.variable_status)
-      << ", constraint_status: " << Print(basis.constraint_status)
-      << ", basic_dual_feasibility: " << Print(basis.basic_dual_feasibility)
-      << "}";
-}
-
 void PrintTo(const Solution& solution, std::ostream* const os) {
   *os << "{primal_solution: " << Print(solution.primal_solution)
-      << ", dual_solution: " << Print(solution.dual_solution)
-      << ", basis: " << Print(solution.basis) << "}";
+      << ", dual_solution: " << Print(solution.dual_solution) << ", basis: ";
+  // The basis is truncated like the other maps above so that it does not
+  // dominate the output for large models. Printing a Basis on its own (e.g.
+  // in EXPECT_EQ) shows every entry.
+  if (solution.basis.has_value()) {
+    *os << "(" << solution.basis->ToString(/*truncate=*/true) << ")";
+  } else {
+    *os << "(nullopt)";
+  }
+  *os << "}";
 }
 
 void PrintTo(const SolveResult& result, std::ostream* const os) {
@@ -375,14 +376,6 @@ Matcher<std::optional<Type>> IsNear(std::optional<Type> expected,
   return testing::Eq(std::nullopt);
 }
 
-// Custom std::optional for basis.
-Matcher<std::optional<Basis>> BasisIs(const std::optional<Basis>& expected) {
-  if (expected.has_value()) {
-    return Optional(BasisIs(*expected));
-  }
-  return testing::Eq(std::nullopt);
-}
-
 testing::Matcher<std::vector<Solution>> IsNear(
     absl::Span<const Solution> expected_solutions,
     const SolutionMatcherOptions options) {
@@ -438,15 +431,6 @@ Matcher<DualSolution> IsNear(DualSolution expected, const double tolerance,
             SolutionStatusIs(expected.feasibility_status, allow_undetermined)));
 }
 
-Matcher<Basis> BasisIs(const Basis& expected) {
-  return AllOf(Field("variable_status", &Basis::variable_status,
-                     expected.variable_status),
-               Field("constraint_status", &Basis::constraint_status,
-                     expected.constraint_status),
-               Field("basic_dual_feasibility", &Basis::basic_dual_feasibility,
-                     expected.basic_dual_feasibility));
-}
-
 Matcher<Solution> IsNear(Solution expected,
                          const SolutionMatcherOptions options) {
   std::vector<Matcher<Solution>> to_check;
@@ -461,8 +445,7 @@ Matcher<Solution> IsNear(Solution expected,
                                     options.allow_undetermined)));
   }
   if (options.check_basis) {
-    to_check.push_back(
-        Field("basis", &Solution::basis, BasisIs(expected.basis)));
+    to_check.push_back(Field("basis", &Solution::basis, Eq(expected.basis)));
   }
   return AllOfArray(to_check);
 }
@@ -709,21 +692,11 @@ Matcher<Termination> ReasonIsOptimal() {
   return ReasonIs(TerminationReason::kOptimal);
 }
 
-Matcher<ProblemStatus> ProblemStatusIs(const ProblemStatus& expected) {
-  return AllOf(
-      Field("primal_status", &ProblemStatus::primal_status,
-            expected.primal_status),
-      Field("dual_status", &ProblemStatus::dual_status, expected.dual_status),
-      Field("primal_or_dual_infeasible",
-            &ProblemStatus::primal_or_dual_infeasible,
-            expected.primal_or_dual_infeasible));
-}
-
 Matcher<Termination> TerminationIsOptimal() {
   return AllOf(
       Field("reason", &Termination::reason, TerminationReason::kOptimal),
       Field("problem_status", &Termination::problem_status,
-            ProblemStatusIs({.primal_status = FeasibilityStatus::kFeasible,
+            Eq(ProblemStatus{.primal_status = FeasibilityStatus::kFeasible,
                              .dual_status = FeasibilityStatus::kFeasible,
                              .primal_or_dual_infeasible = false})));
 }
@@ -995,9 +968,7 @@ testing::Matcher<ComputeInfeasibleSubsystemResult> IsInfeasible(
     matchers.push_back(
         Field("infeasible_subsystem",
               &ComputeInfeasibleSubsystemResult::infeasible_subsystem,
-              Property(&ModelSubset::Proto,
-                       testing::EqualsProto(
-                           expected_infeasible_subsystem.value().Proto()))));
+              Eq(*expected_infeasible_subsystem)));
   }
   return AllOfArray(matchers);
 }

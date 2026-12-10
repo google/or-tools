@@ -23,28 +23,19 @@
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
 #include "ortools/math_opt/cpp/math_opt.h"
-#include "ortools/math_opt/infeasible_subsystem.pb.h"
 
 namespace operations_research::math_opt {
 namespace {
 
 using ::testing::ElementsAre;
-using ::testing::EqualsProto;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
-using ::testing::ResultOf;
 using ::testing::status::IsOkAndHolds;
 using ::testing::status::StatusIs;
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 MATCHER(ModelSubsetIsEmpty, "") { return arg.empty(); }
-
-testing::Matcher<ModelSubset> ModelSubsetIs(const ModelSubset& expected) {
-  const ModelSubsetProto expected_proto = expected.Proto();
-  return ResultOf([](const ModelSubset& actual) { return actual.Proto(); },
-                  EqualsProto(expected_proto));
-}
 
 // Returns all subsets of the integers {0, ..., n-1}.
 std::vector<absl::flat_hash_set<int>> AllSubsets(const int n) {
@@ -88,10 +79,10 @@ TEST(CheckPrimalSolutionFeasibilityTest, VariableBounds) {
     const ModelSubset violates_lower{
         .variable_bounds = {{x, {.lower = true, .upper = false}}}};
     EXPECT_THAT(CheckPrimalSolutionFeasibility(model, values),
-                IsOkAndHolds(ModelSubsetIs(violates_lower)));
+                IsOkAndHolds(violates_lower));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.absolute_constraint_tolerance = 1.0e-6}),
-                IsOkAndHolds(ModelSubsetIs(violates_lower)));
+                IsOkAndHolds(violates_lower));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.absolute_constraint_tolerance = 1.0e-4}),
                 IsOkAndHolds(ModelSubsetIsEmpty()));
@@ -101,10 +92,10 @@ TEST(CheckPrimalSolutionFeasibilityTest, VariableBounds) {
     const ModelSubset violates_upper{
         .variable_bounds = {{x, {.lower = false, .upper = true}}}};
     EXPECT_THAT(CheckPrimalSolutionFeasibility(model, values),
-                IsOkAndHolds(ModelSubsetIs(violates_upper)));
+                IsOkAndHolds(violates_upper));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.absolute_constraint_tolerance = 1.0e-6}),
-                IsOkAndHolds(ModelSubsetIs(violates_upper)));
+                IsOkAndHolds(violates_upper));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.absolute_constraint_tolerance = 1.0e-4}),
                 IsOkAndHolds(ModelSubsetIsEmpty()));
@@ -118,10 +109,10 @@ TEST(CheckPrimalSolutionFeasibilityTest, VariableIntegrality) {
   {
     const VariableMap<double> values = {{x, 0.0 - 1.0e-4}};
     EXPECT_THAT(CheckPrimalSolutionFeasibility(model, values),
-                IsOkAndHolds(ModelSubsetIs(violates)));
+                IsOkAndHolds(violates));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.integrality_tolerance = 1.0e-5}),
-                IsOkAndHolds(ModelSubsetIs(violates)));
+                IsOkAndHolds(violates));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.integrality_tolerance = 1.0e-3}),
                 IsOkAndHolds(ModelSubsetIsEmpty()));
@@ -129,10 +120,10 @@ TEST(CheckPrimalSolutionFeasibilityTest, VariableIntegrality) {
   {
     const VariableMap<double> values = {{x, 1.0 + 1.0e-4}};
     EXPECT_THAT(CheckPrimalSolutionFeasibility(model, values),
-                IsOkAndHolds(ModelSubsetIs(violates)));
+                IsOkAndHolds(violates));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.integrality_tolerance = 1.0e-5}),
-                IsOkAndHolds(ModelSubsetIs(violates)));
+                IsOkAndHolds(violates));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.integrality_tolerance = 1.0e-3}),
                 IsOkAndHolds(ModelSubsetIsEmpty()));
@@ -148,10 +139,10 @@ TEST(CheckPrimalSolutionFeasibilityTest, LinearConstraint) {
     const ModelSubset violates_lower{
         .linear_constraints = {{c, {.lower = true, .upper = false}}}};
     EXPECT_THAT(CheckPrimalSolutionFeasibility(model, values),
-                IsOkAndHolds(ModelSubsetIs(violates_lower)));
+                IsOkAndHolds(violates_lower));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.absolute_constraint_tolerance = 1.0e-6}),
-                IsOkAndHolds(ModelSubsetIs(violates_lower)));
+                IsOkAndHolds(violates_lower));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.absolute_constraint_tolerance = 1.0e-4}),
                 IsOkAndHolds(ModelSubsetIsEmpty()));
@@ -161,10 +152,10 @@ TEST(CheckPrimalSolutionFeasibilityTest, LinearConstraint) {
     const ModelSubset violates_upper{
         .linear_constraints = {{c, {.lower = false, .upper = true}}}};
     EXPECT_THAT(CheckPrimalSolutionFeasibility(model, values),
-                IsOkAndHolds(ModelSubsetIs(violates_upper)));
+                IsOkAndHolds(violates_upper));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.absolute_constraint_tolerance = 1.0e-6}),
-                IsOkAndHolds(ModelSubsetIs(violates_upper)));
+                IsOkAndHolds(violates_upper));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.absolute_constraint_tolerance = 1.0e-4}),
                 IsOkAndHolds(ModelSubsetIsEmpty()));
@@ -182,10 +173,10 @@ TEST(CheckPrimalSolutionFeasibilityTest, QuadraticConstraint) {
     const ModelSubset violates_lower{
         .quadratic_constraints = {{c, {.lower = true, .upper = false}}}};
     EXPECT_THAT(CheckPrimalSolutionFeasibility(model, values),
-                IsOkAndHolds(ModelSubsetIs(violates_lower)));
+                IsOkAndHolds(violates_lower));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.absolute_constraint_tolerance = 1.0e-5}),
-                IsOkAndHolds(ModelSubsetIs(violates_lower)));
+                IsOkAndHolds(violates_lower));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.absolute_constraint_tolerance = 1.0e-3}),
                 IsOkAndHolds(ModelSubsetIsEmpty()));
@@ -196,10 +187,10 @@ TEST(CheckPrimalSolutionFeasibilityTest, QuadraticConstraint) {
     const ModelSubset violates_upper{
         .quadratic_constraints = {{c, {.lower = false, .upper = true}}}};
     EXPECT_THAT(CheckPrimalSolutionFeasibility(model, values),
-                IsOkAndHolds(ModelSubsetIs(violates_upper)));
+                IsOkAndHolds(violates_upper));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.absolute_constraint_tolerance = 1.0e-5}),
-                IsOkAndHolds(ModelSubsetIs(violates_upper)));
+                IsOkAndHolds(violates_upper));
     EXPECT_THAT(CheckPrimalSolutionFeasibility(
                     model, values, {.absolute_constraint_tolerance = 1.0e-3}),
                 IsOkAndHolds(ModelSubsetIsEmpty()));
@@ -220,8 +211,7 @@ TEST(CheckPrimalSolutionFeasibilityTest, SecondOrderConeConstraint) {
               IsOkAndHolds(ModelSubsetIsEmpty()));
   EXPECT_THAT(CheckPrimalSolutionFeasibility(
                   model, values, {.absolute_constraint_tolerance = 1.0e-7}),
-              IsOkAndHolds(ModelSubsetIs(
-                  ModelSubset{.second_order_cone_constraints = {c}})));
+              IsOkAndHolds(ModelSubset{.second_order_cone_constraints = {c}}));
 }
 
 TEST(CheckPrimalSolutionFeasibilityTest, Sos1Constraint) {
@@ -242,10 +232,9 @@ TEST(CheckPrimalSolutionFeasibilityTest, Sos1Constraint) {
                                              {.nonzero_tolerance = 1.0e-7}),
               IsOkAndHolds(ModelSubsetIsEmpty()));
   // Values (0 if zero, 1 if nonzero w.r.t. tolerance): {0, 1, 0, 1, 0}
-  EXPECT_THAT(
-      CheckPrimalSolutionFeasibility(model, {{x, 1.0e-8}},
-                                     {.nonzero_tolerance = 1.0e-9}),
-      IsOkAndHolds(ModelSubsetIs(ModelSubset{.sos1_constraints = {c}})));
+  EXPECT_THAT(CheckPrimalSolutionFeasibility(model, {{x, 1.0e-8}},
+                                             {.nonzero_tolerance = 1.0e-9}),
+              IsOkAndHolds(ModelSubset{.sos1_constraints = {c}}));
 }
 
 TEST(CheckPrimalSolutionFeasibilityTest, Sos1ConstraintAllSubsets) {
@@ -272,10 +261,9 @@ TEST(CheckPrimalSolutionFeasibilityTest, Sos1ConstraintAllSubsets) {
                                                  {.nonzero_tolerance = kTol}),
                   IsOkAndHolds(ModelSubsetIsEmpty()));
     } else {
-      EXPECT_THAT(
-          CheckPrimalSolutionFeasibility(model, values,
-                                         {.nonzero_tolerance = kTol}),
-          IsOkAndHolds(ModelSubsetIs(ModelSubset{.sos1_constraints = {c}})));
+      EXPECT_THAT(CheckPrimalSolutionFeasibility(model, values,
+                                                 {.nonzero_tolerance = kTol}),
+                  IsOkAndHolds(ModelSubset{.sos1_constraints = {c}}));
     }
   }
 }
@@ -298,10 +286,9 @@ TEST(CheckPrimalSolutionFeasibilityTest, Sos2Constraint) {
                                              {.nonzero_tolerance = 1.0e-7}),
               IsOkAndHolds(ModelSubsetIsEmpty()));
   // Values (0 if zero, 1 if nonzero w.r.t. tolerance): {0, 1, 0, 1, 1, 0}
-  EXPECT_THAT(
-      CheckPrimalSolutionFeasibility(model, {{x, 1.0e-8}},
-                                     {.nonzero_tolerance = 1.0e-9}),
-      IsOkAndHolds(ModelSubsetIs(ModelSubset{.sos2_constraints = {c}})));
+  EXPECT_THAT(CheckPrimalSolutionFeasibility(model, {{x, 1.0e-8}},
+                                             {.nonzero_tolerance = 1.0e-9}),
+              IsOkAndHolds(ModelSubset{.sos2_constraints = {c}}));
 }
 
 TEST(CheckPrimalSolutionFeasibilityTest, Sos2ConstraintAllSubsets) {
@@ -328,10 +315,9 @@ TEST(CheckPrimalSolutionFeasibilityTest, Sos2ConstraintAllSubsets) {
                                                  {.nonzero_tolerance = kTol}),
                   IsOkAndHolds(ModelSubsetIsEmpty()));
     } else {
-      EXPECT_THAT(
-          CheckPrimalSolutionFeasibility(model, values,
-                                         {.nonzero_tolerance = kTol}),
-          IsOkAndHolds(ModelSubsetIs(ModelSubset{.sos2_constraints = {c}})));
+      EXPECT_THAT(CheckPrimalSolutionFeasibility(model, values,
+                                                 {.nonzero_tolerance = kTol}),
+                  IsOkAndHolds(ModelSubset{.sos2_constraints = {c}}));
     }
   }
 }
@@ -364,21 +350,19 @@ TEST(CheckPrimalSolutionFeasibilityTest, IndicatorConstraint) {
   EXPECT_THAT(CheckPrimalSolutionFeasibility(model, {{x, 0.0}, {y, 2.0}}),
               IsOkAndHolds(ModelSubsetIsEmpty()));
   // Indicator variable is exactly at its activation value.
-  EXPECT_THAT(
-      CheckPrimalSolutionFeasibility(model, {{x, 1.0}, {y, -1.0}}),
-      IsOkAndHolds(ModelSubsetIs(ModelSubset{.indicator_constraints = {c}})));
-  EXPECT_THAT(
-      CheckPrimalSolutionFeasibility(model, {{x, 1.0}, {y, 2.0}}),
-      IsOkAndHolds(ModelSubsetIs(ModelSubset{.indicator_constraints = {c}})));
+  EXPECT_THAT(CheckPrimalSolutionFeasibility(model, {{x, 1.0}, {y, -1.0}}),
+              IsOkAndHolds(ModelSubset{.indicator_constraints = {c}}));
+  EXPECT_THAT(CheckPrimalSolutionFeasibility(model, {{x, 1.0}, {y, 2.0}}),
+              IsOkAndHolds(ModelSubset{.indicator_constraints = {c}}));
   // Indicator variable is sufficiently close to its activation value.
   EXPECT_THAT(
       CheckPrimalSolutionFeasibility(model, {{x, 1.0 - 1.0e-6}, {y, 2.0}},
                                      {.nonzero_tolerance = 1.0e-5}),
-      IsOkAndHolds(ModelSubsetIs(ModelSubset{.indicator_constraints = {c}})));
+      IsOkAndHolds(ModelSubset{.indicator_constraints = {c}}));
   EXPECT_THAT(
       CheckPrimalSolutionFeasibility(model, {{x, 1.0 + 1.0e-6}, {y, 2.0}},
                                      {.nonzero_tolerance = 1.0e-5}),
-      IsOkAndHolds(ModelSubsetIs(ModelSubset{.indicator_constraints = {c}})));
+      IsOkAndHolds(ModelSubset{.indicator_constraints = {c}}));
   // Indicator variable is sufficiently far away from its activation value.
   EXPECT_THAT(
       CheckPrimalSolutionFeasibility(model, {{x, 1.0 - 1.0e-4}, {y, 2.0}},
@@ -404,21 +388,19 @@ TEST(CheckPrimalSolutionFeasibilityTest, IndicatorConstraintActivateAtZero) {
   EXPECT_THAT(CheckPrimalSolutionFeasibility(model, {{x, 1.0}, {y, 2.0}}),
               IsOkAndHolds(ModelSubsetIsEmpty()));
   // Indicator variable is exactly at its activation value.
-  EXPECT_THAT(
-      CheckPrimalSolutionFeasibility(model, {{x, 0.0}, {y, -1.0}}),
-      IsOkAndHolds(ModelSubsetIs(ModelSubset{.indicator_constraints = {c}})));
-  EXPECT_THAT(
-      CheckPrimalSolutionFeasibility(model, {{x, 0.0}, {y, 2.0}}),
-      IsOkAndHolds(ModelSubsetIs(ModelSubset{.indicator_constraints = {c}})));
+  EXPECT_THAT(CheckPrimalSolutionFeasibility(model, {{x, 0.0}, {y, -1.0}}),
+              IsOkAndHolds(ModelSubset{.indicator_constraints = {c}}));
+  EXPECT_THAT(CheckPrimalSolutionFeasibility(model, {{x, 0.0}, {y, 2.0}}),
+              IsOkAndHolds(ModelSubset{.indicator_constraints = {c}}));
   // Indicator variable is sufficiently close to its activation value.
   EXPECT_THAT(
       CheckPrimalSolutionFeasibility(model, {{x, 0.0 - 1.0e-6}, {y, 2.0}},
                                      {.nonzero_tolerance = 1.0e-5}),
-      IsOkAndHolds(ModelSubsetIs(ModelSubset{.indicator_constraints = {c}})));
+      IsOkAndHolds(ModelSubset{.indicator_constraints = {c}}));
   EXPECT_THAT(
       CheckPrimalSolutionFeasibility(model, {{x, 0.0 + 1.0e-6}, {y, 2.0}},
                                      {.nonzero_tolerance = 1.0e-5}),
-      IsOkAndHolds(ModelSubsetIs(ModelSubset{.indicator_constraints = {c}})));
+      IsOkAndHolds(ModelSubset{.indicator_constraints = {c}}));
   // Indicator variable is sufficiently far away from its activation value.
   EXPECT_THAT(
       CheckPrimalSolutionFeasibility(model, {{x, 0.0 - 1.0e-4}, {y, 2.0}},

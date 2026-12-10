@@ -25,6 +25,8 @@
 #include "ortools/sat/cp_model_solver.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
+#include "ortools/sat/linear_constraint.h"
+#include "ortools/sat/linear_programming_constraint.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/util/random_engine.h"
@@ -142,6 +144,67 @@ TEST(ValueSelectionTest, SplitAroundGivenValueObjectiveDirection) {
             SplitAroundGivenValue(y, IntegerValue(8), &model));
   EXPECT_EQ(IntegerLiteral(),
             SplitAroundGivenValue(x, IntegerValue(5), &model));
+}
+
+TEST(ValueSelectionTest, SplitAroundLpValueFractionalDirection) {
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_exploit_all_lp_solution(true);
+  params->set_linearization_level(2);
+  params->set_add_lp_constraints_lazily(false);
+  params->set_cut_level(0);
+
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 1000));
+  const IntegerVariable y = model.Add(NewIntegerVariable(0, 1000));
+  const IntegerVariable z = model.Add(NewIntegerVariable(0, 1000));
+  const IntegerVariable w = model.Add(NewIntegerVariable(0, 1));
+  const IntegerVariable obj = model.Add(NewIntegerVariable(-1000000, 1000000));
+  auto* obj_def = model.GetOrCreate<ObjectiveDefinition>();
+  obj_def->objective_impacting_variables.insert(NegationOf(x));
+  obj_def->objective_impacting_variables.insert(y);
+  obj_def->objective_impacting_variables.insert(NegationOf(z));
+
+  LinearProgrammingConstraint* lp =
+      new LinearProgrammingConstraint(&model, {x, y, z, w});
+  model.TakeOwnership(lp);
+  // 4*x - 4000*w <= 3 with obj -x + 10000*w => w = 0, lp(x) = 0.75.
+  LinearConstraintBuilder ct_x(kMinIntegerValue, IntegerValue(3));
+  ct_x.AddTerm(x, IntegerValue(4));
+  ct_x.AddTerm(w, IntegerValue(-4000));
+  lp->AddLinearConstraint(ct_x.Build());
+  // 4*y + 4000*w >= 3997 with obj +y + 10000*w => w = 0, lp(y) = 999.25.
+  LinearConstraintBuilder ct_y(IntegerValue(3997), kMaxIntegerValue);
+  ct_y.AddTerm(y, IntegerValue(4));
+  ct_y.AddTerm(w, IntegerValue(4000));
+  lp->AddLinearConstraint(ct_y.Build());
+  // z - 500*w <= 500 with obj -z + 10000*w => w = 0, lp(z) = 500.0.
+  LinearConstraintBuilder ct_z(kMinIntegerValue, IntegerValue(500));
+  ct_z.AddTerm(z, IntegerValue(1));
+  ct_z.AddTerm(w, IntegerValue(-500));
+  lp->AddLinearConstraint(ct_z.Build());
+
+  lp->SetObjectiveCoefficient(x, IntegerValue(-1));
+  lp->SetObjectiveCoefficient(y, IntegerValue(1));
+  lp->SetObjectiveCoefficient(z, IntegerValue(-1));
+  lp->SetObjectiveCoefficient(w, IntegerValue(10000));
+  lp->SetMainObjectiveVariable(obj);
+  lp->RegisterWith(&model);
+
+  ASSERT_TRUE(lp->Propagate());
+  ASSERT_TRUE(lp->HasSolution());
+  EXPECT_NEAR(lp->GetSolutionValue(x), 0.75, 1e-6);
+  EXPECT_NEAR(lp->GetSolutionValue(y), 999.25, 1e-6);
+  EXPECT_NEAR(lp->GetSolutionValue(z), 500.0, 1e-6);
+
+  // Fractional LP values keep the LP point inside the chosen branch first,
+  // avoiding unit-stepping away from a bound on large domains.
+  EXPECT_EQ(IntegerLiteral::LowerOrEqual(x, IntegerValue(1)),
+            SplitAroundLpValue(x, &model));
+  EXPECT_EQ(IntegerLiteral::GreaterOrEqual(y, IntegerValue(999)),
+            SplitAroundLpValue(y, &model));
+  // Exact integer LP values still follow the objective direction.
+  EXPECT_EQ(IntegerLiteral::GreaterOrEqual(z, IntegerValue(500)),
+            SplitAroundLpValue(z, &model));
 }
 
 }  // namespace

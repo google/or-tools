@@ -16,14 +16,16 @@
 
 #include <cmath>
 #include <functional>
+#include <utility>
 #include <vector>
 
+#include "absl/log/check.h"
 #include "absl/types/span.h"
 #include "ortools/glop/parameters.pb.h"
 #include "ortools/glop/preprocessor.h"
-#include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/lp_data/lp_data.h"
 #include "ortools/lp_data/lp_types.h"
+#include "ortools/sat/lp_utils.h"
 #include "ortools/sat/mp_model_wrapper.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/util/logging.h"
@@ -149,36 +151,29 @@ class ReduceCostOverExclusiveOrConstraintPreprocessor
 // MakeBoundsInteger (work on the MPModelProtoWrapper)
 // --------------------------------------------------------
 
-// Makes the bounds of integer variables integer. Makes the bounds of
-// constraints involving only integer variables with integer coefficients
-// integer.
+// Makes the bounds of integer variables integer (relaxing outward by at most
+// `variable_tolerance`), and snaps the bounds of constraints involving only
+// integer variables with integer coefficients to integers (relaxing outward by
+// at most `min(constraint_tolerance, ct.tolerance())`), subtracting the exact
+// outward relaxation spent from `ct.tolerance()`. Inward tightenings spend no
+// budget, and passing `0.0` performs no outward relaxation and spends nothing.
 //
 // Returns false if the model is proven infeasible.
-bool MakeBoundsInteger(double integer_solution_tolerance,
+bool MakeBoundsInteger(double variable_tolerance, double constraint_tolerance,
                        sat::MPModelProtoWrapper* model,
                        SolverLogger* logger = nullptr);
 
 // --------------------------------------------------------
-// PropagateBounds (work on the MPModelProtoWrapper)
+// ClearTrivialConstraints (work on the MPModelProtoWrapper)
 // --------------------------------------------------------
 
-// It is possible to compute "implied" bounds on a variable from the bounds of
-// all the other variables and the constraints in which this variable take
-// place. These "implied" bounds can be used to restrict the variable bounds.
-// This preprocessor just does that until no more bounds can be propagated or
-// a given limit on the number of propagations is reached.
-//
-// WARNING: this assumes tolerances have already been applied to constraint
-// and/or variable bounds and propagates all bounds EXACTLY.
-//
-// TODO(user): We could also remove fixed enforcement, and if there is a single
-// one, propagate it to false if the enforced constraint is infeasible. This is
-// not really important at this stage for conversion to CP-SAT though.
-//
-// Returns false if the model is proven infeasible.
-bool PropagateBounds(const sat::MPModelProtoWrapper& mp_model,
-                     absl::Span<double> var_lbs, absl::Span<double> var_ubs,
-                     SolverLogger* logger = nullptr);
+// Relaxes constraint bounds that are always satisfied within the variable
+// bounds to +/-infinity, and clears constraints whose lower and upper bounds
+// are both infinite. This also removes the enforcement literals that always
+// hold, and clears the constraints with an enforcement literal that can never
+// hold.
+void ClearTrivialConstraints(sat::MPModelProtoWrapper* model,
+                             SolverLogger* logger = nullptr);
 
 // --------------------------------------------------------
 // ExactPresolve (work on the MPModelProtoWrapper)
@@ -190,8 +185,8 @@ bool PropagateBounds(const sat::MPModelProtoWrapper& mp_model,
 // before propagation, so it will never cut solutions that were feasible up
 // to that tolerance and not dominated via dual reasoning.
 //
-// Currently this just combines PropagateBounds() and
-// RestrictBoundsWithDualReasoning().
+// Currently this combines ClearTrivialConstraints() and
+// sat::PropagateExactBounds().
 //
 // TODO(user): Add more like enforcement extraction, but this is a bit trickier
 // to explain what happens to updated constraint bounds if the update is not
@@ -199,6 +194,85 @@ bool PropagateBounds(const sat::MPModelProtoWrapper& mp_model,
 bool ExactPresolve(const sat::SatParameters& params,
                    sat::MPModelProtoWrapper* mp_model_wrapper,
                    SolverLogger* logger = nullptr);
+
+// Result of an in-place MIP presolve pass on `sat::MPModelProtoWrapper`.
+enum class MipPresolveStatus {
+  // Model was reduced in-place (possibly with no changes).
+  kReduced,
+  // The inner feasible region of `model` was proven empty; `model` is left in
+  // an unspecified state.
+  kInfeasible,
+  // The model was proven either inner-infeasible or outer-unbounded below;
+  // `model` is left in an unspecified state.
+  kInfeasibleOrUnbounded,
+};
+
+// --------------------------------------------------------
+// PresolveSingletons (work on the MPModelProtoWrapper)
+// --------------------------------------------------------
+
+// Exact singleton-row and singleton-column MIP presolve on `model`. Cascades
+// singleton-row folding and exact singleton-column reductions to a fixed point
+// with a worklist of new singleton rows and columns (as in glop's
+// `SingletonPreprocessor`), modifying `model` in-place without reindexing
+// variables (identity postsolve). Terms with a zero coefficient are ignored
+// when counting singletons. Each column is eliminated and each row removed at
+// most once, so the pass runs in time linear in the model size.
+MipPresolveStatus PresolveSingletons(sat::MPModelProtoWrapper* model,
+                                     SolverLogger* logger = nullptr);
+
+// --------------------------------------------------------
+// MergeExactDuplicateColumns (work on the MPModelProtoWrapper)
+// --------------------------------------------------------
+
+// Postsolve data returned by MergeExactDuplicateColumns() to split the value of
+// each merged representative variable back across the original duplicate
+// variables.
+class DuplicateColumnsPostsolve {
+ public:
+  struct MergedVar {
+    int var;
+    double lb;
+    double ub;
+  };
+
+  DuplicateColumnsPostsolve() = default;
+  explicit DuplicateColumnsPostsolve(
+      std::vector<std::vector<MergedVar>> classes)
+      : classes_(std::move(classes)) {}
+
+  bool empty() const { return classes_.empty(); }
+  int num_classes() const { return classes_.size(); }
+
+  // Recovers the values of absorbed duplicate variables in-place from the
+  // value of each class's representative variable (`class_members[0].var`).
+  void Postsolve(absl::Span<double> solution) const;
+
+ private:
+  std::vector<std::vector<MergedVar>> classes_;
+};
+
+// Merges non-fixed continuous variables that have identical objective
+// coefficient and non-zero constraint coefficients into a single representative
+// variable; integer and Boolean duplicate columns are left to CP-SAT's integer
+// presolve.
+//
+// Summed bounds are computed via TightSum (`TightLowerBound()` /
+// `TightUpperBound()`), relaxing outward by at most 1 ULP when the exact sum is
+// not representable in IEEE-754 double precision so no feasible solution is
+// cut (unless finite bounds would overflow double).
+//
+// Because MPModelProtoWrapper preserves variable indices, absorbed variables
+// have their constraint entries and objective coefficient removed and become
+// unused [0, 0] integer placeholders in `model`; their values within their
+// original [lb, ub] bounds are recovered greedily via TightSum in
+// DuplicateColumnsPostsolve::Postsolve().
+//
+// Does nothing when params.keep_all_feasible_solutions_in_presolve() or
+// params.enumerate_all_solutions() is true.
+DuplicateColumnsPostsolve MergeExactDuplicateColumns(
+    const sat::SatParameters& params, sat::MPModelProtoWrapper* model,
+    SolverLogger* logger = nullptr);
 
 // --------------------------------------------------------
 // ShiftVariableBounds (work on the MPModelProtoWrapper)
@@ -216,14 +290,8 @@ bool ExactPresolve(const sat::SatParameters& params,
 // If shifting would cause a floating point overflow in a constraint or the
 // objective, the model is left unchanged and an empty vector is returned.
 std::vector<double> ShiftVariableBounds(
-    const std::function<double(const MPVariableProto&)>& get_var_shift,
+    const std::function<double(const sat::MipVariableProto&)>& get_var_shift,
     sat::MPModelProtoWrapper* model, SolverLogger* logger = nullptr);
-
-// Internal function used by ShiftVariableBounds(), return true if the given
-// shift was applied without issue. Otherwise does nothing and return false.
-bool ShiftVariableBounds(absl::Span<const double> offsets,
-                         sat::MPModelProtoWrapper* model,
-                         SolverLogger* logger = nullptr);
 
 // Fixes unused variables (not appearing in any constraint) whose optimal bound
 // in the objective direction is finite, shifts their domain to [0, 0], and
@@ -236,64 +304,52 @@ std::vector<double> ShiftToZeroAndMarkAsIntegerUnusedVariables(
 // This one moves domains that do not contain zero close to zero. It also only
 // use integer shifts, so that when we round to integer in CP-SAT we are using
 // integer in the original user space. This is also important for detected
-// implied integers
-inline std::function<double(const MPVariableProto& mp_var)> IntegerShifts() {
-  return [](const MPVariableProto& var) {
+// implied integers.
+//
+// Fixed variables are shifted to [0, 0] even if their value is not integer.
+// Note that integer variables have integer bounds at this point, so the shift
+// is still integer for them.
+inline std::function<double(const sat::MipVariableProto& mp_var)>
+IntegerShifts() {
+  return [](const sat::MipVariableProto& var) {
     const double lb = var.lower_bound();
     const double ub = var.upper_bound();
+    DCHECK(!std::isfinite(lb) || !var.is_integer() || lb == std::round(lb));
+    DCHECK(!std::isfinite(ub) || !var.is_integer() || ub == std::round(ub));
+    if (std::isfinite(lb) && lb == ub) return lb;
     if (std::isfinite(lb) && lb > 0.0) return std::floor(lb);
     if (std::isfinite(ub) && ub < 0.0) return std::ceil(ub);
     return 0.0;
   };
 }
 
-// This one should be done just before the final conversion to CP-SAT. We want
-// all domain to contain the integer 0! and to not shift more than necessary.
-// At this stage, we want to:
-// 1/ Shift small domain like [0.3, 0.4] to [0, 0.1] so at least the integer
-//    zero could be a solution.
-// 2/ Shift something like [1.5, 10] to [-0.5, 8] so that there is always the
-//    integer zero inside.
-//
-// After this, all "fixed" variable should be fixed at exactly zero for
-// instance. And our scaler correctly just skip these.
-inline std::function<double(const MPVariableProto& mp_var)> FinalCpSatShift(
-    double tolerance) {
-  return [tolerance](const MPVariableProto& var) {
-    const double lb = var.lower_bound();
-    const double ub = var.upper_bound();
-    if (!var.is_integer()) {
-      // Case 1/
-      if (std::floor(ub) < std::ceil(lb)) {
-        if (std::isfinite(lb) && lb > 0.0) return lb;
-        if (std::isfinite(ub) && ub < 0.0) return ub;
-      }
-    }
-
-    // Case 2/
-    if (std::isfinite(lb) && lb > tolerance) return std::ceil(lb);
-    if (std::isfinite(ub) && ub < -tolerance) return std::floor(ub);
-
-    return 0.0;
+// This one should be done just before the final conversion to CP-SAT, see
+// sat::FinalCpSatShiftValue().
+inline std::function<double(const sat::MipVariableProto& mp_var)>
+FinalCpSatShift(double tolerance) {
+  return [tolerance](const sat::MipVariableProto& var) {
+    return sat::FinalCpSatShiftValue(var.lower_bound(), var.upper_bound(),
+                                     var.is_integer(), tolerance);
   };
 }
 
 // When we are going to scale floating point variables, it makes sense to shift
 // one bound to 0.0 if the domain does not contain zero.
-inline std::function<double(const MPVariableProto& mp_var)>
+inline double ShiftBeforeScalingValue(double lb, double ub, bool is_integer) {
+  if (!is_integer) {
+    if (std::isfinite(lb) && lb > 0.0) return lb;
+    if (std::isfinite(ub) && ub < 0.0) return ub;
+  } else {
+    if (std::isfinite(lb) && lb > 0.0) return std::ceil(lb);
+    if (std::isfinite(ub) && ub < 0.0) return std::floor(ub);
+  }
+  return 0.0;
+}
+inline std::function<double(const sat::MipVariableProto& mp_var)>
 ShiftBeforeScaling() {
-  return [](const MPVariableProto& var) {
-    const double lb = var.lower_bound();
-    const double ub = var.upper_bound();
-    if (!var.is_integer()) {
-      if (std::isfinite(lb) && lb > 0.0) return lb;
-      if (std::isfinite(ub) && ub < 0.0) return ub;
-    } else {
-      if (std::isfinite(lb) && lb > 0.0) return std::ceil(lb);
-      if (std::isfinite(ub) && ub < 0.0) return std::floor(ub);
-    }
-
-    return 0.0;
+  return [](const sat::MipVariableProto& var) {
+    return ShiftBeforeScalingValue(var.lower_bound(), var.upper_bound(),
+                                   var.is_integer());
   };
 }
 

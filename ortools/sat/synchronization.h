@@ -263,6 +263,28 @@ class SharedLPSolutionRepository : public SharedSolutionRepository<double> {
                                          "lp solutions") {}
 
   void NewLPSolution(std::vector<double> lp_solution);
+
+  // Records which proto variables are continuous-like so RENS can leave them
+  // free for LP completion rather than fixing or clamping their domains.
+  void MaybeSetContinuousVariables(std::vector<bool> is_continuous) {
+    absl::MutexLock mutex_lock(mutex_);
+    if (continuous_variables_.empty()) {
+      continuous_variables_ = std::move(is_continuous);
+    }
+  }
+
+  bool HasContinuousVariables() const {
+    absl::MutexLock mutex_lock(mutex_);
+    return !continuous_variables_.empty();
+  }
+
+  std::vector<bool> ContinuousVariables() const {
+    absl::MutexLock mutex_lock(mutex_);
+    return continuous_variables_;
+  }
+
+ private:
+  std::vector<bool> continuous_variables_ ABSL_GUARDED_BY(mutex_);
 };
 
 // This stores all the feasible solutions the solver knows about.
@@ -363,6 +385,34 @@ class SharedLsSolutionRepository : public SharedSolutionRepository<int64_t> {
     sol.variable_values = std::move(solution);
     Add(sol);
   }
+};
+
+// Complete assignments that violate only a few constraints, posted by workers
+// that could not repair them themselves (e.g. a failed continuous LP completion
+// in the feasibility pump). The violation LS workers pick them as starting
+// points before a first solution is found.
+//
+// The rank is the number of constraints violated as seen by the producer, so
+// only producers with comparable counts should post here.
+class SharedNearFeasibleSolutionRepository
+    : public SharedSolutionRepository<int64_t> {
+ public:
+  SharedNearFeasibleSolutionRepository()
+      : SharedSolutionRepository<int64_t>(10, "near feasible") {}
+
+  void AddSolution(std::vector<int64_t> solution, int64_t num_violations,
+                   absl::string_view info);
+
+  // Returns one of the stored assignments to start a repair from, or nullptr if
+  // there is none. Each assignment is handed out at most kMaxStartsPerSolution
+  // times, since some of them cannot be repaired and should not be retried
+  // forever. The choice is uniform among the remaining ones: the number of
+  // violations decides what is kept, but is a poor predictor of what can be
+  // repaired.
+  std::shared_ptr<const Solution> GetStartingPoint(absl::BitGenRef random);
+
+ private:
+  static constexpr int kMaxStartsPerSolution = 100;
 };
 
 // Set of partly filled solutions. They are meant to be finished by some lns
@@ -490,6 +540,16 @@ class SharedResponseManager {
   // accepting any new updates. That could be changed if needed.
   int AddBestBoundCallback(std::function<void(double)> callback);
   void UnregisterBestBoundCallback(int callback_id);
+
+  // Invokes all registered best-bound callbacks with `bound`. Used when
+  // reporting an implied objective bound directly without initializing an inner
+  // objective (e.g. on an early timeout before presolve finalizes).
+  void NotifyBestBound(double bound);
+
+  // Registers a postprocessor that converts an outer integer objective lower
+  // bound (from PostsolveInnerObjectiveValue()) into the objective bound passed
+  // to callbacks and the final response.
+  void SetBestBoundPostprocessor(std::function<double(int64_t)> postprocessor);
 
   // The "inner" objective is the CpModelProto objective without scaling/offset.
   // Note that these bounds correspond to valid bounds for the problem of
@@ -676,6 +736,8 @@ class SharedResponseManager {
 
   int next_best_bound_callback_id_ ABSL_GUARDED_BY(mutex_) = 0;
   std::vector<std::pair<int, std::function<void(double)>>> best_bound_callbacks_
+      ABSL_GUARDED_BY(mutex_);
+  std::function<double(int64_t)> best_bound_postprocessor_
       ABSL_GUARDED_BY(mutex_);
 
   std::vector<std::function<void(std::vector<int64_t>*)>>
@@ -931,6 +993,9 @@ class SharedClausesManager {
   // increased each time a new Boolean equivalence relation is found.
   std::vector<int> GetRepresentatives(int64_t* timestamp = nullptr);
 
+  // Returns the number of Boolean equivalences found so far.
+  int64_t NumEquivalences() const;
+
   // Returns new glue clauses.
   // The spans are guaranteed to remain valid until the next call to
   // SyncClauses().
@@ -1028,7 +1093,7 @@ class SharedClausesManager {
 // is called.
 class SharedLinear2Bounds {
  public:
-  int RegisterNewId(std::string worker_name);
+  int RegisterNewId(std::string_view worker_name);
   void LogStatistics(SolverLogger* logger);
 
   // This should only contain canonicalized expressions.
@@ -1067,7 +1132,7 @@ class SharedLinear2Bounds {
   // export, so we use a separate id space. Because we rely on hash map to
   // check if a bound is new, it is not such a big deal that a worker re-reads
   // once the bounds it exported.
-  int RegisterNewImportId(std::string name);
+  int RegisterNewImportId(std::string_view name);
 
   // Returns the linear2 and their bounds.
   // We only return changes since the last call with the same id.

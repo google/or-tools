@@ -123,8 +123,8 @@ template <typename Set>
 class ElementIterator {
  public:
   explicit ElementIterator(Set set) : current_set_(set) {}
-  bool operator!=(const ElementIterator& other) const {
-    return current_set_ != other.current_set_;
+  bool operator==(const ElementIterator& other) const {
+    return current_set_ == other.current_set_;
   }
 
   // Returns the smallest element in the current_set_.
@@ -185,13 +185,11 @@ class Set {
     return (value_ & other.value_) == other.value_;
   }
 
-  // Returns the number of elements in the set. Uses the 32-bit version for
-  // types that have 32-bits or less. Specialized for uint64_t.
-  int Cardinality() const { return BitCount32(value_); }
+  // Returns the number of elements in the set.
+  int Cardinality() const { return std::popcount(value_); }
 
-  // Returns the index of the smallest element in the set. Uses the 32-bit
-  // version for types that have 32-bits or less. Specialized for uint64_t.
-  int SmallestElement() const { return LeastSignificantBitPosition32(value_); }
+  // Returns the index of the smallest element in the set.
+  int SmallestElement() const { return std::countr_zero(value_); }
 
   // Returns a set equal to the calling object, with its smallest
   // element removed.
@@ -218,22 +216,12 @@ class Set {
     return ElementIterator<Set>(Set(value_));
   }
   ElementIterator<Set> end() const { return ElementIterator<Set>(Set(0)); }
-  bool operator!=(const Set& other) const { return value_ != other.value_; }
+  bool operator==(const Set& other) const { return value_ == other.value_; }
 
  private:
   // The Integer representing the set.
   Integer value_;
 };
-
-template <>
-inline int Set<uint64_t>::SmallestElement() const {
-  return std::countr_zero(value_);
-}
-
-template <>
-inline int Set<uint64_t>::Cardinality() const {
-  return std::popcount(value_);
-}
 
 // An iterator for sets of increasing corresponding values that have the same
 // cardinality. For example, the sets with cardinality 3 will be listed as
@@ -249,8 +237,8 @@ class SetRangeIterator {
 
   // STL iterator-related methods.
   SetType operator*() const { return current_set_; }
-  bool operator!=(const SetRangeIterator& other) const {
-    return current_set_ != other.current_set_;
+  bool operator==(const SetRangeIterator& other) const {
+    return current_set_ == other.current_set_;
   }
 
   // Computes the next set with the same cardinality using Gosper's hack.

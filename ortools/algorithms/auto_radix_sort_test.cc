@@ -852,7 +852,7 @@ void RunPerformanceComparisonTest(const std::string& sort_name,
   absl::Time start2 = absl::Now();
   int num_bits = 64;
   if (min_val >= 0 && max_val > 0) {
-    num_bits = 64 - absl::countl_zero(static_cast<uint64_t>(max_val));
+    num_bits = absl::bit_width(static_cast<uint64_t>(max_val));
   }
   ::operations_research::RadixSort(absl::MakeSpan(copy2), num_bits);
   absl::Duration time2 = absl::Now() - start2;

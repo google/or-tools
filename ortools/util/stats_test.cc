@@ -216,8 +216,8 @@ TEST(TimeDistributionTest, BasicBehavior) {
   // "safe enough" (in ASAN mode, it can be even worse, we saw 250ms happen).
   constexpr double kMaxExpectedSum =
       kAsanEnabled || kHwAsanEnabled ? 0.500 : 0.100;
-  EXPECT_GE(TimeDistribution::CyclesToSeconds(stat.Sum()), 0.001);
-  EXPECT_LT(TimeDistribution::CyclesToSeconds(stat.Sum()), kMaxExpectedSum);
+  EXPECT_GE(stat.Sum(), 0.001);
+  EXPECT_LT(stat.Sum(), kMaxExpectedSum);
 }
 
 TEST(ScopedTimeDistributionUpdater, BasicBehavior) {
@@ -249,11 +249,11 @@ TEST(TimeDistributionTest, SkewIsSmall) {
     SCOPED_TIME_STAT(&stats);
   }
   EXPECT_EQ(kMeasurements, stat.Num());
-  EXPECT_LT(stat.Min(), 200.0);
+  EXPECT_LT(stat.Min(), 200e-9);
 
   TimeDistribution* p_stat = stats.LookupOrCreateTimeDistribution(__FUNCTION__);
   EXPECT_EQ(kMeasurements, p_stat->Num());
-  EXPECT_LT(p_stat->Min(), 200.0);
+  EXPECT_LT(p_stat->Min(), 200e-9);
 }
 
 TEST(TimeDistributionTest, AbseilDuration) {
@@ -329,7 +329,6 @@ TEST(TimeDistributionDeathTest, IllegalArguments) {
   if constexpr (!DEBUG_MODE) GTEST_SKIP() << "Skip in opt mode";
   TimeDistribution stat("test");
   EXPECT_DEATH(stat.AddTimeInSec(-1), "Check failed: seconds >= 0");
-  EXPECT_DEATH(stat.AddTimeInCycles(-1), "Check failed: cycles >= 0");
 }
 
 #undef OR_STATS

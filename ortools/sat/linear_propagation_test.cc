@@ -30,6 +30,7 @@
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_solver.h"
 #include "ortools/util/strong_integers.h"
+#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {
@@ -268,6 +269,120 @@ TEST(AddWeightedSumLowerOrEqual, RandomTest) {
       }
       CHECK(!model.GetOrCreate<SatSolver>()->ModelIsUnsat());
     }
+  }
+}
+
+TEST(AddWeightedSumLowerOrEqual, ContractiveCycleAtLevelZeroTerminatesQuickly) {
+  Model model;
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 1000000000000LL));
+  const IntegerVariable y = model.Add(NewIntegerVariable(0, 1000000000000LL));
+  const Literal b(model.Add(NewBooleanVariable()), true);
+
+  // Feasible contractive cycle ((x, y) = (0, 0) is feasible) that would
+  // otherwise require > 27 million level-zero bound pushes to converge.
+  AddWeightedSumLowerOrEqual({x, y}, {1000000, -999999}, 0, &model);
+  AddWeightedSumLowerOrEqual({y, x}, {1000000, -999999}, 0, &model);
+
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  EXPECT_TRUE(sat_solver->Propagate());
+  EXPECT_LT(integer_trail->num_level_zero_enqueues(), 20000);
+  EXPECT_EQ(integer_trail->NumLazyReasons(), 0);
+  EXPECT_TRUE(integer_trail->CurrentBranchHadAnIncompletePropagation());
+
+  // Subsequent level-1 probing decision and backtrack to level 0 succeed
+  // cleanly without leaking or overflowing lazy reason indices.
+  EXPECT_NE(sat_solver->EnqueueDecisionAndBackjumpOnConflict(b),
+            kUnsatTrailIndex);
+  EXPECT_TRUE(sat_solver->ResetToLevelZero());
+  EXPECT_EQ(integer_trail->NumLazyReasons(), 0);
+}
+
+TEST(AddWeightedSumLowerOrEqual,
+     TimeLimitAbortAtLevelZeroDoesNotDropPropagations) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  auto* time_limit = model.GetOrCreate<TimeLimit>();
+
+  // Create > 3000 linear constraints so LinearPropagator::Propagate() hits its
+  // TimeLimitCheckEveryNCalls(1000, ...) check across multiple Propagate()
+  // calls during level-zero propagation and assumption application.
+  constexpr int kNumConstraints = 3500;
+  std::vector<IntegerVariable> xs;
+  std::vector<IntegerVariable> ys;
+  xs.reserve(kNumConstraints);
+  ys.reserve(kNumConstraints);
+  for (int i = 0; i < kNumConstraints; ++i) {
+    const IntegerVariable x = model.Add(NewIntegerVariable(0, 1));
+    const IntegerVariable y = model.Add(NewIntegerVariable(0, 10));
+    xs.push_back(x);
+    ys.push_back(y);
+    // y <= x.
+    AddWeightedSumLowerOrEqual({y, x}, {1, -1}, 0, &model);
+  }
+  const Literal assumption(model.Add(NewBooleanVariable()), true);
+
+  // Initial propagation at level 0 with full budget.
+  ASSERT_TRUE(sat_solver->Propagate());
+
+  // Fix all x_i = 0 at level 0, then trigger propagation while the
+  // deterministic limit is already reached (mimicking ShaveLiteral lowering
+  // the deterministic limit around level-0 bound import + propagation).
+  for (const IntegerVariable x : xs) {
+    ASSERT_TRUE(integer_trail->Enqueue(IntegerLiteral::LowerOrEqual(x, 0)));
+  }
+  const double saved_dlimit = time_limit->GetDeterministicLimit();
+  time_limit->ChangeDeterministicLimit(0.0);
+  ASSERT_TRUE(sat_solver->Propagate());
+
+  // Move to level 1 and then restore the time limit and reset to level 0
+  // (as ShaveLiteral does when ResetAndSolveIntegerProblem hits LIMIT_REACHED).
+  ASSERT_TRUE(sat_solver->ResetWithGivenAssumptions({assumption}));
+  time_limit->ChangeDeterministicLimit(saved_dlimit);
+  ASSERT_TRUE(sat_solver->ResetToLevelZero());
+
+  // Every y_i must have been propagated to 0 after resuming at level 0.
+  for (int i = 0; i < kNumConstraints; ++i) {
+    EXPECT_EQ(integer_trail->UpperBound(ys[i]), 0) << "at index " << i;
+  }
+}
+
+TEST(AddWeightedSumLowerOrEqual,
+     TimeLimitAbortAtLevelZeroResumesWithoutBacktrack) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  auto* time_limit = model.GetOrCreate<TimeLimit>();
+
+  constexpr int kNumConstraints = 1500;
+  std::vector<IntegerVariable> xs;
+  std::vector<IntegerVariable> ys;
+  xs.reserve(kNumConstraints);
+  ys.reserve(kNumConstraints);
+  for (int i = 0; i < kNumConstraints; ++i) {
+    const IntegerVariable x = model.Add(NewIntegerVariable(0, 1));
+    const IntegerVariable y = model.Add(NewIntegerVariable(0, 10));
+    xs.push_back(x);
+    ys.push_back(y);
+    AddWeightedSumLowerOrEqual({y, x}, {1, -1}, 0, &model);
+  }
+
+  ASSERT_TRUE(sat_solver->Propagate());
+
+  for (const IntegerVariable x : xs) {
+    ASSERT_TRUE(integer_trail->Enqueue(IntegerLiteral::LowerOrEqual(x, 0)));
+  }
+  const double saved_dlimit = time_limit->GetDeterministicLimit();
+  time_limit->ChangeDeterministicLimit(0.0);
+  ASSERT_TRUE(sat_solver->Propagate());
+
+  // Restore time limit while staying at level 0 and finish propagation.
+  time_limit->ChangeDeterministicLimit(saved_dlimit);
+  ASSERT_TRUE(sat_solver->ResetToLevelZero());
+
+  for (int i = 0; i < kNumConstraints; ++i) {
+    EXPECT_EQ(integer_trail->UpperBound(ys[i]), 0) << "at index " << i;
   }
 }
 

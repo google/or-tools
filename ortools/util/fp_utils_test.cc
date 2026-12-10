@@ -14,14 +14,16 @@
 #include "ortools/util/fp_utils.h"
 
 #include <algorithm>
+#include <bit>
 #include <cfenv>  // NOLINT(build/c++11)
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <vector>
 
-#include "absl/base/casts.h"
 #include "absl/log/check.h"
 #include "absl/random/distributions.h"
 #include "absl/random/random.h"
@@ -30,6 +32,7 @@
 #include "ortools/base/gmock.h"
 #include "ortools/base/types.h"
 #include "ortools/util/fp_utils_testing.h"
+#include "ortools/util/full_precision_inequalities.h"
 
 namespace operations_research {
 namespace {
@@ -435,7 +438,7 @@ TEST(GetBestScalingOfDoublesToInt64Test, Robustness) {
 
     // Generate i "garbage" doubles.
     for (int j = 0; j < i; ++j) {
-      input.push_back(absl::bit_cast<double>(absl::Uniform<uint64_t>(random)));
+      input.push_back(std::bit_cast<double>(absl::Uniform<uint64_t>(random)));
     }
 
     // Verify that nothing crash and that the value seems reasonable.
@@ -460,10 +463,6 @@ TEST(ComputeGcdOfRoundedDoublesTest, BasicTest) {
   EXPECT_EQ(7, ComputeGcdOfRoundedDoubles({0, -7}, 1.0));
   EXPECT_EQ(18, ComputeGcdOfRoundedDoubles({1, 0, 2, 3}, 18.0));
   EXPECT_EQ(18, ComputeGcdOfRoundedDoubles({1, 0, 2, 3}, -18.0));
-}
-
-TEST(InterpolateTest, BasicTest) {
-  EXPECT_DOUBLE_EQ(1.8, Interpolate<double>(2, 1, .8));
 }
 
 TEST(ComputeScalingErrorTest, BasicTest) {
@@ -503,6 +502,10 @@ TEST(TightScalingErrorHelperTest, BasicLowerBound) {
   // Minimum scaled activity at x0 + x1 >= 10.0 is at (x0, x1) = (0, 10),
   // where rounded = 10.0 and scaled = 7.0 (error = 3.0).
   EXPECT_NEAR(helper.GetLowerBoundUnroundingError(10.0), 3.0, 1e-10);
+  TightSum lb_sum;
+  lb_sum.Add(10);
+  EXPECT_NEAR(helper.GetUnroundingLowerBoundError(lb_sum).TightLowerBound(),
+              -3.0, 1e-10);
 }
 
 TEST(TightScalingErrorHelperTest, BasicUpperBound) {
@@ -522,6 +525,10 @@ TEST(TightScalingErrorHelperTest, BasicUpperBound) {
   // Maximum scaled activity at x0 + x1 <= 10.0 is at (x0, x1) = (0, 10),
   // where rounded = 10.0 and scaled = 14.0 (exceeds 10.0 by +4.0).
   EXPECT_NEAR(helper.GetUpperBoundUnroundingError(10.0), 4.0, 1e-10);
+  TightSum ub_sum;
+  ub_sum.Add(10);
+  EXPECT_NEAR(helper.GetUnroundingUpperBoundError(ub_sum).TightUpperBound(),
+              4.0, 1e-10);
 
   // Regression test where delta == coeff (0.5) and slack requires > 53 bits of
   // precision due to a large upper bound.
@@ -621,6 +628,16 @@ TEST(TightScalingErrorHelperTest, BruteForceComparisonWithAllIntegerSolutions) {
     const double r_ub = absl::Uniform<double>(random, min_rounded, max_rounded);
     const double lb_unround_err = helper.GetLowerBoundUnroundingError(r_lb);
     const double ub_unround_err = helper.GetUpperBoundUnroundingError(r_ub);
+    TightSum r_lb_sum;
+    r_lb_sum.Add(r_lb);
+    const double lb_unround_tight =
+        -helper.GetUnroundingLowerBoundError(r_lb_sum).TightLowerBound();
+    TightSum r_ub_sum;
+    r_ub_sum.Add(r_ub);
+    const double ub_unround_tight =
+        helper.GetUnroundingUpperBoundError(r_ub_sum).TightUpperBound();
+    EXPECT_DOUBLE_EQ(lb_unround_err, lb_unround_tight);
+    EXPECT_DOUBLE_EQ(ub_unround_err, ub_unround_tight);
     for (const auto& act : activities) {
       if (act.rounded >= r_lb) {
         EXPECT_GE(act.scaled, r_lb - lb_unround_err - 1e-9);
@@ -629,6 +646,395 @@ TEST(TightScalingErrorHelperTest, BruteForceComparisonWithAllIntegerSolutions) {
         EXPECT_LE(act.scaled, r_ub + ub_unround_err + 1e-9);
       }
     }
+
+    // Verify GetRoundingError for both relaxation and restriction modes.
+    TightSum lb_relax_sum;
+    lb_relax_sum.Add(ct_lb);
+    lb_relax_sum.Add(helper.GetRelaxationLowerBoundError(lb_relax_sum));
+    const int64_t lb_relax = lb_relax_sum.Int64Ceil().value();
+
+    TightSum lb_restrict_sum;
+    lb_restrict_sum.Add(ct_lb);
+    lb_restrict_sum.Add(helper.GetRestrictionLowerBoundError(lb_restrict_sum));
+    const int64_t lb_restrict = lb_restrict_sum.Int64Ceil().value();
+
+    TightSum ub_relax_sum;
+    ub_relax_sum.Add(ct_ub);
+    ub_relax_sum.Add(helper.GetRelaxationUpperBoundError(ub_relax_sum));
+    const int64_t ub_relax = ub_relax_sum.Int64Floor().value();
+
+    TightSum ub_restrict_sum;
+    ub_restrict_sum.Add(ct_ub);
+    ub_restrict_sum.Add(helper.GetRestrictionUpperBoundError(ub_restrict_sum));
+    const int64_t ub_restrict = ub_restrict_sum.Int64Floor().value();
+
+    for (const auto& act : activities) {
+      if (act.scaled >= ct_lb - 1e-12) {
+        EXPECT_GE(std::round(act.rounded), lb_relax);
+      }
+      if (std::round(act.rounded) >= lb_restrict) {
+        EXPECT_GE(act.scaled, ct_lb - 1e-9);
+      }
+      if (act.scaled <= ct_ub + 1e-12) {
+        EXPECT_LE(std::round(act.rounded), ub_relax);
+      }
+      if (std::round(act.rounded) <= ub_restrict) {
+        EXPECT_LE(act.scaled, ct_ub + 1e-9);
+      }
+    }
+  }
+}
+
+TEST(TightScalingErrorHelperTest, GetRoundingErrorRestrictionIsTight) {
+  TightScalingErrorHelper helper;
+  // 1.4 * x0 + 0.6 * x1 >= 10.0 with x0 in [0, 10], x1 in [0, 20].
+  // Rounded coefficients (scaling = 1.0) are {1.0, 1.0}.
+  // On the hyperplane 1.4 * x0 + 0.6 * x1 = 10.0, the maximum of
+  // (1 - 1.4) * x0 + (1 - 0.6) * x1 = -0.4 * x0 + 0.4 * x1 is at
+  // (x0, x1) = (0, 10 / 0.6), where 10.0 + 0.4 * (10 / 0.6) = 16.666...,
+  // so the tightest valid integer restriction x0 + x1 >= L' is L' = 17.
+  helper.LoadUnscaledConstraint(/*input_coeffs=*/{1.4, 0.6},
+                                /*input_lbs=*/{0, 0},
+                                /*input_ubs=*/{10, 20});
+  helper.LoadScalingFactor(1.0);
+  TightSum lb_restrict_sum;
+  lb_restrict_sum.Add(10.0);
+  lb_restrict_sum.Add(helper.GetRestrictionLowerBoundError(lb_restrict_sum));
+  EXPECT_EQ(lb_restrict_sum.Int64Ceil(), 17);
+
+  TightSum lb_relax_sum;
+  lb_relax_sum.Add(10.0);
+  lb_relax_sum.Add(helper.GetRelaxationLowerBoundError(lb_relax_sum));
+  // Minimum is at (x0, x1) = (10 / 1.4, 0), where 10.0 - 0.4 * (10 / 1.4) =
+  // 7.1428..., whose ceiling is 8.
+  EXPECT_EQ(lb_relax_sum.Int64Ceil(), 8);
+}
+
+TEST(TightScalingErrorHelperTest, GetRoundingErrorDeltaEqualsCoeff) {
+  TightScalingErrorHelper helper;
+  // 0.5 * x in [2.3, 2.3] with x in [0, 10]. The rounded coefficient is
+  // round(0.5) = 1, so the rounding delta (1 - 0.5) equals the coefficient,
+  // which exercises the split-item fast path of Optimize(). On the hyperplane
+  // 0.5 * x = 2.3, x = 4.6, so the tightest integer bounds on the rounded
+  // activity x are x >= 5 and x <= 4, both for relaxation and restriction.
+  helper.LoadUnscaledConstraint(/*input_coeffs=*/{0.5}, /*input_lbs=*/{0},
+                                /*input_ubs=*/{10});
+  helper.LoadScalingFactor(1.0);
+
+  TightSum lb_restrict_sum;
+  lb_restrict_sum.Add(2.3);
+  lb_restrict_sum.Add(helper.GetRestrictionLowerBoundError(lb_restrict_sum));
+  EXPECT_EQ(lb_restrict_sum.Int64Ceil(), 5);
+
+  TightSum lb_relax_sum;
+  lb_relax_sum.Add(2.3);
+  lb_relax_sum.Add(helper.GetRelaxationLowerBoundError(lb_relax_sum));
+  EXPECT_EQ(lb_relax_sum.Int64Ceil(), 5);
+
+  TightSum ub_restrict_sum;
+  ub_restrict_sum.Add(2.3);
+  ub_restrict_sum.Add(helper.GetRestrictionUpperBoundError(ub_restrict_sum));
+  EXPECT_EQ(ub_restrict_sum.Int64Floor(), 4);
+
+  TightSum ub_relax_sum;
+  ub_relax_sum.Add(2.3);
+  ub_relax_sum.Add(helper.GetRelaxationUpperBoundError(ub_relax_sum));
+  EXPECT_EQ(ub_relax_sum.Int64Floor(), 4);
+}
+
+TEST(TightScalingErrorHelperTest, RelaxationCoversInexactScaledCoefficients) {
+  // In IEEE-754 binary64, `c = 1.0 / 3.0` satisfies `3 * c = 1 - 2^-54`, which
+  // is not a double: `float(3 * c) = 1.0`, the rounded coefficient is `1` and
+  // the exact scaled coefficient lies in `[1 - 2^-53, 1]`.
+  //
+  // Scaling `c * x0 - x1 <= ub` by `3` with `ub = c - 2^-54` gives the exact
+  // scaled constraint `(1 - 2^-54) * x0 - 3 * x1 <= 1 - 4 * 2^-54`, satisfied
+  // by `(x0, x1) = (1000, 333)` whose rounded activity is `1000 - 999 = 1`.
+  // The relaxation error must thus be at least `4 * 2^-54`, while an error
+  // computed from the rounded double coefficient alone would be `0`.
+  const double c = 1.0 / 3.0;
+  const double ub = std::nextafter(c, 0.0);
+  TightScalingErrorHelper helper;
+  helper.LoadUnscaledConstraint(/*input_coeffs=*/{c, -1.0},
+                                /*input_lbs=*/{0, 0},
+                                /*input_ubs=*/{1000, 1000});
+  helper.LoadScalingFactor(3.0);
+
+  TightSum ub_relax_sum;
+  ub_relax_sum.AddProd(ub, 3.0);
+  const TightSum& error = helper.GetRelaxationUpperBoundError(ub_relax_sum);
+  EXPECT_GE(error.TightLowerBound(), std::ldexp(4.0, -54));
+  EXPECT_LE(error.TightUpperBound(), std::ldexp(1.0, -40));
+  ub_relax_sum.Add(error);
+  EXPECT_EQ(ub_relax_sum.Int64Floor(), 1);
+
+  // The symmetric lower bound constraint `-c * x0 + x1 >= -ub`.
+  helper.LoadUnscaledConstraint(/*input_coeffs=*/{-c, 1.0},
+                                /*input_lbs=*/{0, 0},
+                                /*input_ubs=*/{1000, 1000});
+  helper.LoadScalingFactor(3.0);
+  TightSum lb_relax_sum;
+  lb_relax_sum.AddProd(-ub, 3.0);
+  lb_relax_sum.Add(helper.GetRelaxationLowerBoundError(lb_relax_sum));
+  EXPECT_EQ(lb_relax_sum.Int64Ceil(), -1);
+}
+
+TEST(TightScalingErrorHelperTest,
+     RelaxationCoversIntervalUnscaledCoefficients) {
+  // In IEEE-754 binary64, `q = 1.0 / 3.0` rounds down (`3 * q = 1 - 2^-54`), so
+  // `1 - 3 * q = +2^-54 > 0`. On `(1/3) * x0 - x1 >= 0` with `x0` in
+  // `[1000, 3000]` and `x1` in `[0, 1000]` scaled by `3`, the exact point
+  // `(x0, x1) = (1002, 334)` is feasible with rounded activity `0`, whereas
+  // treating `q` as exact tightens the lower bound to `ceil(1000 * 2^-54) = 1`.
+  // Passing the 1-ulp interval `[q, FastStepUp(q)]` keeps the lower bound at 0.
+  const double q = 1.0 / 3.0;
+  const double q_ub = FastStepUp(q);
+  TightScalingErrorHelper helper;
+  helper.LoadUnscaledConstraint(/*input_coeffs=*/{q, -1.0},
+                                /*input_coeffs_lb=*/{q, -1.0},
+                                /*input_coeffs_ub=*/{q_ub, -1.0},
+                                /*input_lbs=*/{1000, 0},
+                                /*input_ubs=*/{3000, 1000});
+  helper.LoadScalingFactor(3.0);
+
+  TightSum lb_relax_sum;
+  lb_relax_sum.Add(0.0);
+  lb_relax_sum.Add(helper.GetRelaxationLowerBoundError(lb_relax_sum));
+  EXPECT_EQ(lb_relax_sum.Int64Ceil(), 0);
+}
+
+TEST(SafeDoubleToInt64Test, BasicCases) {
+  const int64_t kMax = kint64max;
+  const int64_t kMin = kint64min;
+  const int64_t max53 = (int64_t{1} << 53) - 1;
+
+  // Arbitrary behavior for nans.
+  EXPECT_EQ(SafeDoubleToInt64(std::numeric_limits<double>::quiet_NaN()), 0);
+  EXPECT_EQ(SafeDoubleToInt64(std::numeric_limits<double>::signaling_NaN()), 0);
+
+  EXPECT_EQ(SafeDoubleToInt64(static_cast<double>(kMax)), kMax);
+  EXPECT_EQ(SafeDoubleToInt64(kInfinity), kMax);
+
+  // Transition for max.
+  for (int i = 0; i < 512; ++i) {
+    ASSERT_EQ(SafeDoubleToInt64(static_cast<double>(kMax - i)), kMax);
+  }
+  for (int i = 512; i < 1024 + 511; ++i) {
+    ASSERT_EQ(SafeDoubleToInt64(static_cast<double>(kMax - i)), kMax - 1023);
+  }
+  ASSERT_EQ(SafeDoubleToInt64(static_cast<double>(kMax - 1024 - 511)),
+            kMax - 2047);
+
+  // Transition for max precision.
+  for (int i = 0; i < 10; ++i) {
+    EXPECT_EQ(SafeDoubleToInt64(static_cast<double>(max53 - i)), max53 - i);
+  }
+  int num_error = 0;
+  for (int i = 0; i < 10; ++i) {
+    if (SafeDoubleToInt64(static_cast<double>(max53 + i)) != max53 + i) {
+      ++num_error;
+    }
+  }
+  EXPECT_EQ(num_error, 4);
+
+  // static_cast just truncates the number.
+  EXPECT_EQ(SafeDoubleToInt64(0.1), 0);
+  EXPECT_EQ(SafeDoubleToInt64(0.9), 0);
+
+  EXPECT_EQ(SafeDoubleToInt64(static_cast<double>(kMin)), kMin);
+  EXPECT_EQ(SafeDoubleToInt64(-kInfinity), kMin);
+}
+
+TEST(RoundScaledBoundTest, LowerAndUpperBounds) {
+  EXPECT_EQ(RoundScaledLowerBound(-kInfinity, 1e-6), -kInfinity);
+  EXPECT_EQ(RoundScaledLowerBound(kInfinity, 1e-6), kInfinity);
+  EXPECT_EQ(RoundScaledUpperBound(-kInfinity, 1e-6), -kInfinity);
+  EXPECT_EQ(RoundScaledUpperBound(kInfinity, 1e-6), kInfinity);
+
+  // Snaps to nearest integer when within tolerance, otherwise rounds outward.
+  EXPECT_DOUBLE_EQ(RoundScaledLowerBound(2.9999995, 1e-6), 3.0);
+  EXPECT_DOUBLE_EQ(RoundScaledLowerBound(2.99999, 1e-6), 2.0);
+  EXPECT_DOUBLE_EQ(RoundScaledLowerBound(3.1, 1e-6), 3.0);
+  EXPECT_DOUBLE_EQ(RoundScaledUpperBound(-2.9999995, 1e-6), -3.0);
+  EXPECT_DOUBLE_EQ(RoundScaledUpperBound(-2.99999, 1e-6), -2.0);
+  EXPECT_DOUBLE_EQ(RoundScaledUpperBound(-3.1, 1e-6), -3.0);
+
+  // Avoids returning -0.0.
+  EXPECT_FALSE(std::signbit(RoundScaledLowerBound(-0.0, 0.0)));
+  EXPECT_FALSE(std::signbit(RoundScaledUpperBound(-0.0, 0.0)));
+  EXPECT_FALSE(std::signbit(RoundScaledUpperBound(-1e-9, 1e-6)));
+}
+
+TEST(FindRationalFactorTest, AllRationalNumberAreRecovered) {
+  for (int64_t p = 1; p < 100; ++p) {
+    for (int64_t q = 1; q < 1000; ++q) {
+      ASSERT_EQ(FindRationalFactor(static_cast<double>(p) / q),
+                q / std::gcd(p, q))
+          << p << " " << q;
+    }
+  }
+}
+
+TEST(FindRationalFactorTest, ComparisonWithTrivialAlgo) {
+  absl::BitGen random;
+  const uint32_t limit = 1000;
+
+  // Note(fdid): If the tolerance is low enough, then because continuous
+  // fractions jump from one rational approximation to the next best one, and we
+  // use "relative tolerance" the results might not match. But with a high
+  // enough tolerance, they will always match.
+  const double tolerance = 1e-7;
+  for (uint32_t i = 0; i < 1000; ++i) {
+    const double x = absl::Uniform<double>(random, 0.0, 100.0);
+    int64_t best = 0;
+    for (uint32_t candidate = 1; candidate < limit; ++candidate) {
+      if (std::abs(x * candidate - std::round(x * candidate)) <
+          candidate * tolerance) {
+        best = candidate;
+        break;
+      }
+    }
+    ASSERT_EQ(best, FindRationalFactor(x, limit, tolerance));
+  }
+}
+
+TEST(FindRationalFactorTest, EdgeCases) {
+  // Leave as much room to FindRationalFactorTest() as possible.
+  constexpr int64_t kLimit = kint64max;
+  // The lowest meaningful tolerance is the maximum precision of a double.
+  constexpr double kTolerance = std::numeric_limits<double>::epsilon();
+
+  // Aggregate a bunch of values to try, especially edge cases.
+  std::vector<int64_t> values_to_test;
+  // Starters
+  for (int64_t v = 1; v < 20; ++v) values_to_test.push_back(v);
+  // Easy to debug
+  for (int64_t v : {1000, 1000000, 1000000000}) values_to_test.push_back(v);
+  // Some primes
+  for (int64_t v : {6359, 6361, 6367, 6373, 6379}) values_to_test.push_back(v);
+  // High-end bucket
+  for (int64_t v = kLimit; v >= kLimit - 200; --v) {
+    values_to_test.push_back(v);
+  }
+
+  const size_t num_factors = values_to_test.size() * values_to_test.size();
+  size_t num_failures = 0;
+  for (int64_t p : values_to_test) {
+    for (int64_t q : values_to_test) {
+      const double x = static_cast<double>(p) / static_cast<double>(q);
+      const double absolute_tolerance = x * kTolerance;
+      const int64_t factor = FindRationalFactor(x, kLimit, absolute_tolerance);
+      if (factor == 0) {
+        // Expect some failures due to fractions made of huge numbers.
+        ++num_failures;
+        continue;
+      }
+      // Assess the precision.
+      ASSERT_LT(std::abs(factor * x - std::round(factor * x)),
+                factor * absolute_tolerance)
+          << p << " " << q;
+    }
+  }
+  // Acceptable percentage of failures.
+  EXPECT_LT(100.0 * num_failures / num_factors, 0.5);
+}
+
+TEST(FindBestScalingAndComputeErrorsTest,
+     RecoversRationalFactorsFromTruncatedDecimalsAndShiftedPowersOfTwo) {
+  double rel_error = 0.0;
+  double sum_error = 0.0;
+
+  // 8-digit MPS decimals for {-1, 1/450, 3/450, 5/450} (as in neos-957143):
+  // odd factor 225 * 2 = 450 gives exact integer coefficients {-450, 1, 3, 5}.
+  {
+    const std::vector<double> coeffs = {-1.0, 0.0022222222, 0.0066666667,
+                                        0.0111111111};
+    const std::vector<double> lbs(4, 0.0);
+    const std::vector<double> ubs(4, 1.0);
+    const double factor = FindBestScalingAndComputeErrors(
+        coeffs, lbs, ubs, /*max_absolute_activity=*/int64_t{1} << 50,
+        /*wanted_absolute_activity_precision=*/1e-4, &rel_error, &sum_error);
+    EXPECT_DOUBLE_EQ(factor, 450.0);
+    EXPECT_LT(sum_error / factor, 1e-6);
+  }
+
+  // 8-digit MPS decimals for {1/1440, 1/6} (as in tbfp-network):
+  // odd factor 45 * 32 = 1440 gives exact integer coefficients {1, 240}.
+  {
+    const std::vector<double> coeffs = {0.00069444444, 0.16666667};
+    const std::vector<double> lbs = {0.0, 0.0};
+    const std::vector<double> ubs = {1.0, 1.0};
+    const double factor = FindBestScalingAndComputeErrors(
+        coeffs, lbs, ubs, /*max_absolute_activity=*/int64_t{1} << 50,
+        /*wanted_absolute_activity_precision=*/1e-4, &rel_error, &sum_error);
+    EXPECT_DOUBLE_EQ(factor, 1440.0);
+    EXPECT_LT(sum_error / factor, 1e-6);
+  }
+
+  // Exact multiples of 1e-6 must still recover odd denominator 15625 (* 64 =
+  // 1e6) rather than accepting an imprecise convergent at 1e-8.
+  {
+    BoundedLinearExpression expr;
+    expr.AddTerm(1e-6, 0.0, 1e6);
+    expr.AddTerm(3e-6, 0.0, 1e6);
+    double max_sf = 0.0;
+    const double factor = FindBestScalingAndComputeErrors(
+        expr, /*max_absolute_activity=*/int64_t{1} << 50,
+        /*wanted_absolute_activity_precision=*/1e-6, &rel_error, &sum_error,
+        &max_sf);
+    EXPECT_DOUBLE_EQ(factor, 1e6);
+    EXPECT_DOUBLE_EQ(sum_error, 0.0);
+    EXPECT_GT(max_sf, factor);
+
+    double check_rel = 0.0;
+    double check_sum = 0.0;
+    ComputeScalingErrors(expr, factor, &check_rel, &check_sum);
+    EXPECT_DOUBLE_EQ(check_rel, rel_error);
+    EXPECT_DOUBLE_EQ(check_sum, sum_error);
+  }
+
+  // Exact rational 35762.8 = 178814 / 5 pre-divided by 2^10 = 1024 on a row
+  // whose max_scaling_factor is 8192: still recovers 5 * 1024 = 5120.
+  {
+    const std::vector<double> coeffs = {35762.8, -1.0 / 1024.0};
+    const std::vector<double> lbs = {0.0, 0.0};
+    const std::vector<double> ubs = {100.0, 1024.0};
+    const double factor = FindBestScalingAndComputeErrors(
+        coeffs, lbs, ubs, /*max_absolute_activity=*/int64_t{1} << 35,
+        /*wanted_absolute_activity_precision=*/1e-6, &rel_error, &sum_error);
+    EXPECT_DOUBLE_EQ(factor, 5120.0);
+    EXPECT_DOUBLE_EQ(sum_error, 0.0);
+  }
+
+  // Exact 7-decimal-place coefficients (as in blp-ic98) where `k - exp` only
+  // strips part of the power-of-two denominator (e.g. `2^2` on `-1031.745096`)
+  // and `FindRationalFactor` supplies an extra factor of 2 (`78125 * 8 =
+  // 625000`).
+  {
+    const std::vector<double> coeffs = {-135.7299648, -1031.745096};
+    const std::vector<double> lbs = {0.0, 0.0};
+    const std::vector<double> ubs = {1000.0, 1000.0};
+    const double factor = FindBestScalingAndComputeErrors(
+        coeffs, lbs, ubs, /*max_absolute_activity=*/int64_t{1} << 50,
+        /*wanted_absolute_activity_precision=*/1e-6, &rel_error, &sum_error);
+    EXPECT_DOUBLE_EQ(factor, 625000.0);
+    EXPECT_LT(sum_error / factor, 1e-9);
+  }
+
+  // Truncated decimal 1000/3 = 333.33333333 after continuous variable scaling
+  // by 2^29 (as in timtab1CUTS): normalizing `< 0.5` coefficients into
+  // `[0.5, 1.0)` still recovers odd factor 3 (`3 * 2^29`) instead of treating
+  // `333.33333333 / 2^29 = 6.2e-7` as near-zero or over-shifting it by `2^k`.
+  {
+    const double s = std::ldexp(1.0, 29);
+    const std::vector<double> coeffs = {227.0 / s, 333.33333333 / s};
+    const std::vector<double> lbs = {0.0, 0.0};
+    const std::vector<double> ubs = {59.0 * s, 59.0 * s};
+    const double factor = FindBestScalingAndComputeErrors(
+        coeffs, lbs, ubs, /*max_absolute_activity=*/int64_t{1} << 47,
+        /*wanted_absolute_activity_precision=*/1e-4, &rel_error, &sum_error);
+    EXPECT_DOUBLE_EQ(factor, 3.0 * s);
+    EXPECT_LT(sum_error / factor, 1e-6);
   }
 }
 

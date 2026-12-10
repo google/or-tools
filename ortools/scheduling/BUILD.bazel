@@ -95,7 +95,6 @@ or_cc_library(
         ":jobshop_scheduling_cc_proto",
         "//ortools/base:path",
         "//ortools/util:filelineiter",
-        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
@@ -146,14 +145,18 @@ or_cc_library(
         ":course_scheduling_cc_proto",
         "//ortools/base:mathutil",
         "//ortools/linear_solver:linear_solver_lib",
-        "//ortools/linear_solver:linear_solver_scip",
         "//ortools/sat:cp_model_cc_proto",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings:str_format",
         "@abseil-cpp//absl/types:span",
-    ],
+    ] + select({
+        "//ortools/linear_solver:use_scip": [
+            "//ortools/linear_solver:linear_solver_scip",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 or_cc_binary(

@@ -17,6 +17,24 @@ load("//tools/testing:bintest.bzl", "bintest")
 package(default_visibility = ["//visibility:public"])
 
 py_binary(
+    name = "appointments_py3",
+    srcs = ["appointments.py"],
+    main = "appointments.py",
+    deps = [
+        "//ortools/linear_solver:linear_solver_scip",
+        "//ortools/linear_solver/python:pywraplp",
+        "//ortools/sat/python:cp_model",
+        "@pip_deps//absl_py",
+    ],
+)
+
+bintest(
+    name = "appointments_py_test",
+    srcs = [":appointments_py_test.bintest"],
+    named_data = {"appointments_py3": ":appointments_py3"},
+)
+
+py_binary(
     name = "arc_flow_cutting_stock_sat_py3",
     srcs = ["arc_flow_cutting_stock_sat.py"],
     main = "arc_flow_cutting_stock_sat.py",
@@ -47,7 +65,7 @@ bintest(
     size = "medium",
     srcs = [":assignment_with_constraints_sat_py_test.bintest"],
     named_data = {"assignment_with_constraints_sat_py3": ":assignment_with_constraints_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (30.4s)
 )
 
 py_binary(
@@ -65,7 +83,7 @@ bintest(
     size = "medium",
     srcs = [":balance_group_sat_py_test.bintest"],
     named_data = {"balance_group_sat_py3": ":balance_group_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (30.3s)
 )
 
 py_binary(
@@ -83,7 +101,7 @@ bintest(
     size = "medium",
     srcs = [":bus_driver_scheduling_sat_py_test.bintest"],
     named_data = {"bus_driver_scheduling_sat_py3": ":bus_driver_scheduling_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (56.1s)
 )
 
 py_binary(
@@ -98,7 +116,7 @@ bintest(
     size = "medium",
     srcs = [":bus_driver_scheduling_flow_sat_py_test.bintest"],
     named_data = {"bus_driver_scheduling_flow_sat_py3": ":bus_driver_scheduling_flow_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (45.1s)
 )
 
 py_binary(
@@ -116,7 +134,7 @@ bintest(
     size = "small",
     srcs = [":car_sequencing_optimization_sat_py_test.bintest"],
     named_data = {"car_sequencing_optimization_sat_py3": ":car_sequencing_optimization_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (35.6s)
 )
 
 py_binary(
@@ -151,7 +169,7 @@ bintest(
     size = "medium",
     srcs = [":clustering_sat_py_test.bintest"],
     named_data = {"clustering_sat_py3": ":clustering_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (79.3s)
 )
 
 py_binary(
@@ -169,6 +187,23 @@ bintest(
     size = "medium",
     srcs = [":cover_rectangle_sat_py_test.bintest"],
     named_data = {"cover_rectangle_sat_py3": ":cover_rectangle_sat_py3"},
+)
+
+py_binary(
+    name = "cryptarithm_sat_py3",
+    srcs = ["cryptarithm_sat.py"],
+    main = "cryptarithm_sat.py",
+    deps = [
+        "//ortools/sat/python:cp_model",
+        "@pip_deps//absl_py",
+    ],
+)
+
+bintest(
+    name = "cryptarithm_sat_py_test",
+    size = "small",
+    srcs = [":cryptarithm_sat_py_test.bintest"],
+    named_data = {"cryptarithm_sat_py3": ":cryptarithm_sat_py3"},
 )
 
 py_binary(
@@ -199,7 +234,23 @@ bintest(
     name = "gate_scheduling_sat_py_test",
     srcs = [":gate_scheduling_sat_py_test.bintest"],
     named_data = {"gate_scheduling_sat_py3": ":gate_scheduling_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (98.0s)
+)
+
+py_binary(
+    name = "golomb8_py3",
+    srcs = ["golomb8.py"],
+    main = "golomb8.py",
+    deps = [
+        "//ortools/constraint_solver/python:constraint_solver_py",
+        "@pip_deps//absl_py",
+    ],
+)
+
+bintest(
+    name = "golomb8_py_test",
+    srcs = [":golomb8_py_test.bintest"],
+    named_data = {"golomb8_py3": ":golomb8_py3"},
 )
 
 py_binary(
@@ -234,6 +285,40 @@ bintest(
     name = "hidato_sat_py_test",
     srcs = [":hidato_sat_py_test.bintest"],
     named_data = {"hidato_sat_py3": ":hidato_sat_py3"},
+)
+
+py_binary(
+    name = "horse_jumping_show_py3",
+    srcs = ["horse_jumping_show.py"],
+    main = "horse_jumping_show.py",
+    deps = [
+        "//ortools/sat/python:cp_model",
+        "@pip_deps//absl_py",
+        "@pip_deps//numpy",
+    ],
+)
+
+bintest(
+    name = "horse_jumping_show_py_test",
+    size = "medium",
+    srcs = [":horse_jumping_show_py_test.bintest"],
+    named_data = {"horse_jumping_show_py3": ":horse_jumping_show_py3"},
+)
+
+py_binary(
+    name = "integer_programming_py3",
+    srcs = ["integer_programming.py"],
+    main = "integer_programming.py",
+    deps = [
+        "//ortools/linear_solver:enabled_solvers",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
+)
+
+bintest(
+    name = "integer_programming_py_test",
+    srcs = [":integer_programming_py_test.bintest"],
+    named_data = {"integer_programming_py3": ":integer_programming_py3"},
 )
 
 py_binary(
@@ -299,7 +384,7 @@ bintest(
     size = "medium",
     srcs = [":knapsack_2d_sat_py_test.bintest"],
     named_data = {"knapsack_2d_sat_py3": ":knapsack_2d_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (60.0s)
 )
 
 py_binary(
@@ -319,6 +404,62 @@ bintest(
         "line_balancing_sat_py3": ":line_balancing_sat_py3",
         "salbp_20_1.alb": "//examples/python/testdata:salbp_20_1.alb",
     },
+)
+
+py_binary(
+    name = "linear_assignment_api_py3",
+    srcs = ["linear_assignment_api.py"],
+    main = "linear_assignment_api.py",
+    deps = [
+        "//ortools/graph/python:linear_sum_assignment",
+        "@pip_deps//absl_py",
+    ],
+)
+
+bintest(
+    name = "linear_assignment_api_py_test",
+    srcs = [":linear_assignment_api_py_test.bintest"],
+    named_data = {"linear_assignment_api_py3": ":linear_assignment_api_py3"},
+)
+
+py_binary(
+    name = "linear_programming_py3",
+    srcs = ["linear_programming.py"],
+    main = "linear_programming.py",
+    deps = [
+        "//ortools/linear_solver:enabled_solvers",
+        "//ortools/linear_solver/python:pywraplp",
+    ],
+)
+
+bintest(
+    name = "linear_programming_py_test",
+    srcs = [":linear_programming_py_test.bintest"],
+    named_data = {"linear_programming_py3": ":linear_programming_py3"},
+)
+
+py_binary(
+    name = "magic_sequence_distribute_py3",
+    srcs = ["magic_sequence_distribute.py"],
+    main = "magic_sequence_distribute.py",
+    deps = [
+        "//ortools/constraint_solver/python:constraint_solver_py",
+        "@pip_deps//absl_py",
+    ],
+)
+
+bintest(
+    name = "magic_sequence_distribute_py_test",
+    srcs = [":magic_sequence_distribute_py_test.bintest"],
+    named_data = {"magic_sequence_distribute_py3": ":magic_sequence_distribute_py3"},
+)
+
+# Variant of magic_sequence_distribute_test that runs the binaries with an
+# additional argument.
+bintest(
+    name = "magic_sequence_distribute_with_arg_py_test",
+    srcs = [":magic_sequence_distribute_with_arg_py_test.bintest"],
+    named_data = {"magic_sequence_distribute_py3": ":magic_sequence_distribute_py3"},
 )
 
 py_binary(
@@ -355,6 +496,22 @@ bintest(
 )
 
 py_binary(
+    name = "memory_layout_and_infeasibility_sat_py3",
+    srcs = ["memory_layout_and_infeasibility_sat.py"],
+    main = "memory_layout_and_infeasibility_sat.py",
+    deps = [
+        "//ortools/sat/python:cp_model",
+        "@pip_deps//absl_py",
+    ],
+)
+
+bintest(
+    name = "memory_layout_and_infeasibility_sat_py_test",
+    srcs = [":memory_layout_and_infeasibility_sat_py_test.bintest"],
+    named_data = {"memory_layout_and_infeasibility_sat_py3": ":memory_layout_and_infeasibility_sat_py3"},
+)
+
+py_binary(
     name = "music_playlist_sat_py3",
     srcs = ["music_playlist_sat.py"],
     main = "music_playlist_sat.py",
@@ -368,7 +525,7 @@ bintest(
     name = "music_playlist_sat_py_test",
     srcs = [":music_playlist_sat_py_test.bintest"],
     named_data = {"music_playlist_sat_py3": ":music_playlist_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (37.5s)
 )
 
 py_binary(
@@ -386,7 +543,25 @@ bintest(
     size = "medium",
     srcs = [":no_wait_baking_scheduling_sat_py_test.bintest"],
     named_data = {"no_wait_baking_scheduling_sat_py3": ":no_wait_baking_scheduling_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (39.5s)
+)
+
+py_binary(
+    name = "nqueens_sat_py3",
+    srcs = ["nqueens_sat.py"],
+    main = "nqueens_sat.py",
+    deps = [
+        "//ortools/sat/python:cp_model",
+        "@pip_deps//absl_py",
+    ],
+)
+
+bintest(
+    name = "nqueens_sat_py_test",
+    srcs = [":nqueens_sat_py_test.bintest"],
+    named_data = {"nqueens_sat_py3": ":nqueens_sat_py3"},
+    # nqueens_sat.py doesn't work well, due to bad wrapping of the C++
+    # callbacks. So we disable its unit test.
 )
 
 py_binary(
@@ -404,7 +579,7 @@ bintest(
     size = "medium",
     srcs = [":pell_equation_sat_py_test.bintest"],
     named_data = {"pell_equation_sat_py3": ":pell_equation_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (149.9s)
 )
 
 py_binary(
@@ -422,7 +597,7 @@ bintest(
     size = "medium",
     srcs = [":pentominoes_sat_py_test.bintest"],
     named_data = {"pentominoes_sat_py3": ":pentominoes_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (54.1s)
 )
 
 py_binary(
@@ -440,7 +615,7 @@ bintest(
     size = "medium",
     srcs = [":prize_collecting_tsp_sat_py_test.bintest"],
     named_data = {"prize_collecting_tsp_sat_py3": ":prize_collecting_tsp_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (33.2s)
 )
 
 py_binary(
@@ -494,7 +669,24 @@ bintest(
     size = "medium",
     srcs = [":prize_collecting_vrp_sat_py_test.bintest"],
     named_data = {"prize_collecting_vrp_sat_py3": ":prize_collecting_vrp_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (48.0s)
+)
+
+py_binary(
+    name = "pyflow_example_py3",
+    srcs = ["pyflow_example.py"],
+    main = "pyflow_example.py",
+    deps = [
+        "//ortools/graph/python:max_flow",
+        "//ortools/graph/python:min_cost_flow",
+        "@pip_deps//absl_py",
+    ],
+)
+
+bintest(
+    name = "pyflow_example_py_test",
+    srcs = [":pyflow_example_py_test.bintest"],
+    named_data = {"pyflow_example_py3": ":pyflow_example_py3"},
 )
 
 py_binary(
@@ -512,7 +704,7 @@ bintest(
     size = "medium",
     srcs = [":qubo_sat_py_test.bintest"],
     named_data = {"qubo_sat_py3": ":qubo_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (41.9s)
 )
 
 bintest(
@@ -543,6 +735,33 @@ py_binary(
         "//ortools/scheduling/python:rcpsp",
         "@pip_deps//absl_py",
     ],
+)
+
+bintest(
+    name = "rcpsp_sat_rip1_py_test",
+    srcs = [":rcpsp_sat_rip1_py_test.bintest"],
+    named_data = {
+        "rcpsp_sat_py3": ":rcpsp_sat_py3",
+        "rip1.sch": "//ortools/scheduling/testdata:rip1.sch",
+    },
+)
+
+bintest(
+    name = "rcpsp_sat_testset_mm30_psp3_py_test",
+    srcs = [":rcpsp_sat_testset_mm30_psp3_py_test.bintest"],
+    named_data = {
+        "rcpsp_sat_py3": ":rcpsp_sat_py3",
+        "testset_mm30_psp3.sch": "//ortools/scheduling/testdata:testset_mm30_psp3.sch",
+    },
+)
+
+bintest(
+    name = "rcpsp_sat_ubo_10_psp2_py_test",
+    srcs = [":rcpsp_sat_ubo_10_psp2_py_test.bintest"],
+    named_data = {
+        "rcpsp_sat_py3": ":rcpsp_sat_py3",
+        "ubo_10_psp2.sch": "//ortools/scheduling/testdata:ubo_10_psp2.sch",
+    },
 )
 
 py_binary(
@@ -576,7 +795,23 @@ bintest(
     size = "medium",
     srcs = [":single_machine_scheduling_with_setup_release_due_dates_sat_py_test.bintest"],
     named_data = {"single_machine_scheduling_with_setup_release_due_dates_sat_py3": ":single_machine_scheduling_with_setup_release_due_dates_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (34.7s)
+)
+
+py_binary(
+    name = "spillover_sat",
+    srcs = ["spillover_sat.py"],
+    main = "spillover_sat.py",
+    deps = [
+        "//ortools/sat/python:cp_model",
+        "@pip_deps//absl_py",
+    ],
+)
+
+bintest(
+    name = "spillover_sat_test_py_test",
+    srcs = [":spillover_sat_test_py_test.bintest"],
+    named_data = {"spillover_sat": ":spillover_sat"},
 )
 
 py_binary(
@@ -609,7 +844,7 @@ bintest(
     name = "steel_mill_slab_sat_py_test",
     srcs = [":steel_mill_slab_sat_py_test.bintest"],
     named_data = {"steel_mill_slab_sat_py3": ":steel_mill_slab_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (44.6s)
 )
 
 py_binary(
@@ -640,7 +875,7 @@ bintest(
     size = "medium",
     srcs = [":task_allocation_sat_py_test.bintest"],
     named_data = {"task_allocation_sat_py3": ":task_allocation_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (75.4s)
 )
 
 py_binary(
@@ -675,7 +910,7 @@ bintest(
     size = "medium",
     srcs = [":tasks_and_workers_assignment_sat_py_test.bintest"],
     named_data = {"tasks_and_workers_assignment_sat_py3": ":tasks_and_workers_assignment_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (59.7s)
 )
 
 py_binary(
@@ -708,7 +943,7 @@ bintest(
     size = "medium",
     srcs = [":tsp_sat_py_test.bintest"],
     named_data = {"tsp_sat_py3": ":tsp_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (30.8s)
 )
 
 py_binary(
@@ -743,7 +978,23 @@ bintest(
     size = "medium",
     srcs = [":wedding_optimal_chart_sat_py_test.bintest"],
     named_data = {"wedding_optimal_chart_sat_py3": ":wedding_optimal_chart_sat_py3"},
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (74.6s)
+)
+
+py_binary(
+    name = "weighted_latency_problem_sat_py3",
+    srcs = ["weighted_latency_problem_sat.py"],
+    main = "weighted_latency_problem_sat.py",
+    deps = [
+        "//ortools/sat/python:cp_model",
+        "@pip_deps//absl_py",
+    ],
+)
+
+bintest(
+    name = "weighted_latency_problem_sat_py_test",
+    srcs = [":weighted_latency_problem_sat_py_test.bintest"],
+    named_data = {"weighted_latency_problem_sat_py3": ":weighted_latency_problem_sat_py3"},
 )
 
 py_binary(

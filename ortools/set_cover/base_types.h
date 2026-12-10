@@ -145,10 +145,6 @@ class IndexRangeIterator {
     return current_ == other.current_;
   }
 
-  bool operator!=(const IndexRangeIterator& other) const {
-    return !(*this == other);
-  }
-
   IndexRangeIterator& operator++() {
     ++current_;
     return *this;

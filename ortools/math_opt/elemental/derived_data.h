@@ -123,8 +123,10 @@ constexpr std::array<ElementType, GetAttrKeySize<attr>()> GetElementTypes() {
   return GetElementTypes(attr);
 }
 
-// After C++20, this can be replaced by a lambda. C++17 does not allow lambdas
-// in unevaluated contexts.
+// Ideally this would be replaced by a C++20 lambda in an unevaluated context,
+// but GCC 11 miscompiles lambdas inside alias templates (silently deducing
+// `EnumeratedTuple` as `int`). Keep the helper struct until GCC 11 support is
+// dropped.
 template <template <int i> typename ValueType>
 struct EnumeratedTupleCpp17Helper {
   template <int... i>

@@ -33,7 +33,6 @@
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
 #include "ortools/base/base_export.h"
-#include "ortools/base/log_severity.h"
 #include "ortools/base/macros/buildenv.h"
 #include "ortools/base/timer.h"
 #include "ortools/base/types.h"
@@ -223,7 +222,7 @@ class OR_DLL TimeLimit {
    * deterministic time doesn't advance automatically as the regular elapsed
    * time does.
    */
-  inline void AdvanceDeterministicTime(double deterministic_duration) {
+  void AdvanceDeterministicTime(double deterministic_duration) {
     DCHECK_LE(0.0, deterministic_duration);
     elapsed_deterministic_time_ += deterministic_duration;
   }
@@ -237,8 +236,8 @@ class OR_DLL TimeLimit {
    * the given name. In optimized mode, this method is equivalent to
    * \c AdvanceDeterministicTime(double).
    */
-  inline void AdvanceDeterministicTime(double deterministic_duration,
-                                       const char* counter_name) {
+  void AdvanceDeterministicTime(double deterministic_duration,
+                                const char* counter_name) {
     AdvanceDeterministicTime(deterministic_duration);
 #ifndef NDEBUG
     deterministic_counters_[counter_name] += deterministic_duration;
@@ -413,9 +412,14 @@ class SharedTimeLimit {
     }
   }
 
-  void UpdateLocalLimit(TimeLimit* local_limit) {
+  void UpdateLocalLimit(TimeLimit* local_limit) const {
     absl::MutexLock lock(mutex_);
     local_limit->MergeWithGlobalTimeLimit(time_limit_);
+  }
+
+  void ResetHistory() {
+    absl::MutexLock lock(mutex_);
+    time_limit_->ResetHistory();
   }
 
   void AdvanceDeterministicTime(double deterministic_duration) {
@@ -426,6 +430,11 @@ class SharedTimeLimit {
   double GetTimeLeft() const {
     absl::ReaderMutexLock lock(mutex_);
     return time_limit_->GetTimeLeft();
+  }
+
+  double GetElapsedTime() const {
+    absl::ReaderMutexLock lock(mutex_);
+    return time_limit_->GetElapsedTime();
   }
 
   double GetElapsedDeterministicTime() const {
@@ -523,6 +532,57 @@ class NestedTimeLimit {
   TimeLimit time_limit_;
 };
 
+// Adds to a parent time limit, when destroyed, the deterministic time elapsed
+// in a child time limit since the construction of this object. This can be used
+// to make sure that the deterministic time spent on a local time limit (e.g.,
+// the one of a local Model) is accounted for in the parent time limit, on all
+// exit paths. The child time limit must not be reset (e.g., with
+// MergeWithGlobalTimeLimit()) while this object exists.
+//
+// `Parent` can be TimeLimit or SharedTimeLimit (or any class with an
+// AdvanceDeterministicTime(double) method). `parent` can be null, in which case
+// this class does nothing. `child` must not be null.
+template <typename Parent>
+class ScopedDeterministicTimeAccounting {
+ public:
+  ScopedDeterministicTimeAccounting(Parent* parent, const TimeLimit* child)
+      : parent_(parent), child_(child) {
+    DCHECK(child_ != nullptr);
+    accounted_dtime_ = child_->GetElapsedDeterministicTime();
+  }
+
+  // This type is neither copyable nor movable.
+  ScopedDeterministicTimeAccounting(const ScopedDeterministicTimeAccounting&) =
+      delete;
+  ScopedDeterministicTimeAccounting& operator=(
+      const ScopedDeterministicTimeAccounting&) = delete;
+
+  ~ScopedDeterministicTimeAccounting() { AccountNow(); }
+
+  // Adds to the parent time limit the deterministic time elapsed in the child
+  // time limit since the last call to this method (or since the construction
+  // of this object). This can be used to update the parent time limit before
+  // the end of the scope, e.g., to check if it is reached.
+  void AccountNow() {
+    if (parent_ == nullptr) return;
+    const double dtime = child_->GetElapsedDeterministicTime();
+    DCHECK_GE(dtime, accounted_dtime_);
+    if (dtime > accounted_dtime_) {
+      parent_->AdvanceDeterministicTime(dtime - accounted_dtime_);
+      accounted_dtime_ = dtime;
+    }
+  }
+
+ private:
+  Parent* const parent_;
+  const TimeLimit* const child_;
+  double accounted_dtime_;
+};
+
+template <typename Parent>
+ScopedDeterministicTimeAccounting(Parent*, const TimeLimit*)
+    -> ScopedDeterministicTimeAccounting<Parent>;
+
 class TimeLimitCheckEveryNCalls {
  public:
   TimeLimitCheckEveryNCalls(int N, TimeLimit* time_limit)
@@ -554,7 +614,7 @@ inline void TimeLimit::ResetTimers(double limit_in_seconds,
   deterministic_limit_ = deterministic_limit;
 
   if (absl::GetFlag(FLAGS_time_limit_use_usertime)) {
-    user_timer_.Start();
+    user_timer_.Restart();
     limit_in_seconds_ = limit_in_seconds;
   }
   start_ns_ = absl::GetCurrentTimeNanos();
@@ -572,6 +632,10 @@ inline void TimeLimit::ResetLimitFromParameters(const Parameters& parameters) {
 
 inline void TimeLimit::MergeWithGlobalTimeLimit(const TimeLimit* other) {
   if (other == nullptr) return;
+  // The elapsed deterministic time is reset below, and would thus be lost. Use
+  // this method before using this time limit, or call
+  // ResetLimitFromParameters() first if this is intended.
+  DCHECK_EQ(GetElapsedDeterministicTime(), 0.0);
   ResetTimers(
       std::min(GetTimeLeft(), other->GetTimeLeft()),
       std::min(GetDeterministicTimeLeft(), other->GetDeterministicTimeLeft()));
@@ -606,7 +670,8 @@ inline TimeLimit::State TimeLimit::CurrentState() {
       // To avoid making many system calls, we only check the user time when
       // the "absolute" time limit has been reached. Note that the user time
       // should advance more slowly, so this is correct.
-      const double time_left_s = limit_in_seconds_ - user_timer_.Get();
+      const double time_left_s =
+          limit_in_seconds_ - absl::ToDoubleSeconds(user_timer_.GetDuration());
       if (time_left_s > kSafetyBufferSeconds) {
         limit_ns_ = static_cast<int64_t>(time_left_s * 1e9) + last_ns_;
         return State::kRunning;
@@ -627,7 +692,9 @@ inline double TimeLimit::GetTimeLeft() const {
   const int64_t delta_ns = limit_ns_ - absl::GetCurrentTimeNanos();
   if (delta_ns < 0) return 0.0;
   if (absl::GetFlag(FLAGS_time_limit_use_usertime)) {
-    return std::max(limit_in_seconds_ - user_timer_.Get(), 0.0);
+    return std::max(
+        limit_in_seconds_ - absl::ToDoubleSeconds(user_timer_.GetDuration()),
+        0.0);
   } else {
     return delta_ns * 1e-9;
   }

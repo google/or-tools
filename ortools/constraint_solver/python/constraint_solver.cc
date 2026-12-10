@@ -836,9 +836,6 @@ PYBIND11_MODULE(constraint_solver, m) {
       .value("MAKECHAININACTIVE", Solver::MAKECHAININACTIVE)
       .value("SWAPACTIVE", Solver::SWAPACTIVE)
       .value("EXTENDEDSWAPACTIVE", Solver::EXTENDEDSWAPACTIVE)
-      .value("PATHLNS", Solver::PATHLNS)
-      .value("FULLPATHLNS", Solver::FULLPATHLNS)
-      .value("UNACTIVELNS", Solver::UNACTIVELNS)
       .value("INCREMENT", Solver::INCREMENT)
       .value("DECREMENT", Solver::DECREMENT)
       .value("SIMPLELNS", Solver::SIMPLELNS)
@@ -1094,7 +1091,9 @@ PYBIND11_MODULE(constraint_solver, m) {
       .def("set_value", &IntVarElement::SetValue, py::arg("v"))
       .def("__str__", &IntVarElement::DebugString)
       .def("__eq__", &IntVarElement::operator==)
-      .def("__ne__", &IntVarElement::operator!=);
+      .def("__ne__", [](const IntVarElement& a, const IntVarElement& b) {
+        return a != b;
+      });
 
   py::class_<IntervalVarElement, AssignmentElement>(m, "IntervalVarElement")
       .def(py::init<>())
@@ -1142,7 +1141,8 @@ PYBIND11_MODULE(constraint_solver, m) {
       .def("bound", &IntervalVarElement::Bound)
       .def("__str__", &IntervalVarElement::DebugString)
       .def("__eq__", &IntervalVarElement::operator==)
-      .def("__ne__", &IntervalVarElement::operator!=);
+      .def("__ne__", [](const IntervalVarElement& a,
+                        const IntervalVarElement& b) { return a != b; });
 
   py::class_<SequenceVarElement, AssignmentElement>(m, "SequenceVarElement")
       .def(py::init<>())
@@ -1164,7 +1164,8 @@ PYBIND11_MODULE(constraint_solver, m) {
       .def("bound", &SequenceVarElement::Bound)
       .def("__str__", &SequenceVarElement::DebugString)
       .def("__eq__", &SequenceVarElement::operator==)
-      .def("__ne__", &SequenceVarElement::operator!=);
+      .def("__ne__", [](const SequenceVarElement& a,
+                        const SequenceVarElement& b) { return a != b; });
 
   py::class_<Assignment::IntContainer>(m, "AssignmentIntContainer")
       .def("add", py::overload_cast<IntVar*>(&Assignment::IntContainer::Add),
@@ -1202,7 +1203,8 @@ PYBIND11_MODULE(constraint_solver, m) {
       .def("are_all_elements_bound",
            &Assignment::IntContainer::AreAllElementsBound)
       .def("__eq__", &Assignment::IntContainer::operator==)
-      .def("__ne__", &Assignment::IntContainer::operator!=);
+      .def("__ne__", [](const Assignment::IntContainer& a,
+                        const Assignment::IntContainer& b) { return a != b; });
 
   py::class_<Assignment::IntervalContainer>(m, "AssignmentIntervalContainer")
       .def("add",
@@ -1243,7 +1245,9 @@ PYBIND11_MODULE(constraint_solver, m) {
       .def("are_all_elements_bound",
            &Assignment::IntervalContainer::AreAllElementsBound)
       .def("__eq__", &Assignment::IntervalContainer::operator==)
-      .def("__ne__", &Assignment::IntervalContainer::operator!=);
+      .def("__ne__",
+           [](const Assignment::IntervalContainer& a,
+              const Assignment::IntervalContainer& b) { return a != b; });
 
   py::class_<Assignment::SequenceContainer>(m, "AssignmentSequenceContainer")
       .def("add",
@@ -1284,7 +1288,9 @@ PYBIND11_MODULE(constraint_solver, m) {
       .def("are_all_elements_bound",
            &Assignment::SequenceContainer::AreAllElementsBound)
       .def("__eq__", &Assignment::SequenceContainer::operator==)
-      .def("__ne__", &Assignment::SequenceContainer::operator!=);
+      .def("__ne__",
+           [](const Assignment::SequenceContainer& a,
+              const Assignment::SequenceContainer& b) { return a != b; });
 
   py::class_<ReversibleEngine>(m, "ReversibleEngine").def(py::init<>());
 
@@ -2266,6 +2272,19 @@ PYBIND11_MODULE(constraint_solver, m) {
                &Solver::Compose),
            py::arg("db1"), py::arg("db2"),
            py::return_value_policy::reference_internal)
+      .def("solve_once",
+           py::overload_cast<DecisionBuilder*>(&Solver::MakeSolveOnce),
+           py::arg("db"), DOC(operations_research, Solver, MakeSolveOnce),
+           py::return_value_policy::reference_internal,
+           py::keep_alive<1, 2>())
+      .def("solve_once",
+           py::overload_cast<DecisionBuilder*,
+                             const std::vector<SearchMonitor*>&>(
+               &Solver::MakeSolveOnce),
+           py::arg("db"), py::arg("monitors"),
+           DOC(operations_research, Solver, MakeSolveOnce),
+           py::return_value_policy::reference_internal,
+           py::keep_alive<1, 2>(), py::keep_alive<1, 3>())
       .def("search_log",
            [](Solver* s, int64_t period) {
              return s->MakeSearchLog(period);

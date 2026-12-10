@@ -15,7 +15,9 @@
 
 #include <stdint.h>
 
+#include <algorithm>
 #include <array>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -40,6 +42,7 @@ namespace {
 
 using ::google::protobuf::contrib::parse_proto::ParseTestProto;
 using ::testing::ElementsAre;
+using ::testing::EqualsProto;
 
 TEST(DomainDeductionsTest, BasicTest) {
   DomainDeductions deductions;
@@ -345,16 +348,14 @@ TEST(ActivityBoundHelperTest, PresolveEnforcement) {
   helper.AddAtMostOne({+1, +2, +3});
   helper.AddAtMostOne({+4, +5, +6, +7});
 
-  ConstraintProto ct;
-  ct.add_enforcement_literal(+1);
-  ct.add_enforcement_literal(NegatedRef(+2));
-  ct.add_enforcement_literal(+6);
+  std::vector<int> enforcement = {+1, NegatedRef(+2), +6};
 
   absl::flat_hash_set<int> at_true;
-  EXPECT_TRUE(helper.PresolveEnforcement({1, 2, 3, 4, 5}, &ct, &at_true));
+  EXPECT_TRUE(
+      helper.PresolveEnforcement({1, 2, 3, 4, 5}, &enforcement, &at_true));
 
   // NegatedRef(+2) is a consequence of +1 (we process in order), so removed.
-  EXPECT_THAT(ct.enforcement_literal(), ElementsAre(+1, +6));
+  EXPECT_THAT(enforcement, ElementsAre(+1, +6));
   EXPECT_TRUE(at_true.contains(+1));
   EXPECT_TRUE(at_true.contains(NegatedRef(+2)));
   EXPECT_TRUE(at_true.contains(NegatedRef(+3)));
@@ -371,12 +372,11 @@ TEST(ActivityBoundHelperTest, PresolveEnforcementCornerCase) {
   ActivityBoundHelper helper;
   helper.AddAtMostOne({+1, -2});
 
-  ConstraintProto ct;
-  ct.add_enforcement_literal(+1);
+  std::vector<int> enforcement = {+1};
 
   absl::flat_hash_set<int> at_true;
-  EXPECT_TRUE(helper.PresolveEnforcement({}, &ct, &at_true));
-  EXPECT_THAT(ct.enforcement_literal(), ElementsAre(+1));
+  EXPECT_TRUE(helper.PresolveEnforcement({}, &enforcement, &at_true));
+  EXPECT_THAT(enforcement, ElementsAre(+1));
 }
 
 TEST(ClauseWithOneMissingHasherTest, BasicTest) {
@@ -398,14 +398,13 @@ TEST(ActivityBoundHelper, RemoveEnforcementThatCouldBeLifted) {
   ActivityBoundHelper helper;
   helper.AddAtMostOne({+1, +2});
 
-  ConstraintProto ct;
-  ct.add_enforcement_literal(NegatedRef(1));
+  std::vector<int> enforcement = {NegatedRef(1)};
   std::vector<std::pair<int, int64_t>> terms{{+2, 1}, {+3, 1}};
 
   const int num_removed = helper.RemoveEnforcementThatMakesConstraintTrivial(
-      terms, Domain(0), Domain(0, 1), &ct);
+      terms, Domain(0), Domain(0, 1), &enforcement);
   EXPECT_EQ(num_removed, 1);
-  EXPECT_TRUE(ct.enforcement_literal().empty());
+  EXPECT_TRUE(enforcement.empty());
 }
 
 // !X1 => 2 * X2 + X3 + X4 <= 2 and X1 + X2 + X3 <= 1
@@ -418,14 +417,13 @@ TEST(ActivityBoundHelper, RemoveEnforcementThatCouldBeLiftedCase2) {
   ActivityBoundHelper helper;
   helper.AddAtMostOne({+1, +2, +3});
 
-  ConstraintProto ct;
-  ct.add_enforcement_literal(NegatedRef(1));
+  std::vector<int> enforcement = {NegatedRef(1)};
   std::vector<std::pair<int, int64_t>> terms{{+2, 2}, {+3, 1}, {+4, 1}};
 
   const int num_removed = helper.RemoveEnforcementThatMakesConstraintTrivial(
-      terms, Domain(0), Domain(0, 2), &ct);
+      terms, Domain(0), Domain(0, 2), &enforcement);
   EXPECT_EQ(num_removed, 1);
-  EXPECT_TRUE(ct.enforcement_literal().empty());
+  EXPECT_TRUE(enforcement.empty());
 }
 
 TEST(ClauseIsEnforcementImpliesLiteralTest, BasicTest) {
@@ -433,7 +431,8 @@ TEST(ClauseIsEnforcementImpliesLiteralTest, BasicTest) {
       {+1, -5, +7, -9}, {NegatedRef(+1), NegatedRef(-5), NegatedRef(-9)}, +7));
 }
 
-LinearConstraintProto GetLinear(std::vector<std::pair<int, int64_t>> terms) {
+LinearConstraintProto GetLinear(
+    absl::Span<const std::pair<int, int64_t>> terms) {
   LinearConstraintProto result;
   for (const auto [var, coeff] : terms) {
     result.add_vars(var);
@@ -528,6 +527,154 @@ TEST(VectorWithSparseUsageTest, RandomTest) {
       ASSERT_EQ(view[index], reference[index]);
     }
   }
+}
+
+std::vector<int64_t> BuildShiftedOffsetMatrix(absl::Span<const int64_t> r,
+                                              absl::Span<const int64_t> p) {
+  const int n = r.size();
+  constexpr int64_t kInf = std::numeric_limits<int64_t>::max();
+  std::vector<int64_t> m(n * n, kInf);
+  for (int i = 0; i < n; ++i) {
+    for (int j = 0; j < n; ++j) {
+      if (i != j) m[i * n + j] = p[i] + r[i] - r[j];
+    }
+  }
+  return m;
+}
+
+TEST(ComputeCliqueShiftsAndSizesTest, RecoversShiftedNoOverlapAndAllDiff) {
+  std::vector<int64_t> shifts, sizes;
+
+  // Large release-date shifts where zero shifts are infeasible (`o(i, j) <=
+  // 0`).
+  ASSERT_TRUE(ComputeCliqueShiftsAndSizes(
+      4, BuildShiftedOffsetMatrix({0, 12, 25, 40}, {10, 15, 14, 12}), &shifts,
+      &sizes));
+  EXPECT_THAT(shifts, ElementsAre(0, 12, 25, 40));
+  EXPECT_THAT(sizes, ElementsAre(10, 15, 14, 12));
+
+  // Small shifts where `s = 0` is feasible (`o(i, j) >= 1`) but suboptimal.
+  ASSERT_TRUE(ComputeCliqueShiftsAndSizes(
+      3, BuildShiftedOffsetMatrix({5, 8, 10}, {10, 10, 10}), &shifts, &sizes));
+  EXPECT_THAT(shifts, ElementsAre(0, 3, 5));
+  EXPECT_THAT(sizes, ElementsAre(10, 10, 10));
+
+  // Equal-shift ties and shifted all_diff (`p_i = 1`).
+  ASSERT_TRUE(ComputeCliqueShiftsAndSizes(
+      4, BuildShiftedOffsetMatrix({0, 0, 10, 10}, {5, 7, 4, 6}), &shifts,
+      &sizes));
+  EXPECT_THAT(shifts, ElementsAre(0, 0, 10, 10));
+  EXPECT_THAT(sizes, ElementsAre(5, 7, 4, 6));
+
+  ASSERT_TRUE(ComputeCliqueShiftsAndSizes(
+      4, BuildShiftedOffsetMatrix({3, 5, 7, 8}, {1, 1, 1, 1}), &shifts,
+      &sizes));
+  EXPECT_THAT(shifts, ElementsAre(0, 2, 4, 5));
+  EXPECT_THAT(sizes, ElementsAre(1, 1, 1, 1));
+}
+
+TEST(ComputeCliqueShiftsAndSizesTest, RejectsNegativeCyclesAndOverflow) {
+  constexpr int64_t kInf = std::numeric_limits<int64_t>::max();
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  std::vector<int64_t> shifts, sizes;
+
+  // Cyclic `x_0 - x_1 != 1, x_1 - x_2 != 1, x_2 - x_0 != 1` (`o = 0` cycle).
+  EXPECT_FALSE(ComputeCliqueShiftsAndSizes(
+      3, {kInf, 0, 2, 2, kInf, 0, 0, 2, kInf}, &shifts, &sizes));
+
+  // Extreme int64_t magnitudes rejected without signed overflow.
+  EXPECT_FALSE(ComputeCliqueShiftsAndSizes(
+      3, {kInf, kMin, 1, 1, kInf, 1, 1, 1, kInf}, &shifts, &sizes));
+  EXPECT_FALSE(ComputeCliqueShiftsAndSizes(
+      3, {kInf, kInf / 2, 1, 1, kInf, 1, 1, 1, kInf}, &shifts, &sizes));
+}
+
+TEST(ComputeCliqueShiftsAndSizesTest, RandomizedSoundnessAndExactRecovery) {
+  constexpr int64_t kInf = std::numeric_limits<int64_t>::max();
+  absl::BitGen random;
+  std::vector<int64_t> shifts, sizes;
+  for (int trial = 0; trial < 200; ++trial) {
+    const int n = absl::Uniform(random, 3, 12);
+    std::vector<int64_t> r(n), p(n);
+    for (int i = 0; i < n; ++i) {
+      r[i] = (trial % 4 == 1) ? (absl::Uniform(random, 0, 3) * 15)
+                              : absl::Uniform(random, 0, 200);
+      p[i] = (trial % 4 == 2) ? 1 : absl::Uniform(random, 1, 30);
+    }
+    std::vector<int64_t> m = BuildShiftedOffsetMatrix(r, p);
+    const bool exact = (trial % 4 < 3);
+    if (!exact) {
+      for (int i = 0; i < n; ++i) {
+        for (int j = 0; j < n; ++j) {
+          if (i == j) continue;
+          if (absl::Bernoulli(random, 0.15)) {
+            m[i * n + j] = kInf;
+          } else {
+            m[i * n + j] += absl::Uniform(random, 0, 4);
+          }
+        }
+      }
+    }
+
+    ASSERT_TRUE(ComputeCliqueShiftsAndSizes(n, m, &shifts, &sizes));
+    EXPECT_EQ(*std::min_element(shifts.begin(), shifts.end()), 0);
+    for (int i = 0; i < n; ++i) {
+      EXPECT_GE(sizes[i], 1);
+      for (int j = 0; j < n; ++j) {
+        if (i != j && m[i * n + j] < kInf) {
+          EXPECT_LE(sizes[i] + shifts[i] - shifts[j], m[i * n + j]);
+        }
+      }
+    }
+    if (exact) {
+      const int64_t min_r = *std::min_element(r.begin(), r.end());
+      for (int i = 0; i < n; ++i) EXPECT_EQ(shifts[i], r[i] - min_r);
+      EXPECT_EQ(sizes, p);
+    }
+  }
+}
+
+ConstraintProto MakeLinearConstraint(absl::Span<const int> vars,
+                                     absl::Span<const int64_t> coeffs,
+                                     int64_t lb, int64_t ub) {
+  ConstraintProto ct;
+  LinearConstraintProto* lin = ct.mutable_linear();
+  for (const int var : vars) lin->add_vars(var);
+  for (const int64_t coeff : coeffs) lin->add_coeffs(coeff);
+  lin->add_domain(lb);
+  lin->add_domain(ub);
+  return ct;
+}
+
+TEST(AddLinearConstraintMultiple, RejectsRhsOverflowWithoutMutatingTarget) {
+  ConstraintProto to_modify = MakeLinearConstraint({0, 1}, {1, 2}, 0, 100);
+  const ConstraintProto original = to_modify;
+  constexpr int64_t kLarge = std::numeric_limits<int64_t>::max() / 2;
+  const ConstraintProto to_add = MakeLinearConstraint({0}, {1}, kLarge, kLarge);
+
+  // factor * kLarge overflows MultiplicationBy(exact), leaving to_modify
+  // intact.
+  EXPECT_FALSE(AddLinearConstraintMultiple(3, to_add, &to_modify));
+  EXPECT_THAT(to_modify, EqualsProto(original));
+
+  // Unbounded upper endpoint stays unbounded while finite lower endpoint
+  // shifts.
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  ConstraintProto one_sided = MakeLinearConstraint({0}, {1}, 0, kMax);
+  EXPECT_TRUE(AddLinearConstraintMultiple(1, to_add, &one_sided));
+  EXPECT_EQ(one_sided.linear().domain(0), kLarge);
+  EXPECT_EQ(one_sided.linear().domain(1), kMax);
+}
+
+TEST(SubstituteVariableTest, RejectsDuplicateCoefficientOverflow) {
+  constexpr int64_t kLarge = std::numeric_limits<int64_t>::max() / 2 + 10;
+  ConstraintProto constraint =
+      MakeLinearConstraint({0, 0}, {kLarge, kLarge}, 0, 10);
+  const ConstraintProto original = constraint;
+  const ConstraintProto definition =
+      MakeLinearConstraint({0, 1}, {1, -1}, 0, 0);
+  EXPECT_FALSE(SubstituteVariable(0, 1, definition, &constraint));
+  EXPECT_THAT(constraint, EqualsProto(original));
 }
 
 }  // namespace

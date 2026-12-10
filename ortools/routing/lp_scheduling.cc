@@ -18,7 +18,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -52,8 +51,8 @@
 #include "ortools/routing/types.h"
 #include "ortools/routing/utils.h"
 #include "ortools/sat/cp_model.pb.h"
-#include "ortools/sat/lp_utils.h"
 #include "ortools/util/flat_matrix.h"
+#include "ortools/util/fp_utils.h"
 #include "ortools/util/piecewise_linear_function.h"
 #include "ortools/util/saturated_arithmetic.h"
 #include "ortools/util/sorted_interval_list.h"
@@ -93,7 +92,9 @@ bool GetCumulBoundsWithOffset(const Dimension& dimension, int64_t node_index,
       std::max(dimension.GetFirstPossibleGreaterOrEqualValueForNode(
                    node_index, cumul_offset),
                cumul_var.Min());
-  DCHECK_LT(first_after_offset, kint64max);
+  if (first_after_offset > *upper_bound || first_after_offset == kint64max) {
+    return false;
+  }
   *lower_bound = CapSub(first_after_offset, cumul_offset);
   DCHECK_GE(*lower_bound, 0);
 
@@ -342,17 +343,16 @@ DimensionSchedulingStatus
 LocalDimensionCumulOptimizer::ComputeRouteCumulsWithTransitTargets(
     int vehicle, double solve_duration_ratio,
     const std::function<int64_t(int64_t)>& next_accessor,
-    absl::Span<const int64_t> transit_targets,
-    DimensionCumulOptimizerCore::TransitTargetCost transit_target_cost,
+    const Model::TransitTargetInfo& transit_target_info,
     std::vector<int64_t>* optimal_variable_transits,
     std::vector<int64_t>* optimal_cumuls,
     std::vector<int64_t>* optimal_breaks) {
   DCHECK_GT(solve_duration_ratio, 0);
   DCHECK_LE(solve_duration_ratio, 1);
   return optimizer_core_.OptimizeSingleRouteWithTransitTargets(
-      vehicle, solve_duration_ratio, next_accessor, transit_targets,
-      transit_target_cost, solver_[vehicle].get(), optimal_variable_transits,
-      optimal_cumuls, optimal_breaks);
+      vehicle, solve_duration_ratio, next_accessor, transit_target_info,
+      solver_[vehicle].get(), optimal_variable_transits, optimal_cumuls,
+      optimal_breaks);
 }
 
 const int CumulBoundsPropagator::kNoParent = -2;
@@ -1264,8 +1264,8 @@ DimensionSchedulingStatus
 DimensionCumulOptimizerCore::OptimizeSingleRouteWithTransitTargets(
     int vehicle, double solve_duration_ratio,
     const std::function<int64_t(int64_t)>& next_accessor,
-    absl::Span<const int64_t> transit_targets,
-    TransitTargetCost transit_target_cost, LinearSolverWrapper* solver,
+    const Model::TransitTargetInfo& transit_target_info,
+    LinearSolverWrapper* solver,
     std::vector<int64_t>* optimal_variable_transits,
     std::vector<int64_t>* optimal_cumuls,
     std::vector<int64_t>* optimal_breaks) {
@@ -1276,6 +1276,7 @@ DimensionCumulOptimizerCore::OptimizeSingleRouteWithTransitTargets(
   const int64_t cumul_offset =
       dimension_->GetLocalOptimizerOffsetForVehicle(vehicle);
   const auto& transit_evaluator = dimension_->transit_evaluator(vehicle);
+  const auto& [transit_targets, transit_target_cost] = transit_target_info;
   // Setup the regular route cumul constraints.
   if (!SetRouteCumulConstraints(
           vehicle, next_accessor, transit_evaluator, transit_targets, {},
@@ -1499,7 +1500,7 @@ bool DimensionCumulOptimizerCore::TightenRouteCumulBounds(
 
 namespace {
 // Find a "good" scaling factor for constraints with non-integers coefficients.
-// See sat::FindBestScalingAndComputeErrors() for more infos.
+// See FindBestScalingAndComputeErrors() for more infos.
 double FindBestScaling(absl::Span<const double> coefficients,
                        absl::Span<const double> lower_bounds,
                        absl::Span<const double> upper_bounds,
@@ -1507,7 +1508,7 @@ double FindBestScaling(absl::Span<const double> coefficients,
                        double wanted_absolute_activity_precision) {
   double unused_relative_coeff_error = 0;
   double unused_scaled_sum_error = 0;
-  return sat::FindBestScalingAndComputeErrors(
+  return FindBestScalingAndComputeErrors(
       coefficients, lower_bounds, upper_bounds, max_absolute_activity,
       wanted_absolute_activity_precision, &unused_relative_coeff_error,
       &unused_scaled_sum_error);
@@ -1923,19 +1924,15 @@ bool DimensionCumulOptimizerCore::SetRouteCumulConstraints(
                                    current_route_max_cumuls_[pos])) {
       return false;
     }
-    const SortedDisjointIntervalList& forbidden =
-        dimension_->forbidden_intervals()[path[pos]];
-    if (forbidden.NumIntervals() > 0) {
-      std::vector<int64_t> starts;
-      std::vector<int64_t> ends;
-      for (const ClosedInterval interval :
-           dimension_->GetAllowedIntervalsInRange(
-               path[pos], CapAdd(current_route_min_cumuls_[pos], cumul_offset),
-               CapAdd(current_route_max_cumuls_[pos], cumul_offset))) {
-        starts.push_back(CapSub(interval.start, cumul_offset));
-        ends.push_back(CapSub(interval.end, cumul_offset));
-      }
-      solver->SetVariableDisjointBounds(lp_cumul, starts, ends);
+    const Domain& allowed = dimension_->allowed_intervals()[path[pos]];
+    if (allowed.NumIntervals() != 1) {
+      const Domain shifted_allowed =
+          allowed
+              .IntersectionWith(
+                  Domain(CapAdd(current_route_min_cumuls_[pos], cumul_offset),
+                         CapAdd(current_route_max_cumuls_[pos], cumul_offset)))
+              .AdditionWith(Domain(-cumul_offset));
+      solver->SetVariableDisjointBounds(lp_cumul, shifted_allowed);
     }
   }
   solver->AddRoute(path, lp_cumuls);

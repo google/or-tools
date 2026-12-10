@@ -18,7 +18,6 @@
 #include <string>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/flags/flag.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -221,7 +220,7 @@ void JsspParser::ProcessTaillardLine(const std::string& line) {
       break;
     }
     case SEED_READ:
-      ABSL_FALLTHROUGH_INTENDED;
+      [[fallthrough]];
     case JOB_READ: {
       CHECK_EQ(1, words.size());
       current_job_index_ = strtoint32(words[0]);

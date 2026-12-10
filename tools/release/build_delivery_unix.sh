@@ -76,7 +76,7 @@ function build_cpp() {
   log -n "Build C++..."
   cmake -S. -Btemp_cpp -DBUILD_SAMPLES=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DEPS=ON
   cmake --build temp_cpp --target all
-  (cd temp_cpp && cpack -B pack)
+  (cd temp_cpp && cpack -G TGZ -B pack)
   log "DONE"
 
   # move archive to export
@@ -208,33 +208,38 @@ function build_java() {
   else
     GPG_EXTRA="-DGPG_ARGS=${GPG_ARGS}"
   fi
+  log "  CMake configure..."
   # shellcheck disable=SC2086 # cmake fail to parse empty string ""
   cmake -S. -Btemp_java -DBUILD_SAMPLES=OFF -DBUILD_EXAMPLES=OFF \
  -DBUILD_JAVA=ON -DSKIP_GPG=OFF ${GPG_EXTRA}
-  cmake --build temp_java
+  log "  DONE"
+  log "  CMake build..."
+  cmake --build temp_java --config Release --target java_native_package java_package
+  log "  DONE"
   log "DONE"
-
   if [[ "${OS}" == "Darwin" ]]; then
     log -n "  Check libortools.dylib..."
     otool -L temp_java/lib/libortools.dylib | grep -vqz "/Users"
     log "DONE"
   fi
-
   # copy jar to export
   if [[ "${OS}" == "Darwin" ]]; then
-    if [[ ${ARCH} == "arm64" ]]; then
-      cp temp_java/java/ortools-darwin-aarch64/target/*.jar* export/
-    else
-      cp temp_java/java/ortools-darwin-x86-64/target/*.jar* export/
-    fi
+    cp temp_java/java/ortools-darwin-*/target/*.jar* export/
   else
-    if [[ ${ARCH} == "aarch64" ]]; then
-      cp temp_java/java/ortools-linux-aarch64/target/*.jar* export/
-    else
-      cp temp_java/java/ortools-linux-x86-64/target/*.jar* export/
-    fi
+    cp temp_java/java/ortools-linux-*/target/*.jar* export/
   fi
   cp temp_java/java/ortools-java/target/*.jar* export/
+
+  log "Generate native java bundle..."
+  cmake --build temp_java --config Release --target java_native_deploy
+  log "DONE"
+  # copy native zip bundle to export
+  if [[ "${OS}" == "Darwin" ]]; then
+    cp temp_java/java/ortools-darwin-*/target/central-publishing/*.zip export/
+  else
+    cp temp_java/java/ortools-linux-*/target/central-publishing/*.zip export/
+  fi
+
   echo "${ORTOOLS_BRANCH} ${ORTOOLS_SHA1}" > "${ROOT_DIR}/export/java_build"
 }
 

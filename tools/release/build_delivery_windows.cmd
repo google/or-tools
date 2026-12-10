@@ -126,6 +126,9 @@ echo Build cpp: ... | tee.exe -a build.log
 set Platform=any
 cmake -S. -Btemp_cpp -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DBUILD_SAMPLES=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DEPS=ON || exit 1
 cmake --build temp_cpp --config Release || exit 1
+cd temp_cpp
+cpack -G ZIP -B pack || exit 1
+cd ..
 echo DONE | tee.exe -a build.log
 
 FOR %%i IN (temp_cpp\pack\*.zip) do (
@@ -214,10 +217,8 @@ echo DONE | tee.exe -a build.log
 
 echo Build java: ... | tee.exe -a build.log
 cmake -S. -Btemp_java -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DBUILD_SAMPLES=OFF -DBUILD_EXAMPLES=OFF -DBUILD_JAVA=ON -DSKIP_GPG=OFF || exit 1
-cmake --build temp_java --config Release || exit 1
+cmake --build temp_java --config Release --target java_native_package java_package || exit 1
 echo DONE | tee.exe -a build.log
-REM cmake --build temp_java --config Release --target RUN_TEST || exit 1
-REM echo cmake test_java: DONE | tee.exe -a build.log
 
 FOR %%i IN (temp_java\java\ortools-win32-x86-64\target\*.jar*) do (
   echo Copy %%i to export... | tee.exe -a build.log
@@ -229,6 +230,16 @@ FOR %%i IN (temp_java\java\ortools-java\target\*.jar*) do (
   copy %%i export\.
   echo Copy %%i to export...DONE | tee.exe -a build.log
 )
+
+echo Generate native java bundle: ... | tee.exe -a build.log
+cmake --build temp_java --config Release --target java_native_deploy || exit 1
+echo DONE | tee.exe -a build.log
+FOR %%i IN (temp_java\java\ortools-win32-x86-64\target\central-publishing\*.zip) do (
+  echo Copy %%i to export... | tee.exe -a build.log
+  copy %%i export\.
+  echo Copy %%i to export...DONE | tee.exe -a build.log
+)
+
 echo %BRANCH% %SHA1%>build_java.log
 exit /B 0
 

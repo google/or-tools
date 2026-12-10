@@ -14,6 +14,8 @@
 #include "ortools/sat/sat_decision.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -24,6 +26,7 @@
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_trail.h"
+#include "ortools/sat/synchronization.h"
 
 namespace operations_research {
 namespace sat {
@@ -164,6 +167,154 @@ TEST(SatDecisionPolicyTest, TestFollowBestPartialAssignment) {
     EXPECT_EQ(literal, Literal(BooleanVariable(i), i % 2));
     trail->EnqueueSearchDecision(literal);
   }
+}
+
+TEST(SatDecisionPolicyTest, BumpVariableActivitiesWithFactorGuardsAndScaling) {
+  // Invalid or non-positive factors are ignored without corrupting activities.
+  {
+    Model model;
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    auto* decision = model.GetOrCreate<SatDecisionPolicy>();
+    sat_solver->SetNumVariables(4);
+
+    const Literal l0(BooleanVariable(0), true);
+    const Literal l1(BooleanVariable(1), true);
+    sat_solver->EnqueueDecisionIfNotConflicting(l0);
+    sat_solver->EnqueueDecisionIfNotConflicting(l1);
+
+    decision->BumpVariableActivities({l0}, 2.0);
+    decision->BumpVariableActivities({l1}, 5.0);
+    const double a0 = decision->Activity(l0);
+    const double a1 = decision->Activity(l1);
+    EXPECT_GT(a1, a0);
+
+    for (const double bad_factor :
+         {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
+          std::numeric_limits<double>::infinity(),
+          -std::numeric_limits<double>::infinity()}) {
+      decision->BumpVariableActivities({l0, l1}, bad_factor);
+      EXPECT_EQ(decision->Activity(l0), a0);
+      EXPECT_EQ(decision->Activity(l1), a1);
+    }
+
+    sat_solver->Backtrack(0);
+    EXPECT_EQ(decision->NextBranch().Variable(), l1.Variable());
+  }
+
+  // Huge max_variable_activity_value + huge factor does not overflow to +inf.
+  {
+    Model model;
+    auto* params = model.GetOrCreate<SatParameters>();
+    params->set_max_variable_activity_value(1e300);
+    params->set_initial_variables_activity(1e295);
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    auto* decision = model.GetOrCreate<SatDecisionPolicy>();
+    sat_solver->SetNumVariables(4);
+
+    const Literal l0(BooleanVariable(0), true);
+    const Literal l1(BooleanVariable(1), true);
+    sat_solver->EnqueueDecisionIfNotConflicting(l0);
+    sat_solver->EnqueueDecisionIfNotConflicting(l1);
+
+    decision->BumpVariableActivities({l0, l1}, 1e18);
+    EXPECT_TRUE(std::isfinite(decision->Activity(l0)));
+    EXPECT_TRUE(std::isfinite(decision->Activity(l1)));
+    EXPECT_LE(decision->Activity(l0), 1e300);
+    EXPECT_LE(decision->Activity(l1), 1e300);
+
+    sat_solver->Backtrack(0);
+    EXPECT_NO_FATAL_FAILURE(decision->NextBranch());
+  }
+
+  // Small max_variable_activity_value + large factor rescales cleanly.
+  for (const double max_val : {10.0, 0.5}) {
+    Model model;
+    auto* params = model.GetOrCreate<SatParameters>();
+    params->set_max_variable_activity_value(max_val);
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    auto* decision = model.GetOrCreate<SatDecisionPolicy>();
+    sat_solver->SetNumVariables(6);
+
+    std::vector<Literal> lits;
+    for (int i = 0; i < 6; ++i) {
+      lits.push_back(Literal(BooleanVariable(i), true));
+      sat_solver->EnqueueDecisionIfNotConflicting(lits.back());
+    }
+
+    decision->BumpVariableActivities(lits, 1e18);
+    for (const Literal lit : lits) {
+      EXPECT_TRUE(std::isfinite(decision->Activity(lit)));
+      EXPECT_LE(decision->Activity(lit), max_val);
+      EXPECT_GT(decision->Activity(lit), 0.0);
+    }
+
+    sat_solver->Backtrack(0);
+    EXPECT_NO_FATAL_FAILURE(decision->NextBranch());
+  }
+
+  // ERWA heuristic delegates to the unweighted overload.
+  {
+    Model model;
+    auto* params = model.GetOrCreate<SatParameters>();
+    params->set_use_erwa_heuristic(true);
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    auto* decision = model.GetOrCreate<SatDecisionPolicy>();
+    sat_solver->SetNumVariables(4);
+    decision->ResetDecisionHeuristic();
+
+    const Literal l2(BooleanVariable(2), true);
+    sat_solver->EnqueueDecisionIfNotConflicting(l2);
+    decision->BumpVariableActivities({l2}, 10.0);
+    decision->BeforeConflict(model.GetOrCreate<Trail>()->Index());
+    sat_solver->Backtrack(0);
+    EXPECT_EQ(decision->NextBranch(), l2);
+  }
+}
+
+TEST(SatDecisionPolicyTest, ExploitLsHintsWithProtoMapping) {
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_polarity_exploit_ls_hints(true);
+  params->set_polarity_rephase_increment(1);
+  params->set_initial_polarity(SatParameters::POLARITY_FALSE);
+
+  Trail* trail = model.GetOrCreate<Trail>();
+  SatDecisionPolicy* decision = model.GetOrCreate<SatDecisionPolicy>();
+  // Use more SAT variables than proto variables to exercise explicit mapping.
+  const int num_sat_vars = 5;
+  trail->Resize(num_sat_vars);
+  decision->IncreaseNumVariables(num_sat_vars);
+  decision->ResetDecisionHeuristic();
+  // Proto var 0 -> +b1, proto var 1 -> -b3 (negated), proto var 2 -> +b4.
+  decision->SetProtoVarToLiteralMapping({
+      {0, Literal(BooleanVariable(1), true)},
+      {1, Literal(BooleanVariable(3), false)},
+      {2, Literal(BooleanVariable(4), true)},
+  });
+
+  auto* ls_hints = model.GetOrCreate<SharedLsSolutionRepository>();
+  // Proto values: v0=1 (+b1 -> true), v1=1 (-b3 -> b3=false), v2=0 (+b4 ->
+  // false).
+  ls_hints->AddSolution({1, 1, 0}, /*num_violations=*/1);
+  ls_hints->Synchronize();
+
+  // Drive RephaseIfNeeded() to polarity_phase_ == 7 (LS hint phase).
+  // Phase k triggers after k conflicts (increment=1), so total conflicts to
+  // reach phase 7 is 1 + 2 + 3 + 4 + 5 + 6 + 7 = 28.
+  for (int i = 0; i < 28; ++i) {
+    decision->BeforeConflict(0);
+  }
+
+  decision->SetStablePhase(false);
+  std::vector<int> chosen(num_sat_vars, -1);
+  for (int i = 0; i < num_sat_vars; ++i) {
+    const Literal lit = decision->NextBranch();
+    chosen[lit.Variable().value()] = lit.IsPositive() ? 1 : 0;
+    trail->EnqueueSearchDecision(lit);
+  }
+  EXPECT_EQ(chosen[1], 1);
+  EXPECT_EQ(chosen[3], 0);
+  EXPECT_EQ(chosen[4], 0);
 }
 }  // namespace
 }  // namespace sat

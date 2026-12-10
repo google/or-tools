@@ -13,7 +13,11 @@
 
 #include "ortools/sat/cp_model_lns.h"
 
+#include <atomic>
+#include <cstdint>
+#include <functional>
 #include <limits>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +39,7 @@
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_parameters.pb.h"
+#include "ortools/sat/subsolver.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/bitset.h"
@@ -46,6 +51,7 @@ namespace sat {
 namespace {
 
 using ::google::protobuf::contrib::parse_proto::ParseTestProto;
+using ::testing::AnyOf;
 using ::testing::EqualsProto;
 
 TEST(NeighborhoodGeneratorHelperTest, ActiveVariables) {
@@ -268,7 +274,269 @@ TEST(GeneratorTest, UCBScore) {
   }
   generator.Synchronize();
 
-  EXPECT_NEAR(5.8255, generator.GetUCBScore(/*total_num_calls=*/200), 1e-4);
+  // 55 / (5.0 + 9.0) + exploration term.
+  EXPECT_NEAR(4.2541, generator.GetUCBScore(/*total_num_calls=*/200), 1e-4);
+}
+
+TEST(NeighborhoodGeneratorTest, AdaptivePresolveDeterministicLimit) {
+  CpModelProto proto;
+  IntegerVariableProto* var = proto.add_variables();
+  var->add_domain(0);
+  var->add_domain(1);
+
+  Model model;
+  const CpSolverResponse solution = SolveCpModel(proto, &model);
+  EXPECT_EQ(solution.status(), CpSolverStatus::OPTIMAL);
+
+  SatParameters params;
+  params.set_lns_initial_presolve_deterministic_limit(0.5);
+  params.set_lns_max_presolve_deterministic_limit(10.0);
+
+  Model main_model;
+  auto* shared_response_manager =
+      main_model.GetOrCreate<SharedResponseManager>();
+  ModelSharedTimeLimit time_limit(&main_model);
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit);
+  RelaxRandomVariablesGenerator generator(&helper, "test");
+
+  // Initial limit matches parameter.
+  EXPECT_DOUBLE_EQ(generator.presolve_deterministic_limit(), 0.5);
+
+  // When a solve task times out in presolve (presolve_limit_reached = true),
+  // the presolve limit doubles on Synchronize() up to max.
+  NeighborhoodGenerator::SolveData timeout_data;
+  timeout_data.presolve_deterministic_limit =
+      generator.presolve_deterministic_limit();
+  timeout_data.presolve_limit_reached = true;
+  generator.AddSolveData(timeout_data);
+  generator.Synchronize();
+  EXPECT_DOUBLE_EQ(generator.presolve_deterministic_limit(), 1.0);
+
+  // Repeated presolve timeouts cap at lns_max_presolve_deterministic_limit.
+  for (int i = 0; i < 10; ++i) {
+    NeighborhoodGenerator::SolveData d;
+    d.presolve_deterministic_limit = generator.presolve_deterministic_limit();
+    d.presolve_limit_reached = true;
+    generator.AddSolveData(d);
+    generator.Synchronize();
+  }
+  EXPECT_DOUBLE_EQ(generator.presolve_deterministic_limit(), 10.0);
+
+  // When presolve finishes well within budget (< 25%), the limit decays gently
+  // towards max(initial_limit, 2 * presolve_deterministic_time).
+  NeighborhoodGenerator::SolveData success_data;
+  success_data.presolve_deterministic_limit =
+      generator.presolve_deterministic_limit();
+  success_data.presolve_limit_reached = false;
+  success_data.presolve_deterministic_time = 0.2;
+  success_data.initial_best_objective = IntegerValue(100);
+  success_data.new_objective = IntegerValue(50);
+  generator.AddSolveData(success_data);
+  generator.Synchronize();
+  EXPECT_DOUBLE_EQ(generator.presolve_deterministic_limit(), 10.0 * 0.95);
+}
+
+TEST(NeighborhoodGeneratorTest,
+     LnsSolverAdaptsPresolveLimitIndependentlyOfSearchLimit) {
+  CpModelProto proto;
+  constexpr int kNumVars = 400;
+  auto* hint = proto.mutable_solution_hint();
+  auto* obj = proto.mutable_objective();
+  for (int i = 0; i < kNumVars; ++i) {
+    auto* var = proto.add_variables();
+    var->add_domain(0);
+    var->add_domain(1);
+    hint->add_vars(i);
+    hint->add_values(1);
+    obj->add_vars(i);
+    obj->add_coeffs(1);
+  }
+  for (int i = 0; i < kNumVars; ++i) {
+    auto* ct = proto.add_constraints()->mutable_linear();
+    ct->add_vars(i);
+    ct->add_vars((i + 1) % kNumVars);
+    ct->add_coeffs(1);
+    ct->add_coeffs(1);
+    ct->add_domain(1);
+    ct->add_domain(2);
+  }
+
+  SatParameters params;
+  params.set_cp_model_presolve(false);
+  params.set_use_lns_only(true);
+  params.set_num_violation_ls(0);
+  params.set_use_feasibility_pump(false);
+  params.set_use_rins_lns(false);
+  params.set_num_workers(2);
+  params.set_interleave_search(true);
+  // Small search limit and tiny initial presolve limit: LNS can only improve
+  // the initial hinted solution (400 -> < 400) if LNS presolve adapts its own
+  // limit past lns_initial_deterministic_limit up toward max! Note that the
+  // search limit must be large enough to load the LNS model.
+  params.set_lns_initial_deterministic_limit(1e-4);
+  params.set_lns_initial_presolve_deterministic_limit(1e-6);
+  params.set_lns_max_presolve_deterministic_limit(1.0);
+  params.set_max_deterministic_time(0.5);
+
+  const CpSolverResponse response = SolveWithParameters(proto, params);
+  ASSERT_THAT(response.status(), testing::AnyOf(CpSolverStatus::FEASIBLE,
+                                                CpSolverStatus::OPTIMAL));
+  EXPECT_LT(response.objective_value(), kNumVars);
+}
+
+// Advances shared deterministic time by a fixed step per Synchronize() so
+// LNS-only tests terminate deterministically even when early-aborted copies
+// accumulate zero subsolver dtime, and optionally exports variable bounds once.
+class DeterministicPacingSubsolver : public SubSolver {
+ public:
+  DeterministicPacingSubsolver(SharedClasses* shared, double dtime_per_sync,
+                               std::vector<int> fixed_zero_vars = {})
+      : SubSolver("pacing_helper", SubSolver::HELPER),
+        shared_(shared),
+        dtime_per_sync_(dtime_per_sync),
+        fixed_zero_vars_(std::move(fixed_zero_vars)) {}
+
+  bool TaskIsAvailable() override {
+    return !fixed_zero_vars_.empty() && !exported_.load();
+  }
+
+  std::function<void()> GenerateTask(int64_t /*task_id*/) override {
+    exported_.store(true);
+    return [this]() {
+      if (shared_->bounds != nullptr) {
+        const std::vector<int64_t> zeros(fixed_zero_vars_.size(), 0);
+        shared_->bounds->ReportPotentialNewBounds(
+            "pacing_helper", fixed_zero_vars_, zeros, zeros);
+      }
+    };
+  }
+
+  void Synchronize() override {
+    shared_->time_limit->AdvanceDeterministicTime(dtime_per_sync_);
+  }
+
+ private:
+  SharedClasses* const shared_;
+  const double dtime_per_sync_;
+  const std::vector<int> fixed_zero_vars_;
+  std::atomic<bool> exported_{false};
+};
+
+TEST(NeighborhoodGeneratorTest, CopyTimeLimitAdaptsPresolveLimit) {
+  CpModelProto proto;
+  constexpr int kNumVars = 40;
+  auto* hint = proto.mutable_solution_hint();
+  auto* obj = proto.mutable_objective();
+  for (int i = 0; i < kNumVars; ++i) {
+    auto* var = proto.add_variables();
+    var->add_domain(0);
+    var->add_domain(1);
+    hint->add_vars(i);
+    hint->add_values(1);
+    obj->add_vars(i);
+    obj->add_coeffs(1);
+  }
+  for (int i = 0; i < kNumVars; ++i) {
+    auto* ct = proto.add_constraints()->mutable_linear();
+    ct->add_vars(i);
+    ct->add_vars((i + 1) % kNumVars);
+    ct->add_coeffs(1);
+    ct->add_coeffs(1);
+    ct->add_domain(1);
+    ct->add_domain(2);
+  }
+
+  SatParameters params;
+  params.set_cp_model_presolve(false);
+  params.set_use_lns_only(true);
+  params.set_use_feasibility_jump(false);
+  params.set_num_violation_ls(0);
+  params.set_use_feasibility_pump(false);
+  params.set_use_rins_lns(false);
+  params.set_num_workers(2);
+  params.set_interleave_search(true);
+  // With an initial presolve limit of 0.0, ModelCopy immediately aborts with
+  // kCopyTimeLimitReached; LNS can only improve the hinted solution if copy
+  // timeouts report presolve_limit_reached = true via AddSolveData().
+  params.set_lns_initial_deterministic_limit(0.05);
+  params.set_lns_initial_presolve_deterministic_limit(0.0);
+  params.set_lns_max_presolve_deterministic_limit(1.0);
+  params.set_max_deterministic_time(0.5);
+
+  Model model;
+  model.Add(NewSatParameters(params));
+  model.Add(NewSubsolver([](SharedClasses* shared) {
+    return std::make_unique<DeterministicPacingSubsolver>(shared, 0.01);
+  }));
+  const CpSolverResponse response = SolveCpModel(proto, &model);
+  ASSERT_THAT(response.status(),
+              AnyOf(CpSolverStatus::FEASIBLE, CpSolverStatus::OPTIMAL));
+  EXPECT_LT(response.objective_value(), kNumVars);
+}
+
+TEST(NeighborhoodGeneratorTest,
+     CopyUnsatAdaptsDifficultyToReachFullNeighborhood) {
+  // Variables 0..10 in [0, 1], minimize sum(x_0..x_10).
+  // Clauses: x_i => x_0 for i = 1..10, plus 2-variable chain constraints
+  // x_i <= x_{i+1} (i = 1..9) connecting 1..10 without relaxing all at once.
+  // Initial hint (1, ..., 1) is feasible (obj = 11). Once x_0 is fixed to 0 in
+  // SharedBoundsManager, any reduced neighborhood fixing at least one x_i = 1
+  // (i >= 1) is proven UNSAT during ModelCopy::ImportAndSimplifyConstraints.
+  // Reporting INFEASIBLE via AddSolveData() adapts difficulty from 0.1 up to
+  // 1.0 (FullNeighborhood), finding the optimal solution (0, ..., 0) (obj = 0).
+  CpModelProto proto;
+  constexpr int kNumVars = 11;
+  auto* hint = proto.mutable_solution_hint();
+  auto* obj = proto.mutable_objective();
+  for (int i = 0; i < kNumVars; ++i) {
+    auto* var = proto.add_variables();
+    var->add_domain(0);
+    var->add_domain(1);
+    hint->add_vars(i);
+    hint->add_values(1);
+    obj->add_vars(i);
+    obj->add_coeffs(1);
+  }
+  for (int i = 1; i < kNumVars; ++i) {
+    auto* clause = proto.add_constraints()->mutable_bool_or();
+    clause->add_literals(NegatedRef(i));
+    clause->add_literals(0);
+  }
+  for (int i = 1; i + 1 < kNumVars; ++i) {
+    auto* chain = proto.add_constraints()->mutable_linear();
+    chain->add_vars(i);
+    chain->add_coeffs(1);
+    chain->add_vars(i + 1);
+    chain->add_coeffs(-1);
+    chain->add_domain(-1);
+    chain->add_domain(0);
+  }
+
+  SatParameters params;
+  params.set_cp_model_presolve(false);
+  params.set_use_feasibility_jump(false);
+  params.set_num_violation_ls(0);
+  params.set_use_feasibility_pump(false);
+  params.set_use_rins_lns(false);
+  params.set_use_lb_relax_lns(false);
+  params.add_filter_subsolvers("lns_rnd_var");
+  params.set_share_level_zero_bounds(true);
+  params.set_num_workers(2);
+  params.set_interleave_search(true);
+  params.set_lns_initial_difficulty(0.1);
+  params.set_max_deterministic_time(1.0);
+
+  Model model;
+  model.Add(NewSatParameters(params));
+  model.Add(NewSubsolver([](SharedClasses* shared) {
+    return std::make_unique<DeterministicPacingSubsolver>(
+        shared, 0.01, /*fixed_zero_vars=*/std::vector<int>{0});
+  }));
+  const CpSolverResponse response = SolveCpModel(proto, &model);
+  ASSERT_THAT(response.status(),
+              AnyOf(CpSolverStatus::FEASIBLE, CpSolverStatus::OPTIMAL));
+  EXPECT_EQ(response.objective_value(), 0);
 }
 
 TEST(RelaxationInducedNeighborhoodGeneratorTest, NoNeighborhoodGeneratedRINS) {
@@ -394,6 +662,48 @@ TEST(RelaxationInducedNeighborhoodGeneratorTest, ValueOutOfDomain) {
 
   EXPECT_TRUE(generator.ReadyToGenerate());
   EXPECT_TRUE(generator.Generate({}, data, random).is_generated);
+}
+
+TEST(RelaxationInducedNeighborhoodGeneratorTest, RensNarrowsNonBinaryDomain) {
+  CpModelProto proto;
+  // Variable 0: [0, 10], LP value 3.4 -> narrowed to [3, 4].
+  auto* var0 = proto.add_variables();
+  var0->add_domain(0);
+  var0->add_domain(10);
+  // Variable 1: [0, 2] U [5, 7], LP value 3.4 -> closest values {2, 5}.
+  auto* var1 = proto.add_variables();
+  var1->add_domain(0);
+  var1->add_domain(2);
+  var1->add_domain(5);
+  var1->add_domain(7);
+  proto.mutable_objective()->add_vars(0);
+  proto.mutable_objective()->add_coeffs(1);
+
+  SharedLPSolutionRepository lp_solutions(/*num_solutions_to_keep=*/1);
+  SharedIncompleteSolutionManager incomplete_solutions;
+  lp_solutions.NewLPSolution({3.4, 3.4});
+  lp_solutions.Synchronize();
+
+  SatParameters params;
+  Model main_model;
+  auto* shared_response_manager =
+      main_model.GetOrCreate<SharedResponseManager>();
+  ModelSharedTimeLimit time_limit(&main_model);
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit);
+  RelaxationInducedNeighborhoodGenerator generator(
+      &helper, /*response_manager=*/nullptr, &lp_solutions,
+      &incomplete_solutions, "rens");
+
+  random_engine_t random;
+  NeighborhoodGenerator::SolveData data;
+  data.difficulty = 1.0;
+  const Neighborhood neighborhood = generator.Generate({}, data, random);
+  ASSERT_TRUE(neighborhood.is_generated);
+  EXPECT_TRUE(neighborhood.is_reduced);
+  EXPECT_EQ(ReadDomainFromProto(neighborhood.delta.variables(0)), Domain(3, 4));
+  EXPECT_EQ(ReadDomainFromProto(neighborhood.delta.variables(1)),
+            Domain::FromValues({2, 5}));
 }
 
 TEST(LocalBranchingNeighborhoodGeneratorTest,
@@ -823,6 +1133,48 @@ TEST(NeighborhoodGeneratorHelperTest, GetSchedulingPrecedences) {
       {0, 3}, {1, 2},  {2, 4}, {3, 5},  {3, 7},  {4, 6},  {4, 8},
       {5, 9}, {6, 12}, {7, 9}, {8, 11}, {9, 10}, {10, 12}};
   EXPECT_EQ(precedences, expected_precedences);
+}
+
+TEST(NeighborhoodGeneratorHelperTest,
+     GetSchedulingPrecedencesIgnoresUnenforcedNoOverlap) {
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables { name: 'x' domain: 0 domain: 1 }
+    variables { name: 'start_a' domain: 0 domain: 0 }
+    variables { name: 'end_a' domain: 0 domain: 6 }
+    variables { name: 'start_b' domain: 1 domain: 3 }
+    constraints {
+      interval {
+        start { vars: 1 coeffs: 1 }
+        size { vars: 2 coeffs: 1 }
+        end { vars: 2 coeffs: 1 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 3 coeffs: 1 }
+        size { offset: 1 }
+        end { vars: 3 coeffs: 1 offset: 1 }
+      }
+    }
+    constraints {
+      enforcement_literal: 0
+      no_overlap { intervals: [ 0, 1 ] }
+    }
+  )pb");
+  const CpSolverResponse initial_solution =
+      ParseTestProto(R"pb(solution: [ 0, 0, 6, 1 ])pb");
+
+  Model model;
+  SharedBoundsManager shared_bounds_manager(proto);
+  SatParameters params;
+  ModelSharedTimeLimit time_limit(&model);
+  auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit, &shared_bounds_manager);
+  random_engine_t random;
+  const std::vector<std::pair<int, int>> precedences =
+      helper.GetSchedulingPrecedences({}, initial_solution, random);
+  EXPECT_TRUE(precedences.empty());
 }
 
 }  // namespace

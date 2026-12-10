@@ -32,9 +32,7 @@
 namespace operations_research {
 namespace sat {
 
-void CanonicalizeTable(PresolveContext* context, ConstraintProto* ct) {
-  if (context->ModelIsUnsat()) return;
-
+void NormalizeTable(PresolveContext* context, ConstraintProto* ct) {
   DCHECK(ct->table().vars().empty());
   if (ct->table().exprs().empty()) {
     CHECK(ct->table().values().empty());
@@ -42,7 +40,7 @@ void CanonicalizeTable(PresolveContext* context, ConstraintProto* ct) {
   }
 
   if (ct->table().values().empty()) {
-    // Make the trivial table constraint canonical.
+    // Make the trivial table constraint normalized.
     ct->mutable_table()->clear_exprs();
     ct->mutable_table()->add_exprs()->set_offset(0);
     return;
@@ -180,8 +178,28 @@ void CanonicalizeTable(PresolveContext* context, ConstraintProto* ct) {
   }
 }
 
+bool TableNeedsNormalization(const ConstraintProto& ct,
+                             const PresolveContext& context) {
+  const TableConstraintProto& table = ct.table();
+  if (table.values().empty()) {
+    return !table.exprs().empty() &&
+           (table.exprs_size() != 1 || table.exprs(0).offset() != 0 ||
+            !table.exprs(0).vars().empty());
+  }
+  absl::flat_hash_set<int> seen_vars;
+  for (const LinearExpressionProto& expr : table.exprs()) {
+    if (expr.offset() != 0 || expr.vars_size() != 1 || expr.coeffs(0) != 1 ||
+        context.IsFixed(expr.vars(0)) ||
+        !seen_vars.insert(expr.vars(0)).second) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void CompressTuples(absl::Span<const int64_t> domain_sizes,
-                    std::vector<std::vector<int64_t>>* tuples) {
+                    std::vector<std::vector<int64_t>>* tuples,
+                    bool compress_first_column) {
   if (tuples->empty()) return;
 
   // Remove duplicates if any.
@@ -193,7 +211,9 @@ void CompressTuples(absl::Span<const int64_t> domain_sizes,
   std::vector<int64_t> tuple_minus_var_i(num_vars - 1);
   for (int i = 0; i < num_vars; ++i) {
     const int64_t domain_size = domain_sizes[i];
-    if (domain_size == 1) continue;
+    if (domain_size == 1 || (i == 0 && !compress_first_column)) {
+      continue;
+    }
     absl::flat_hash_map<std::vector<int64_t>, std::vector<int>>
         masked_tuples_to_indices;
     for (int t = 0; t < tuples->size(); ++t) {
@@ -227,7 +247,7 @@ namespace {
 // will then for each unique compressed set of values of that variable, call
 // a new FullyCompressTuplesRecursive() on the corresponding subset.
 void FullyCompressTuplesRecursive(
-    absl::Span<const int64_t> domain_sizes,
+    absl::Span<const int64_t> domain_sizes, bool compress_first_column,
     absl::Span<std::vector<int64_t>> tuples,
     std::vector<absl::InlinedVector<int64_t, 2>>* reversed_suffix,
     std::vector<std::vector<absl::InlinedVector<int64_t, 2>>>* output) {
@@ -279,18 +299,21 @@ void FullyCompressTuplesRecursive(
     }
   }
 
-  if (temp_data.size() == 1) {
-    output->push_back({});
-    for (const int64_t v : tuples[temp_data[0].index]) {
-      if (v == kTableAnyValue) {
-        output->back().push_back({});
-      } else {
-        output->back().push_back({v});
+  if (temp_data.size() == 1 || tuples[0].empty() ||
+      (tuples[0].size() == 1 && !compress_first_column)) {
+    for (const TempData& td : temp_data) {
+      output->push_back({});
+      for (const int64_t v : tuples[td.index]) {
+        if (v == kTableAnyValue) {
+          output->back().push_back({});
+        } else {
+          output->back().push_back({v});
+        }
       }
-    }
-    output->back().push_back(temp_data[0].values);
-    for (int i = reversed_suffix->size(); --i >= 0;) {
-      output->back().push_back((*reversed_suffix)[i]);
+      output->back().push_back(td.values);
+      for (int i = reversed_suffix->size(); --i >= 0;) {
+        output->back().push_back((*reversed_suffix)[i]);
+      }
     }
     return;
   }
@@ -307,8 +330,9 @@ void FullyCompressTuplesRecursive(
       if (temp_data[start].values != temp_data[i].values) break;
       temp_tuples.push_back(tuples[temp_data[i].index]);
     }
-    FullyCompressTuplesRecursive(domain_sizes, absl::MakeSpan(temp_tuples),
-                                 reversed_suffix, output);
+    FullyCompressTuplesRecursive(domain_sizes, compress_first_column,
+                                 absl::MakeSpan(temp_tuples), reversed_suffix,
+                                 output);
     reversed_suffix->pop_back();
   }
 }
@@ -321,11 +345,12 @@ void FullyCompressTuplesRecursive(
 // should be small.
 std::vector<std::vector<absl::InlinedVector<int64_t, 2>>> FullyCompressTuples(
     absl::Span<const int64_t> domain_sizes,
-    std::vector<std::vector<int64_t>>* tuples) {
+    std::vector<std::vector<int64_t>>* tuples, bool compress_first_column) {
   std::vector<absl::InlinedVector<int64_t, 2>> reversed_suffix;
   std::vector<std::vector<absl::InlinedVector<int64_t, 2>>> output;
-  FullyCompressTuplesRecursive(domain_sizes, absl::MakeSpan(*tuples),
-                               &reversed_suffix, &output);
+  FullyCompressTuplesRecursive(domain_sizes, compress_first_column,
+                               absl::MakeSpan(*tuples), &reversed_suffix,
+                               &output);
   return output;
 }
 

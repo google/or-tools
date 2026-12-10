@@ -24,7 +24,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/functional/any_invocable.h"
@@ -44,6 +43,7 @@
 #include "ortools/sat/sat_trail.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/bitset.h"
+#include "ortools/util/deterministic_time.h"
 #include "ortools/util/stats.h"
 #include "ortools/util/strong_integers.h"
 #include "ortools/util/time_limit.h"
@@ -260,7 +260,7 @@ class ClauseManager : public SatPropagator {
   // This may be called while clauses are attached, but the first two literals
   // in new_clause must be valid watchers.
   // This does *not* propagate the clause.
-  ABSL_MUST_USE_RESULT bool InprocessingRewriteClause(
+  [[nodiscard]] bool InprocessingRewriteClause(
       SatClause* clause, absl::Span<const Literal> new_clause,
       absl::Span<const ClausePtr> proof = {});
 
@@ -284,9 +284,9 @@ class ClauseManager : public SatPropagator {
   // clause, or by assuming that this inferred clause has already been added by
   // the caller. This does NOT need to be between [Detach/Attach]AllClauses()
   // calls.
-  ABSL_MUST_USE_RESULT bool InprocessingFixLiteral(
+  [[nodiscard]] bool InprocessingFixLiteral(
       Literal true_literal, absl::Span<const ClausePtr> proof = {});
-  ABSL_MUST_USE_RESULT bool InprocessingAddUnitClause(Literal true_literal);
+  [[nodiscard]] bool InprocessingAddUnitClause(Literal true_literal);
 
   // This can return nullptr if new_clause was of size one or two as these are
   // treated differently. Note that none of the variables should be fixed in the
@@ -336,6 +336,15 @@ class ClauseManager : public SatPropagator {
   absl::AnyInvocable<void(int lbd, ClausePtr ptr, absl::Span<const Literal>)>
   TakeAddClauseCallback() {
     return std::move(add_clause_callback_);
+  }
+
+  // Exports a valid derived clause (such as a minimized UNSAT core) through
+  // the add-clause callback without attaching a redundant clause locally.
+  void ExportClause(absl::Span<const Literal> literals) {
+    if (add_clause_callback_ != nullptr) {
+      // Using a lbd of -1 currently bypasses any lbd check down the line.
+      add_clause_callback_(/*lbd=*/-1, kNullClausePtr, literals);
+    }
   }
 
   // Returns the reason ClausePtr for the given literal, or kNullClausePtr if
@@ -400,6 +409,7 @@ class ClauseManager : public SatPropagator {
   const VariablesAssignment& assignment_;
   BinaryImplicationGraph* implication_graph_;
   Trail* trail_;
+  TimeLimit* time_limit_;
 
   // For statistic reporting.
   std::vector<int64_t> deletion_counters_;
@@ -446,7 +456,6 @@ class ClauseManager : public SatPropagator {
 struct BinaryClause {
   BinaryClause(Literal _a, Literal _b) : a(_a), b(_b) {}
   bool operator==(BinaryClause o) const { return a == o.a && b == o.b; }
-  bool operator!=(BinaryClause o) const { return a != o.a || b != o.b; }
   Literal a;
   Literal b;
 };
@@ -607,7 +616,7 @@ class BinaryImplicationGraph : public SatPropagator {
   //
   // If the final AMO size is smaller than at_most_one_expansion_size
   // parameter, we fully expand it.
-  ABSL_MUST_USE_RESULT bool AddAtMostOne(absl::Span<const Literal> at_most_one);
+  [[nodiscard]] bool AddAtMostOne(absl::Span<const Literal> at_most_one);
 
   // Uses the binary implication graph to minimize the given conflict by
   // removing literals that imply others. The idea is that if a and b are two
@@ -648,7 +657,7 @@ class BinaryImplicationGraph : public SatPropagator {
   // TODO(user): Completely get rid of such literals instead? It might not be
   // reasonable code-wise to remap our literals in all of our constraints
   // though.
-  ABSL_MUST_USE_RESULT bool DetectEquivalences(bool log_info = false);
+  [[nodiscard]] bool DetectEquivalences(bool log_info = false);
 
   // Returns true if DetectEquivalences() has been called and no new binary
   // clauses have been added since then. When this is true then there is no
@@ -702,7 +711,7 @@ class BinaryImplicationGraph : public SatPropagator {
   //
   // Returns false if the model is detected to be UNSAT (this needs to call
   // DetectEquivalences() if not already done).
-  ABSL_MUST_USE_RESULT bool TransformIntoMaxCliques(
+  [[nodiscard]] bool TransformIntoMaxCliques(
       std::vector<std::vector<Literal>>* at_most_ones,
       int64_t max_num_explored_nodes = 1e8);
 
@@ -799,6 +808,8 @@ class BinaryImplicationGraph : public SatPropagator {
   // by extracting bool_and constraint with many lhs terms.
   template <typename Output>
   void ExtractAllBinaryClauses(Output* out) const {
+    DeterministicTimer<{.scale = 1.6e-07}> timer(time_limit_);
+    uint64_t num_implications = 0;
     // TODO(user): Ideally we should just never have duplicate clauses in this
     // class. But it seems we do in some corner cases, so let's not output them
     // twice.
@@ -806,6 +817,7 @@ class BinaryImplicationGraph : public SatPropagator {
         duplicate_detection;
     for (LiteralIndex i(0); i < implications_and_amos_.size(); ++i) {
       const Literal a = Literal(i).Negated();
+      num_implications += implications_and_amos_[i].num_literals();
       for (const Literal b : implications_and_amos_[i].literals()) {
         // NOTE(user): We almost always have both a => b and not(b) => not(a) in
         // our implications_ database. Except if ComputeTransitiveReduction()
@@ -816,6 +828,7 @@ class BinaryImplicationGraph : public SatPropagator {
         }
       }
     }
+    timer.Advance(num_implications);
   }
 
   // Adds a binary clause and changes the reason of `a` as if it were propagated
@@ -911,6 +924,15 @@ class BinaryImplicationGraph : public SatPropagator {
     return implications_and_amos_[lit].offsets();
   }
 
+  // Returns false if no at_most_one was ever added, in which case
+  // AtMostOneIndices() is empty for all literals.
+  bool HasAtMostOnes() const { return !at_most_one_buffer_.empty(); }
+
+  // Returns the at most one at the given index (which must be obtained via
+  // AtMostOneIndices()).
+  // Important: this is only valid until a new at_most_one is added.
+  absl::Span<const Literal> AtMostOne(int index) const;
+
   // Simple wrapper to not forget to output newly fixed variables to the DRAT
   // or LRAT proof (with `proof` as proof) if needed. This will propagate right
   // away the implications.
@@ -928,7 +950,7 @@ class BinaryImplicationGraph : public SatPropagator {
   // Sorts, removes duplicates and detects l => x and not(x).
   // This only looks at the "direct" implications.
   // Returns false on UNSAT.
-  ABSL_MUST_USE_RESULT bool CleanUpImplicationList(Literal a);
+  [[nodiscard]] bool CleanUpImplicationList(Literal a);
 
   // Replaces each literal implied by `a` with the result of update(literal), or
   // removes it if this result is kNoLiteralIndex. Also adds the old
@@ -984,14 +1006,10 @@ class BinaryImplicationGraph : public SatPropagator {
   //
   // If the final AMO size is smaller than the at_most_one_expansion_size
   // parameter, we fully expand it.
-  ABSL_MUST_USE_RESULT bool CleanUpAndAddAtMostOnes(int base_index);
+  [[nodiscard]] bool CleanUpAndAddAtMostOnes(int base_index);
 
   // To be used in DCHECKs().
   bool InvariantsAreOk();
-
-  // Return the at most one encoded at the given start.
-  // Important: this is only valid until a new at_most one is added.
-  absl::Span<const Literal> AtMostOne(int start) const;
 
   mutable StatsGroup stats_;
   TimeLimit* time_limit_;

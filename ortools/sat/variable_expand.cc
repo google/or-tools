@@ -29,8 +29,10 @@
 #include "ortools/base/stl_util.h"
 #include "ortools/base/types.h"
 #include "ortools/sat/cp_model.pb.h"
+#include "ortools/sat/cp_model_checker.h"
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/presolve_context.h"
+#include "ortools/sat/sat_status.h"
 #include "ortools/sat/solution_crush.h"
 #include "ortools/util/saturated_arithmetic.h"
 #include "ortools/util/sorted_interval_list.h"
@@ -305,39 +307,63 @@ void OrderEncoding::CreateAllOrderEncodingLiterals(
 
   const int64_t max_le_value = encoded_le_literal_.rbegin()->first;
   const int64_t max_ge_value = var_domain_.ValueAtOrAfter(max_le_value + 1);
-  ConstraintProto* not_le = nullptr;
-  ConstraintProto* not_ge = context_->AddConstraint();
-  ConstraintProto* le = context_->AddConstraint();
-  ConstraintProto* ge = nullptr;
+  bool has_not_le = false;
+  int not_le_enf = 0;
+  std::vector<int> not_le_lits;
+  bool has_not_ge = true;
+  std::vector<int> not_ge_lits;
+  bool has_le = true;
+  std::vector<int> le_lits;
+  bool has_ge = false;
+  int ge_enf = 0;
+  std::vector<int> ge_lits;
+
+  const auto flush_bool_or = [this](int enf, absl::Span<const int> lits) {
+    if (lits.empty()) return;
+    context_->AddEnforcedConstraint({enf}, [lits](ConstraintProto* new_ct) {
+      new_ct->mutable_bool_or()->mutable_literals()->Assign(lits.begin(),
+                                                            lits.end());
+    });
+  };
+  const auto flush_bool_and = [this](int enf, absl::Span<const int> lits) {
+    if (lits.empty()) return;
+    context_->AddEnforcedConstraint({enf}, [lits](ConstraintProto* new_ct) {
+      new_ct->mutable_bool_and()->mutable_literals()->Assign(lits.begin(),
+                                                             lits.end());
+    });
+  };
 
   for (const auto [value, eq_literal] : values.encoding()) {
     const int ne_literal = NegatedRef(eq_literal);
 
     // Lower or equal.
-    if (not_le != nullptr) {
-      not_le->mutable_bool_and()->add_literals(ne_literal);
+    if (has_not_le) {
+      not_le_lits.push_back(ne_literal);
     }
-    if (le != nullptr) {
-      le->mutable_bool_or()->add_literals(eq_literal);
+    if (has_le) {
+      le_lits.push_back(eq_literal);
     }
 
     const auto it_le = encoded_le_literal_.find(value);
     if (it_le != encoded_le_literal_.end()) {
       const int le_literal = it_le->second;
 
-      DCHECK(le != nullptr);
-      le->add_enforcement_literal(le_literal);
+      DCHECK(has_le);
+      flush_bool_or(le_literal, le_lits);
+      le_lits.clear();
       if (value < max_le_value) {
-        le = context_->AddConstraint();
-        le->mutable_bool_or()->add_literals(le_literal);
+        le_lits.push_back(le_literal);
       } else {
-        le = nullptr;
+        has_le = false;
       }
 
-      if (not_le != nullptr) {
-        not_le->mutable_bool_and()->add_literals(le_literal);
+      if (has_not_le) {
+        not_le_lits.push_back(le_literal);
+        flush_bool_and(not_le_enf, not_le_lits);
+        not_le_lits.clear();
       }
-      not_le = context_->AddEnforcedConstraint({le_literal});
+      has_not_le = true;
+      not_le_enf = le_literal;
     }
 
     // Greater or equal.
@@ -347,27 +373,38 @@ void OrderEncoding::CreateAllOrderEncodingLiterals(
       if (it_ge != encoded_le_literal_.end()) {
         const int ge_literal = NegatedRef(it_ge->second);
 
-        if (ge != nullptr) {
-          ge->mutable_bool_or()->add_literals(ge_literal);
+        if (has_ge) {
+          ge_lits.push_back(ge_literal);
+          flush_bool_or(ge_enf, ge_lits);
+          ge_lits.clear();
         }
-        ge = context_->AddEnforcedConstraint({ge_literal});
+        has_ge = true;
+        ge_enf = ge_literal;
 
-        DCHECK(not_ge != nullptr);
-        not_ge->add_enforcement_literal(ge_literal);
+        DCHECK(has_not_ge);
+        flush_bool_and(ge_literal, not_ge_lits);
+        not_ge_lits.clear();
         if (value != max_ge_value) {
-          not_ge = context_->AddConstraint();
-          not_ge->mutable_bool_and()->add_literals(ge_literal);
+          not_ge_lits.push_back(ge_literal);
         } else {
-          not_ge = nullptr;
+          has_not_ge = false;
         }
       }
     }
-    if (ge != nullptr) {
-      ge->mutable_bool_or()->add_literals(eq_literal);
+    if (has_ge) {
+      ge_lits.push_back(eq_literal);
     }
-    if (not_ge != nullptr) {
-      not_ge->mutable_bool_and()->add_literals(ne_literal);
+    if (has_not_ge) {
+      not_ge_lits.push_back(ne_literal);
     }
+  }
+  DCHECK(!has_le);
+  DCHECK(!has_not_ge);
+  if (has_not_le) {
+    flush_bool_and(not_le_enf, not_le_lits);
+  }
+  if (has_ge) {
+    flush_bool_or(ge_enf, ge_lits);
   }
 }
 
@@ -411,12 +448,18 @@ void OrderEncoding::CollectAllOrderEncodingValues() {
 }
 
 namespace {
-bool ProcessEncodingConstraints(
+enum class EncodingScanStatus {
+  kUnsat,
+  kAbort,
+  kOk,
+};
+
+EncodingScanStatus ProcessEncodingConstraints(
     int var, PresolveContext* context, ValueEncoding& values,
     OrderEncoding& order,
     std::vector<std::vector<EncodingLinear1>>& linear_ones_by_type,
-    std::vector<int>& constraint_indices,
-    bool& var_has_positive_objective_coefficient) {
+    const std::vector<int>& constraint_indices, bool var_in_objective,
+    bool var_has_positive_objective_coefficient) {
   // We have a variable that appears only in linear1 constraints. That means
   // that the model should not change feasibility as long as the values that
   // the variable takes do not change the satisfiability of the linear1s. Thus,
@@ -460,43 +503,31 @@ bool ProcessEncodingConstraints(
   //
   // TODO(user): At the expense of a more complex hint manipulation, we could
   // only use one optional value per variable.
-  const Domain& var_domain = context->DomainOf(var);
-  constraint_indices.clear();
-  var_has_positive_objective_coefficient = false;
-  bool var_in_objective = false;
-  for (const int c : context->VarToConstraints(var)) {
-    if (c == kObjectiveConstraint) {
-      const int64_t obj_coeff = context->ObjectiveMap().at(var);
-      var_in_objective = true;
-      var_has_positive_objective_coefficient = obj_coeff > 0;
-      continue;
-    }
-    if (c < 0) continue;
-    constraint_indices.push_back(c);
-  }
-
+  const Domain initial_var_domain = context->DomainOf(var);
   const bool push_down_when_unconstrained =
       !var_in_objective || var_has_positive_objective_coefficient;
 
-  // Sort the constraint indices to make the encoding deterministic.
-  absl::c_sort(constraint_indices);
   for (const int c : constraint_indices) {
+    if (context->CanonicalizeConstraint(c).unsat()) {
+      return EncodingScanStatus::kUnsat;
+    }
     const ConstraintProto& ct = context->Constraint(c);
-    DCHECK_EQ(ct.constraint_case(), ConstraintProto::kLinear);
-    DCHECK_EQ(ct.linear().vars().size(), 1);
-    DCHECK(RefIsPositive(ct.linear().vars(0)));
-    DCHECK_EQ(ct.linear().vars(0), var);
+    if (ct.constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET) continue;
+    if (ct.constraint_case() != ConstraintProto::kLinear ||
+        ct.linear().vars().size() != 1 || ct.linear().vars(0) != var) {
+      return EncodingScanStatus::kAbort;
+    }
     if (ct.enforcement_literal().size() != 1) {
       context->UpdateRuleStats(
           "TODO variables: linear1 with multiple enforcement literals");
-      return false;
+      return EncodingScanStatus::kAbort;
     }
 
-    const auto [opt_lin, status] = ProcessLinear1(ct, c, var_domain);
+    const auto [opt_lin, status] = ProcessLinear1(ct, c, initial_var_domain);
     if (!opt_lin.has_value()) {
       if (status == EncodingLinear1Status::kFalse) {
-        if (!context->SetLiteralToFalse(ct.enforcement_literal(0))) {
-          return false;
+        if (context->SetLiteralToFalse(ct.enforcement_literal(0)).unsat()) {
+          return EncodingScanStatus::kUnsat;
         }
         continue;
       }
@@ -505,48 +536,48 @@ bool ProcessEncodingConstraints(
 
     const EncodingLinear1& lin = opt_lin.value();
     VLOG(3) << "ProcessVariableOnlyUsedInEncoding(): var(" << var
-            << ") domain: " << var_domain << " linear1: " << lin;
+            << ") domain: " << initial_var_domain << " linear1: " << lin;
 
     switch (lin.type) {
       case EncodingLinear1Type::kVarEqValue:
         values.AddReferencedValueToEncode(lin.value);
         if (push_down_when_unconstrained) {
-          if (lin.value < var_domain.Max()) {
+          if (lin.value < initial_var_domain.Max()) {
             values.AddOptionalValueToEncode(
-                var_domain.ValueAtOrAfter(lin.value + 1));
+                initial_var_domain.ValueAtOrAfter(lin.value + 1));
           }
         } else {
-          if (lin.value > var_domain.Min()) {
+          if (lin.value > initial_var_domain.Min()) {
             values.AddOptionalValueToEncode(
-                var_domain.ValueAtOrBefore(lin.value - 1));
+                initial_var_domain.ValueAtOrBefore(lin.value - 1));
           }
         }
         break;
       case EncodingLinear1Type::kVarNeValue:
         values.AddReferencedValueToEncode(lin.value);
         if (push_down_when_unconstrained) {
-          if (lin.value < var_domain.Max()) {
+          if (lin.value < initial_var_domain.Max()) {
             values.AddOptionalValueToEncode(
-                var_domain.ValueAtOrAfter(lin.value + 1));
+                initial_var_domain.ValueAtOrAfter(lin.value + 1));
           }
         } else {
-          if (lin.value > var_domain.Min()) {
+          if (lin.value > initial_var_domain.Min()) {
             values.AddOptionalValueToEncode(
-                var_domain.ValueAtOrBefore(lin.value - 1));
+                initial_var_domain.ValueAtOrBefore(lin.value - 1));
           }
         }
         break;
       case EncodingLinear1Type::kVarGeValue: {
         values.AddReferencedValueToEncode(lin.value);
         values.AddReferencedValueToEncode(
-            var_domain.ValueAtOrBefore(lin.value - 1));
+            initial_var_domain.ValueAtOrBefore(lin.value - 1));
         order.InsertGeLiteral(lin.value, lin.enforcement_literal);
         break;
       }
       case EncodingLinear1Type::kVarLeValue: {
         values.AddReferencedValueToEncode(lin.value);
         values.AddReferencedValueToEncode(
-            var_domain.ValueAtOrAfter(lin.value + 1));
+            initial_var_domain.ValueAtOrAfter(lin.value + 1));
         order.InsertLeLiteral(lin.value, lin.enforcement_literal);
         break;
       }
@@ -558,6 +589,11 @@ bool ProcessEncodingConstraints(
 
     linear_ones_by_type[static_cast<int>(lin.type)].push_back(lin);
   }
+  if (!context->VariableIsUnfixedRepresentative(var) ||
+      context->CanBeUsedAsLiteral(var) ||
+      context->DomainOf(var) != initial_var_domain) {
+    return EncodingScanStatus::kAbort;
+  }
   const bool has_le_ge_linear1 =
       !linear_ones_by_type[static_cast<int>(EncodingLinear1Type::kVarGeValue)]
            .empty() ||
@@ -565,37 +601,57 @@ bool ProcessEncodingConstraints(
            .empty();
   values.CanonicalizeEncodedValuesAndAddEscapeValue(
       push_down_when_unconstrained, has_le_ge_linear1);
-  return true;
+  return EncodingScanStatus::kOk;
 }
 }  // namespace
 
-void TryToReplaceVariableByItsEncoding(int var, PresolveContext* context,
-                                       SolutionCrush& solution_crush) {
+FeasibilityStatus TryToReplaceVariableByItsEncoding(
+    int var, PresolveContext* context, SolutionCrush& solution_crush) {
+  // Early abort if we know that the variable is not fully encoded (not enough
+  // linear 1), has a large domain and appears in a constrained objective.
+  const bool initial_var_in_objective =
+      context->VarToConstraints(var).contains(kObjectiveConstraint);
+  if (initial_var_in_objective && context->ObjectiveDomainIsConstraining() &&
+      context->DomainOf(var).Size() > 2500 &&
+      context->VarToConstraints(var).size() < context->DomainOf(var).Size()) {
+    VLOG(2) << "Early abort. Large domain not fully encoded with objective "
+               "constraining";
+    return kOk;
+  }
+
+  std::vector<int> constraint_indices;
+  for (const int c : context->VarToConstraints(var)) {
+    if (c >= 0) constraint_indices.push_back(c);
+  }
+  // Sort the constraint indices to make the encoding deterministic.
+  absl::c_sort(constraint_indices);
+  for (const int c : constraint_indices) {
+    if (context->CanonicalizeConstraint(c).unsat()) return kUnsat;
+  }
+  if (!context->VariableIsUnfixedRepresentative(var) ||
+      context->CanBeUsedAsLiteral(var) ||
+      !context->VariableIsOnlyUsedInEncodingAndMaybeInObjective(var)) {
+    return kOk;
+  }
+
   const Domain var_domain = context->DomainOf(var);
   std::vector<std::vector<EncodingLinear1>> linear_ones_by_type(
       kNumEncodingLinear1Types);
   ValueEncoding values(var, context);
   OrderEncoding order(var, context, solution_crush);
   bool var_has_positive_objective_coefficient = false;
-  std::vector<int> constraint_indices;
-
-  // Early abort if we know that the variable is not fully encoded (not enough
-  // linear 1), has a large domain and appears in a constrained objective.
   const bool var_in_objective =
       context->VarToConstraints(var).contains(kObjectiveConstraint);
-  if (var_in_objective && context->ObjectiveDomainIsConstraining() &&
-      var_domain.Size() > 2500 &&
-      context->VarToConstraints(var).size() < var_domain.Size()) {
-    VLOG(2) << "Early abort. Large domain not fully encoded with objective "
-               "constraining";
-    return;
+  if (var_in_objective) {
+    var_has_positive_objective_coefficient =
+        context->ObjectiveMap().at(var) > 0;
   }
 
-  if (!ProcessEncodingConstraints(var, context, values, order,
-                                  linear_ones_by_type, constraint_indices,
-                                  var_has_positive_objective_coefficient)) {
-    return;
-  }
+  const EncodingScanStatus scan_status = ProcessEncodingConstraints(
+      var, context, values, order, linear_ones_by_type, constraint_indices,
+      var_in_objective, var_has_positive_objective_coefficient);
+  if (scan_status == EncodingScanStatus::kUnsat) return kUnsat;
+  if (scan_status == EncodingScanStatus::kAbort) return kOk;
 
   // Helpers to get the linear1 of each type for var.
   const auto& lin_eq =
@@ -630,13 +686,16 @@ void TryToReplaceVariableByItsEncoding(int var, PresolveContext* context,
       lin_domain[0].enforcement_literal ==
           NegatedRef(lin_domain[1].enforcement_literal)) {
     bool modified = false;
-    if (!context->IntersectDomainWith(
-            var, lin_domain[0].rhs.UnionWith(lin_domain[1].rhs), &modified)) {
-      return;
+    if (context
+            ->IntersectDomainWith(
+                var, lin_domain[0].rhs.UnionWith(lin_domain[1].rhs), &modified)
+            .unsat()) {
+      return kUnsat;
     }
     if (modified) {
       context->UpdateRuleStats(
           "var_encoding: restrict domain due to partition");
+      return kOk;
     }
   }
 
@@ -657,14 +716,14 @@ void TryToReplaceVariableByItsEncoding(int var, PresolveContext* context,
       var_domain.Size() > 16) {
     context->UpdateRuleStats(
         "TODO variables: only used in partition encodings");
-    return;
+    return kOk;
   }
 
   if (values.empty()) {
     // This variable has no value encoding. Either enforced_domains is
     // empty, and in that case, we will not do anything about it, or the
     // variable is not used anymore, and it will be removed later.
-    return;
+    return kOk;
   }
 
   VLOG(2) << "ProcessVariableOnlyUsedInEncoding(): var(" << var
@@ -698,7 +757,7 @@ void TryToReplaceVariableByItsEncoding(int var, PresolveContext* context,
       context->UpdateRuleStats(
           "TODO variables: only used in large complex encodings");
     }
-    return;
+    return kOk;
   }
 
   values.CreateAllValueEncodingLiterals();
@@ -763,23 +822,27 @@ void TryToReplaceVariableByItsEncoding(int var, PresolveContext* context,
     // Note, the use of exactly_one here is correct because this is a partition,
     // and the two equations complement each other.
     for (const EncodingLinear1& info_in : lin_domain) {
-      BoolArgumentProto* exo = context->AddConstraint()->mutable_exactly_one();
-      exo->add_literals(NegatedRef(info_in.enforcement_literal));
-      for (const int64_t v : info_in.rhs.Values()) {
-        exo->add_literals(values.literal(v));
-      }
+      context->AddConstraint([&](ConstraintProto* new_ct) {
+        BoolArgumentProto* exo = new_ct->mutable_exactly_one();
+        exo->add_literals(NegatedRef(info_in.enforcement_literal));
+        for (const int64_t v : info_in.rhs.Values()) {
+          exo->add_literals(values.literal(v));
+        }
+      });
     }
   } else {
     // We encode lit => var in domain with:
     //     not(lit) => forall v in domain.Complement(), x != v
     for (const EncodingLinear1& info_in : lin_domain) {
-      ConstraintProto* remove =
-          context->AddEnforcedConstraint({info_in.enforcement_literal});
       const Domain implied_complement =
           var_domain.IntersectionWith(info_in.rhs.Complement());
-      for (const int64_t v : implied_complement.Values()) {
-        remove->mutable_bool_and()->add_literals(NegatedRef(values.literal(v)));
-      }
+      context->AddEnforcedConstraint(
+          {info_in.enforcement_literal}, [&](ConstraintProto* new_ct) {
+            for (const int64_t v : implied_complement.Values()) {
+              new_ct->mutable_bool_and()->add_literals(
+                  NegatedRef(values.literal(v)));
+            }
+          });
     }
   }
 
@@ -789,10 +852,11 @@ void TryToReplaceVariableByItsEncoding(int var, PresolveContext* context,
     const int e_i = info_i.enforcement_literal;
     const int e_j = info_j.enforcement_literal;
     if (e_i == NegatedRef(e_j)) return;
-    BoolArgumentProto* incompatible =
-        context->AddConstraint()->mutable_bool_or();
-    incompatible->add_literals(NegatedRef(e_i));
-    incompatible->add_literals(NegatedRef(e_j));
+    context->AddConstraint([e_i, e_j](ConstraintProto* new_ct) {
+      BoolArgumentProto* incompatible = new_ct->mutable_bool_or();
+      incompatible->add_literals(NegatedRef(e_i));
+      incompatible->add_literals(NegatedRef(e_j));
+    });
     context->UpdateRuleStats(
         "variables: add at_most_one between incompatible complex encodings");
   };
@@ -850,7 +914,7 @@ void TryToReplaceVariableByItsEncoding(int var, PresolveContext* context,
         VLOG(2) << "Abort - overflow when converting linear1 to clauses";
         context->UpdateRuleStats(
             "TODO variables: overflow when converting linear1 to clauses");
-        return;
+        return kOk;
       }
     }
 
@@ -877,12 +941,14 @@ void TryToReplaceVariableByItsEncoding(int var, PresolveContext* context,
     }
     linear->add_domain(rhs_value);
     linear->add_domain(rhs_value);
-    if (!context->SubstituteVariableInObjective(
-            var, coeff_in_equality, encoding_ct,
-            /*substitution_does_not_change_objective_domain=*/true)) {
+    const ChangeStatus status = context->SubstituteVariableInObjective(
+        var, coeff_in_equality, encoding_ct,
+        /*substitution_does_not_change_objective_domain=*/true);
+    if (status.unsat()) return kUnsat;
+    if (!status.modified()) {
       context->UpdateRuleStats(
           "TODO variables: cannot substitute encoded variable in objective");
-      return;
+      return kOk;
     }
     context->UpdateRuleStats(
         "variables: only used in objective and in encodings");
@@ -918,42 +984,87 @@ void TryToReplaceVariableByItsEncoding(int var, PresolveContext* context,
     absl::c_sort(to_clear);
     for (const int c : to_clear) {
       context->ClearConstraint(c);
-      context->UpdateConstraintVariableUsage(c);
     }
   }
 
   // This must be done after we removed all the constraints containing var.
-  ConstraintProto* exo = context->AddConstraint();
-  BoolArgumentProto* arg = exo->mutable_exactly_one();
-  for (const auto& [value, literal] : values.encoding()) {
-    arg->add_literals(literal);
-  }
-  if (context->ModelIsUnsat()) return;
+  context->AddConstraint([&values](ConstraintProto* new_ct) {
+    BoolArgumentProto* arg = new_ct->mutable_exactly_one();
+    for (const auto& [value, literal] : values.encoding()) {
+      arg->add_literals(literal);
+    }
+  });
 
   // To simplify the postsolve, we output a single constraint to infer X from
-  // the bi:  X = sum bi * (Vi - min_value) + min_value
+  // the bi: X = sum bi * (Vi - min_value) + min_value, falling back to
+  // per-value enforced equalities when the combined linear constraint would
+  // overflow.
   const int64_t var_min = var_domain.Min();
-  ConstraintProto* mapping_ct =
-      context->NewMappingConstraint(__FILE__, __LINE__);
-  mapping_ct->mutable_linear()->add_vars(var);
-  mapping_ct->mutable_linear()->add_coeffs(1);
+  LinearOverflowChecker overflow_checker;
+  bool can_use_single_linear =
+      overflow_checker.AddTerm(1, context->MinOf(var), context->MaxOf(var));
   int64_t offset = var_min;
-  for (const auto& [value, literal] : values.encoding()) {
-    const int64_t coeff = value - var_min;
-    if (coeff == 0) continue;
-    if (RefIsPositive(literal)) {
-      mapping_ct->mutable_linear()->add_vars(literal);
-      mapping_ct->mutable_linear()->add_coeffs(-coeff);
-    } else {
-      offset += coeff;
-      mapping_ct->mutable_linear()->add_vars(PositiveRef(literal));
-      mapping_ct->mutable_linear()->add_coeffs(coeff);
+  if (can_use_single_linear) {
+    for (const auto& [value, literal] : values.encoding()) {
+      const int64_t coeff = CapSub(value, var_min);
+      if (AtMinOrMaxInt64(coeff)) {
+        can_use_single_linear = false;
+        break;
+      }
+      if (coeff == 0) continue;
+      const int64_t term_coeff = RefIsPositive(literal) ? -coeff : coeff;
+      if (!overflow_checker.AddTerm(term_coeff, 0, 1)) {
+        can_use_single_linear = false;
+        break;
+      }
+      if (!RefIsPositive(literal)) {
+        offset = CapAdd(offset, coeff);
+        if (AtMinOrMaxInt64(offset)) {
+          can_use_single_linear = false;
+          break;
+        }
+      }
+    }
+    if (offset < -kint64max / 2 || offset > kint64max / 2) {
+      can_use_single_linear = false;
     }
   }
-  mapping_ct->mutable_linear()->add_domain(offset);
-  mapping_ct->mutable_linear()->add_domain(offset);
+  if (can_use_single_linear) {
+    ConstraintProto* mapping_ct =
+        context->NewMappingConstraint(__FILE__, __LINE__);
+    mapping_ct->mutable_linear()->add_vars(var);
+    mapping_ct->mutable_linear()->add_coeffs(1);
+    for (const auto& [value, literal] : values.encoding()) {
+      const int64_t coeff = value - var_min;
+      if (coeff == 0) continue;
+      if (RefIsPositive(literal)) {
+        mapping_ct->mutable_linear()->add_vars(literal);
+        mapping_ct->mutable_linear()->add_coeffs(-coeff);
+      } else {
+        mapping_ct->mutable_linear()->add_vars(PositiveRef(literal));
+        mapping_ct->mutable_linear()->add_coeffs(coeff);
+      }
+    }
+    mapping_ct->mutable_linear()->add_domain(offset);
+    mapping_ct->mutable_linear()->add_domain(offset);
+  } else {
+    for (const auto& [value, literal] : values.encoding()) {
+      ConstraintProto* mapping_ct =
+          context->NewMappingConstraint(__FILE__, __LINE__);
+      mapping_ct->add_enforcement_literal(literal);
+      mapping_ct->mutable_linear()->add_vars(var);
+      mapping_ct->mutable_linear()->add_coeffs(1);
+      FillDomainInProto(value, mapping_ct->mutable_linear());
+    }
+    ConstraintProto* mapping_exo =
+        context->NewMappingConstraint(__FILE__, __LINE__);
+    for (const auto& [unused_value, literal] : values.encoding()) {
+      mapping_exo->mutable_exactly_one()->add_literals(literal);
+    }
+  }
 
   context->MarkVariableAsRemoved(var);
+  return kOk;
 }
 
 }  // namespace sat

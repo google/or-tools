@@ -233,8 +233,8 @@ class PathState::Chain {
       return *this;
     }
     int operator*() const { return *current_node_; }
-    bool operator!=(Iterator other) const {
-      return current_node_ != other.current_node_;
+    bool operator==(Iterator other) const {
+      return current_node_ == other.current_node_;
     }
 
    private:
@@ -275,8 +275,8 @@ class PathState::ChainRange {
       return {first_node_ + current_chain_->begin_index,
               first_node_ + current_chain_->end_index};
     }
-    bool operator!=(Iterator other) const {
-      return current_chain_ != other.current_chain_;
+    bool operator==(Iterator other) const {
+      return current_chain_ == other.current_chain_;
     }
 
    private:

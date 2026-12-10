@@ -68,11 +68,9 @@ std::string IntervalsAsString(const Intervals& intervals) {
 
 void SortAndRemoveInvalidIntervals(
     absl::InlinedVector<ClosedInterval, 1>* intervals) {
-  intervals->erase(std::remove_if(intervals->begin(), intervals->end(),
-                                  [](const ClosedInterval& interval) {
-                                    return interval.start > interval.end;
-                                  }),
-                   intervals->end());
+  absl::erase_if(*intervals, [](const ClosedInterval& interval) {
+    return interval.start > interval.end;
+  });
   std::sort(intervals->begin(), intervals->end());
 }
 
@@ -580,13 +578,20 @@ Domain Domain::MultiplicationBy(int64_t coeff, bool* exact) const {
 
 Domain Domain::ContinuousMultiplicationBy(int64_t coeff) const {
   Domain result = *this;
-  const int64_t abs_coeff = std::abs(coeff);
-  for (ClosedInterval& i : result.intervals_) {
-    i.start = CapProd(i.start, abs_coeff);
-    i.end = CapProd(i.end, abs_coeff);
+  if (coeff < 0) {
+    std::reverse(result.intervals_.begin(), result.intervals_.end());
+    for (ClosedInterval& i : result.intervals_) {
+      const int64_t new_start = CapProd(i.end, coeff);
+      i.end = CapProd(i.start, coeff);
+      i.start = new_start;
+    }
+  } else {
+    for (ClosedInterval& i : result.intervals_) {
+      i.start = CapProd(i.start, coeff);
+      i.end = CapProd(i.end, coeff);
+    }
   }
   UnionOfSortedIntervals(&result.intervals_);
-  if (coeff < 0) result.NegateInPlace();
   return result;
 }
 
@@ -945,17 +950,20 @@ SortedDisjointIntervalList::SortedDisjointIntervalList(
 
 SortedDisjointIntervalList
 SortedDisjointIntervalList::BuildComplementOnInterval(int64_t start,
-                                                      int64_t end) {
+                                                      int64_t end) const {
   SortedDisjointIntervalList interval_list;
+  if (start > end) return interval_list;
   int64_t next_start = start;
   for (auto it = FirstIntervalGreaterOrEqual(start); it != this->end(); ++it) {
     const ClosedInterval& interval = *it;
-    const int64_t next_end = CapSub(interval.start, 1);
-    if (next_end > end) break;
-    if (next_start <= next_end) {
-      interval_list.InsertInterval(next_start, next_end);
+    if (interval.start > end) break;
+    if (next_start < interval.start) {
+      interval_list.InsertInterval(next_start, interval.start - 1);
     }
-    next_start = CapAdd(interval.end, 1);
+    if (interval.end >= end) {
+      return interval_list;
+    }
+    next_start = interval.end + 1;
   }
   if (next_start <= end) {
     interval_list.InsertInterval(next_start, end);

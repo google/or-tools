@@ -23,6 +23,7 @@ jobs:
           #{version: "3.12"},
           {version: "3.13"},
           {version: "3.14"},
+          {version: "3.15"},
          ]
       fail-fast: false
     name: amd64•Linux•CMake•Python${{matrix.python.version}}
@@ -36,8 +37,7 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt update
-          sudo apt install -y ninja-build swig
-          swig -version
+          sudo apt install -y ninja-build
       - name: Setup Python
         uses: actions/setup-python@v7
         with:

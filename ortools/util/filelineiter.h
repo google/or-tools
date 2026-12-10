@@ -107,7 +107,7 @@ class FileLineIterator {
 
   void PostProcessLine() {
     if (HasOption(REMOVE_INLINE_CR)) {
-      line_.erase(std::remove(line_.begin(), line_.end(), '\r'), line_.end());
+      std::erase(line_, '\r');
     }
     const auto eol = std::find(line_.begin(), line_.end(), '\n');
     if (!HasOption(KEEP_LINEFEED) && eol != line_.end()) {

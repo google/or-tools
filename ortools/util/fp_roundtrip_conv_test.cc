@@ -15,6 +15,7 @@
 
 #include <stdint.h>
 
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <iomanip>
@@ -24,7 +25,6 @@
 #include <string>
 #include <vector>
 
-#include "absl/base/casts.h"
 #include "absl/base/no_destructor.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
@@ -194,7 +194,7 @@ TEST(RoundTripDoubleFormatToStringTest, RandomRoundTrip) {
     const double base = special_values.at(
         absl::Uniform<std::size_t>(random, 0, special_values.size()));
     uint64_t bits =
-        absl::bit_cast<uint64_t>(absl::Bernoulli(random, 0.5) ? base : -base);
+        std::bit_cast<uint64_t>(absl::Bernoulli(random, 0.5) ? base : -base);
     const int num_fuzz_bits = absl::Uniform(random, 0, 10);
     for (const int bit : RandomSubsetOf(num_fuzz_bits, &zero_to_63, random)) {
       bits ^= uint64_t{1} << bit;
@@ -206,7 +206,7 @@ TEST(RoundTripDoubleFormatToStringTest, RandomRoundTrip) {
   int rounds = 0;
   while (absl::Now() < end) {
     ++rounds;
-    const double value = absl::bit_cast<double>(random_bits());
+    const double value = std::bit_cast<double>(random_bits());
     SCOPED_TRACE(absl::StrFormat("value: %.*g", limits::max_digits10, value));
     ASSERT_OK_AND_ASSIGN(const double round_trip, RoundTrip(value));
     if (std::isnan(value)) {
@@ -214,9 +214,9 @@ TEST(RoundTripDoubleFormatToStringTest, RandomRoundTrip) {
           << std::setw(limits::max_digits10) << "round_trip: " << round_trip;
       continue;
     }
-    // Here we use absl::bit_cast instead of == to differentiate -0 from +0.
-    ASSERT_EQ(absl::bit_cast<uint64_t>(round_trip),
-              absl::bit_cast<uint64_t>(value))
+    // Here we use std::bit_cast instead of == to differentiate -0 from +0.
+    ASSERT_EQ(std::bit_cast<uint64_t>(round_trip),
+              std::bit_cast<uint64_t>(value))
         << std::setw(limits::max_digits10) << " round_trip: " << round_trip;
   }
   LOG(INFO) << "tested " << rounds << " numbers";

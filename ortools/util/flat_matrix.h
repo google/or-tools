@@ -21,6 +21,7 @@
 // highly concurrent setting, because it does a lot of memory allocations.
 
 #include <cstddef>
+#include <iterator>
 #include <vector>
 
 #include "absl/types/span.h"
@@ -64,16 +65,23 @@ class FlatMatrix {
   //   }
   class ConstRowsIterator {
    public:
-    typedef T value_type;
+    using iterator_category = std::forward_iterator_tag;
+    using value_type = absl::Span<const T>;
+    using difference_type = std::ptrdiff_t;
+    using pointer = void;
+    using reference = absl::Span<const T>;
+
+    ConstRowsIterator() = default;
     ConstRowsIterator(const T* ptr, size_t row, size_t row_size);
     absl::Span<const T> operator*() const { return {ptr_, row_size_}; }
     ConstRowsIterator& operator++();
-    bool operator!=(const ConstRowsIterator& rhs) const;
+    ConstRowsIterator operator++(int);
+    bool operator==(const ConstRowsIterator& rhs) const = default;
 
    private:
-    const T* ptr_;
-    size_t row_;
-    const size_t row_size_;
+    const T* ptr_ = nullptr;
+    size_t row_ = 0;
+    size_t row_size_ = 0;
   };
   struct ConstRows {
     typedef absl::Span<const T> value_type;
@@ -108,10 +116,11 @@ FlatMatrix<T>::ConstRowsIterator::operator++() {
 }
 
 template <typename T>
-bool FlatMatrix<T>::ConstRowsIterator::operator!=(
-    const ConstRowsIterator& rhs) const {
-  return std::tie(ptr_, row_, row_size_) !=
-         std::tie(rhs.ptr_, rhs.row_, rhs.row_size_);
+typename FlatMatrix<T>::ConstRowsIterator
+FlatMatrix<T>::ConstRowsIterator::operator++(int) {
+  ConstRowsIterator tmp = *this;
+  ++(*this);
+  return tmp;
 }
 
 template <typename T>

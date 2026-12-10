@@ -204,6 +204,46 @@ TEST(SharedSolutionRepository, NumSelectedUpdatesEagerlyByDefault) {
   EXPECT_GT(repository.GetSolution(0)->num_selected_at_last_sync, 100);
 }
 
+TEST(SharedNearFeasibleSolutionRepository, PrefersLowestViolationCount) {
+  SharedNearFeasibleSolutionRepository repository;
+  repository.AddSolution({1, 2, 3}, /*num_violations=*/7, "producer_a");
+  repository.AddSolution({4, 5, 6}, /*num_violations=*/2, "producer_b");
+
+  // Like the other repositories, nothing is visible before Synchronize().
+  EXPECT_EQ(repository.NumSolutions(), 0);
+  repository.Synchronize();
+  ASSERT_EQ(repository.NumSolutions(), 2);
+
+  random_engine_t random(0);
+  const auto best = repository.GetRandomBiasedSolution(random);
+  ASSERT_NE(best, nullptr);
+  EXPECT_EQ(best->rank, 2);
+  EXPECT_EQ(best->info, "producer_b");
+  EXPECT_EQ(best->variable_values, std::vector<int64_t>({4, 5, 6}));
+}
+
+TEST(SharedNearFeasibleSolutionRepository, StopsHandingOutExhaustedSolutions) {
+  SharedNearFeasibleSolutionRepository repository;
+  random_engine_t random(0);
+  EXPECT_EQ(repository.GetStartingPoint(random), nullptr);
+
+  repository.AddSolution({1}, /*num_violations=*/3, "first");
+  repository.Synchronize();
+  int num_starts = 0;
+  for (int i = 0; i < 1000; ++i) {
+    if (repository.GetStartingPoint(random) != nullptr) ++num_starts;
+  }
+  EXPECT_EQ(num_starts, 100);
+
+  // A new solution is handed out, even if it violates more constraints than
+  // the exhausted one.
+  repository.AddSolution({2}, /*num_violations=*/5, "second");
+  repository.Synchronize();
+  const auto solution = repository.GetStartingPoint(random);
+  ASSERT_NE(solution, nullptr);
+  EXPECT_EQ(solution->info, "second");
+}
+
 TEST(SharedLPSolutionRepository, NewLPSolution) {
   SharedLPSolutionRepository lp_solutions(1);
 
@@ -419,15 +459,11 @@ TEST(SharedResponseManagerTest, UnknownResponseMinimization) {
   shared_response->UpdateGapIntegral();
   EXPECT_EQ(1.0 * std::log(1 + 11), shared_response->GapIntegral());
 
-  const std::string response = R"pb(
-    objective_value: 7,
-    best_objective_bound: -4,
-    inner_objective_lower_bound: -4
-  )pb";
   auto result = shared_response->GetResponse();
   EXPECT_EQ(result.objective_value(), 7);
   EXPECT_EQ(result.best_objective_bound(), -4);
   EXPECT_EQ(result.inner_objective_lower_bound(), -4);
+  EXPECT_EQ(result.inner_objective_value(), 0);
   EXPECT_EQ(result.status(), UNKNOWN);
 }
 
@@ -449,15 +485,11 @@ TEST(SharedResponseManagerTest, UnknownResponseMaximization) {
   shared_response->UpdateGapIntegral();
   EXPECT_EQ(1.0 * log(1 + 4.0 * 11), shared_response->GapIntegral());
 
-  const std::string response = R"pb(
-    objective_value: -28,
-    best_objective_bound: 16,
-    inner_objective_lower_bound: -4
-  )pb";
   auto result = shared_response->GetResponse();
   EXPECT_EQ(result.objective_value(), -28);
   EXPECT_EQ(result.best_objective_bound(), 16);
   EXPECT_EQ(result.inner_objective_lower_bound(), -4);
+  EXPECT_EQ(result.inner_objective_value(), 0);
   EXPECT_EQ(result.status(), UNKNOWN);
 }
 
@@ -595,7 +627,8 @@ TEST(SharedResponseManagerTest, Solution) {
       solution: [ 1, 2, 1 ]
       objective_value: 12
       best_objective_bound: 2
-      inner_objective_lower_bound: 2)pb");
+      inner_objective_lower_bound: 2
+      inner_objective_value: 12)pb");
     EXPECT_THAT(shared_response->GetResponse(), EqualsProto(response));
     EXPECT_FALSE(shared_response->ProblemIsSolved());
   }
@@ -609,9 +642,55 @@ TEST(SharedResponseManagerTest, Solution) {
       solution: [ 1, 2, 1 ]
       objective_value: 12
       best_objective_bound: 12
-      inner_objective_lower_bound: 12)pb");
+      inner_objective_lower_bound: 12
+      inner_objective_value: 12)pb");
     EXPECT_THAT(shared_response->GetResponse(), EqualsProto(response));
     EXPECT_TRUE(shared_response->ProblemIsSolved());
+  }
+}
+
+TEST(SharedResponseManagerTest, SolutionWithPresolvedObjectiveScaling) {
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    objective: {
+      vars: [ 0, 1 ]
+      coeffs: [ 1, 2 ]
+      offset: 7.0
+      scaling_factor: 2.0
+      integer_before_offset: 3
+      integer_scaling_factor: 2
+      integer_after_offset: 1
+    })pb");
+
+  Model model;
+  auto* shared_response = model.GetOrCreate<SharedResponseManager>();
+  shared_response->InitializeObjective(model_proto);
+  shared_response->UpdateInnerObjectiveBounds("", IntegerValue(2),
+                                              IntegerValue(20));
+  shared_response->NewSolution({1, 2}, "test");
+
+  {
+    const CpSolverResponse response = ParseTestProto(R"pb(
+      status: FEASIBLE
+      solution_info: "test"
+      solution: [ 1, 2 ]
+      objective_value: 24
+      best_objective_bound: 18
+      inner_objective_lower_bound: 11
+      inner_objective_value: 17)pb");
+    EXPECT_THAT(shared_response->GetResponse(), EqualsProto(response));
+  }
+
+  shared_response->NotifyThatImprovingProblemIsInfeasible("");
+  {
+    const CpSolverResponse response = ParseTestProto(R"pb(
+      status: OPTIMAL
+      solution_info: "test"
+      solution: [ 1, 2 ]
+      objective_value: 24
+      best_objective_bound: 24
+      inner_objective_lower_bound: 17
+      inner_objective_value: 17)pb");
+    EXPECT_THAT(shared_response->GetResponse(), EqualsProto(response));
   }
 }
 
@@ -686,7 +765,8 @@ TEST(SharedResponseManagerTest, OptimalReachedBecauseOfBounds) {
     solution: [ 1, 2, 1 ]
     objective_value: 12
     best_objective_bound: 12
-    inner_objective_lower_bound: 12)pb");
+    inner_objective_lower_bound: 12
+    inner_objective_value: 12)pb");
   EXPECT_THAT(shared_response->GetResponse(), EqualsProto(response));
   EXPECT_TRUE(shared_response->ProblemIsSolved());
 }
@@ -741,7 +821,8 @@ TEST(SharedResponseManagerTest, ProblemCanBeClosedWithJustBoundUpdates2) {
     solution: [ 1, 2, 1 ]
     objective_value: 12
     best_objective_bound: 12,
-    inner_objective_lower_bound: 12)pb");
+    inner_objective_lower_bound: 12
+    inner_objective_value: 12)pb");
   EXPECT_THAT(shared_response->GetResponse(), EqualsProto(response));
   EXPECT_THAT(shared_response->GetResponse(), EqualsProto(response));
   EXPECT_TRUE(shared_response->ProblemIsSolved());
@@ -798,7 +879,8 @@ TEST(SharedResponseManagerDeathTest, OptimalCannotBeImproved) {
       solution: [ 1, 2, 1 ]
       objective_value: 12
       best_objective_bound: 12
-      inner_objective_lower_bound: 12)pb");
+      inner_objective_lower_bound: 12
+      inner_objective_value: 12)pb");
     EXPECT_THAT(shared_response->GetResponse(), EqualsProto(response));
   }
 
@@ -850,9 +932,11 @@ TEST(SharedResponseManagerTest, Callback) {
   shared_response->InitializeObjective(model_proto);
 
   int num_solutions = 0;
+  std::vector<int64_t> callback_inner_objectives;
   const int callback_id = shared_response->AddSolutionCallback(
-      [&num_solutions](const CpSolverResponse& /*response*/) {
+      [&](const CpSolverResponse& response) {
         ++num_solutions;
+        callback_inner_objectives.push_back(response.inner_objective_value());
       });
 
   {
@@ -895,6 +979,8 @@ TEST(SharedResponseManagerTest, Callback) {
     shared_response->NewSolution(solution.solution(), solution.solution_info());
     EXPECT_EQ(num_solutions, 2);
   }
+  EXPECT_THAT(callback_inner_objectives, ElementsAre(9, 7));
+  EXPECT_EQ(shared_response->GetResponse().inner_objective_value(), 3);
 }
 
 TEST(SharedClausesManagerTest, GetRepresentatives) {

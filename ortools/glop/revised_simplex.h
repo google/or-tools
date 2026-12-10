@@ -98,12 +98,12 @@
 #include <variant>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/base/nullability.h"
 #include "absl/flags/declare.h"
 #include "absl/log/die_if_null.h"
 #include "absl/random/bit_gen_ref.h"
 #include "absl/random/random.h"
+#include "absl/types/span.h"
 #include "ortools/base/base_export.h"
 #include "ortools/glop/basis_representation.h"
 #include "ortools/glop/dual_edge_norms.h"
@@ -169,9 +169,9 @@ class RevisedSimplex {
 
   // Legacy version of Solve() passing a pointer on TimeLimit and expecting it
   // to be non-null; returning SolveStatus::problem_status().
-  [[deprecated("Prefer Solve(const LinearProgram&, TimeLimit&).")]]
-  ABSL_MUST_USE_RESULT Status Solve(const LinearProgram& lp,
-                                    TimeLimit* time_limit);
+  [[deprecated(
+      "Prefer Solve(const LinearProgram&, TimeLimit&).")]] [[nodiscard]] Status
+  Solve(const LinearProgram& lp, TimeLimit* time_limit);
 
   // Do not use the current solution as a warm-start for the next Solve(). The
   // next Solve() will behave as if the class just got created.
@@ -320,6 +320,23 @@ class RevisedSimplex {
   SolveStatus MinimizeFromTransposedMatrixWithSlack(
       const DenseRow& objective, Fractional objective_scaling_factor,
       Fractional objective_offset, TimeLimit& time_limit);
+
+  // Advanced usage. This can be called before
+  // MinimizeFromTransposedMatrixWithSlack() when the structural columns of the
+  // problem are unchanged, but some rows were added, removed or reordered since
+  // the last solve. For each row of the new problem, old_row_of_new_row[row]
+  // must be the index of the same row in the previous problem, or kInvalidRow
+  // if the row is new.
+  //
+  // When the given state (see LoadStateForNextSolve()) is used as the starting
+  // basis, this allows to transfer the dual steepest edge norms of the previous
+  // solve to the new problem instead of recomputing all of them from scratch.
+  // Only the norms of the new basic variables are computed exactly. Note that
+  // the transferred norms are exact if the new basis only differs from the old
+  // one by extra basic slack variables of the new rows, and are otherwise just
+  // approximations which is fine for the dual steepest edge pricing.
+  void SetOldRowIndicesForNextSolve(
+      absl::Span<const RowIndex> old_row_of_new_row);
 
  private:
   struct IterationStats : public StatsGroup {
@@ -545,6 +562,12 @@ class RevisedSimplex {
   AbnormalityStatus Initialize(const LinearProgram& lp);
   AbnormalityStatus FinishInitialization(bool solve_from_scratch);
 
+  // See SetOldRowIndicesForNextSolve(). This must be called before the basis
+  // of the new problem is initialized. It returns the known dual edge squared
+  // norms indexed by the new column indices (zero if unknown), or an empty
+  // vector if the transfer is not possible.
+  DenseRow ComputeOldDualEdgeSquaredNormsByCol() const;
+
   // Saves the current variable statuses in solution_state_.
   void SaveState();
 
@@ -588,9 +611,6 @@ class RevisedSimplex {
   // Known as FTRAN (Forward transformation) in FORTRAN codes.
   // See Chvatal's book for more detail (Chapter 7).
   void ComputeDirection(ColIndex col);
-
-  // Computes a - B.d in error_ and return the maximum std::abs() of its coeffs.
-  Fractional ComputeDirectionError(ColIndex col);
 
   // Computes the ratio of the basic variable corresponding to 'row'. A target
   // bound (upper or lower) is chosen depending on the sign of the entering
@@ -793,11 +813,17 @@ class RevisedSimplex {
   Fractional primal_objective_limit_;
   Fractional dual_objective_limit_;
 
-  // Current objective (feasibility for Phase-I, user-provided for Phase-II).
-  DenseRow current_objective_;
-
-  // Array of coefficients for the user-defined objective.
-  // Indexed by column number. Used in Phase-II.
+  // Current objective.
+  //
+  // Indexed by column number.
+  //
+  // Initialized from the LinearProgram objective. For maximization the opposite
+  // values are used (since we always minimize). Coefficients for constraints
+  // slack variables are 0.
+  //
+  // It is overridden by PrimalMinimize() at start of phase I by
+  // UpdatePrimalPhaseICosts(). The values are **not** restored by
+  // PrimalPhaseI() when the phase I is infeasible though.
   DenseRow objective_;
 
   // Objective offset and scaling factor of the linear program given to Solve().
@@ -841,6 +867,9 @@ class RevisedSimplex {
 
   // See MutableTransposedMatrixWithSlack().
   bool transpose_was_changed_ = false;
+
+  // See SetOldRowIndicesForNextSolve(). This is cleared after each solve.
+  std::vector<RowIndex> old_row_of_new_row_;
 
   // This is known as 'd' in the literature and is set during each pivot to the
   // right inverse of the basic entering column of A by ComputeDirection().
@@ -899,7 +928,7 @@ class RevisedSimplex {
   uint64_t num_push_iterations_ = 0;
 
   // Deterministic time for DualPhaseIUpdatePriceOnReducedCostChange().
-  LinearDeterministicTimer<{.scale = 2e-9}> update_price_timer_;
+  LinearDeterministicTimer<{.scale = 2.3e-08}> update_price_timer_;
 
   // Total time spent in Solve().
   double total_time_ = 0.0;

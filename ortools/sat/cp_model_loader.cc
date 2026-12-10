@@ -29,12 +29,14 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
+#include "absl/numeric/bits.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "ortools/algorithms/sparse_permutation.h"
 #include "ortools/base/stl_util.h"
 #include "ortools/base/strong_vector.h"
+#include "ortools/base/types.h"
 #include "ortools/sat/all_different.h"
 #include "ortools/sat/circuit.h"
 #include "ortools/sat/clause.h"
@@ -63,6 +65,7 @@
 #include "ortools/sat/symmetry.h"
 #include "ortools/sat/timetable.h"
 #include "ortools/sat/util.h"
+#include "ortools/util/deterministic_time.h"
 #include "ortools/util/logging.h"
 #include "ortools/util/sorted_interval_list.h"
 #include "ortools/util/strong_integers.h"
@@ -104,6 +107,8 @@ bool ConstraintIsNEq(const LinearConstraintProto& proto,
 
 void LoadVariables(const CpModelProto& model_proto,
                    bool view_all_booleans_as_integers, Model* m) {
+  DeterministicTimer2<{.scale1 = 2.1e-08, .scale2 = 9.7e-08, .offset = 7.4e-08}>
+      dt(m->GetOrCreate<TimeLimit>());
   auto* mapping = m->GetOrCreate<CpModelMapping>();
   const int num_proto_variables = model_proto.variables_size();
 
@@ -122,6 +127,7 @@ void LoadVariables(const CpModelProto& model_proto,
 
     mapping->booleans_.resize(num_proto_variables, kNoBooleanVariable);
     mapping->reverse_boolean_map_.resize(num_proto_variables, -1);
+    dt.Advance(num_proto_variables, 0);
     for (int i = 0; i < num_proto_variables; ++i) {
       const auto& domain = model_proto.variables(i).domain();
       if (domain.size() != 2) continue;
@@ -145,6 +151,7 @@ void LoadVariables(const CpModelProto& model_proto,
     }
 
     sat_solver->SetNumVariables(new_var.value());
+    dt.Advance(true_variables.size() + false_variables.size(), 0);
     for (const BooleanVariable var : true_variables) {
       AddClauseConstraint({sat::Literal(var, true)}, m);
     }
@@ -181,6 +188,7 @@ void LoadVariables(const CpModelProto& model_proto,
   std::vector<int> var_to_instantiate_as_integer;
   if (view_all_booleans_as_integers) {
     var_to_instantiate_as_integer.resize(num_proto_variables);
+    dt.Advance(num_proto_variables, 0);
     for (int i = 0; i < num_proto_variables; ++i) {
       var_to_instantiate_as_integer[i] = i;
     }
@@ -192,9 +200,11 @@ void LoadVariables(const CpModelProto& model_proto,
         m->GetOrCreate<SatParameters>()->linearization_level() > 0;
 
     IndexReferences refs;
+    dt.Advance(model_proto.constraints_size(), 0);
     for (int c = 0; c < model_proto.constraints_size(); ++c) {
       const ConstraintProto& ct = model_proto.constraints(c);
       GetReferencesUsedByConstraint(ct, &refs.variables, &refs.literals);
+      dt.Advance(refs.variables.size(), 0);
       for (const int ref : refs.variables) {
         used_variables.insert(PositiveRef(ref));
       }
@@ -203,10 +213,12 @@ void LoadVariables(const CpModelProto& model_proto,
       // linearization level zero.
       if (some_linearization) {
         if (ct.constraint_case() == ConstraintProto::kCircuit) {
+          dt.Advance(ct.circuit().literals_size(), 0);
           for (const int ref : ct.circuit().literals()) {
             used_variables.insert(PositiveRef(ref));
           }
         } else if (ct.constraint_case() == ConstraintProto::kRoutes) {
+          dt.Advance(ct.routes().literals_size(), 0);
           for (const int ref : ct.routes().literals()) {
             used_variables.insert(PositiveRef(ref));
           }
@@ -217,6 +229,7 @@ void LoadVariables(const CpModelProto& model_proto,
     // Add the objective variables that need to be referenceable as integer
     // even if they are only used as Booleans.
     if (model_proto.has_objective()) {
+      dt.Advance(model_proto.objective().vars_size(), 0);
       for (const int obj_var : model_proto.objective().vars()) {
         used_variables.insert(PositiveRef(obj_var));
       }
@@ -224,6 +237,7 @@ void LoadVariables(const CpModelProto& model_proto,
 
     // Make sure any unused variable, that is not already a Boolean is
     // considered "used".
+    dt.Advance(num_proto_variables, 0);
     for (int i = 0; i < num_proto_variables; ++i) {
       if (mapping->booleans_[i] == kNoBooleanVariable) {
         used_variables.insert(i);
@@ -231,9 +245,14 @@ void LoadVariables(const CpModelProto& model_proto,
     }
 
     // We want the variable in the problem order.
+    dt.Advance(used_variables.size(), 0);
     var_to_instantiate_as_integer.assign(used_variables.begin(),
                                          used_variables.end());
-    gtl::STLSortAndRemoveDuplicates(&var_to_instantiate_as_integer);
+    {
+      const uint64_t n = var_to_instantiate_as_integer.size();
+      dt.Advance(0, n * absl::bit_width(n));
+      gtl::STLSortAndRemoveDuplicates(&var_to_instantiate_as_integer);
+    }
   }
   mapping->integers_.resize(num_proto_variables, kNoIntegerVariable);
 
@@ -242,6 +261,7 @@ void LoadVariables(const CpModelProto& model_proto,
   // IntegerVariable while loading large linear constraint, or when we have
   // disjoint LP components. So this is a best effort at a tight upper bound.
   int reservation_size = var_to_instantiate_as_integer.size();
+  dt.Advance(model_proto.constraints_size(), 0);
   for (const ConstraintProto& ct : model_proto.constraints()) {
     if (ct.constraint_case() != ConstraintProto::kLinear) continue;
     const int ct_size = ct.linear().vars().size();
@@ -263,6 +283,7 @@ void LoadVariables(const CpModelProto& model_proto,
       reservation_size);
   mapping->reverse_integer_map_.resize(var_to_instantiate_as_integer.size(),
                                        -1);
+  dt.Advance(var_to_instantiate_as_integer.size(), 0);
   for (const int i : var_to_instantiate_as_integer) {
     const auto& var_proto = model_proto.variables(i);
     mapping->integers_[i] =
@@ -277,6 +298,7 @@ void LoadVariables(const CpModelProto& model_proto,
   auto* intervals_repository = m->GetOrCreate<IntervalsRepository>();
 
   // Link any variable that has both views.
+  dt.Advance(num_proto_variables, 0);
   for (int i = 0; i < num_proto_variables; ++i) {
     if (mapping->integers_[i] == kNoIntegerVariable) continue;
     if (mapping->booleans_[i] == kNoBooleanVariable) continue;
@@ -290,6 +312,7 @@ void LoadVariables(const CpModelProto& model_proto,
   // Create the interval variables.
   mapping->intervals_.resize(model_proto.constraints_size(),
                              kNoIntervalVariable);
+  dt.Advance(model_proto.constraints_size(), 0);
   for (int c = 0; c < model_proto.constraints_size(); ++c) {
     const ConstraintProto& ct = model_proto.constraints(c);
     if (ct.constraint_case() != ConstraintProto::ConstraintCase::kInterval) {
@@ -393,6 +416,7 @@ void ExtractEncoding(const CpModelProto& model_proto, Model* m) {
   auto* integer_trail = m->GetOrCreate<IntegerTrail>();
   auto* sat_solver = m->GetOrCreate<SatSolver>();
   auto* time_limit = m->GetOrCreate<TimeLimit>();
+  DeterministicTimer<{.scale = 2.3e-07, .offset = 1.2e-07}> dt(time_limit);
 
   // TODO(user): Debug what makes it unsat at this point.
   if (sat_solver->ModelIsUnsat()) return;
@@ -528,7 +552,11 @@ void ExtractEncoding(const CpModelProto& model_proto, Model* m) {
 
   // Detect Literal <=> X >= value
   int num_inequalities = 0;
-  std::sort(inequalities.begin(), inequalities.end());
+  {
+    const uint64_t n = inequalities.size();
+    dt.Advance(n * absl::bit_width(n));
+    std::sort(inequalities.begin(), inequalities.end());
+  }
   for (int i = 0; i + 1 < inequalities.size(); i++) {
     if (inequalities[i].literal != inequalities[i + 1].literal.Negated()) {
       continue;
@@ -585,8 +613,12 @@ void ExtractEncoding(const CpModelProto& model_proto, Model* m) {
   int num_partially_encoded = 0;
   for (int i = 0; i < var_to_equalities.size(); ++i) {
     std::vector<EqualityDetectionHelper>& encoding = var_to_equalities[i];
-    std::sort(encoding.begin(), encoding.end());
     if (encoding.empty()) continue;
+    {
+      const uint64_t n = encoding.size();
+      dt.Advance(n * absl::bit_width(n));
+      std::sort(encoding.begin(), encoding.end());
+    }
 
     absl::flat_hash_set<int64_t> values;
     const IntegerVariable var = mapping->integers_[i];
@@ -1028,6 +1060,129 @@ void DetectOptionalVariables(const CpModelProto& model_proto, Model* m) {
   }
 }
 
+void DetectContinuousVariables(const CpModelProto& model_proto, Model* m) {
+  const SatParameters& parameters = *(m->GetOrCreate<SatParameters>());
+  if (parameters.enumerate_all_solutions()) return;
+
+  const int num_proto_vars = model_proto.variables_size();
+  if (num_proto_vars == 0) return;
+  const auto* mapping = m->Get<CpModelMapping>();
+  const auto* integer_trail = m->Get<IntegerTrail>();
+  const auto* trail = m->Get<Trail>();
+  if (mapping == nullptr || integer_trail == nullptr || trail == nullptr) {
+    return;
+  }
+
+  std::vector<bool> only_in_linear(num_proto_vars, true);
+  std::vector<bool> in_any_linear(num_proto_vars, false);
+  for (const ConstraintProto& ct : model_proto.constraints()) {
+    for (const int lit : ct.enforcement_literal()) {
+      only_in_linear[PositiveRef(lit)] = false;
+    }
+    if (ct.constraint_case() != ConstraintProto::kLinear) {
+      for (const int var : UsedVariables(ct)) {
+        only_in_linear[PositiveRef(var)] = false;
+      }
+    } else {
+      for (const int ref : ct.linear().vars()) {
+        in_any_linear[PositiveRef(ref)] = true;
+      }
+    }
+  }
+
+  constexpr double kMinContinuousSpan = 1000.0;
+  constexpr double kMaxRelativeRowStep = 1e-3;
+  std::vector<double> var_lb(num_proto_vars, 0.0);
+  std::vector<double> var_ub(num_proto_vars, 0.0);
+  std::vector<double> var_span(num_proto_vars, 0.0);
+  std::vector<bool> is_candidate(num_proto_vars, false);
+  int num_candidates = 0;
+  for (int v = 0; v < num_proto_vars; ++v) {
+    if (mapping->IsInteger(v)) {
+      const IntegerVariable var = mapping->Integer(v);
+      var_lb[v] = ToDouble(integer_trail->LevelZeroLowerBound(var));
+      var_ub[v] = ToDouble(integer_trail->LevelZeroUpperBound(var));
+      var_span[v] = var_ub[v] - var_lb[v];
+    } else if (mapping->IsBoolean(v)) {
+      const Literal lit = mapping->Literal(v);
+      if (trail->Assignment().VariableIsAssigned(lit.Variable())) {
+        const double val = trail->Assignment().LiteralIsTrue(lit) ? 1.0 : 0.0;
+        var_lb[v] = val;
+        var_ub[v] = val;
+        var_span[v] = 0.0;
+      } else {
+        var_lb[v] = 0.0;
+        var_ub[v] = 1.0;
+        var_span[v] = 1.0;
+      }
+      continue;
+    } else {
+      continue;
+    }
+    if (!only_in_linear[v] || !in_any_linear[v]) continue;
+    if (var_span[v] < kMinContinuousSpan) continue;
+    const Domain domain = ReadDomainFromProto(model_proto.variables(v));
+    if (static_cast<double>(domain.Size()) < kMinContinuousSpan ||
+        static_cast<double>(domain.Size()) < 0.01 * var_span[v]) {
+      continue;
+    }
+    is_candidate[v] = true;
+    ++num_candidates;
+  }
+  if (num_candidates == 0) return;
+
+  for (const ConstraintProto& ct : model_proto.constraints()) {
+    if (ct.constraint_case() != ConstraintProto::kLinear) continue;
+    const LinearConstraintProto& lin = ct.linear();
+    // Skip unary enforced indicator bounds (e.g., not(y) => x == 0).
+    if (lin.vars_size() <= 1 && !ct.enforcement_literal().empty()) continue;
+    double min_activity = 0.0;
+    double max_activity = 0.0;
+    for (int i = 0; i < lin.vars_size(); ++i) {
+      const int v = PositiveRef(lin.vars(i));
+      const double coeff = static_cast<double>(lin.coeffs(i));
+      const double t1 = coeff * var_lb[v];
+      const double t2 = coeff * var_ub[v];
+      min_activity += std::min(t1, t2);
+      max_activity += std::max(t1, t2);
+    }
+    double row_scale = max_activity - min_activity;
+    if (row_scale <= 0.0) continue;
+    if (lin.domain_size() >= 2) {
+      const int64_t ct_lb = lin.domain(0);
+      const int64_t ct_ub = lin.domain(lin.domain_size() - 1);
+      if (ct_lb > kint64min && static_cast<double>(ct_lb) > min_activity) {
+        const double lb = static_cast<double>(ct_lb);
+        row_scale =
+            std::min(row_scale, std::max(std::abs(lb), lb - min_activity));
+      }
+      if (ct_ub < kint64max && static_cast<double>(ct_ub) < max_activity) {
+        const double ub = static_cast<double>(ct_ub);
+        row_scale =
+            std::min(row_scale, std::max(std::abs(ub), max_activity - ub));
+      }
+    }
+    for (int i = 0; i < lin.vars_size(); ++i) {
+      const int v = PositiveRef(lin.vars(i));
+      if (is_candidate[v] && std::abs(static_cast<double>(lin.coeffs(i))) >
+                                 kMaxRelativeRowStep * row_scale) {
+        is_candidate[v] = false;
+      }
+    }
+  }
+
+  auto* continuous_vars = m->GetOrCreate<ContinuousVariables>();
+  for (int v = 0; v < num_proto_vars; ++v) {
+    if (is_candidate[v]) {
+      continuous_vars->MarkContinuous(mapping->Integer(v));
+    }
+  }
+  if (continuous_vars->num_continuous > 0) {
+    VLOG(1) << "Detected " << continuous_vars->num_continuous << " / "
+            << num_proto_vars << " continuous-like variables.";
+  }
+}
+
 void AddFullEncodingFromSearchBranching(const CpModelProto& model_proto,
                                         Model* m) {
   if (model_proto.search_strategy().empty()) return;
@@ -1054,6 +1209,9 @@ void AddFullEncodingFromSearchBranching(const CpModelProto& model_proto,
 // ============================================================================
 
 void LoadBoolOrConstraint(const ConstraintProto& ct, Model* m) {
+  DeterministicTimer<{.scale = 9.5e-09, .offset = 3.3e-07}> dt(
+      m->GetOrCreate<TimeLimit>(),
+      ct.bool_or().literals_size() + ct.enforcement_literal_size());
   auto* mapping = m->GetOrCreate<CpModelMapping>();
   auto* sat_solver = m->GetOrCreate<SatSolver>();
   std::vector<Literal> literals = mapping->Literals(ct.bool_or().literals());
@@ -1067,13 +1225,40 @@ void LoadBoolOrConstraint(const ConstraintProto& ct, Model* m) {
 }
 
 void LoadBoolAndConstraint(const ConstraintProto& ct, Model* m) {
+  DeterministicTimer<{.scale = 3.4e-07}> dt(
+      m->GetOrCreate<TimeLimit>(),
+      ct.enforcement_literal_size() + ct.bool_and().literals_size());
   auto* mapping = m->GetOrCreate<CpModelMapping>();
+  auto* sat_solver = m->GetOrCreate<SatSolver>();
+
+  const int num_enforcements = ct.enforcement_literal().size();
+  const int num_literals = ct.bool_and().literals().size();
+  const int64_t expanded_literals =
+      static_cast<int64_t>(num_enforcements + 1) * num_literals;
+  const int64_t encoded_literals =
+      (num_enforcements + 1) + 2 * (num_enforcements + num_literals);
+  if (expanded_literals - encoded_literals > 100) {
+    const Literal implied(m->Add(NewBooleanVariable()), true);
+    for (const Literal literal : mapping->Literals(ct.bool_and().literals())) {
+      sat_solver->AddProblemClause({implied.Negated(), literal});
+    }
+    std::vector<Literal> clause;
+    clause.reserve(num_enforcements + 1);
+    for (const int ref : ct.enforcement_literal()) {
+      const Literal e_lit = mapping->Literal(ref);
+      clause.push_back(e_lit.Negated());
+      sat_solver->AddProblemClause({e_lit, implied.Negated()});
+    }
+    clause.push_back(implied);
+    sat_solver->AddProblemClause(clause);
+    return;
+  }
+
   std::vector<Literal> literals;
-  literals.reserve(ct.enforcement_literal().size() + 1);
+  literals.reserve(num_enforcements + 1);
   for (const int ref : ct.enforcement_literal()) {
     literals.push_back(mapping->Literal(ref).Negated());
   }
-  auto* sat_solver = m->GetOrCreate<SatSolver>();
   for (const Literal literal : mapping->Literals(ct.bool_and().literals())) {
     literals.push_back(literal);
     sat_solver->AddProblemClause(literals);
@@ -1199,6 +1384,10 @@ void SplitAndLoadIntermediateConstraints(bool lb_required, bool ub_required,
                                          std::vector<IntegerVariable>* vars,
                                          std::vector<IntegerValue>* coeffs,
                                          Model* m) {
+  if (vars->empty()) return;
+  const uint64_t n = vars->size();
+  DeterministicTimer<{.scale = 2.4e-08, .offset = 1.6e-07}> dt(
+      m->GetOrCreate<TimeLimit>(), n * absl::bit_width(n));
   // If we enumerate all solutions, then we want intermediate variables to be
   // tight independently of what side is required.
   if (m->GetOrCreate<SatParameters>()->enumerate_all_solutions()) {

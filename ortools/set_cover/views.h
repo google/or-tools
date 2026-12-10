@@ -70,11 +70,6 @@ struct IteratorCRTP {
   // Reference type to the value.
   using reference = value_type&;
 
-  // Comparison operator to check for equality.
-  bool operator==(const IterT& other) const {
-    return !(*static_cast<const IterT*>(this) != other);
-  }
-
   // Member access operator returning the pointer.
   pointer operator->() const {
     const pointer result = static_cast<const IterT*>(this);
@@ -115,9 +110,9 @@ class MaskedIndicesView {
       AdjustToValidValue();
     }
 
-    // Inequality operator.
-    bool operator!=(MaskedIndicesViewIterator other) const {
-      return index_ != other.index_;
+    // Equality operator.
+    bool operator==(MaskedIndicesViewIterator other) const {
+      return index_ == other.index_;
     }
 
     // Pre-increment operator.
@@ -201,10 +196,10 @@ class IndexListView {
                           index_iterator index_iterator)
         : values_(values), index_iterator_(index_iterator) {}
 
-    // Inequality operator.
-    bool operator!=(const IndexListViewIterator& other) const {
+    // Equality operator.
+    bool operator==(const IndexListViewIterator& other) const {
       DCHECK_EQ(values_.data(), other.values_.data());
-      return index_iterator_ != other.index_iterator_;
+      return index_iterator_ == other.index_iterator_;
     }
 
     // Pre-increment operator.
@@ -315,10 +310,10 @@ class IndirectMaskedView {
       AdjustToValidValue();
     }
 
-    // Inequality operator.
-    bool operator!=(const IndirectMaskedViewIterator& other) const {
+    // Equality operator.
+    bool operator==(const IndirectMaskedViewIterator& other) const {
       DCHECK_EQ(&mask_.get(), &other.mask_.get());
-      return current_iter_ != other.current_iter_;
+      return current_iter_ == other.current_iter_;
     }
 
     // Pre-increment operator.
@@ -431,10 +426,10 @@ class MaskedValuesView {
       AdjustToValidValue();
     }
 
-    // Inequality operator.
-    bool operator!=(const MaskedValuesViewIterator& other) const {
+    // Equality operator.
+    bool operator==(const MaskedValuesViewIterator& other) const {
       DCHECK(mask_end_ == other.mask_end_);
-      return value_iter_ != other.value_iter_;
+      return value_iter_ == other.value_iter_;
     }
 
     // Pre-increment operator.
@@ -542,10 +537,10 @@ class NestedMaskedView : public OuterViewT {
                              const FilterMaskT& inner_mask)
         : outer_iter_(iterator), inner_mask_(inner_mask) {}
 
-    // Inequality operator.
-    bool operator!=(const NestedMaskedViewIterator& other) const {
+    // Equality operator.
+    bool operator==(const NestedMaskedViewIterator& other) const {
       DCHECK_EQ(&inner_mask_.get(), &other.inner_mask_.get());
-      return outer_iter_ != other.outer_iter_;
+      return outer_iter_ == other.outer_iter_;
     }
 
     // Pre-increment operator.
@@ -636,9 +631,9 @@ class TransformView {
     explicit TransformViewIterator(value_iterator iterator)
         : current_iter_(iterator) {}
 
-    // Inequality operator.
-    bool operator!=(const TransformViewIterator& other) const {
-      return current_iter_ != other.current_iter_;
+    // Equality operator.
+    bool operator==(const TransformViewIterator& other) const {
+      return current_iter_ == other.current_iter_;
     }
 
     // Pre-increment operator.

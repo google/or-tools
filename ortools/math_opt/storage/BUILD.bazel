@@ -159,7 +159,6 @@ or_cc_library(
     hdrs = ["update_trackers.h"],
     deps = [
         ":model_storage_types",
-        "//ortools/base:stl_util",
         "//ortools/base:strong_int",
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/container:flat_hash_set",

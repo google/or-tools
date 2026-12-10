@@ -52,13 +52,13 @@
 
 #include <stddef.h>
 
+#include <compare>
 #include <cstdint>
 #include <iosfwd>
 #include <limits>
 #include <ostream>  // NOLINT
 #include <unordered_map>
 
-#include "absl/base/attributes.h"
 #include "absl/base/port.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
@@ -144,7 +144,7 @@ class StrongIndex {
     return StrongIndexName::TypeName();
   }
 
-  struct ABSL_DEPRECATED("Use absl::Hash instead") Hasher {
+  struct [[deprecated("Use absl::Hash instead")]] Hasher {
     size_t operator()(const StrongIndex& x) const {
       return static_cast<size_t>(x.value());
     }
@@ -203,7 +203,7 @@ class StrongInt64 {
     return StrongIntegerName::TypeName();
   }
 
-  struct ABSL_DEPRECATED("Use absl::Hash instead") Hasher {
+  struct [[deprecated("Use absl::Hash instead")]] Hasher {
     size_t operator()(const StrongInt64& x) const {
       return static_cast<size_t>(x.value());
     }
@@ -311,37 +311,45 @@ STRONG_TYPE_ARITHMETIC_OP(StrongInt64, int64_t, %);
 #undef STRONG_TYPE_ARITHMETIC_OP
 
 // -- NON-MEMBER COMPARISON OPERATORS ------------------------------------------
-#define STRONG_TYPE_COMPARISON_OP(StrongType, IntType, op)                \
-  template <typename StrongName>                                          \
-  static inline constexpr bool operator op(StrongType<StrongName> id_1,   \
-                                           StrongType<StrongName> id_2) { \
-    return id_1.value() op id_2.value();                                  \
-  }                                                                       \
-  template <typename StrongName>                                          \
-  static inline constexpr bool operator op(StrongType<StrongName> id,     \
-                                           IntType val) {                 \
-    return id.value() op val;                                             \
-  }                                                                       \
-  template <typename StrongName>                                          \
-  static inline constexpr bool operator op(IntType val,                   \
-                                           StrongType<StrongName> id) {   \
-    return val op id.value();                                             \
-  }
+template <typename StrongName>
+constexpr bool operator==(StrongIndex<StrongName> id_1,
+                          StrongIndex<StrongName> id_2) {
+  return id_1.value() == id_2.value();
+}
+template <typename StrongName>
+constexpr bool operator==(StrongIndex<StrongName> id, int val) {
+  return id.value() == val;
+}
+template <typename StrongName>
+constexpr std::strong_ordering operator<=>(StrongIndex<StrongName> id_1,
+                                           StrongIndex<StrongName> id_2) {
+  return id_1.value() <=> id_2.value();
+}
+template <typename StrongName>
+constexpr std::strong_ordering operator<=>(StrongIndex<StrongName> id,
+                                           int val) {
+  return id.value() <=> val;
+}
 
-STRONG_TYPE_COMPARISON_OP(StrongIndex, int, ==);  // NOLINT
-STRONG_TYPE_COMPARISON_OP(StrongIndex, int, !=);  // NOLINT
-STRONG_TYPE_COMPARISON_OP(StrongIndex, int, <);   // NOLINT
-STRONG_TYPE_COMPARISON_OP(StrongIndex, int, <=);  // NOLINT
-STRONG_TYPE_COMPARISON_OP(StrongIndex, int, >);   // NOLINT
-STRONG_TYPE_COMPARISON_OP(StrongIndex, int, >=);  // NOLINT
-
-STRONG_TYPE_COMPARISON_OP(StrongInt64, int64_t, ==);  // NOLINT
-STRONG_TYPE_COMPARISON_OP(StrongInt64, int64_t, !=);  // NOLINT
-STRONG_TYPE_COMPARISON_OP(StrongInt64, int64_t, <);   // NOLINT
-STRONG_TYPE_COMPARISON_OP(StrongInt64, int64_t, <=);  // NOLINT
-STRONG_TYPE_COMPARISON_OP(StrongInt64, int64_t, >);   // NOLINT
-STRONG_TYPE_COMPARISON_OP(StrongInt64, int64_t, >=);  // NOLINT
-#undef STRONG_TYPE_COMPARISON_OP
+template <typename StrongName>
+constexpr bool operator==(StrongInt64<StrongName> id_1,
+                          StrongInt64<StrongName> id_2) {
+  return id_1.value() == id_2.value();
+}
+template <typename StrongName>
+constexpr bool operator==(StrongInt64<StrongName> id, int64_t val) {
+  return id.value() == val;
+}
+template <typename StrongName>
+constexpr std::strong_ordering operator<=>(StrongInt64<StrongName> id_1,
+                                           StrongInt64<StrongName> id_2) {
+  return id_1.value() <=> id_2.value();
+}
+template <typename StrongName>
+constexpr std::strong_ordering operator<=>(StrongInt64<StrongName> id,
+                                           int64_t val) {
+  return id.value() <=> val;
+}
 
 // -- ABSL HASHING SUPPORT -----------------------------------------------------
 template <typename StrongIndexName, typename H>

@@ -22,6 +22,90 @@ env:
   OR_TOOLS_PATCH: 0
 jobs:
 ###############################################################################
+# Build C++ Delivery
+  cpp_delivery:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [
+          { runner: "ubuntu-22.04",     arch: "amd64", os: "linux" },
+          { runner: "ubuntu-22.04-arm", arch: "arm64", os: "linux" },
+          { runner: "macos-15-intel",   arch: "amd64", os: "macos" },
+          { runner: "macos-latest",     arch: "arm64", os: "macos" },
+          { runner: "windows-latest",   arch: "amd64", os: "windows" }
+        ]
+    name: Build(${{matrix.platform.arch}}•${{matrix.platform.os}}•cpp)
+    runs-on: ${{matrix.platform.runner}}
+    steps:
+    - uses: actions/checkout@v7
+    - uses: ./.github/actions/remote_cache
+      with:
+        credentials_json: '${{secrets.GCP_BUCKET_API_KEY}}'
+        set_cmake_sccache_launcher: true
+    - uses: ./.github/actions/setup
+      with:
+        arch: ${{matrix.platform.arch}}
+        os: ${{matrix.platform.os}}
+        lang: cpp
+        version: "20"
+    - name: Build Unix cpp Delivery
+      if: ${{matrix.platform.os == 'linux' || matrix.platform.os == 'macos'}}
+      run: ./tools/release/build_delivery_unix.sh cpp
+    - name: Build Windows cpp Delivery
+      if: ${{matrix.platform.os == 'windows'}}
+      run: ./tools/release/build_delivery_windows.cmd cpp
+    - name: Check export dir
+      run: ls -R export
+    - name: Upload C++ Archive Artifact
+      uses: actions/upload-artifact@v7
+      with:
+        path: |
+          export/*.tar.gz
+          export/*.zip
+        archive: false
+        if-no-files-found: error
+        retention-days: 1
+
+###############################################################################
+# Test C++ Delivery
+  test_cpp_delivery:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [
+          { runner: "ubuntu-22.04",     arch: "amd64", os: "linux" },
+          { runner: "ubuntu-22.04-arm", arch: "arm64", os: "linux" },
+          { runner: "macos-15-intel",   arch: "amd64", os: "macos" },
+          { runner: "macos-latest",     arch: "arm64", os: "macos" },
+          { runner: "windows-latest",   arch: "amd64", os: "windows" }
+        ]
+    name: Test(${{matrix.platform.arch}}•${{matrix.platform.os}}•cpp)
+    runs-on: ${{matrix.platform.runner}}
+    needs: cpp_delivery
+    steps:
+    - uses: actions/checkout@v7
+    - uses: ./.github/actions/setup
+      with:
+        arch: ${{matrix.platform.arch}}
+        os: ${{matrix.platform.os}}
+        lang: cpp
+        version: "20"
+    - name: Download C++ Archive Artifact
+      uses: actions/download-artifact@v8
+      with:
+        pattern: "OR-Tools-*-${{matrix.platform.arch}}-${{matrix.platform.os}}.*"
+        path: export/
+        skip-decompress: true
+    - name: Check export dir
+      run: ls -R export
+    - name: Test Unix cpp Delivery
+      if: ${{matrix.platform.os == 'linux' || matrix.platform.os == 'macos'}}
+      run: ./tools/release/test_delivery_unix.sh cpp
+    - name: Test Windows cpp Delivery
+      if: ${{matrix.platform.os == 'windows'}}
+      run: ./tools/release/test_delivery_windows.cmd cpp
+
+###############################################################################
 # Build Native Delivery
   native_delivery:
     strategy:
@@ -35,7 +119,6 @@ jobs:
           { runner: "windows-latest",   arch: "amd64", os: "windows" }
         ]
         target: [
-          { name: "cpp",       lang: "cpp",    version: "20" },
           { name: "dotnet",    lang: "dotnet", version: "8.0.x" },
           { name: "java",      lang: "java",   version: "21" },
         ]
@@ -67,11 +150,9 @@ jobs:
         name: ortools-${{matrix.platform.arch}}-${{matrix.platform.os}}-${{matrix.target.name}}
         path: |
           build.log
-          export/*.tar.gz
           export/*.zip
           export/*.nupkg
           export/*.jar
-          export/*.whl
         if-no-files-found: error
         retention-days: 1
 
@@ -89,7 +170,6 @@ jobs:
           { runner: "windows-latest",   arch: "amd64", os: "windows" }
         ]
         target: [
-          { name: "cpp",       lang: "cpp",    version: "20" },
           { name: "dotnet",    lang: "dotnet", version: "8.0.x" },
           { name: "java",      lang: "java",   version: "21" },
         ]
@@ -163,6 +243,7 @@ jobs:
           build.log
           export_meta/*.nupkg
           export_meta/*.snupkg
+          export_meta/*.zip
           export_meta/*.jar
           export_meta/*.asc
         if-no-files-found: error
@@ -327,7 +408,8 @@ jobs:
           { name: "python311", lang: "python", version: "11" },
           { name: "python312", lang: "python", version: "12" },
           { name: "python313", lang: "python", version: "13" },
-          { name: "python314", lang: "python", version: "14" }
+          { name: "python314", lang: "python", version: "14" },
+          { name: "python315", lang: "python", version: "15" }
         ]
         exclude:
           # setup/python do not provide python 3.10 alias
@@ -379,7 +461,8 @@ jobs:
           { name: "python311", lang: "python", version: "11" },
           { name: "python312", lang: "python", version: "12" },
           { name: "python313", lang: "python", version: "13" },
-          { name: "python314", lang: "python", version: "14" }
+          { name: "python314", lang: "python", version: "14" },
+          { name: "python315", lang: "python", version: "15" }
         ]
         exclude:
           # setup/python do not provide python 3.10 alias

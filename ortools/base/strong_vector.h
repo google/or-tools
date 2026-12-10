@@ -313,20 +313,10 @@ class StrongVector : protected std::vector<NativeType, Alloc> {
   friend bool operator==(const StrongVector& x, const StrongVector& y) {
     return x.get() == y.get();
   }
-  friend bool operator!=(const StrongVector& x, const StrongVector& y) {
-    return x.get() != y.get();
-  }
-  friend bool operator<(const StrongVector& x, const StrongVector& y) {
-    return x.get() < y.get();
-  }
-  friend bool operator>(const StrongVector& x, const StrongVector& y) {
-    return x.get() > y.get();
-  }
-  friend bool operator<=(const StrongVector& x, const StrongVector& y) {
-    return x.get() <= y.get();
-  }
-  friend bool operator>=(const StrongVector& x, const StrongVector& y) {
-    return x.get() >= y.get();
+  friend auto operator<=>(const StrongVector& x, const StrongVector& y)
+    requires requires { x.get() <=> y.get(); }
+  {
+    return x.get() <=> y.get();
   }
   friend void swap(StrongVector& x, StrongVector& y) noexcept { x.swap(y); }
 };

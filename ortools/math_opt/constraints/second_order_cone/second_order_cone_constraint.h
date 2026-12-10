@@ -68,8 +68,6 @@ class SecondOrderConeConstraint final : public ModelStorageItem {
 
   friend inline bool operator==(const SecondOrderConeConstraint& lhs,
                                 const SecondOrderConeConstraint& rhs);
-  friend inline bool operator!=(const SecondOrderConeConstraint& lhs,
-                                const SecondOrderConeConstraint& rhs);
   template <typename H>
   friend H AbslHashValue(H h, const SecondOrderConeConstraint& constraint);
   friend std::ostream& operator<<(std::ostream& ostr,
@@ -108,11 +106,6 @@ std::vector<Variable> SecondOrderConeConstraint::NonzeroVariables() const {
 bool operator==(const SecondOrderConeConstraint& lhs,
                 const SecondOrderConeConstraint& rhs) {
   return lhs.id_ == rhs.id_ && lhs.storage() == rhs.storage();
-}
-
-bool operator!=(const SecondOrderConeConstraint& lhs,
-                const SecondOrderConeConstraint& rhs) {
-  return !(lhs == rhs);
 }
 
 template <typename H>

@@ -25,7 +25,6 @@
 #include "absl/log/log.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
-#include "ortools/base/timer.h"
 #include "ortools/port/sysinfo.h"
 
 namespace operations_research {
@@ -201,16 +200,10 @@ double DistributionStat::StdDeviation() const {
   return sqrt(sum_squares_from_average_ / num_);
 }
 
-double TimeDistribution::CyclesToSeconds(double cycles) {
-  const double seconds_per_cycles = CycleTimerBase::CyclesToSeconds(1);
-  return cycles * seconds_per_cycles;
-}
-
-std::string TimeDistribution::PrintCyclesAsTime(double cycles) {
-  DCHECK_GE(cycles, 0.0);
+std::string TimeDistribution::PrintSecondsAsTime(double sec) {
+  DCHECK_GE(sec, 0.0);
   // This epsilon is just to avoid displaying 1000.00ms instead of 1.00s.
   double eps1 = 1 + 1e-3;
-  double sec = CyclesToSeconds(cycles);
   if (sec * eps1 >= 3600.0) return absl::StrFormat("%.2fh", sec / 3600.0);
   if (sec * eps1 >= 60.0) return absl::StrFormat("%.2fm", sec / 60.0);
   if (sec * eps1 >= 1.0) return absl::StrFormat("%.2fs", sec);
@@ -221,20 +214,14 @@ std::string TimeDistribution::PrintCyclesAsTime(double cycles) {
 
 void TimeDistribution::AddTimeInSec(double seconds) {
   DCHECK_GE(seconds, 0.0);
-  const double cycles_per_seconds = 1.0 / CycleTimerBase::CyclesToSeconds(1);
-  AddToDistribution(seconds * cycles_per_seconds);
-}
-
-void TimeDistribution::AddTimeInCycles(double cycles) {
-  DCHECK_GE(cycles, 0.0);
-  AddToDistribution(cycles);
+  AddToDistribution(seconds);
 }
 
 std::string TimeDistribution::ValueAsString() const {
   return absl::StrFormat(
-      "%8u [%8s, %8s] %8s %8s %8s\n", num_, PrintCyclesAsTime(min_),
-      PrintCyclesAsTime(max_), PrintCyclesAsTime(Average()),
-      PrintCyclesAsTime(StdDeviation()), PrintCyclesAsTime(sum_));
+      "%8u [%8s, %8s] %8s %8s %8s\n", num_, PrintSecondsAsTime(min_),
+      PrintSecondsAsTime(max_), PrintSecondsAsTime(Average()),
+      PrintSecondsAsTime(StdDeviation()), PrintSecondsAsTime(sum_));
 }
 
 void RatioDistribution::Add(double value) {

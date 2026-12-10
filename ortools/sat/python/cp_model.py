@@ -548,7 +548,7 @@ class CpModel(cmh.CpBaseModel):
     def add_element(
         self,
         index: LinearExprT,
-        expressions: Sequence[LinearExprT],
+        expressions: Union[Sequence[LinearExprT], np.ndarray],
         target: LinearExprT,
     ) -> Constraint:
         """Adds the element constraint: `expressions[index] == target`.
@@ -564,7 +564,7 @@ class CpModel(cmh.CpBaseModel):
           An instance of the `Constraint` class.
         """
 
-        if not expressions:
+        if len(expressions) == 0:  # pylint: disable=g-explicit-length-test
             raise ValueError("add_element expects a non-empty expressions array")
 
         if isinstance(index, IntegralTypes):
@@ -595,7 +595,7 @@ class CpModel(cmh.CpBaseModel):
         Raises:
           ValueError: If the list of arcs is empty.
         """
-        if not arcs:
+        if len(arcs) == 0:  # pylint: disable=g-explicit-length-test
             raise ValueError("add_circuit expects a non-empty array of arcs")
         return self._add_circuit(arcs)
 
@@ -623,7 +623,7 @@ class CpModel(cmh.CpBaseModel):
         Raises:
           ValueError: If the list of arcs is empty.
         """
-        if not arcs:
+        if len(arcs) == 0:  # pylint: disable=g-explicit-length-test
             raise ValueError("add_multiple_circuit expects a non-empty array of arcs")
         return self._add_routes(arcs)
 
@@ -654,7 +654,7 @@ class CpModel(cmh.CpBaseModel):
           ValueError: If the array of expressions is empty.
         """
 
-        if not expressions:
+        if len(expressions) == 0:  # pylint: disable=g-explicit-length-test
             raise ValueError(
                 "add_allowed_assignments expects a non-empty expressions array"
             )
@@ -687,7 +687,7 @@ class CpModel(cmh.CpBaseModel):
           ValueError: If the array of expressions is empty.
         """
 
-        if not expressions:
+        if len(expressions) == 0:  # pylint: disable=g-explicit-length-test
             raise ValueError(
                 "add_forbidden_assignments expects a non-empty expressions array"
             )
@@ -698,7 +698,7 @@ class CpModel(cmh.CpBaseModel):
         self,
         transition_expressions: Sequence[LinearExprT],
         starting_state: IntegralT,
-        final_states: Sequence[IntegralT],
+        final_states: Union[Sequence[IntegralT], np.ndarray],
         transition_triples: Sequence[tuple[IntegralT, IntegralT, IntegralT]],
     ) -> Constraint:
         """Adds an automaton constraint.
@@ -744,14 +744,14 @@ class CpModel(cmh.CpBaseModel):
             `transition_triples` are empty.
         """
 
-        if not transition_expressions:
+        if len(transition_expressions) == 0:  # pylint: disable=g-explicit-length-test
             raise ValueError(
                 "add_automaton expects a non-empty transition_expressions array"
             )
-        if not final_states:
+        if len(final_states) == 0:  # pylint: disable=g-explicit-length-test
             raise ValueError("add_automaton expects some final states")
 
-        if not transition_triples:
+        if len(transition_triples) == 0:  # pylint: disable=g-explicit-length-test
             raise ValueError("add_automaton expects some transition triples")
 
         return self._add_automaton(
@@ -783,7 +783,10 @@ class CpModel(cmh.CpBaseModel):
               if they are empty.
         """
 
-        if not variables or not inverse_variables:
+        if (
+            len(variables) == 0
+            or len(inverse_variables) == 0  # pylint: disable=g-explicit-length-test
+        ):
             raise TypeError("The Inverse constraint does not accept empty arrays")
         if len(variables) != len(inverse_variables):
             raise TypeError(
@@ -794,8 +797,8 @@ class CpModel(cmh.CpBaseModel):
 
     def add_reservoir_constraint(
         self,
-        times: Sequence[LinearExprT],
-        level_changes: Sequence[LinearExprT],
+        times: Union[Sequence[LinearExprT], np.ndarray],
+        level_changes: Union[Sequence[LinearExprT], np.ndarray],
         min_level: int,
         max_level: int,
     ) -> Constraint:
@@ -843,7 +846,7 @@ class CpModel(cmh.CpBaseModel):
         if min_level > 0:
             raise ValueError("Reservoir constraint must have a min_level <= 0")
 
-        if not times:
+        if len(times) == 0:  # pylint: disable=g-explicit-length-test
             raise ValueError("Reservoir constraint must have a non-empty times array")
 
         return self._add_reservoir(
@@ -856,9 +859,9 @@ class CpModel(cmh.CpBaseModel):
 
     def add_reservoir_constraint_with_active(
         self,
-        times: Sequence[LinearExprT],
-        level_changes: Sequence[LinearExprT],
-        actives: Sequence[LiteralT],
+        times: Union[Sequence[LinearExprT], np.ndarray],
+        level_changes: Union[Sequence[LinearExprT], np.ndarray],
+        actives: Union[Sequence[LiteralT], np.ndarray],
         min_level: int,
         max_level: int,
     ) -> Constraint:
@@ -915,7 +918,7 @@ class CpModel(cmh.CpBaseModel):
         if min_level > 0:
             raise ValueError("Reservoir constraint must have a min_level <= 0")
 
-        if not times:
+        if len(times) == 0:  # pylint: disable=g-explicit-length-test
             raise ValueError("Reservoir constraint must have a non-empty times array")
 
         return self._add_reservoir(

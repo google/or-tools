@@ -15,11 +15,18 @@
 #define ORTOOLS_SAT_FEASIBILITY_PUMP_H_
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
+#include "absl/container/flat_hash_set.h"
+#include "absl/random/bit_gen_ref.h"
+#include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "ortools/base/strong_vector.h"
 #include "ortools/glop/revised_simplex.h"
 #include "ortools/lp_data/lp_data.h"
@@ -84,13 +91,18 @@ class FeasibilityPump {
   // Returns false if the model is proven to be infeasible.
   bool Solve();
 
+  // Returns true once Solve() has reached a fixed point or stopped making
+  // progress across repeated calls with unchanged bounds.
+  bool IsDone() const { return is_done_; }
+
  private:
-  // Solve the LP, returns false if something went wrong in the LP solver.
-  bool SolveLp();
+  // Solve the LP within the given deterministic time budget, returning false if
+  // something went wrong in the LP solver.
+  bool SolveLp(double dtime_limit);
 
   // Calls the specified rounding method in the parameters. Returns false if the
   // rounding couldn't be finished.
-  bool Round();
+  bool Round(double chunk_dtime_end);
 
   // Rounds the fractional LP solution values to nearest integer values. This
   // rounding always finishes so always returns true.
@@ -121,7 +133,7 @@ class FeasibilityPump {
   //
   // This rounding might not finish either because the time limit is reached or
   // the model is detected to be unsat. Returns false in those cases.
-  bool PropagationRounding();
+  bool PropagationRounding(double chunk_dtime_end);
 
   void FillIntegerSolutionStats();
 
@@ -133,8 +145,27 @@ class FeasibilityPump {
   void L1DistanceMinimize();
 
   // Stores the solutions in the shared repository. Stores LP solution if it is
-  // integer and stores the integer solution if it is feasible.
-  void MaybePushToRepo();
+  // integer and stores the integer solution if it is feasible. Returns true if
+  // a new feasible or incomplete solution was reported.
+  bool MaybePushToRepo();
+
+  // Maps col_values (indexed by LP column) to a CpModelProto variable
+  // assignment, or returns an empty vector if no ModelProto is available.
+  std::vector<int64_t> BuildProtoSolution(
+      absl::Span<const int64_t> col_values) const;
+
+  // Checks if proto_solution is feasible for the ModelProto and reports it to
+  // shared_response_manager_ if so.
+  bool CheckAndReportSolution(absl::Span<const int64_t> proto_solution,
+                              absl::string_view source_info);
+
+  // When all discrete variables are integer in lp_solution_ but naive rounding
+  // of continuous variables is infeasible, solves a standalone continuous-only
+  // LP over integer_lp_ with inward 0.5 * cont_l1 margins (without crossing 0)
+  // and reports the rounded solution if feasible. If the rounded solution still
+  // violates some rows, it is posted to near_feasible_ so that a violation LS
+  // worker can try to repair it.
+  bool TryCompleteContinuousLpSolution();
 
   void PrintStats();
 
@@ -148,8 +179,15 @@ class FeasibilityPump {
   // The variable should be a positive reference.
   glop::ColIndex GetOrCreateMirrorVariable(IntegerVariable positive_variable);
 
-  // Updates the bounds of the LP variables from the CP bounds.
-  void UpdateBoundsOfLpVariables();
+  // Updates the bounds of the LP variables from the CP bounds. Returns true if
+  // any variable bound changed since the previous call.
+  bool UpdateBoundsOfLpVariables();
+
+  // Computes a hash of integer_solution_ restricted to discrete variables.
+  size_t HashDiscreteIntegerSolution() const;
+
+  // Perturbs discrete entries of integer_solution_ to escape cycles.
+  void PerturbIntegerSolution(bool strong_perturbation);
 
   // This epsilon is related to the precision of the value returned by the LP
   // once they have been scaled back into the CP domain. So for large domains or
@@ -165,7 +203,8 @@ class FeasibilityPump {
   };
   LinearExpression integer_objective_;
   IntegerValue objective_infinity_norm_ = IntegerValue(0);
-  double objective_normalization_factor_ = 0.0;
+  // Unit-L2-normalized scaled original objective in lp_data_'s scaled space.
+  std::vector<double> scaled_original_objective_;
   double mixing_factor_ = 1.0;
 
   util_intops::StrongVector<glop::RowIndex, LinearConstraintInternal>
@@ -210,10 +249,14 @@ class FeasibilityPump {
   Trail* trail_;
   IntegerEncoder* integer_encoder_;
   SharedIncompleteSolutionManager* incomplete_solutions_;
+  SharedResponseManager* shared_response_manager_;
+  SharedNearFeasibleSolutionRepository* near_feasible_;
   SatSolver* sat_solver_;
   IntegerDomains* domains_;
   const CpModelMapping* mapping_;
   BinaryImplicationGraph* binary_implication_graph_;
+  const ContinuousVariables* continuous_vars_;
+  absl::BitGenRef random_;
 
   // Last OPTIMAL/Feasible solution found by a call to the underlying LP solver.
   bool lp_solution_is_set_ = false;
@@ -240,6 +283,23 @@ class FeasibilityPump {
 
   // TODO(user): Tune default value. Expose as parameter.
   int max_fp_iterations_ = 20;
+
+  static constexpr double kMaxChunkDeterministicTime = 5.0;
+  static constexpr double kMaxDtimeBeforeFeasible = 150.0;
+  static constexpr double kMaxDtimeAfterFeasible = 5.0;
+
+  bool is_done_ = false;
+  double dtime_before_feasible_ = 0.0;
+  double dtime_after_feasible_ = 0.0;
+  int num_stalled_calls_ = 0;
+  int num_pushed_incomplete_solutions_ = 0;
+  double best_fractionality_ = std::numeric_limits<double>::infinity();
+  std::optional<size_t> last_incomplete_solution_hash_;
+  std::optional<size_t> last_completion_discrete_hash_;
+  absl::flat_hash_set<size_t> seen_rounded_hashes_;
+  int num_consecutive_cycles_ = 0;
+  bool has_previous_unsolved_state_ = false;
+  bool simplex_has_feasible_basis_ = false;
 
   std::vector<double> tmp_solution_;
 };

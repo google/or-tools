@@ -114,15 +114,26 @@ class PywrapModelBuilderHelperTest(absltest.TestCase):
         )
         solver_helper = model_builder_helper.ModelSolverHelper("")
         result = solver_helper.solve_serialized_request(request.SerializeToString())
-        if result:
-            response = linear_solver_pb2.MPSolutionResponse().FromString(result)
+        if not result:
+            self.skipTest("PDLP solver is not available.")
+        response = linear_solver_pb2.MPSolutionResponse().FromString(result)
+        self.assertEqual(
+            response.status,
+            linear_solver_pb2.MPSolverResponseStatus.MPSOLVER_OPTIMAL,
+        )
+        self.assertAlmostEqual(response.objective_value, 1.0)
+
+    def test_solve_with_unavailable_solver(self):
+        model = model_builder_helper.ModelBuilderHelper()
+        for solver_name in ("", "bop"):
+            solver = model_builder_helper.ModelSolverHelper(solver_name)
+            self.assertFalse(solver.solver_is_supported())
+            solver.solve(model)
+            self.assertTrue(solver.has_response())
             self.assertEqual(
-                response.status,
-                linear_solver_pb2.MPSolverResponseStatus.MPSOLVER_OPTIMAL,
+                solver.status(),
+                model_builder_helper.SolveStatus.SOLVER_TYPE_UNAVAILABLE,
             )
-            self.assertAlmostEqual(response.objective_value, 1.0)
-        else:
-            print("Solver not supported.")
 
     # TODO(user): Test the log callback after the implementation is completed.
 

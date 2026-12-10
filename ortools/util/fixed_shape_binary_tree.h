@@ -15,6 +15,7 @@
 #define ORTOOLS_UTIL_FIXED_SHAPE_BINARY_TREE_H_
 
 #include <algorithm>
+#include <bit>
 #include <utility>
 
 #include "absl/log/check.h"
@@ -163,7 +164,7 @@ class FixedShapeBinaryTree {
     //   `last_leaf - first_leaf` is zero it must be a leaf, if it is one it can
     //   be one step above, etc).
     const int power_of_two_div =
-        absl::countr_zero(static_cast<unsigned int>(first_leaf.value()));
+        std::countr_zero(static_cast<unsigned int>(first_leaf.value()));
     const int log2_size = absl::bit_width(static_cast<unsigned int>(
                               last_leaf.value() - first_leaf.value() + 1)) -
                           1;
@@ -177,9 +178,12 @@ class FixedShapeBinaryTree {
 
   // Given a range of values, return the largest node in the tree associated to
   // an interval [int_begin, int_end] that satisfies:
-  // - int_end == first_leaf
-  // - int_begin >= last_leaf.
-  // For example, GetNodeEndOfRange(0, largest_leaf_index) = Root().
+  // - int_end == last_leaf.
+  // - int_begin >= first_leaf.
+  // Note that unlike GetNodeStartOfRange(), this method does not round
+  // `largest_leaf_index_` up to the full binary tree capacity, so
+  // GetNodeEndOfRange(0, largest_leaf_index) = Root() holds only when the
+  // number of leaves (`largest_leaf_index + 1`) is a power of two.
   //
   // This corresponds to a last node (including all its descendants) to do a DFS
   // traversal to cover all intervals fully contained in the range [begin, end].
@@ -204,7 +208,7 @@ class FixedShapeBinaryTree {
                               last_leaf.value() - first_leaf.value() + 1)) -
                           1;
     const int power_of_two_div =
-        absl::countr_zero(static_cast<unsigned int>(last_leaf.value() + 1));
+        std::countr_zero(static_cast<unsigned int>(last_leaf.value() + 1));
     const int height = std::min(log2_size, power_of_two_div);
     const int pos = last_leaf.value() >> height;
     const int depth = max_depth_ - height - 1;

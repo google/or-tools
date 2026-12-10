@@ -36,6 +36,7 @@
 #include "absl/types/span.h"
 #include "google/protobuf/duration.pb.h"
 #include "gtest/gtest.h"
+#include "ortools/base/dump_vars.h"
 #include "ortools/base/gmock.h"
 #include "ortools/base/log_severity.h"
 #include "ortools/base/strong_vector.h"
@@ -117,29 +118,21 @@ TEST(PropagateCumulBoundsTest, PropagateBoundsWithForbiddenIntervals) {
   const IndexManager manager(kNodes, kVehicles, NodeIndex(0));
   const std::string kDimName = "time";
 
-  const std::vector<std::pair<int, int>> node_cumul_bounds = {{20, 50},
-                                                              {10, 40}};
-
   for (int offset : {0, 5, 1000000}) {
     Model model(manager);
     model.AddConstantDimensionWithSlack(5, kint64max, kint64max, false,
                                         kDimName);
     Dimension* const dimension = model.GetMutableDimension(kDimName);
 
-    const std::vector<std::pair<std::vector<int64_t>, std::vector<int64_t>>>
-        forbidden_start_ends = {
-            {{offset + 0, offset + 31}, {offset + 19, offset + 39}},
-            {{offset + 0, offset + 21}, {offset + 9, offset + 29}}};
+    const std::vector<Domain> allowed_domains = {
+        Domain::FromIntervals(
+            {{offset + 20, offset + 30}, {offset + 40, offset + 50}}),
+        Domain::FromIntervals(
+            {{offset + 10, offset + 20}, {offset + 30, offset + 40}})};
 
     dimension->CumulVar(model.Start(0))->SetMin(offset);
-    Solver* const solver = model.solver();
-    for (int node = 0; node < node_cumul_bounds.size(); node++) {
-      dimension->SetCumulVarRange(node + 1,
-                                  node_cumul_bounds[node].first + offset,
-                                  node_cumul_bounds[node].second + offset);
-      solver->AddConstraint(solver->MakeNotMemberCt(
-          dimension->CumulVar(node + 1), forbidden_start_ends[node].first,
-          forbidden_start_ends[node].second));
+    for (int node = 0; node < allowed_domains.size(); node++) {
+      dimension->SetCumulVarDomain(node + 1, allowed_domains[node]);
     }
 
     model.CloseModel();
@@ -166,6 +159,43 @@ TEST(PropagateCumulBoundsTest, PropagateBoundsWithForbiddenIntervals) {
       EXPECT_EQ(expected_bounds[i].first, propagator.CumulMin(i));
       EXPECT_EQ(expected_bounds[i].second, propagator.CumulMax(i));
     }
+  }
+}
+
+TEST(PropagateCumulBoundsTest, PropagateBoundsWithInfeasibleAllowedIntervals) {
+  const int kNodes = 2;
+  const int kVehicles = 1;
+  const IndexManager manager(kNodes, kVehicles, NodeIndex(0));
+  const std::string kDimName = "time";
+  const std::function<int(int)> next_accessor = [](int i) { return i + 1; };
+
+  // Empty allowed domain while cumul_var.Max() remains kint64max.
+  {
+    Model model(manager);
+    model.AddConstantDimensionWithSlack(5, kint64max, kint64max, false,
+                                        kDimName);
+    Dimension* const dimension = model.GetMutableDimension(kDimName);
+    dimension->SetCumulVarDomain(1, Domain());
+    model.CloseModel();
+    CumulBoundsPropagator propagator(dimension);
+    EXPECT_FALSE(
+        propagator.PropagateCumulBounds(next_accessor, /*cumul_offset=*/0));
+  }
+
+  // cumul_offset > allowed.Max() while cumul_var.Max() remains kint64max.
+  {
+    Model model(manager);
+    model.AddConstantDimensionWithSlack(5, kint64max, kint64max, false,
+                                        kDimName);
+    Dimension* const dimension = model.GetMutableDimension(kDimName);
+    Solver* const solver = model.solver();
+    solver->AddConstraint(solver->MakeNotMemberCt(
+        dimension->CumulVar(1), std::vector<int64_t>{10},
+        std::vector<int64_t>{kint64max}));
+    model.CloseModel();
+    CumulBoundsPropagator propagator(dimension);
+    EXPECT_FALSE(
+        propagator.PropagateCumulBounds(next_accessor, /*cumul_offset=*/20));
   }
 }
 
@@ -928,6 +958,8 @@ TEST(GlobalDimensionCumulOptimizerTest, NotifyVehicleRequiresAResourceTest) {
       {true, true}, {false, true}, {true, false}, {false, false}};
 
   for (int i = 0; i < ABSL_ARRAYSIZE(kVehicleRequiresResource); i++) {
+    SCOPED_TRACE(DUMP_VARS(kVehicleRequiresResource[i][0],
+                           kVehicleRequiresResource[i][1]));
     Model model(manager);
     const std::string kDimName = "time";
     model.AddConstantDimensionWithSlack(
@@ -1442,6 +1474,10 @@ TEST(ComputeBestVehicleToResourceAssignmentTest, RandomizedStressTest) {
         std::log2(1 + static_cast<int64_t>(absl::int128(actual_max_arc_cost) *
                                            4 * num_flow_nodes / kint64max)));
     ASSERT_LE(expected_cost_right_shift, 16);
+    SCOPED_TRACE(DUMP_VARS(t, total_num_vehicles, num_vehicles_passed,
+                           num_vehicles_to_assign, num_resources,
+                           num_ignored_resources, num_res_classes, max_arc_cost,
+                           actual_max_arc_cost, expected_cost_right_shift));
 
     // CORNER CASES: ComputeBestVehicleToResourceAssignment() does some internal
     // down-scaling of the arc costs if necessary to avoid overflows within
@@ -1502,11 +1538,11 @@ TEST(ComputeBestVehicleToResourceAssignmentTest, RandomizedStressTest) {
     std::vector<bool> resource_was_assigned(num_resources, false);
     for (int v : vehicles_to_assign) {
       const int r = assignment[v];
-      ASSERT_GE(r, 0);
-      ASSERT_LT(r, num_resources);
+      ASSERT_GE(r, 0) << DUMP_VARS(v);
+      ASSERT_LT(r, num_resources) << DUMP_VARS(v);
       const int rc_idx = resource_class_index[r];
       ASSERT_FALSE(ignored_resources_per_class[RCIndex(rc_idx)].contains(r));
-      ASSERT_FALSE(resource_was_assigned[r]);
+      ASSERT_FALSE(resource_was_assigned[r]) << DUMP_VARS(v, r);
       resource_was_assigned[r] = true;
       recomputed_shifted_cost += costs[v][rc_idx] >> expected_cost_right_shift;
     }
@@ -1644,9 +1680,10 @@ class ScheduleRouteWithTransitTargets
       solver = mp_solver_.get();
     }
     return optimizer.OptimizeSingleRouteWithTransitTargets(
-        0, /*solve_duration_ratio=*/1.0, next_accessor_, transit_targets_,
-        {transit_target_threshold_ratio, kTransitSoftCostBelowThreshold,
-         kTransitSoftCostAboveThreshold},
+        0, /*solve_duration_ratio=*/1.0, next_accessor_,
+        {transit_targets_,
+         {transit_target_threshold_ratio, kTransitSoftCostBelowThreshold,
+          kTransitSoftCostAboveThreshold}},
         solver, variable_transits, cumuls, nullptr);
   }
 
@@ -1659,9 +1696,10 @@ class ScheduleRouteWithTransitTargets
                 : RoutingSearchParameters::SCHEDULING_CP_SAT,
         nullptr);
     return optimizer.ComputeRouteCumulsWithTransitTargets(
-        0, /*solve_duration_ratio=*/1.0, next_accessor_, transit_targets_,
-        {transit_target_threshold_ratio, kTransitSoftCostBelowThreshold,
-         kTransitSoftCostAboveThreshold},
+        0, /*solve_duration_ratio=*/1.0, next_accessor_,
+        {transit_targets_,
+         {transit_target_threshold_ratio, kTransitSoftCostBelowThreshold,
+          kTransitSoftCostAboveThreshold}},
         variable_transits, cumuls, nullptr);
   }
 
@@ -1693,6 +1731,7 @@ TEST_P(ScheduleRouteWithTransitTargets, TransitTargetsFeasible) {
   std::vector<int64_t> transit_values;
   std::vector<int64_t> cumul_values;
   for (const double transit_target_threshold_ratio : {0.1, 0.5, 0.9}) {
+    SCOPED_TRACE(DUMP_VARS(transit_target_threshold_ratio));
     const DimensionSchedulingStatus status = Optimize(
         transit_target_threshold_ratio, &cumul_values, &transit_values);
     ASSERT_EQ(status, DimensionSchedulingStatus::OPTIMAL);
@@ -1723,12 +1762,15 @@ TEST_P(ScheduleRouteWithTransitTargets, TransitTargetsViolateSpanLimit) {
   std::vector<int64_t> transit_values;
   std::vector<int64_t> cumul_values;
   for (const double transit_target_threshold_ratio : {0.1, 0.5, 0.8, 0.9}) {
+    SCOPED_TRACE(DUMP_VARS(transit_target_threshold_ratio));
     const DimensionSchedulingStatus status = Optimize(
         transit_target_threshold_ratio, &cumul_values, &transit_values);
 
     ASSERT_EQ(status, DimensionSchedulingStatus::OPTIMAL);
+    SCOPED_TRACE(DUMP_VARS(transit_values));
     EXPECT_EQ(absl::c_accumulate(transit_values, 0), kSpanUpperBound);
 
+    SCOPED_TRACE(DUMP_VARS(cumul_values));
     ASSERT_EQ(cumul_values.size(), transit_values.size() + 1);
     EXPECT_EQ(cumul_values[0], 0);
     for (int i = 0; i < transit_values.size(); ++i) {
@@ -2227,7 +2269,9 @@ TEST(SetRouteTravelInfoConstraints, TooCompressedInfeasibility) {
                    /*time_limit_seconds=*/2, model, optimizer);
     std::vector<int64_t> optimal_cumuls;
     ASSERT_EQ(ComputeRouteCumuls(optimizer, travel_info, &optimal_cumuls),
-              DimensionSchedulingStatus::INFEASIBLE);
+              DimensionSchedulingStatus::INFEASIBLE)
+        << DUMP_VARS(i, kNodes, span_cost, dT, nb_segments,
+                     travel_info.travel_cost_coefficient);
   }
 }
 

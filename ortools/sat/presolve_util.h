@@ -15,6 +15,7 @@
 #define ORTOOLS_SAT_PRESOLVE_UTIL_H_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -92,8 +93,9 @@ class DomainDeductions {
   absl::flat_hash_map<std::pair<Index, int>, Domain> deductions_;
 };
 
-// Does "to_modify += factor * to_add". Both constraints must be linear.
-// Returns false and does not change anything in case of overflow.
+// Does "to_modify += factor * to_add". Both constraints must be linear, and
+// `to_add` must be an equality. Returns false and does not change anything in
+// case of overflow.
 //
 // Note that the enforcement literals (if any) are ignored and left untouched.
 bool AddLinearConstraintMultiple(int64_t factor, const ConstraintProto& to_add,
@@ -218,22 +220,25 @@ class ActivityBoundHelper {
   // Computes relevant info to presolve a constraint with enforcement using
   // at most one information.
   //
-  // This returns false iff the enforcement list cannot be satisfied.
-  // It filters the enforcement list if some are consequences of others.
-  // It fills the given set with the literals that must be true due to the
-  // enforcement. Note that only literals or negated literals appearing in ref
-  // are filled.
-  bool PresolveEnforcement(absl::Span<const int> refs, ConstraintProto* ct,
+  // This returns false iff `enforcement` cannot be satisfied. Otherwise it
+  // removes literals in `enforcement` that are consequences of previous ones,
+  // and fills `literals_at_true` with the literals that must be true due to
+  // `enforcement` (only literals or negated literals appearing in `refs` or in
+  // `enforcement` are filled).
+  bool PresolveEnforcement(absl::Span<const int> refs,
+                           std::vector<int>* enforcement,
                            absl::flat_hash_set<int>* literals_at_true);
 
-  // For each enforcement literal enf, if not(enf) implies that the constraint
-  // is trivial, then we can just remove enf from the list.
+  // For each literal `enf` in `enforcement`, if not(enf) implies that the
+  // constraint is trivial, then we can just remove `enf` from `enforcement`.
+  // Returns the number of removed literals.
   //
   // Actually, we could even "lift" such enforcement so that if it is negative
   // the constraint is still trivial but tighter.
   int RemoveEnforcementThatMakesConstraintTrivial(
       absl::Span<const std::pair<int, int64_t>> boolean_terms,
-      const Domain& other_terms, const Domain& rhs, ConstraintProto* ct);
+      const Domain& other_terms, const Domain& rhs,
+      std::vector<int>* enforcement);
 
   // Partition the list of literals into disjoint at most ones. The returned
   // spans are only valid until another function from this class is used.
@@ -367,6 +372,32 @@ inline bool LinearsDifferAtOneTerm(const LinearConstraintProto& lin1,
   return FindSingleLinearDifference(lin1, lin2, &var1, &coeff1, &var2, &coeff2,
                                     time_limit);
 }
+
+// Given an n x n row-major `offset_matrix` where `offset_matrix[i * n + j] <
+// kint64max` means `v_j - v_i >= o(i, j)` whenever `i` precedes `j`, computes
+// non-negative `shifts[i] >= 0` (`min_i shifts[i] == 0`) and positive
+// `sizes[i] >= 1` (`kint64max` if row `i` has no finite entry) such that
+// `(v_i + shifts[i]) + sizes[i] <= v_j + shifts[j]` holds for all finite
+// entries. Returns false if no valid shifts exist (e.g. a negative cycle in
+// `o(i, j) - 1`) or if values exceed safe int64_t bounds.
+bool ComputeCliqueShiftsAndSizes(int num_terms,
+                                 absl::Span<const int64_t> offset_matrix,
+                                 std::vector<int64_t>* shifts,
+                                 std::vector<int64_t>* sizes);
+
+// Hash and equality functors for deduplicating kInterval constraints by index
+// during presolve (comparing enforcement literals and start/size/end linear
+// expressions). Note that mutating an interval constraint invalidates any hash
+// map storing its index.
+struct IntervalConstraintEq {
+  const CpModelProto* working_model;
+  bool operator()(int a, int b) const;
+};
+
+struct IntervalConstraintHash {
+  const CpModelProto* working_model;
+  std::size_t operator()(int ct_idx) const;
+};
 
 }  // namespace sat
 }  // namespace operations_research

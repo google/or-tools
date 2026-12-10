@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <sstream>
@@ -24,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/base/nullability.h"
 #include "absl/cleanup/cleanup.h"
 #include "absl/flags/flag.h"
 #include "absl/log/check.h"
@@ -65,6 +67,7 @@ using ::testing::DoubleNear;
 using ::testing::Each;
 using ::testing::ElementsAre;
 using ::testing::ElementsAreArray;
+using ::testing::Eq;
 using ::testing::EqualsProto;
 using ::testing::Ge;
 using ::testing::IsNan;
@@ -1063,11 +1066,6 @@ std::vector<testing::Matcher<Fractional>> PrimalRaySignsMatchers(
 }
 
 TEST_P(LPSolverPrimalRayTest, Optimize) {
-  if (algorithm() == TestAlgorithm::kDualSimplex) {
-    // TODO: b/553095297 - Add support of primal rays on dual infeasibility.
-    GTEST_SKIP() << "Currently only primal simplex returns primal rays.";
-  }
-
   LinearProgram lp;
   ASSERT_TRUE(
       ParseLp(std::get<LPSolverPrimalRayTestModel>(GetParam()).lp_model, &lp));
@@ -1213,31 +1211,6 @@ INSTANTIATE_TEST_SUITE_P(
           << std::get<TestUseScaling>(info.param);
       return oss.str();
     });
-
-TEST(LPSolverTest, PrimalRayClearedWithIncrementalSolve) {
-  LinearProgram lp;
-  ASSERT_TRUE(
-      ParseLp("min: 1 x1 + 0 x2;"
-              "c1: 1 x1 + 1 x2 = 0;",
-              &lp));
-
-  GlopParameters parameters;
-  parameters.set_use_preprocessing(false);
-  parameters.set_use_dual_simplex(false);
-
-  // Generate a primal ray.
-  LPSolver solver;
-  solver.SetParameters(parameters);
-  EXPECT_THAT(solver.Solve(lp),
-              SolveStatusWith<SolveStatus::PrimalUnbounded>(_));
-  EXPECT_THAT(OptionalRefValue(solver.primal_ray()),
-              Optional(ElementsAre(-1.0, 1.0)));
-
-  // Check that primal ray is cleared between incremental solves.
-  lp.SetVariableBounds(ColIndex(0), -1, 1);
-  EXPECT_THAT(solver.Solve(lp), SolveStatusWith<SolveStatus::Optimal>(_));
-  EXPECT_EQ(OptionalRefValue(solver.primal_ray()), std::nullopt);
-}
 
 // A test model for LPSolverDualRayTest parametric test.
 struct LPSolverDualRayTestModel {
@@ -1610,33 +1583,201 @@ INSTANTIATE_TEST_SUITE_P(
       return oss.str();
     });
 
-TEST(LPSolverTest, DualRayClearedWithIncrementalSolve) {
-  LinearProgram lp;
+// The tested type of ray in LPSolverRayClearingTest.
+enum class TestRay { kPrimalRay, kDualRay };
 
-  ASSERT_TRUE(
-      ParseLp("min: 1 x1 + 1 x2;"
-              "x1 >= 0;"
-              "x2 >= 0;"
-              "c1: 1 x1 + 1 x2 <= -1;",
-              &lp));
-
-  // Generate a dual ray.
-  LPSolver solver;
-  solver.GetMutableParameters()->set_use_preprocessing(false);
-  solver.GetMutableParameters()->set_use_dual_simplex(true);
-
-  EXPECT_THAT(solver.Solve(lp), SolveStatusWith<SolveStatus::DualUnbounded>(_));
-  EXPECT_THAT(OptionalRefValue(solver.constraints_dual_ray()),
-              Optional(ElementsAre(-1.0)));
-  EXPECT_THAT(OptionalRefValue(solver.variable_bounds_dual_ray()),
-              Optional(ElementsAre(1.0, 1.0)));
-
-  // Make the problem feasible and resolve.
-  lp.SetConstraintBounds(RowIndex{0}, 0, 1);
-  EXPECT_THAT(solver.Solve(lp), SolveStatusWith<SolveStatus::Optimal>(_));
-  EXPECT_EQ(OptionalRefValue(solver.constraints_dual_ray()), std::nullopt);
-  EXPECT_EQ(OptionalRefValue(solver.variable_bounds_dual_ray()), std::nullopt);
+// Prints a snake_case string.
+std::ostream& operator<<(std::ostream& out, const TestRay ray) {
+  switch (ray) {
+    case TestRay::kPrimalRay:
+      out << "primal_ray";
+      break;
+    case TestRay::kDualRay:
+      out << "dual_ray";
+      break;
+  }
+  return out;
 }
+
+// Parametric test validating that primal/dual rays are cleared when they need
+// to be.
+class LPSolverRayClearingTest : public ::testing::TestWithParam<TestRay> {
+ protected:
+  // Returns an LP that generate a ray of type GetParam().
+  absl_nonnull std::unique_ptr<LinearProgram> MakeLpWithRay() const {
+    auto lp = std::make_unique<LinearProgram>();
+    switch (GetParam()) {
+      case TestRay::kPrimalRay:
+        CHECK(
+            ParseLp("min: 1 x1 + 0 x2;"
+                    "c1: 1 x1 + 1 x2 = 0;",
+                    lp.get()));
+        break;
+      case TestRay::kDualRay:
+        CHECK(
+            ParseLp("min: 1 x1 + 1 x2;"
+                    "x1 >= 0;"
+                    "x2 >= 0;"
+                    "c1: 1 x1 + 1 x2 <= -1;",
+                    lp.get()));
+        break;
+    }
+    return lp;
+  }
+
+  // Modifies the LP returned by MakeLpWithRay() so that it is primal & dual
+  // feasible (leading to OPTIMAL instead of primal/dual unbounded).
+  void FixLP(LinearProgram& lp) const {
+    switch (GetParam()) {
+      case TestRay::kPrimalRay:
+        lp.SetVariableBounds(ColIndex(0), -1, 1);
+        break;
+      case TestRay::kDualRay:
+        lp.SetConstraintBounds(RowIndex{0}, 0, 1);
+        break;
+    }
+  }
+
+  // Returns an LPSolver configured to generate the GetParam() ray type in
+  // simplex phase II.
+  absl_nonnull std::unique_ptr<LPSolver> MakeLPSolver() const {
+    auto solver = std::make_unique<LPSolver>();
+    solver->GetMutableParameters()->set_use_preprocessing(false);
+    solver->GetMutableParameters()->set_use_dual_simplex(GetParam() ==
+                                                         TestRay::kDualRay);
+    return solver;
+  }
+
+  // Returns a matcher for the expected result of LPSolver::Solve() when using
+  // MakeLpWithRay() and MakeLPSolver().
+  testing::Matcher<SolveStatus> ExpectedSolveStatus() const {
+    switch (GetParam()) {
+      case TestRay::kPrimalRay:
+        return SolveStatusWith<SolveStatus::PrimalUnbounded>(_);
+      case TestRay::kDualRay:
+        return SolveStatusWith<SolveStatus::DualUnbounded>(_);
+    }
+  }
+
+  // Returns a matcher for the expected primal ray when using MakeLpWithRay().
+  testing::Matcher<std::optional<DenseRow>> ExpectedPrimalRay() const {
+    switch (GetParam()) {
+      case TestRay::kPrimalRay:
+        return Optional(ElementsAre(-1.0, 1.0));
+      case TestRay::kDualRay:
+        return Eq(std::nullopt);
+    }
+  }
+
+  // Returns a matcher for the expected constraints dual ray when using
+  // MakeLpWithRay().
+  testing::Matcher<std::optional<DenseColumn>> ExpectedConstraintsDualRay()
+      const {
+    switch (GetParam()) {
+      case TestRay::kPrimalRay:
+        return Eq(std::nullopt);
+      case TestRay::kDualRay:
+        return Optional(ElementsAre(-1.0));
+    }
+  }
+
+  // Returns a matcher for the expected variables bounds dual ray when using
+  // MakeLpWithRay().
+  testing::Matcher<std::optional<DenseRow>> ExpectedVariableBoundsDualRay()
+      const {
+    switch (GetParam()) {
+      case TestRay::kPrimalRay:
+        return Eq(std::nullopt);
+      case TestRay::kDualRay:
+        return Optional(ElementsAre(1.0, 1.0));
+    }
+  }
+};
+
+TEST_P(LPSolverRayClearingTest, RayClearedByClear) {
+  const std::unique_ptr<LinearProgram> lp = MakeLpWithRay();
+  const std::unique_ptr<LPSolver> solver = MakeLPSolver();
+  ASSERT_THAT(solver->Solve(*lp), ExpectedSolveStatus());
+  ASSERT_THAT(OptionalRefValue(solver->primal_ray()), ExpectedPrimalRay());
+  ASSERT_THAT(OptionalRefValue(solver->constraints_dual_ray()),
+              ExpectedConstraintsDualRay());
+  ASSERT_THAT(OptionalRefValue(solver->variable_bounds_dual_ray()),
+              ExpectedVariableBoundsDualRay());
+
+  solver->Clear();
+
+  EXPECT_EQ(OptionalRefValue(solver->primal_ray()), std::nullopt);
+  EXPECT_EQ(OptionalRefValue(solver->constraints_dual_ray()), std::nullopt);
+  EXPECT_EQ(OptionalRefValue(solver->variable_bounds_dual_ray()), std::nullopt);
+}
+
+TEST_P(LPSolverRayClearingTest, PrimalRayClearedOnInvalidProblem) {
+  const std::unique_ptr<LinearProgram> lp = MakeLpWithRay();
+  const std::unique_ptr<LPSolver> solver = MakeLPSolver();
+  ASSERT_THAT(solver->Solve(*lp), ExpectedSolveStatus());
+  ASSERT_THAT(OptionalRefValue(solver->primal_ray()), ExpectedPrimalRay());
+  ASSERT_THAT(OptionalRefValue(solver->constraints_dual_ray()),
+              ExpectedConstraintsDualRay());
+  ASSERT_THAT(OptionalRefValue(solver->variable_bounds_dual_ray()),
+              ExpectedVariableBoundsDualRay());
+
+  LinearProgram invalid_lp;
+  invalid_lp.SetDcheckBounds(false);
+  invalid_lp.SetVariableBounds(invalid_lp.CreateNewVariable(), 1.0, 0.0);
+  EXPECT_THAT(solver->Solve(invalid_lp),
+              SolveStatusWith<SolveStatus::InvalidProblem>(_));
+
+  EXPECT_EQ(OptionalRefValue(solver->primal_ray()), std::nullopt);
+  EXPECT_EQ(OptionalRefValue(solver->constraints_dual_ray()), std::nullopt);
+  EXPECT_EQ(OptionalRefValue(solver->variable_bounds_dual_ray()), std::nullopt);
+}
+
+TEST_P(LPSolverRayClearingTest, PrimalRayClearedOnBadLoadedSolution) {
+  const std::unique_ptr<LinearProgram> lp = MakeLpWithRay();
+  const std::unique_ptr<LPSolver> solver = MakeLPSolver();
+  ASSERT_THAT(solver->Solve(*lp), ExpectedSolveStatus());
+  ASSERT_THAT(OptionalRefValue(solver->primal_ray()), ExpectedPrimalRay());
+  ASSERT_THAT(OptionalRefValue(solver->constraints_dual_ray()),
+              ExpectedConstraintsDualRay());
+  ASSERT_THAT(OptionalRefValue(solver->variable_bounds_dual_ray()),
+              ExpectedVariableBoundsDualRay());
+
+  const ProblemSolution wrong_size_solution(RowIndex(0), ColIndex(0));
+  EXPECT_EQ(solver->LoadAndVerifySolution(*lp, wrong_size_solution),
+            ProblemStatus::ABNORMAL);
+
+  EXPECT_EQ(OptionalRefValue(solver->primal_ray()), std::nullopt);
+  EXPECT_EQ(OptionalRefValue(solver->constraints_dual_ray()), std::nullopt);
+  EXPECT_EQ(OptionalRefValue(solver->variable_bounds_dual_ray()), std::nullopt);
+}
+
+TEST_P(LPSolverRayClearingTest, RayClearedWithIncrementalSolve) {
+  const std::unique_ptr<LinearProgram> lp = MakeLpWithRay();
+  const std::unique_ptr<LPSolver> solver = MakeLPSolver();
+  ASSERT_THAT(solver->Solve(*lp), ExpectedSolveStatus());
+  ASSERT_THAT(OptionalRefValue(solver->primal_ray()), ExpectedPrimalRay());
+  ASSERT_THAT(OptionalRefValue(solver->constraints_dual_ray()),
+              ExpectedConstraintsDualRay());
+  ASSERT_THAT(OptionalRefValue(solver->variable_bounds_dual_ray()),
+              ExpectedVariableBoundsDualRay());
+
+  // Incremental solve after the problem is fixed.
+  FixLP(*lp);
+  EXPECT_THAT(solver->Solve(*lp), SolveStatusWith<SolveStatus::Optimal>(_));
+
+  EXPECT_EQ(OptionalRefValue(solver->primal_ray()), std::nullopt);
+  EXPECT_EQ(OptionalRefValue(solver->constraints_dual_ray()), std::nullopt);
+  EXPECT_EQ(OptionalRefValue(solver->variable_bounds_dual_ray()), std::nullopt);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All, LPSolverRayClearingTest,
+    testing::Values(TestRay::kPrimalRay, TestRay::kDualRay),
+    [](const testing::TestParamInfo<LPSolverRayClearingTest::ParamType>& info) {
+      std::ostringstream oss;
+      oss << info.param;
+      return oss.str();
+    });
 
 TEST(LPSolverTest, TimeLimit) {
   LinearProgram linear_program;

@@ -16,10 +16,11 @@
 #include <math.h>
 
 #include <algorithm>
+#include <bit>
+#include <compare>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <numeric>
 #include <string>
@@ -31,7 +32,6 @@
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
-#include "absl/numeric/bits.h"
 #include "absl/numeric/int128.h"
 #include "absl/random/random.h"
 #include "absl/strings/str_join.h"
@@ -66,6 +66,49 @@ TEST(CompactVectorVectorTest, EmptyCornerCases) {
   const int index = storage.Add(std::vector<int>());
   EXPECT_EQ(storage.size(), 1);
   EXPECT_EQ(storage[index].size(), 0);
+}
+
+TEST(CompactVectorVectorTest, IteratorComparisons) {
+  CompactVectorVector<int, int> storage;
+  storage.Add({1, 2});
+  storage.Add({3, 4});
+  const CompactVectorVector<int, int>& const_storage = storage;
+
+  auto it0 = storage.begin();
+  auto it1 = storage.begin() + 1;
+  auto cit0 = const_storage.begin();
+  auto cit1 = const_storage.begin() + 1;
+
+  EXPECT_TRUE(it0 == it0);
+  EXPECT_TRUE(it0 != it1);
+  EXPECT_TRUE(it0 < it1);
+  EXPECT_TRUE(it0 <= it0);
+  EXPECT_TRUE(it1 > it0);
+  EXPECT_TRUE(it1 >= it1);
+  EXPECT_EQ(it0 <=> it1, std::strong_ordering::less);
+
+  EXPECT_TRUE(cit0 == cit0);
+  EXPECT_TRUE(cit0 != cit1);
+  EXPECT_TRUE(cit0 < cit1);
+  EXPECT_EQ(cit1 <=> cit0, std::strong_ordering::greater);
+
+  // Mixed iterator / const_iterator comparisons in both orders.
+  EXPECT_TRUE(it0 == cit0);
+  EXPECT_TRUE(cit0 == it0);
+  EXPECT_TRUE(it0 != cit1);
+  EXPECT_TRUE(cit1 != it0);
+  EXPECT_TRUE(it0 < cit1);
+  EXPECT_TRUE(cit0 < it1);
+  EXPECT_TRUE(it0 <= cit0);
+  EXPECT_TRUE(cit0 <= it0);
+  EXPECT_TRUE(it1 > cit0);
+  EXPECT_TRUE(cit1 > it0);
+  EXPECT_TRUE(it1 >= cit1);
+  EXPECT_TRUE(cit1 >= it1);
+  EXPECT_EQ(it0 <=> cit1, std::strong_ordering::less);
+  EXPECT_EQ(cit1 <=> it0, std::strong_ordering::greater);
+  EXPECT_EQ(it0 <=> cit0, std::strong_ordering::equal);
+  EXPECT_EQ(cit0 <=> it0, std::strong_ordering::equal);
 }
 
 TEST(CompactVectorVectorTest, ResetFromFlatMapping) {
@@ -733,49 +776,6 @@ TEST(Percentile, RandomNumbers) {
   }
 }
 
-TEST(SafeDoubleToInt64Test, BasicCases) {
-  const double kInfinity = std::numeric_limits<double>::infinity();
-  const int64_t kMax = kint64max;
-  const int64_t kMin = kint64min;
-  const int64_t max53 = (int64_t{1} << 53) - 1;
-
-  // Arbitrary behavior for nans.
-  EXPECT_EQ(SafeDoubleToInt64(std::numeric_limits<double>::quiet_NaN()), 0);
-  EXPECT_EQ(SafeDoubleToInt64(std::numeric_limits<double>::signaling_NaN()), 0);
-
-  EXPECT_EQ(SafeDoubleToInt64(static_cast<double>(kMax)), kMax);
-  EXPECT_EQ(SafeDoubleToInt64(kInfinity), kMax);
-
-  // Transition for max.
-  for (int i = 0; i < 512; ++i) {
-    ASSERT_EQ(SafeDoubleToInt64(static_cast<double>(kMax - i)), kMax);
-  }
-  for (int i = 512; i < 1024 + 511; ++i) {
-    ASSERT_EQ(SafeDoubleToInt64(static_cast<double>(kMax - i)), kMax - 1023);
-  }
-  ASSERT_EQ(SafeDoubleToInt64(static_cast<double>(kMax - 1024 - 511)),
-            kMax - 2047);
-
-  // Transition for max precision.
-  for (int i = 0; i < 10; ++i) {
-    EXPECT_EQ(SafeDoubleToInt64(static_cast<double>(max53 - i)), max53 - i);
-  }
-  int num_error = 0;
-  for (int i = 0; i < 10; ++i) {
-    if (SafeDoubleToInt64(static_cast<double>(max53 + i)) != max53 + i) {
-      ++num_error;
-    }
-  }
-  EXPECT_EQ(num_error, 4);
-
-  // static_cast just truncate the number...
-  EXPECT_EQ(SafeDoubleToInt64(0.1), 0);
-  EXPECT_EQ(SafeDoubleToInt64(0.9), 0);
-
-  EXPECT_EQ(SafeDoubleToInt64(static_cast<double>(kMin)), kMin);
-  EXPECT_EQ(SafeDoubleToInt64(-kInfinity), kMin);
-}
-
 TEST(MaxBoundedSubsetSumTest, LowMaxValue) {
   const int bound = 49;
   MaxBoundedSubsetSum bounded_subset_sum(bound);
@@ -1242,7 +1242,7 @@ TEST(FindMostDiverseSubsetTest, Random) {
     std::vector<int> subset;
     const int limit = 1 << n;
     for (unsigned int mask = 0; mask < limit; ++mask) {
-      if (absl::popcount(mask) != k) continue;
+      if (std::popcount(mask) != k) continue;
       subset.clear();
       for (int i = 0; i < n; ++i) {
         if ((mask >> i) & 1) subset.push_back(i);
@@ -1287,7 +1287,7 @@ TEST(FindMostDiverseSubsetTest, RandomButAlwaysPickZero) {
   std::vector<int> subset;
   const int limit = 1 << n;
   for (unsigned int mask = 1; mask < limit; mask += 2) {  // bit 1 always set.
-    if (absl::popcount(mask) != k) continue;
+    if (std::popcount(mask) != k) continue;
     subset.clear();
     for (int i = 0; i < n; ++i) {
       if ((mask >> i) & 1) subset.push_back(i);

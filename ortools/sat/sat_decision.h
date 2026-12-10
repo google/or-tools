@@ -30,6 +30,7 @@
 #include "ortools/util/bitset.h"
 #include "ortools/util/integer_pq.h"
 #include "ortools/util/strong_integers.h"
+#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {
@@ -61,6 +62,11 @@ class SatDecisionPolicy {
   // Engineering an Efficient SAT Solver. M.W. Moskewicz et al. ANNUAL ACM IEEE
   // DESIGN AUTOMATION CONFERENCE 2001.
   void BumpVariableActivities(absl::Span<const Literal> literals);
+
+  // Experimental. Same as BumpVariableActivities() but multiply the increment
+  // by the given factor.
+  void BumpVariableActivities(absl::Span<const Literal> literals,
+                              double factor);
 
   // Updates the increment used for activity bumps. This is basically the same
   // as decaying all the variable activities, but it is a lot more efficient.
@@ -135,6 +141,14 @@ class SatDecisionPolicy {
   // new region of the search space.
   void ResetActivitiesToFollowBestPartialAssignment();
 
+  // Registers the mapping from CpModelProto variable indices to SAT literals
+  // so UseLsSolutionAsInitialPolarity() can map SharedLsSolutionRepository
+  // hints onto SAT polarities without depending on CpModelMapping.
+  void SetProtoVarToLiteralMapping(
+      std::vector<std::pair<int, Literal>> mapping) {
+    proto_var_to_literal_ = std::move(mapping);
+  }
+
  private:
   // Computes an initial variable ordering.
   void InitializeVariableOrdering();
@@ -163,13 +177,11 @@ class SatDecisionPolicy {
   // Singleton model objects.
   const SatParameters& parameters_;
   const Trail& trail_;
+  TimeLimit* time_limit_;
   absl::BitGenRef random_;
 
-  // TODO(user): This is in terms of proto indices. Ideally we would need
-  // CpModelMapping to map that to Booleans but this currently leads to cyclic
-  // dependencies. For now we just assume one to one correspondence for the
-  // first entries. This will only work on pure Boolean problems.
   SharedLsSolutionRepository* ls_hints_;
+  std::vector<std::pair<int, Literal>> proto_var_to_literal_;
 
   // Variable ordering (priority will be adjusted dynamically). queue_elements_
   // holds the elements used by var_ordering_ (it uses pointers).

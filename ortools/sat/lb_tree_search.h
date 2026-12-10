@@ -20,6 +20,7 @@
 #include <functional>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -28,6 +29,7 @@
 #include "ortools/base/strong_vector.h"
 #include "ortools/base/types.h"
 #include "ortools/glop/variables_info.h"
+#include "ortools/sat/clause.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/integer_search.h"
@@ -64,6 +66,7 @@ namespace sat {
 class LbTreeSearch {
  public:
   explicit LbTreeSearch(Model* model);
+  ~LbTreeSearch();
 
   // Explores the search space.
   SatSolver::Status Search(
@@ -135,7 +138,7 @@ class LbTreeSearch {
   // Note that when this is true we also do not solve the LP as often.
   bool SaveLpBasisOption() const {
     return lp_constraint_ != nullptr &&
-           parameters_.save_lp_basis_in_lb_tree_search();
+           params_->save_lp_basis_in_lb_tree_search();
   }
 
   // Display the current tree, this is mainly here to investigate ideas to
@@ -154,6 +157,77 @@ class LbTreeSearch {
   // Returns false on conflict.
   bool FullRestart();
 
+  // Returns a set of decisions from the current state that cause the objective
+  // to increase.
+  //
+  // The previous DiveResult are passed as [decisions, objective_lb]
+  // "candidates" and can be used to take decisions that would have "propagated"
+  // if we were looking for an objective <= current_objective_lb_.
+  struct DiveResult {
+    std::vector<Literal> decisions;
+    IntegerValue objective_lb = IntegerValue(0);
+    int new_base_level = 0;
+  };
+  DiveResult Dive(
+      int base_level, const std::function<void()>& feasible_solution_observer,
+      absl::Span<const std::pair<std::vector<Literal>, IntegerValue>>
+          candidates);
+
+  // Two heuristics to expand the current branch from the result of the Dive()
+  // calls. The setup is that we have a bunch of decisions that cause the
+  // objective to increase, and we want to extract a good branch from that.
+  //
+  // Example of running ExpandBranchByPickingOneCandidate():
+  //
+  // We have objective_increase/decisions/score:
+  // +7 [+35] 3.5
+  // +5 [+38] 2.5
+  // +28 [+38,+321] 9.33333
+  // +7 [+31,+52] 2.33333
+  // +7 [+31,+300] 2.33333
+  // +7 [+300,+271,+30] 1.75
+  // +7 [+271,+278,+286,+264,+300] 1.16667
+  // +8 [+271,-342,+278,+286,+264,+300] 1.14286
+  // +23 [-38,+300,+271,+264,+33,+314,+42] 3.5
+  // +13 [-31,+38,+300,+52,+32,-342,+319] 1.625
+  //
+  // And we pick the branch [+38,+321] with highest score 9.33333.
+  // This gives a branch where we have a single "open" node where the objective
+  // is not increased by +5 (namely taking -38 as decision):
+  //
+  //  +38 [T:## 5] [f:## 0]
+  //  -321 [T:## 5] [f:## 28]
+  //
+  // Note that we still remember that if we look for a higher objective lower
+  // bound than just +5, after +38 if we pick +321 we will increase the
+  // objective by 28! The idea is to have a small growth of the tree while still
+  // retaining the information given by the Dive() calls.
+  void ExpandBranchUsingPropagation(
+      int base_level,
+      absl::Span<const std::pair<std::vector<Literal>, IntegerValue>>
+          candidates);
+  void ExpandBranchByPickingOneCandidate(
+      absl::Span<const std::pair<std::vector<Literal>, IntegerValue>>
+          candidates);
+
+  // Filter current candidates using assigned literals, so they match the new
+  // subtree.
+  void FilterAndSortCandidates(
+      std::vector<std::pair<std::vector<Literal>, IntegerValue>>& candidates);
+
+  // Just used to check invariants.
+  void CheckBranchAndSolverInSync(int base_level);
+
+  // If the objective lower bound increased for the current branch, analyze
+  // the reason and update the active branch bound accordingly.
+  void AnalyzeLateObjectiveIncrease(int base_level,
+                                    absl::Span<const Literal> reason,
+                                    IntegerValue objective_lb);
+
+  // Helper to store the fact that on the current branch (which must match
+  // the sat_solver current state) the objective was increased.
+  void BumpObjectiveOfCurrentBranch(IntegerValue objective_lb);
+
   // Loads any known basis that is the closest to the current branch.
   void EnableLpAndLoadBestBasis();
   void SaveLpBasisInto(Node& node);
@@ -169,15 +243,18 @@ class LbTreeSearch {
   // Create a new node at the end of the current branch.
   // This assumes the last decision in the branch is assigned.
   NodeIndex CreateNewEmptyNodeIfNeeded();
-  void AppendNewNodeToCurrentBranch(Literal decision);
+  void AppendNewNodeToCurrentBranch(int base_level, Literal decision);
 
   // Update the bounds on the given nodes by using reduced costs if possible.
   void ExploitReducedCosts(NodeIndex n);
 
   // Returns a small number of decisions needed to reach the same conflict.
   // We basically reduce the number of decisions at each level to 1.
+  // If go_to_last_level_decision is true, on the last level we will expand
+  // until we reach a decision.
   std::vector<Literal> ExtractDecisions(int base_level,
-                                        absl::Span<const Literal> conflict);
+                                        absl::Span<const Literal> conflict,
+                                        bool go_to_last_level_decision = false);
 
   // Used in the solve logs.
   std::string SmallProgressString() const;
@@ -193,6 +270,8 @@ class LbTreeSearch {
   TimeLimit* time_limit_;
   absl::BitGenRef random_;
   SatSolver* sat_solver_;
+  BinaryImplicationGraph* binary_implication_graph_;
+  SharedStatistics* shared_stats_;
   IntegerEncoder* integer_encoder_;
   Trail* trail_;
   const VariablesAssignment& assignment_;
@@ -203,7 +282,7 @@ class LbTreeSearch {
   SatDecisionPolicy* sat_decision_;
   IntegerSearchHelper* search_helper_;
   IntegerVariable objective_var_;
-  const SatParameters& parameters_;
+  SatParameters* params_;
 
   // This can stay null. Otherwise it will be the lp constraint with
   // objective_var_ as objective.
@@ -241,6 +320,14 @@ class LbTreeSearch {
 
   // Counts the number of times we are back to decision level zero.
   int64_t num_back_to_root_node_ = 0;
+
+  // Counts the result of the dives.
+  int64_t num_closed_dives_ = 0;
+  int64_t num_closed_dives_issues_ = 0;
+  int64_t num_closed_dives_empty_ = 0;
+  int64_t num_open_dives_ = 0;
+  int64_t num_duplicate_in_dive_ = 0;
+  int64_t num_late_objective_increase_ = 0;
 };
 
 }  // namespace sat

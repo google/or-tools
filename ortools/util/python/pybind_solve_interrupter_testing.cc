@@ -21,7 +21,7 @@ namespace operations_research {
 
 namespace py = ::pybind11;
 
-PYBIND11_MODULE(pybind_solve_interrupter_testing, m) {
+PYBIND11_MODULE(pybind_solve_interrupter_testing, m, py::mod_gil_not_used()) {
   py::class_<PySolveInterrupterReference>(m, "PySolveInterrupterReference")
       .def(py::init<std::shared_ptr<PySolveInterrupter>>())
       .def_property_readonly("use_count",

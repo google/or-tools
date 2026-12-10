@@ -15,6 +15,7 @@
 #define ORTOOLS_MATH_OPT_ELEMENTAL_ATTR_KEY_H_
 
 #include <array>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <ostream>
@@ -44,17 +45,16 @@ class AttrKey {
   // Default constructor: values are uninitialized.
   constexpr AttrKey() {}  // NOLINT: uninitialized on purpose.
 
-  template <typename... Ints,
-            typename = std::enable_if_t<(sizeof...(Ints) == n &&
-                                         (std::is_integral_v<Ints> && ...))>>
+  template <typename... Ints>
+    requires(sizeof...(Ints) == n && (std::is_integral_v<Ints> && ...))
   explicit constexpr AttrKey(const Ints... ids) {
     auto push_back = [this, i = 0](auto e) mutable { element_ids_[i++] = e; };
     (push_back(ids), ...);
     Symmetry::Enforce(element_ids_);
   }
 
-  template <ElementType... element_types,
-            typename = std::enable_if_t<(sizeof...(element_types) == n)>>
+  template <ElementType... element_types>
+    requires(sizeof...(element_types) == n)
   explicit constexpr AttrKey(const ElementId<element_types>... ids)
       : AttrKey(ids.value()...) {}
 
@@ -105,10 +105,6 @@ class AttrKey {
   }
 
   // `AttrKey` is comparable (ordering is lexicographic) and hashable.
-  //
-  // TODO(b/365998156): post C++ 20, replace by spaceship operator (with all
-  // comparison operators below). Do NOT use the default generated operator (see
-  // below).
   friend constexpr bool operator==(const AttrKey& l, const AttrKey& r) {
     // This is much faster than using the default generated `operator==`.
     for (int i = 0; i < n; ++i) {
@@ -119,38 +115,17 @@ class AttrKey {
     return true;
   }
 
-  friend constexpr bool operator<(const AttrKey& l, const AttrKey& r) {
-    // This is much faster than using the default generated `operator<`.
+  friend constexpr std::strong_ordering operator<=>(const AttrKey& l,
+                                                    const AttrKey& r) {
+    // This is much faster than using the default generated `operator<=>`.
     for (int i = 0; i < n; ++i) {
-      if (l.element_ids_[i] < r.element_ids_[i]) {
-        return true;
-      }
-      if (l.element_ids_[i] > r.element_ids_[i]) {
-        return false;
+      if (const std::strong_ordering cmp =
+              l.element_ids_[i] <=> r.element_ids_[i];
+          cmp != 0) {
+        return cmp;
       }
     }
-    return false;
-  }
-
-  friend constexpr bool operator<=(const AttrKey& l, const AttrKey& r) {
-    // This is much faster than using the default generated `operator<`.
-    for (int i = 0; i < n; ++i) {
-      if (l.element_ids_[i] < r.element_ids_[i]) {
-        return true;
-      }
-      if (l.element_ids_[i] > r.element_ids_[i]) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  friend constexpr bool operator>(const AttrKey& l, const AttrKey& r) {
-    return r < l;
-  }
-
-  friend constexpr bool operator>=(const AttrKey& l, const AttrKey& r) {
-    return r <= l;
+    return std::strong_ordering::equal;
   }
 
   template <typename H>
@@ -268,12 +243,8 @@ class AttrKey0RawSet {
     }
 
     // Equality.
-    friend bool operator==(const IteratorImpl& l, const IteratorImpl& r) {
-      return l.value_ == r.value_;
-    }
-    friend bool operator!=(const IteratorImpl& l, const IteratorImpl& r) {
-      return !(l == r);
-    }
+    friend bool operator==(const IteratorImpl& l,
+                           const IteratorImpl& r) = default;
 
    private:
     friend class AttrKey0RawSet;
@@ -342,16 +313,16 @@ class AttrKey0RawSet {
 }  // namespace detail
 
 // A hash set of `AttrKeyT`, where `AttrKeyT` is an `AttrKey<n, Symmetry>`.
-template <typename AttrKeyT,
-          typename = std::enable_if_t<is_attr_key_v<AttrKeyT>>>
+template <typename AttrKeyT>
+  requires is_attr_key_v<AttrKeyT>
 using AttrKeyHashSet = std::conditional_t<
     (AttrKeyT::size() > 0), absl::flat_hash_set<AttrKeyT>,
     detail::AttrKey0RawSet<typename AttrKeyT::SymmetryT, AttrKeyT>>;
 
 // A hash map of `AttrKeyT` to `V`, where `AttrKeyT` is an
 // `AttrKey<n, Symmetry>`.
-template <typename AttrKeyT, typename V,
-          typename = std::enable_if_t<is_attr_key_v<AttrKeyT>>>
+template <typename AttrKeyT, typename V>
+  requires is_attr_key_v<AttrKeyT>
 using AttrKeyHashMap =
     std::conditional_t<(AttrKeyT::size() > 0), absl::flat_hash_map<AttrKeyT, V>,
                        detail::AttrKey0RawSet<typename AttrKeyT::SymmetryT,

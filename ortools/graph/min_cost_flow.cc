@@ -23,7 +23,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_format.h"
@@ -1132,7 +1131,7 @@ SimpleMinCostFlow::Status SimpleMinCostFlow::SolveWithPossibleAdjustment(
         case MaxFlowStatusClass::OPTIMAL:
           LOG(ERROR)
               << "Max flow failed but claimed to have an optimal solution";
-          ABSL_FALLTHROUGH_INTENDED;
+          [[fallthrough]];
         default:
           return BAD_RESULT;
       }

@@ -30,12 +30,16 @@
 #include "absl/strings/str_join.h"
 #include "ortools/base/helpers.h"
 #include "ortools/base/options.h"
-#include "ortools/linear_solver/gurobi_util.h"
 #include "ortools/linear_solver/linear_solver.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/linear_solver/model_exporter.h"
+#if defined(USE_GLOP)
 #include "ortools/linear_solver/proto_solver/glop_proto_solver.h"
+#endif  // defined(USE_GLOP)
+#if defined(USE_GUROBI)
+#include "ortools/linear_solver/gurobi_util.h"
 #include "ortools/linear_solver/proto_solver/gurobi_proto_solver.h"
+#endif  // defined(USE_GUROBI)
 #include "ortools/linear_solver/proto_solver/sat_proto_solver.h"
 #include "ortools/linear_solver/solve_mp_model.h"
 #if defined(USE_SCIP)
@@ -528,40 +532,44 @@ ModelSolverHelper::ModelSolverHelper(const std::string& solver_name)
 
 bool ModelSolverHelper::SolverIsSupported() const {
   if (!solver_type_.has_value()) return false;
+#if defined(USE_GLOP)
   if (solver_type_.value() == MPModelRequest::GLOP_LINEAR_PROGRAMMING) {
     return true;
   }
-#ifdef USE_PDLP
+#endif  // defined(USE_GLOP)
+#if defined(USE_PDLP)
   if (solver_type_.value() == MPModelRequest::PDLP_LINEAR_PROGRAMMING) {
     return true;
   }
-#endif  // USE_PDLP
+#endif  // defined(USE_PDLP)
   if (solver_type_.value() == MPModelRequest::SAT_INTEGER_PROGRAMMING) {
     return true;
   }
-#ifdef USE_SCIP
+#if defined(USE_SCIP)
   if (solver_type_.value() == MPModelRequest::SCIP_MIXED_INTEGER_PROGRAMMING) {
     return true;
   }
-#endif  // USE_SCIP
-#ifdef USE_HIGHS
+#endif  // defined(USE_SCIP)
+#if defined(USE_HIGHS)
   if (solver_type_.value() == MPModelRequest::HIGHS_LINEAR_PROGRAMMING ||
       solver_type_.value() == MPModelRequest::HIGHS_MIXED_INTEGER_PROGRAMMING) {
     return true;
   }
-#endif  // USE_HIGHS
+#endif  // defined(USE_HIGHS)
+#if defined(USE_GUROBI)
   if (solver_type_.value() ==
           MPModelRequest::GUROBI_MIXED_INTEGER_PROGRAMMING ||
       solver_type_.value() == MPModelRequest::GUROBI_LINEAR_PROGRAMMING) {
     return GurobiIsCorrectlyInstalled();
   }
+#endif  // defined(USE_GUROBI)
   return false;
 }
 
 void ModelSolverHelper::Solve(const ModelBuilderHelper& model) {
   response_.reset();
   if (!solver_type_.has_value()) {
-    response_->set_status(
+    response_.emplace().set_status(
         MPSolverResponseStatus::MPSOLVER_SOLVER_TYPE_UNAVAILABLE);
     return;
   }
@@ -577,11 +585,13 @@ void ModelSolverHelper::Solve(const ModelBuilderHelper& model) {
     request.set_solver_specific_parameters(solver_specific_parameters_);
   }
   switch (solver_type_.value()) {
+#if defined(USE_GLOP)
     case MPModelRequest::GLOP_LINEAR_PROGRAMMING: {
       response_ =
           GlopSolveProto(std::move(request), &interrupt_solve_, log_callback_);
       break;
     }
+#endif  // defined(USE_GLOP)
     case MPModelRequest::SAT_INTEGER_PROGRAMMING: {
       response_ = SatSolveProto(std::move(request), &interrupt_solve_,
                                 log_callback_, nullptr);
@@ -601,12 +611,14 @@ void ModelSolverHelper::Solve(const ModelBuilderHelper& model) {
       break;
     }
 #endif  // defined(USE_PDLP)
+#if defined(USE_GUROBI)
     case MPModelRequest::
         GUROBI_LINEAR_PROGRAMMING:  // ABSL_FALLTHROUGH_INTENDED
     case MPModelRequest::GUROBI_MIXED_INTEGER_PROGRAMMING: {
       response_ = GurobiSolveProto(std::move(request));
       break;
     }
+#endif  // defined(USE_GUROBI)
 #if defined(USE_HIGHS)
     case MPModelRequest::HIGHS_LINEAR_PROGRAMMING:  // ABSL_FALLTHROUGH_INTENDED
     case MPModelRequest::HIGHS_MIXED_INTEGER_PROGRAMMING: {
@@ -616,7 +628,7 @@ void ModelSolverHelper::Solve(const ModelBuilderHelper& model) {
     }
 #endif  // defined(USE_HIGHS)
     default: {
-      response_->set_status(
+      response_.emplace().set_status(
           MPSolverResponseStatus::MPSOLVER_SOLVER_TYPE_UNAVAILABLE);
     }
   }

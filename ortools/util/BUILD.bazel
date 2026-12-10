@@ -16,6 +16,7 @@ load("@protobuf//bazel:java_proto_library.bzl", "java_proto_library")
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
 load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
 load("@rules_go//proto:def.bzl", "go_proto_library")
+load("//bazel:compilation_flags.bzl", "FP_ROUNDING_CODE")
 load("//bazel:or_cc_rules.bzl", "or_cc_binary", "or_cc_library", "or_cc_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -64,7 +65,8 @@ or_cc_library(
     srcs = ["bitset.cc"],
     hdrs = ["bitset.h"],
     deps = [
-        "@abseil-cpp//absl/flags:flag",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/log:check",
     ],
 )
@@ -73,7 +75,9 @@ or_cc_library(
     name = "cached_log",
     srcs = ["cached_log.cc"],
     hdrs = ["cached_log.h"],
-    deps = ["@abseil-cpp//absl/log:check"],
+    deps = [
+        "@abseil-cpp//absl/log:check",
+    ],
 )
 
 or_cc_library(
@@ -89,10 +93,9 @@ or_cc_library(
     name = "saturated_arithmetic",
     hdrs = ["saturated_arithmetic.h"],
     deps = [
-        ":bitset",
         "//ortools/base:types",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/numeric:bits",
     ],
 )
 
@@ -162,7 +165,6 @@ or_cc_library(
     srcs = ["stats.cc"],
     hdrs = ["stats.h"],
     deps = [
-        "//ortools/base:timer",
         "//ortools/port:sysinfo",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/log",
@@ -236,14 +238,11 @@ or_cc_library(
     # -frounding-math is needed for code that uses IEEE-754 rounding modes.
     # You must also set this flag if you depend on this target and use its methods related to
     # IEEE-754 rounding modes.
-    copts = select({
-        "@rules_cc//cc/compiler:clang": ["-frounding-math"],
-        "@rules_cc//cc/compiler:gcc": ["-frounding-math"],
-        "//conditions:default": [],
-    }),
+    copts = FP_ROUNDING_CODE,
     deps = [
         ":bitset",
         ":full_precision_inequalities",
+        ":saturated_arithmetic",
         "//ortools/base:types",
         "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/log:check",
@@ -310,8 +309,8 @@ or_cc_library(
     name = "range_minimum_query",
     hdrs = ["range_minimum_query.h"],
     deps = [
-        ":bitset",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/numeric:bits",
     ],
 )
 
@@ -502,7 +501,6 @@ or_cc_library(
     deps = [
         "//ortools/base:base_export",
         "//ortools/base:status_builder",
-        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
@@ -642,7 +640,6 @@ or_cc_binary(
     deps = [
         ":flat_matrix",
         ":random_engine",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/log:check",
         "@google_benchmark//:benchmark_main",
     ],
@@ -744,9 +741,9 @@ or_cc_test(
     deps = [
         ":fp_utils",
         ":fp_utils_testing",
+        ":full_precision_inequalities",
         "//ortools/base:gmock_main",
         "//ortools/base:types",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/random",
         "@abseil-cpp//absl/random:distributions",
@@ -759,7 +756,7 @@ or_cc_test(
     size = "small",
     srcs = ["time_limit_test.cc"],
     flaky = 1,  # 2014-05-21: 102 failures over 10000 runs (forge, fastbuild).
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: flaky
     deps = [
         ":testing_utils",
         ":time_limit",
@@ -926,7 +923,7 @@ or_cc_library(
 or_cc_test(
     name = "random_subset_test",
     srcs = ["random_subset_test.cc"],
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (79.6s)
     deps = [
         ":random_engine",
         ":random_subset",
@@ -1000,11 +997,10 @@ or_cc_library(
     deps = [
         "//ortools/base:types",
         "//ortools/port:attributes",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/container:inlined_vector",
-        "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/numeric:bits",
         "@abseil-cpp//absl/numeric:int128",
         "@abseil-cpp//absl/types:span",
     ],
@@ -1020,6 +1016,7 @@ or_cc_library(
         ":logging",
         "//ortools/base:status_builder",
         "//ortools/linear_solver:linear_solver_cc_proto",
+        "//ortools/sat:mip_model_cc_proto",
         "//ortools/sat:mp_model_wrapper",
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/log",
@@ -1037,11 +1034,13 @@ or_cc_test(
     name = "mp_model_solution_checker_test",
     srcs = ["mp_model_solution_checker_test.cc"],
     deps = [
+        ":full_precision_inequalities",
         ":logging",
         ":mp_model_solution_checker",
         "//ortools/base:gmock_main",
         "//ortools/base:parse_text_proto",
         "//ortools/linear_solver:linear_solver_cc_proto",
+        "//ortools/sat:mip_model_cc_proto",
         "//ortools/sat:mp_model_wrapper",
         "@abseil-cpp//absl/status",
     ],
@@ -1050,7 +1049,7 @@ or_cc_test(
 or_cc_test(
     name = "full_precision_inequalities_test",
     srcs = ["full_precision_inequalities_test.cc"],
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (30.2s)
     deps = [
         ":full_precision_inequalities",
         "//ortools/base:gmock_main",
@@ -1092,7 +1091,6 @@ or_cc_test(
         ":bitset",
         ":strong_integers",
         "//ortools/base:gmock_main",
-        "//ortools/base:log_severity",
         "//ortools/base:stl_util",
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/container:flat_hash_set",
@@ -1168,7 +1166,6 @@ or_cc_test(
         "//ortools/base:gmock_main",
         "//ortools/base:log_severity",
         "//ortools/base:types",
-        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/numeric:int128",
         "@abseil-cpp//absl/random:distributions",
         "@abseil-cpp//absl/types:span",
@@ -1245,7 +1242,6 @@ or_cc_binary(
     deps = [
         ":bitset",
         ":range_minimum_query",
-        "@abseil-cpp//absl/container:fixed_array",
         "@google_benchmark//:benchmark_main",
     ],
 )
@@ -1266,7 +1262,7 @@ or_cc_test(
     name = "sort_test",
     size = "large",
     srcs = ["sort_test.cc"],
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (159.3s)
     deps = [
         ":sort",
         "//ortools/base:gmock_main",
@@ -1319,7 +1315,6 @@ or_cc_test(
         ":random_subset",
         "//ortools/base:gmock_main",
         "//ortools/base:types",
-        "@abseil-cpp//absl/base",
         "@abseil-cpp//absl/base:no_destructor",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
@@ -1361,7 +1356,7 @@ or_cc_test(
 or_cc_test(
     name = "fixed_shape_binary_tree_test",
     srcs = ["fixed_shape_binary_tree_test.cc"],
-    tags = ["noci"],
+    tags = ["oss:no_ci"],  # Disabled on OSS CI: too long (169.0s)
     deps = [
         ":fixed_shape_binary_tree",
         "//ortools/base:gmock_main",

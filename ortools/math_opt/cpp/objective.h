@@ -104,7 +104,6 @@ class Objective final : public ModelStorageItem {
   std::string ToString() const;
 
   friend inline bool operator==(const Objective& lhs, const Objective& rhs);
-  friend inline bool operator!=(const Objective& lhs, const Objective& rhs);
   template <typename H>
   friend H AbslHashValue(H h, const Objective& objective);
   friend std::ostream& operator<<(std::ostream& ostr,
@@ -196,10 +195,6 @@ bool Objective::is_coefficient_nonzero(const Variable first_variable,
 
 bool operator==(const Objective& lhs, const Objective& rhs) {
   return lhs.id_ == rhs.id_ && lhs.storage() == rhs.storage();
-}
-
-bool operator!=(const Objective& lhs, const Objective& rhs) {
-  return !(lhs == rhs);
 }
 
 template <typename H>

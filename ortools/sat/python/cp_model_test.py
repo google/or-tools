@@ -457,31 +457,85 @@ class CpModelTest(absltest.TestCase):
         x = model.new_int_var(-10, 10, "x")
         y = model.new_int_var(-10, 10, "y")
         b = model.new_bool_var("b")
-        model.add_linear_constraint(x + 2 * y, 0, 10).only_enforce_if(b.negated())
+        ct = model.add_linear_constraint(x + 2 * y, 0, 10)
+        self.assertIs(ct.only_enforce_if(b.negated()), ct)
         model.minimize(y)
         self.assertLen(model.proto.constraints, 1)
         self.assertEqual(-3, model.proto.constraints[0].enforcement_literal[0])
         c = model.new_bool_var("c")
-        model.add_linear_constraint(x + 4 * y, 0, 10).only_enforce_if([b, c])
+        ct = model.add_linear_constraint(x + 4 * y, 0, 10)
+        self.assertIs(ct.only_enforce_if([b, c]), ct)
         self.assertLen(model.proto.constraints, 2)
         self.assertEqual(2, model.proto.constraints[1].enforcement_literal[0])
         self.assertEqual(3, model.proto.constraints[1].enforcement_literal[1])
-        model.add_linear_constraint(x + 5 * y, 0, 10).only_enforce_if(c.negated(), b)
+        ct = model.add_linear_constraint(x + 5 * y, 0, 10)
+        self.assertIs(ct.only_enforce_if(c.negated(), b), ct)
         self.assertLen(model.proto.constraints, 3)
         self.assertEqual(-4, model.proto.constraints[2].enforcement_literal[0])
         self.assertEqual(2, model.proto.constraints[2].enforcement_literal[1])
-        model.add_linear_constraint(x + 4 * y, 0, 10).only_enforce_if([b, c, False])
+        ct = model.add_linear_constraint(x + 4 * y, 0, 10)
+        self.assertIs(ct.only_enforce_if([b, c, False]), ct)
         self.assertLen(model.proto.constraints, 4)
         self.assertEqual(2, model.proto.constraints[3].enforcement_literal[0])
         self.assertEqual(3, model.proto.constraints[3].enforcement_literal[1])
         self.assertEqual(4, model.proto.constraints[3].enforcement_literal[2])
-        model.add_linear_constraint(x + 5 * y, 0, 10).only_enforce_if(
-            c.negated(), b, np.True_
-        )
+        ct = model.add_linear_constraint(x + 5 * y, 0, 10)
+        self.assertIs(ct.only_enforce_if(c.negated(), b, np.True_), ct)
         self.assertLen(model.proto.constraints, 5)
         self.assertEqual(-4, model.proto.constraints[4].enforcement_literal[0])
         self.assertEqual(2, model.proto.constraints[4].enforcement_literal[1])
         self.assertEqual(5, model.proto.constraints[4].enforcement_literal[2])
+
+        ct = model.add(x == y)
+        self.assertIs(ct.only_enforce_if(), ct)
+        self.assertIs(ct.only_enforce_if([]), ct)
+        self.assertIs(ct.only_enforce_if(()), ct)
+        self.assertEqual(list(ct.proto.enforcement_literal), [])
+        self.assertIs(ct.only_enforce_if(literal=True), ct)
+        self.assertIs(ct.only_enforce_if(False), ct)
+        self.assertIs(ct.only_enforce_if(np.True_), ct)
+        self.assertIs(ct.only_enforce_if(np.False_), ct)
+        self.assertIs(ct.only_enforce_if(1), ct)
+        self.assertIs(ct.only_enforce_if(0), ct)
+        self.assertIs(ct.only_enforce_if(-1), ct)
+        self.assertIs(ct.only_enforce_if(-2), ct)
+        self.assertEqual(list(ct.proto.enforcement_literal), [5, 4] * 4)
+        self.assertIs(ct.only_enforce_if(literals=(b, ~c, np.True_, 0)), ct)
+        self.assertEqual(list(ct.proto.enforcement_literal)[-4:], [2, -4, 5, 4])
+        self.assertIs(ct.only_enforce_if(b, ~c).with_name("enforced"), ct)
+        self.assertEqual(ct.name, "enforced")
+
+        ct = model.add(x == y)
+        self.assertIs(ct.OnlyEnforceIf(), ct)
+        self.assertIs(ct.OnlyEnforceIf([]), ct)
+        self.assertIs(ct.OnlyEnforceIf(()), ct)
+        self.assertEqual(list(ct.proto.enforcement_literal), [])
+        self.assertIs(ct.OnlyEnforceIf(b), ct)
+        self.assertIs(ct.OnlyEnforceIf(~c), ct)
+        self.assertIs(ct.OnlyEnforceIf(True), ct)
+        self.assertIs(ct.OnlyEnforceIf(np.False_), ct)
+        self.assertIs(ct.OnlyEnforceIf(1), ct)
+        self.assertIs(ct.OnlyEnforceIf(-2), ct)
+        self.assertIs(ct.OnlyEnforceIf([b, ~c, np.True_, 0]), ct)
+        self.assertIs(ct.OnlyEnforceIf((b, ~c, True, np.False_)), ct)
+        self.assertIs(ct.OnlyEnforceIf(b, ~c, -1, False).with_name("legacy"), ct)
+        self.assertEqual(ct.name, "legacy")
+        self.assertEqual(
+            list(ct.proto.enforcement_literal),
+            [2, -4, 5, 4, 5, 4] + [2, -4, 5, 4] * 3,
+        )
+        with self.assertRaises(TypeError):
+            ct.only_enforce_if(2)
+        with self.assertRaises(TypeError):
+            ct.only_enforce_if([2])
+        with self.assertRaises(TypeError):
+            ct.only_enforce_if(b, 2)
+        with self.assertRaises(TypeError):
+            ct.OnlyEnforceIf(2)
+        with self.assertRaises(TypeError):
+            ct.OnlyEnforceIf([2])
+        with self.assertRaises(TypeError):
+            ct.OnlyEnforceIf(b, 2)
 
     def test_names(self) -> None:
         model = cp_model.CpModel()
@@ -1015,6 +1069,39 @@ class CpModelTest(absltest.TestCase):
         self.assertLen(model.proto.constraints, 1)
         self.assertLen(model.proto.constraints[0].inverse.f_direct, 5)
         self.assertLen(model.proto.constraints[0].inverse.f_inverse, 5)
+
+    def test_reservoir_constraint_numpy_times(self) -> None:
+        times = np.array([0, 1], dtype=np.int64)
+
+        model = cp_model.CpModel()
+        model.add_reservoir_constraint(times, [1, -1], -1, 1)
+        self.assertLen(model.proto.constraints, 1)
+        self.assertEqual(cp_model.OPTIMAL, cp_model.CpSolver().solve(model))
+
+        model_with_active = cp_model.CpModel()
+        actives = [model_with_active.new_bool_var(f"a{i}") for i in range(2)]
+        model_with_active.add_reservoir_constraint_with_active(
+            times, [1, -1], actives, -1, 1
+        )
+        self.assertLen(model_with_active.proto.constraints, 1)
+        self.assertEqual(cp_model.OPTIMAL, cp_model.CpSolver().solve(model_with_active))
+
+    def test_element_and_automaton_numpy_arrays(self) -> None:
+        model = cp_model.CpModel()
+        index = model.new_int_var(0, 2, "index")
+        target = model.new_int_var(0, 10, "target")
+        values = np.array([3, 7, 9], dtype=np.int64)
+        model.add_element(index, values, target)
+        model.add(index == 1)
+        solver = cp_model.CpSolver()
+        self.assertEqual(cp_model.OPTIMAL, solver.solve(model))
+        self.assertEqual(7, solver.value(target))
+
+        model2 = cp_model.CpModel()
+        x = [model2.new_int_var(0, 1, f"x{i}") for i in range(2)]
+        final_states = np.array([1, 2], dtype=np.int64)
+        model2.add_automaton(x, 0, final_states, [(0, 0, 1), (1, 1, 2)])
+        self.assertEqual(cp_model.OPTIMAL, cp_model.CpSolver().solve(model2))
 
     def test_max_equality(self) -> None:
         model = cp_model.CpModel()
@@ -1733,7 +1820,7 @@ class CpModelTest(absltest.TestCase):
         solver.parameters.linearization_level = 2
         status = solver.solve(model)
         self.assertEqual(cp_model.OPTIMAL, status)
-        self.assertEqual(2.6, best_bound_callback.best_bound)
+        self.assertAlmostEqual(2.6, best_bound_callback.best_bound, delta=1e-6)
 
     def test_value(self) -> None:
         model = cp_model.CpModel()
@@ -2664,6 +2751,91 @@ TRFM"""
         self.assertEqual(e3.int_offset, 0)
         self.assertEqual(e3.double_offset, 1.5)
         self.assertEqual(e3.num_exprs, 5)
+
+    def test_iadd_does_not_mutate_shared_expressions(self) -> None:
+        model = cp_model.CpModel()
+        x = [model.new_int_var(0, 10, f"x{i}") for i in range(5)]
+
+        # C++ sharing: expr holds a shared_ptr to expr1.
+        expr1 = x[0] + x[1]
+        expr2 = x[2] + x[3]
+        expr = expr1 + expr2
+        expr_str = str(cp_model.FlatIntExpr(expr))
+        expr1 += 3 * x[4]
+        self.assertEqual(str(cp_model.FlatIntExpr(expr)), expr_str)
+        self.assertEqual(str(cp_model.FlatIntExpr(expr1)), "(x0 + x1 + 3 * x4)")
+
+        # Same for -= and float +=.
+        expr3 = expr1 + x[2]
+        expr3_str = str(cp_model.FlatIntExpr(expr3))
+        expr1 -= 2 * x[4]
+        self.assertEqual(str(cp_model.FlatIntExpr(expr3)), expr3_str)
+        self.assertEqual(str(cp_model.FlatIntExpr(expr1)), "(x0 + x1 + x4)")
+
+        expr4 = expr1 + x[3]
+        expr4_str = str(cp_model.FlatIntExpr(expr4))
+        expr1 += 1.5
+        self.assertEqual(str(cp_model.FlatIntExpr(expr4)), expr4_str)
+        self.assertEqual(str(cp_model.FlatFloatExpr(expr1)), "(x0 + x1 + x4 + 1.5)")
+
+        # Non-in-place addition on a named variable must not mutate it.
+        base = x[0] + x[1]
+        derived = base + x[2]
+        self.assertIsNot(derived, base)
+        self.assertEqual(str(cp_model.FlatIntExpr(base)), "(x0 + x1)")
+        self.assertEqual(str(cp_model.FlatIntExpr(derived)), "(x0 + x1 + x2)")
+
+        # Python aliasing: alias and a point to the same PyObject.
+        a = x[0] + x[1]
+        alias = a
+        a += 3 * x[2]
+        self.assertIsNot(a, alias)
+        self.assertEqual(str(cp_model.FlatIntExpr(alias)), "(x0 + x1)")
+        self.assertEqual(str(cp_model.FlatIntExpr(a)), "(x0 + x1 + 3 * x2)")
+
+        # Container aliasing.
+        arr = [x[0] + x[1]]
+        arr_id = id(arr[0])
+        arr[0] += x[2]
+        self.assertEqual(id(arr[0]), arr_id)
+        self.assertEqual(str(cp_model.FlatIntExpr(arr[0])), "(x0 + x1 + x2)")
+        arr_alias = arr[0]
+        arr[0] += x[3]
+        self.assertEqual(str(cp_model.FlatIntExpr(arr_alias)), "(x0 + x1 + x2)")
+        self.assertEqual(str(cp_model.FlatIntExpr(arr[0])), "(x0 + x1 + x2 + x3)")
+
+        # Exclusive ownership: += mutates in place.
+        exclusive = x[0] + x[1]
+        exclusive_id = id(exclusive)
+        exclusive += 3 * x[2]
+        self.assertEqual(id(exclusive), exclusive_id)
+        self.assertEqual(str(cp_model.FlatIntExpr(exclusive)), "(x0 + x1 + 3 * x2)")
+
+    def test_sum_in_for_loop(self) -> None:
+        model = cp_model.CpModel()
+        x = [model.new_int_var(0, 10, f"x{i}") for i in range(5)]
+        e1 = sum(x)
+        e1_str = str(e1)
+        for v in x:
+            s = sum(z for z in x)
+            self.assertEqual(str(s), e1_str)
+            _ = e1 + v
+            _ = 1 + e1
+            _ = e1 - v
+        self.assertEqual(str(e1), e1_str)
+
+    def test_sum_in_exception(self) -> None:
+        model = cp_model.CpModel()
+        x = [model.new_int_var(0, 10, f"x{i}") for i in range(5)]
+        e1 = sum(x)
+        e1_str = str(e1)
+        try:
+            raise ValueError("test")
+        except ValueError:
+            s_in_except = str(sum(z for z in x))
+            _ = e1 + x[0]
+        self.assertEqual(s_in_except, e1_str)
+        self.assertEqual(str(e1), e1_str)
 
     def test_large_sum(self) -> None:
         model = cp_model.CpModel()

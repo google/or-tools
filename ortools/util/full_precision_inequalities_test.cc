@@ -13,6 +13,7 @@
 
 #include "ortools/util/full_precision_inequalities.h"
 
+#include <algorithm>
 #include <cmath>
 #include <compare>
 #include <cstdint>
@@ -1026,6 +1027,1030 @@ INSTANTIATE_TEST_SUITE_P(
             .expected_bounds = {std::nullopt,
                                 std::numeric_limits<int64_t>::min()}}));
 
+struct SumBoundsIntIntTestCase {
+  int64_t a;
+  int64_t b;
+  std::pair<double, double> expected_bounds;
+};
+
+using SumBoundsIntIntTest = testing::TestWithParam<SumBoundsIntIntTestCase>;
+
+TEST_P(SumBoundsIntIntTest, BoundsMatchExpectedAndTightSum) {
+  const auto param = GetParam();
+  EXPECT_EQ(SumBounds(param.a, param.b), param.expected_bounds);
+  EXPECT_EQ(SumBounds(param.b, param.a), param.expected_bounds);
+  EXPECT_EQ(SumBounds(param.a, param.b),
+            TightSum().Add(param.a).Add(param.b).TightBounds());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, SumBoundsIntIntTest,
+    testing::Values(
+        SumBoundsIntIntTestCase{.a = 0, .b = 0, .expected_bounds = {0.0, 0.0}},
+        SumBoundsIntIntTestCase{.a = 0, .b = 7, .expected_bounds = {7.0, 7.0}},
+        SumBoundsIntIntTestCase{
+            .a = 0, .b = -7, .expected_bounds = {-7.0, -7.0}},
+        SumBoundsIntIntTestCase{.a = 3, .b = 4, .expected_bounds = {7.0, 7.0}},
+        SumBoundsIntIntTestCase{.a = -3, .b = 4, .expected_bounds = {1.0, 1.0}},
+        SumBoundsIntIntTestCase{
+            .a = 3, .b = -4, .expected_bounds = {-1.0, -1.0}},
+        SumBoundsIntIntTestCase{
+            .a = -3, .b = -4, .expected_bounds = {-7.0, -7.0}},
+        SumBoundsIntIntTestCase{
+            .a = 42, .b = -42, .expected_bounds = {0.0, 0.0}},
+        // Precision boundary around 2^53.
+        SumBoundsIntIntTestCase{
+            .a = (int64_t{1} << 53) - 1,
+            .b = 0,
+            .expected_bounds = {std::nextafter(std::ldexp(1.0, 53), 0.0),
+                                std::nextafter(std::ldexp(1.0, 53), 0.0)}},
+        SumBoundsIntIntTestCase{
+            .a = int64_t{1} << 53,
+            .b = 1,
+            .expected_bounds = {std::ldexp(1.0, 53),
+                                std::nextafter(std::ldexp(1.0, 53), kInf)}},
+        SumBoundsIntIntTestCase{
+            .a = -(int64_t{1} << 53),
+            .b = -1,
+            .expected_bounds = {std::nextafter(-std::ldexp(1.0, 53), -kInf),
+                                -std::ldexp(1.0, 53)}},
+        SumBoundsIntIntTestCase{
+            .a = (int64_t{1} << 53) + 1,
+            .b = 1,
+            .expected_bounds = {std::nextafter(std::ldexp(1.0, 53), kInf),
+                                std::nextafter(std::ldexp(1.0, 53), kInf)}},
+        SumBoundsIntIntTestCase{
+            .a = (int64_t{1} << 53) + 1,
+            .b = -1,
+            .expected_bounds = {std::ldexp(1.0, 53), std::ldexp(1.0, 53)}},
+        // Near and past int64_t overflow (exact 65-bit sums in int128).
+        SumBoundsIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = 0,
+            .expected_bounds = {std::nextafter(std::ldexp(1.0, 63), 0.0),
+                                std::ldexp(1.0, 63)}},
+        SumBoundsIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = 0,
+            .expected_bounds = {-std::ldexp(1.0, 63), -std::ldexp(1.0, 63)}},
+        SumBoundsIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = 1,
+            .expected_bounds = {std::ldexp(1.0, 63), std::ldexp(1.0, 63)}},
+        SumBoundsIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = -1,
+            .expected_bounds = {std::nextafter(-std::ldexp(1.0, 63), -kInf),
+                                -std::ldexp(1.0, 63)}},
+        SumBoundsIntIntTestCase{.a = std::numeric_limits<int64_t>::max(),
+                                .b = -std::numeric_limits<int64_t>::max(),
+                                .expected_bounds = {0.0, 0.0}},
+        SumBoundsIntIntTestCase{.a = std::numeric_limits<int64_t>::min(),
+                                .b = std::numeric_limits<int64_t>::max(),
+                                .expected_bounds = {-1.0, -1.0}},
+        SumBoundsIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = std::numeric_limits<int64_t>::max(),
+            .expected_bounds = {std::nextafter(std::ldexp(1.0, 64), 0.0),
+                                std::ldexp(1.0, 64)}},
+        SumBoundsIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = std::numeric_limits<int64_t>::min(),
+            .expected_bounds = {-std::ldexp(1.0, 64), -std::ldexp(1.0, 64)}},
+        SumBoundsIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = std::numeric_limits<int64_t>::min() + 1,
+            .expected_bounds = {-std::ldexp(1.0, 64),
+                                std::nextafter(-std::ldexp(1.0, 64), 0.0)}},
+        SumBoundsIntIntTestCase{
+            .a = int64_t{1} << 62,
+            .b = (int64_t{1} << 62) + 1,
+            .expected_bounds = {std::ldexp(1.0, 63),
+                                std::nextafter(std::ldexp(1.0, 63), kInf)}}));
+
+struct SumBoundsIntDoubleTestCase {
+  int64_t a;
+  double b;
+  std::pair<double, double> expected_bounds;
+};
+
+using SumBoundsIntDoubleTest =
+    testing::TestWithParam<SumBoundsIntDoubleTestCase>;
+
+TEST_P(SumBoundsIntDoubleTest, BoundsMatchExpectedAndTightSum) {
+  const auto param = GetParam();
+  EXPECT_EQ(SumBounds(param.a, param.b), param.expected_bounds);
+  EXPECT_EQ(SumBounds(param.b, param.a), param.expected_bounds);
+  EXPECT_EQ(SumBounds(param.a, param.b),
+            TightSum().Add(param.a).Add(param.b).TightBounds());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, SumBoundsIntDoubleTest,
+    testing::Values(
+        // Zeros (+0.0 and -0.0).
+        SumBoundsIntDoubleTestCase{
+            .a = 0, .b = 0.0, .expected_bounds = {0.0, 0.0}},
+        SumBoundsIntDoubleTestCase{
+            .a = 0, .b = -0.0, .expected_bounds = {0.0, 0.0}},
+        SumBoundsIntDoubleTestCase{
+            .a = 7, .b = -0.0, .expected_bounds = {7.0, 7.0}},
+        SumBoundsIntDoubleTestCase{
+            .a = 0, .b = 1.5, .expected_bounds = {1.5, 1.5}},
+        SumBoundsIntDoubleTestCase{
+            .a = 0,
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<double>::denorm_min(),
+                                std::numeric_limits<double>::denorm_min()}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = 0.0,
+            .expected_bounds = {std::nextafter(std::ldexp(1.0, 63), 0.0),
+                                std::ldexp(1.0, 63)}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = -0.0,
+            .expected_bounds = {-std::ldexp(1.0, 63), -std::ldexp(1.0, 63)}},
+        // Small exact, fractional, and canceling values.
+        SumBoundsIntDoubleTestCase{
+            .a = 3, .b = 1.5, .expected_bounds = {4.5, 4.5}},
+        SumBoundsIntDoubleTestCase{
+            .a = 5, .b = -5.0, .expected_bounds = {0.0, 0.0}},
+        SumBoundsIntDoubleTestCase{
+            .a = 1,
+            .b = std::ldexp(1.0, -52),
+            .expected_bounds = {std::nextafter(1.0, kInf),
+                                std::nextafter(1.0, kInf)}},
+        SumBoundsIntDoubleTestCase{
+            .a = 1,
+            .b = std::ldexp(1.0, -53),
+            .expected_bounds = {1.0, std::nextafter(1.0, kInf)}},
+        SumBoundsIntDoubleTestCase{
+            .a = 1,
+            .b = -std::ldexp(1.0, -53),
+            .expected_bounds = {std::nextafter(1.0, 0.0),
+                                std::nextafter(1.0, 0.0)}},
+        SumBoundsIntDoubleTestCase{
+            .a = 1,
+            .b = -std::ldexp(1.0, -54),
+            .expected_bounds = {std::nextafter(1.0, 0.0), 1.0}},
+        SumBoundsIntDoubleTestCase{
+            .a = 1,
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {1.0, std::nextafter(1.0, kInf)}},
+        SumBoundsIntDoubleTestCase{
+            .a = 1,
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::nextafter(1.0, 0.0), 1.0}},
+        // Boundary between b_term.exponent == -52 (|b| == 1.0) and -53
+        // (|b| < 1.0).
+        SumBoundsIntDoubleTestCase{
+            .a = (int64_t{1} << 53) + 1,
+            .b = -1.0,
+            .expected_bounds = {std::ldexp(1.0, 53), std::ldexp(1.0, 53)}},
+        SumBoundsIntDoubleTestCase{
+            .a = (int64_t{1} << 53) + 1,
+            .b = 1.0,
+            .expected_bounds = {std::nextafter(std::ldexp(1.0, 53), kInf),
+                                std::nextafter(std::ldexp(1.0, 53), kInf)}},
+        SumBoundsIntDoubleTestCase{
+            .a = (int64_t{1} << 53) + 1,
+            .b = -std::nextafter(1.0, 0.0),
+            .expected_bounds = {std::ldexp(1.0, 53),
+                                std::nextafter(std::ldexp(1.0, 53), kInf)}},
+        SumBoundsIntDoubleTestCase{
+            .a = (int64_t{1} << 53) + 1,
+            .b = std::nextafter(1.0, 0.0),
+            .expected_bounds = {std::ldexp(1.0, 53),
+                                std::nextafter(std::ldexp(1.0, 53), kInf)}},
+        SumBoundsIntDoubleTestCase{
+            .a = -(int64_t{1} << 53) - 1,
+            .b = 1.0,
+            .expected_bounds = {-std::ldexp(1.0, 53), -std::ldexp(1.0, 53)}},
+        SumBoundsIntDoubleTestCase{
+            .a = -(int64_t{1} << 53) - 1,
+            .b = std::nextafter(1.0, 0.0),
+            .expected_bounds = {std::nextafter(-std::ldexp(1.0, 53), -kInf),
+                                -std::ldexp(1.0, 53)}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = 1.0,
+            .expected_bounds = {std::ldexp(1.0, 63), std::ldexp(1.0, 63)}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = std::nextafter(1.0, 0.0),
+            .expected_bounds = {std::nextafter(std::ldexp(1.0, 63), 0.0),
+                                std::ldexp(1.0, 63)}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::nextafter(std::ldexp(1.0, 63), 0.0),
+                                std::ldexp(1.0, 63)}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = -1.0,
+            .expected_bounds = {std::nextafter(-std::ldexp(1.0, 63), -kInf),
+                                -std::ldexp(1.0, 63)}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = 1.0,
+            .expected_bounds = {-std::ldexp(1.0, 63),
+                                std::nextafter(-std::ldexp(1.0, 63), 0.0)}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::nextafter(-std::ldexp(1.0, 63), -kInf),
+                                -std::ldexp(1.0, 63)}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {-std::ldexp(1.0, 63),
+                                std::nextafter(-std::ldexp(1.0, 63), 0.0)}},
+        // Cancellation at exponent in [0, 64].
+        SumBoundsIntDoubleTestCase{.a = std::numeric_limits<int64_t>::min(),
+                                   .b = std::ldexp(1.0, 63),
+                                   .expected_bounds = {0.0, 0.0}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = -std::ldexp(1.0, 63),
+            .expected_bounds = {-std::ldexp(1.0, 64), -std::ldexp(1.0, 64)}},
+        SumBoundsIntDoubleTestCase{.a = std::numeric_limits<int64_t>::max(),
+                                   .b = -std::ldexp(1.0, 63),
+                                   .expected_bounds = {-1.0, -1.0}},
+        // Boundary between b_term.exponent == 64 (2^116) and 65 (2^117).
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = std::ldexp(1.0, 116),
+            .expected_bounds = {std::nextafter(std::ldexp(1.0, 116), 0.0),
+                                std::nextafter(std::ldexp(1.0, 116), 0.0)}},
+        SumBoundsIntDoubleTestCase{
+            .a = -std::numeric_limits<int64_t>::max(),
+            .b = std::ldexp(1.0, 116),
+            .expected_bounds = {std::nextafter(std::ldexp(1.0, 116), 0.0),
+                                std::ldexp(1.0, 116)}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = std::ldexp(1.0, 117),
+            .expected_bounds = {std::nextafter(std::ldexp(1.0, 117), 0.0),
+                                std::ldexp(1.0, 117)}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = -std::ldexp(1.0, 117),
+            .expected_bounds = {-std::ldexp(1.0, 117),
+                                std::nextafter(-std::ldexp(1.0, 117), 0.0)}},
+        SumBoundsIntDoubleTestCase{
+            .a = 1,
+            .b = std::ldexp(1.0, 117),
+            .expected_bounds = {std::ldexp(1.0, 117),
+                                std::nextafter(std::ldexp(1.0, 117), kInf)}},
+        // Overflow boundaries at +/-DBL_MAX.
+        SumBoundsIntDoubleTestCase{
+            .a = 1,
+            .b = std::numeric_limits<double>::max(),
+            .expected_bounds = {std::numeric_limits<double>::max(), kInf}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = std::numeric_limits<double>::max(),
+            .expected_bounds = {std::numeric_limits<double>::max(), kInf}},
+        SumBoundsIntDoubleTestCase{
+            .a = -1,
+            .b = std::numeric_limits<double>::max(),
+            .expected_bounds = {std::nextafter(
+                                    std::numeric_limits<double>::max(), 0.0),
+                                std::numeric_limits<double>::max()}},
+        SumBoundsIntDoubleTestCase{
+            .a = -1,
+            .b = -std::numeric_limits<double>::max(),
+            .expected_bounds = {-kInf, -std::numeric_limits<double>::max()}},
+        SumBoundsIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = -std::numeric_limits<double>::max(),
+            .expected_bounds = {-kInf, -std::numeric_limits<double>::max()}},
+        SumBoundsIntDoubleTestCase{
+            .a = 1,
+            .b = -std::numeric_limits<double>::max(),
+            .expected_bounds = {
+                -std::numeric_limits<double>::max(),
+                std::nextafter(-std::numeric_limits<double>::max(), 0.0)}}));
+
+struct SumBoundsDoubleDoubleTestCase {
+  double a;
+  double b;
+  std::pair<double, double> expected_bounds;
+};
+
+using SumBoundsDoubleDoubleTest =
+    testing::TestWithParam<SumBoundsDoubleDoubleTestCase>;
+
+TEST_P(SumBoundsDoubleDoubleTest, BoundsMatchExpectedAndTightSum) {
+  const auto param = GetParam();
+  EXPECT_EQ(SumBounds(param.a, param.b), param.expected_bounds);
+  EXPECT_EQ(SumBounds(param.b, param.a), param.expected_bounds);
+  EXPECT_EQ(SumBounds(param.a, param.b),
+            TightSum().Add(param.a).Add(param.b).TightBounds());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, SumBoundsDoubleDoubleTest,
+    testing::Values(
+        // Zeros (+0.0 and -0.0) and exact cancellation.
+        SumBoundsDoubleDoubleTestCase{
+            .a = 0.0, .b = 0.0, .expected_bounds = {0.0, 0.0}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = -0.0, .b = -0.0, .expected_bounds = {0.0, 0.0}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = -0.0, .b = 3.5, .expected_bounds = {3.5, 3.5}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = 1.0, .b = -1.0, .expected_bounds = {0.0, 0.0}},
+        SumBoundsDoubleDoubleTestCase{.a = std::numeric_limits<double>::max(),
+                                      .b = -std::numeric_limits<double>::max(),
+                                      .expected_bounds = {0.0, 0.0}},
+        // Subnormals and normal transition.
+        SumBoundsDoubleDoubleTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {2.0 * std::numeric_limits<double>::denorm_min(),
+                                2.0 *
+                                    std::numeric_limits<double>::denorm_min()}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {0.0, 0.0}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = std::nextafter(std::numeric_limits<double>::min(), 0.0),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<double>::min(),
+                                std::numeric_limits<double>::min()}},
+        // Exact vs rounded up vs rounded down around binade edges.
+        SumBoundsDoubleDoubleTestCase{
+            .a = 1.0,
+            .b = std::ldexp(1.0, -52),
+            .expected_bounds = {std::nextafter(1.0, kInf),
+                                std::nextafter(1.0, kInf)}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = 1.0,
+            .b = std::ldexp(1.0, -53),
+            .expected_bounds = {1.0, std::nextafter(1.0, kInf)}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = 1.0,
+            .b = std::ldexp(1.0, -53) + std::ldexp(1.0, -54),
+            .expected_bounds = {1.0, std::nextafter(1.0, kInf)}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = 1.0,
+            .b = -std::ldexp(1.0, -53),
+            .expected_bounds = {std::nextafter(1.0, 0.0),
+                                std::nextafter(1.0, 0.0)}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = 1.0,
+            .b = -std::ldexp(1.0, -54),
+            .expected_bounds = {std::nextafter(1.0, 0.0), 1.0}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = 1.0,
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {1.0, std::nextafter(1.0, kInf)}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = 1.0,
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::nextafter(1.0, 0.0), 1.0}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = 1.0 + std::ldexp(1.0, -52),
+            .b = 1.0 - std::ldexp(1.0, -53),
+            .expected_bounds = {2.0, std::nextafter(2.0, kInf)}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = 1.0 + std::ldexp(1.0, -52),
+            .b = 1.0 - 3.0 * std::ldexp(1.0, -53),
+            .expected_bounds = {std::nextafter(2.0, 0.0), 2.0}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 53),
+            .b = 0.5,
+            .expected_bounds = {-std::ldexp(1.0, 53),
+                                std::nextafter(-std::ldexp(1.0, 53), 0.0)}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = 0.1,
+            .b = 0.2,
+            .expected_bounds = {std::nextafter(0.1 + 0.2, 0.0), 0.1 + 0.2}},
+        // Overflow and near-overflow around +/-DBL_MAX.
+        SumBoundsDoubleDoubleTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<double>::max(), kInf}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = std::ldexp(1.0, 970),
+            .expected_bounds = {std::numeric_limits<double>::max(), kInf}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = std::numeric_limits<double>::max(),
+            .expected_bounds = {std::numeric_limits<double>::max(), kInf}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::nextafter(
+                                    std::numeric_limits<double>::max(), 0.0),
+                                std::numeric_limits<double>::max()}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = -std::ldexp(1.0, 971),
+            .expected_bounds =
+                {std::nextafter(std::numeric_limits<double>::max(), 0.0),
+                 std::nextafter(std::numeric_limits<double>::max(), 0.0)}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = -std::numeric_limits<double>::max(),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {-kInf, -std::numeric_limits<double>::max()}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = -std::numeric_limits<double>::max(),
+            .b = -std::numeric_limits<double>::max(),
+            .expected_bounds = {-kInf, -std::numeric_limits<double>::max()}},
+        SumBoundsDoubleDoubleTestCase{
+            .a = -std::numeric_limits<double>::max(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {
+                -std::numeric_limits<double>::max(),
+                std::nextafter(-std::numeric_limits<double>::max(), 0.0)}}));
+
+TEST(SumBoundsTest, NormalizesNegativeZeroToPositiveZero) {
+  for (const auto [lb, ub] :
+       {SumBounds(-0.0, -0.0), SumBounds(-0.0, 0.0), SumBounds(0.0, -0.0),
+        SumBounds(int64_t{0}, -0.0), SumBounds(-0.0, int64_t{0}),
+        SumBounds(1.0, -1.0), SumBounds(int64_t{5}, -5.0)}) {
+    EXPECT_EQ(lb, 0.0);
+    EXPECT_EQ(ub, 0.0);
+    EXPECT_FALSE(std::signbit(lb));
+    EXPECT_FALSE(std::signbit(ub));
+  }
+}
+
+struct SumFloorCeilIntIntTestCase {
+  int64_t a;
+  int64_t b;
+  std::pair<std::optional<int64_t>, std::optional<int64_t>> expected_bounds;
+};
+
+using SumFloorCeilIntIntTest =
+    testing::TestWithParam<SumFloorCeilIntIntTestCase>;
+
+TEST_P(SumFloorCeilIntIntTest, FloorAndCeilMatchExpected) {
+  const auto param = GetParam();
+  EXPECT_EQ(SumFloorCeil(param.a, param.b), param.expected_bounds);
+  EXPECT_EQ(SumFloorCeil(param.b, param.a), param.expected_bounds);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, SumFloorCeilIntIntTest,
+    testing::Values(
+        SumFloorCeilIntIntTestCase{.a = 0, .b = 0, .expected_bounds = {0, 0}},
+        SumFloorCeilIntIntTestCase{.a = 0, .b = 7, .expected_bounds = {7, 7}},
+        SumFloorCeilIntIntTestCase{
+            .a = 0, .b = -7, .expected_bounds = {-7, -7}},
+        SumFloorCeilIntIntTestCase{.a = 3, .b = 4, .expected_bounds = {7, 7}},
+        SumFloorCeilIntIntTestCase{.a = -3, .b = 4, .expected_bounds = {1, 1}},
+        SumFloorCeilIntIntTestCase{
+            .a = 3, .b = -4, .expected_bounds = {-1, -1}},
+        SumFloorCeilIntIntTestCase{
+            .a = -3, .b = -4, .expected_bounds = {-7, -7}},
+        SumFloorCeilIntIntTestCase{
+            .a = 42, .b = -42, .expected_bounds = {0, 0}},
+        SumFloorCeilIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = 0,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::numeric_limits<int64_t>::max()}},
+        SumFloorCeilIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = 0,
+            .expected_bounds = {std::numeric_limits<int64_t>::min(),
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilIntIntTestCase{.a = std::numeric_limits<int64_t>::max(),
+                                   .b = -std::numeric_limits<int64_t>::max(),
+                                   .expected_bounds = {0, 0}},
+        SumFloorCeilIntIntTestCase{.a = std::numeric_limits<int64_t>::min(),
+                                   .b = std::numeric_limits<int64_t>::max(),
+                                   .expected_bounds = {-1, -1}},
+        SumFloorCeilIntIntTestCase{.a = std::numeric_limits<int64_t>::min() + 1,
+                                   .b = std::numeric_limits<int64_t>::max(),
+                                   .expected_bounds = {0, 0}},
+        SumFloorCeilIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::max() - 1,
+            .b = 1,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::numeric_limits<int64_t>::max()}},
+        SumFloorCeilIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::min() + 1,
+            .b = -1,
+            .expected_bounds = {std::numeric_limits<int64_t>::min(),
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilIntIntTestCase{
+            .a = -(int64_t{1} << 62),
+            .b = -(int64_t{1} << 62),
+            .expected_bounds = {std::numeric_limits<int64_t>::min(),
+                                std::numeric_limits<int64_t>::min()}},
+        // Overflows above kMaxInt.
+        SumFloorCeilIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = 1,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilIntIntTestCase{
+            .a = int64_t{1} << 62,
+            .b = int64_t{1} << 62,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = std::numeric_limits<int64_t>::max(),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        // Underflows below kMinInt.
+        SumFloorCeilIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = -1,
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::min() + 1,
+            .b = -2,
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilIntIntTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = std::numeric_limits<int64_t>::min(),
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}}));
+
+struct SumFloorCeilIntDoubleTestCase {
+  int64_t a;
+  double b;
+  std::pair<std::optional<int64_t>, std::optional<int64_t>> expected_bounds;
+};
+
+using SumFloorCeilIntDoubleTest =
+    testing::TestWithParam<SumFloorCeilIntDoubleTestCase>;
+
+TEST_P(SumFloorCeilIntDoubleTest, FloorAndCeilMatchExpected) {
+  const auto param = GetParam();
+  EXPECT_EQ(SumFloorCeil(param.a, param.b), param.expected_bounds);
+  EXPECT_EQ(SumFloorCeil(param.b, param.a), param.expected_bounds);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, SumFloorCeilIntDoubleTest,
+    testing::Values(
+        // Zeros (+0.0 and -0.0).
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0, .b = 0.0, .expected_bounds = {0, 0}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0, .b = -0.0, .expected_bounds = {0, 0}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 5, .b = 0.0, .expected_bounds = {5, 5}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = -5, .b = -0.0, .expected_bounds = {-5, -5}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = -0.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::numeric_limits<int64_t>::max()}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = 0.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::min(),
+                                std::numeric_limits<int64_t>::min()}},
+        // Simple integers and fractions.
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0, .b = 0.5, .expected_bounds = {0, 1}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0, .b = -0.5, .expected_bounds = {-1, 0}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 3, .b = 1.5, .expected_bounds = {4, 5}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 3, .b = -1.5, .expected_bounds = {1, 2}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = -3, .b = 1.5, .expected_bounds = {-2, -1}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = -3, .b = -1.5, .expected_bounds = {-5, -4}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 3, .b = 2.0, .expected_bounds = {5, 5}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 3, .b = -2.0, .expected_bounds = {1, 1}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = -3, .b = -2.0, .expected_bounds = {-5, -5}},
+        // Tiny magnitudes (0 < |b| < 1, including subnormals and < 2^-128).
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0,
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {0, 1}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0,
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {-1, 0}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 5,
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {5, 6}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 5,
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {4, 5}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = -5,
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {-5, -4}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = -5,
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {-6, -5}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0, .b = std::ldexp(1.0, -200), .expected_bounds = {0, 1}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0, .b = -std::ldexp(1.0, -200), .expected_bounds = {-1, 0}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0, .b = std::nextafter(1.0, 0.0), .expected_bounds = {0, 1}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0, .b = -std::nextafter(1.0, 0.0), .expected_bounds = {-1, 0}},
+        // High-precision integers (> 53 bits, not representable in double).
+        SumFloorCeilIntDoubleTestCase{.a = (int64_t{1} << 53) + 1,
+                                      .b = -std::ldexp(1.0, 53),
+                                      .expected_bounds = {1, 1}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = (int64_t{1} << 53) + 1,
+            .b = 0.5,
+            .expected_bounds = {(int64_t{1} << 53) + 1,
+                                (int64_t{1} << 53) + 2}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = (int64_t{1} << 53) + 1,
+            .b = -0.5,
+            .expected_bounds = {int64_t{1} << 53, (int64_t{1} << 53) + 1}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = -((int64_t{1} << 53) + 1),
+            .b = 0.5,
+            .expected_bounds = {-((int64_t{1} << 53) + 1),
+                                -(int64_t{1} << 53)}},
+        // Boundaries and cancellations near kMaxInt and kMinInt.
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = -0.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::max() - 1,
+                                std::numeric_limits<int64_t>::max()}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<int64_t>::max() - 1,
+                                std::numeric_limits<int64_t>::max()}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = 0.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max() - 1,
+            .b = 1.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = 0.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::min(),
+                                std::numeric_limits<int64_t>::min() + 1}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<int64_t>::min(),
+                                std::numeric_limits<int64_t>::min() + 1}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min() + 2,
+            .b = -1.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::min(),
+                                std::numeric_limits<int64_t>::min() + 1}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = -0.5,
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min() + 1,
+            .b = -1.5,
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0,
+            .b = -std::ldexp(1.0, 63),
+            .expected_bounds = {std::numeric_limits<int64_t>::min(),
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = -1,
+            .b = -std::ldexp(1.0, 63),
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0,
+            .b = std::ldexp(1.0, 63),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = -1,
+            .b = std::ldexp(1.0, 63),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::numeric_limits<int64_t>::max()}},
+        SumFloorCeilIntDoubleTestCase{.a = std::numeric_limits<int64_t>::min(),
+                                      .b = std::ldexp(1.0, 63),
+                                      .expected_bounds = {0, 0}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = std::nextafter(std::ldexp(1.0, 64), 0.0),
+            .expected_bounds = {std::numeric_limits<int64_t>::max() - 2047,
+                                std::numeric_limits<int64_t>::max() - 2047}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = -std::nextafter(std::ldexp(1.0, 64), 0.0),
+            .expected_bounds = {std::numeric_limits<int64_t>::min() + 2047,
+                                std::numeric_limits<int64_t>::min() + 2047}},
+        // Huge doubles (|b| >= 2^64).
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::min(),
+            .b = std::ldexp(1.0, 64),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = std::numeric_limits<int64_t>::max(),
+            .b = -std::ldexp(1.0, 64),
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0,
+            .b = 1e100,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0,
+            .b = -1e100,
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0,
+            .b = std::numeric_limits<double>::max(),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilIntDoubleTestCase{
+            .a = 0,
+            .b = -std::numeric_limits<double>::max(),
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}}));
+
+struct SumFloorCeilDoubleDoubleTestCase {
+  double a;
+  double b;
+  std::pair<std::optional<int64_t>, std::optional<int64_t>> expected_bounds;
+};
+
+using SumFloorCeilDoubleDoubleTest =
+    testing::TestWithParam<SumFloorCeilDoubleDoubleTestCase>;
+
+TEST_P(SumFloorCeilDoubleDoubleTest, FloorAndCeilMatchExpected) {
+  const auto param = GetParam();
+  EXPECT_EQ(SumFloorCeil(param.a, param.b), param.expected_bounds);
+  EXPECT_EQ(SumFloorCeil(param.b, param.a), param.expected_bounds);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, SumFloorCeilDoubleDoubleTest,
+    testing::Values(
+        // Zeros (+0.0 and -0.0).
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = 0.0, .b = 0.0, .expected_bounds = {0, 0}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -0.0, .b = -0.0, .expected_bounds = {0, 0}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -0.0, .b = 3.5, .expected_bounds = {3, 4}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -3.5, .b = 0.0, .expected_bounds = {-4, -3}},
+        // Simple exact and fractional sums.
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = 1.5, .b = 2.5, .expected_bounds = {4, 4}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -1.5, .b = -2.5, .expected_bounds = {-4, -4}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = 1.25, .b = 2.5, .expected_bounds = {3, 4}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -1.25, .b = -2.5, .expected_bounds = {-4, -3}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -1.25, .b = 2.5, .expected_bounds = {1, 2}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = 1.25, .b = -2.5, .expected_bounds = {-2, -1}},
+        // Subnormals and large exponent gaps (both exp_diff <= 70 and > 70).
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {0, 1}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::numeric_limits<double>::denorm_min(),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {-1, 0}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {0, 0}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = 1.0,
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {1, 2}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = 1.0,
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {0, 1}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -1.0,
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {-1, 0}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -1.0,
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {-2, -1}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = 1.5,
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {1, 2}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = 1.5,
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {1, 2}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -1.5,
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {-2, -1}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -1.5,
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {-2, -1}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 55),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {int64_t{1} << 55, (int64_t{1} << 55) + 1}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 55),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {(int64_t{1} << 55) - 1, int64_t{1} << 55}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 55),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {-(int64_t{1} << 55), -(int64_t{1} << 55) + 1}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 55),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {-(int64_t{1} << 55) - 1, -(int64_t{1} << 55)}},
+        // Transition across exp_diff == 70 and exp_diff == 71.
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 52),
+            .b = std::ldexp(1.0, -18),
+            .expected_bounds = {int64_t{1} << 52, (int64_t{1} << 52) + 1}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 52),
+            .b = -std::ldexp(1.0, -18),
+            .expected_bounds = {(int64_t{1} << 52) - 1, int64_t{1} << 52}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 52),
+            .b = std::ldexp(1.0, -19),
+            .expected_bounds = {int64_t{1} << 52, (int64_t{1} << 52) + 1}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 52),
+            .b = -std::ldexp(1.0, -19),
+            .expected_bounds = {(int64_t{1} << 52) - 1, int64_t{1} << 52}},
+        // High-precision sums (> 53 significant bits) and huge cancellations.
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 60),
+            .b = 123.25,
+            .expected_bounds = {(int64_t{1} << 60) + 123,
+                                (int64_t{1} << 60) + 124}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 60),
+            .b = -123.25,
+            .expected_bounds = {-(int64_t{1} << 60) - 124,
+                                -(int64_t{1} << 60) - 123}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = 1e100, .b = -1e100, .expected_bounds = {0, 0}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = -std::numeric_limits<double>::max(),
+            .expected_bounds = {0, 0}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 100),
+            .b = -FastStepDown(std::ldexp(1.0, 100)),
+            .expected_bounds = {int64_t{1} << 47, int64_t{1} << 47}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 100),
+            .b = FastStepDown(std::ldexp(1.0, 100)),
+            .expected_bounds = {-(int64_t{1} << 47), -(int64_t{1} << 47)}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 52),
+            .b = -FastStepDown(std::ldexp(1.0, 52)),
+            .expected_bounds = {0, 1}},
+        // Boundaries near kMaxInt (2^63 - 1) and kMinInt (-2^63).
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 63),
+            .b = -1.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::max() - 1,
+                                std::numeric_limits<int64_t>::max()}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 63),
+            .b = -1.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::numeric_limits<int64_t>::max()}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 63),
+            .b = -0.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 63),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::nextafter(std::ldexp(1.0, 63), 0.0),
+            .b = 1023.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::numeric_limits<int64_t>::max()}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::nextafter(std::ldexp(1.0, 63), 0.0),
+            .b = 1023.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 63),
+            .b = 1.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::min() + 1,
+                                std::numeric_limits<int64_t>::min() + 1}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 63),
+            .b = 0.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::min(),
+                                std::numeric_limits<int64_t>::min() + 1}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 63),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<int64_t>::min(),
+                                std::numeric_limits<int64_t>::min() + 1}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::nextafter(std::ldexp(1.0, 63), 0.0),
+            .b = -1024.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::min(),
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 62),
+            .b = -std::ldexp(1.0, 62),
+            .expected_bounds = {std::numeric_limits<int64_t>::min(),
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 63),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 63),
+            .b = -0.5,
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}},
+        // Overflows and underflows (|a| >= 2^64).
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 64),
+            .b = 1.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::ldexp(1.0, 64),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 64),
+            .b = -1.0,
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::ldexp(1.0, 64),
+            .b = -std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = std::numeric_limits<double>::max(),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        SumFloorCeilDoubleDoubleTestCase{
+            .a = -std::numeric_limits<double>::max(),
+            .b = -std::numeric_limits<double>::max(),
+            .expected_bounds = {std::nullopt,
+                                std::numeric_limits<int64_t>::min()}}));
+
 struct Int64DoubleBoundsTestCase {
   int64_t n;
   std::pair<double, double> expected_bounds;
@@ -1077,6 +2102,420 @@ INSTANTIATE_TEST_SUITE_P(
             .n = std::numeric_limits<int64_t>::max(),
             .expected_bounds = {std::nextafter(std::ldexp(1.0, 63), 0.0),
                                 std::ldexp(1.0, 63)}}));
+
+struct QuotientBoundsTestCase {
+  double a;
+  double b;
+  std::pair<double, double> expected_bounds;
+};
+
+using QuotientBoundsTest = testing::TestWithParam<QuotientBoundsTestCase>;
+
+TEST_P(QuotientBoundsTest, PosPos) {
+  const auto param = GetParam();
+  EXPECT_EQ(QuotientBounds(param.a, param.b), param.expected_bounds);
+}
+
+TEST_P(QuotientBoundsTest, PosNeg) {
+  const auto param = GetParam();
+  const auto neg_bounds = std::make_pair(-param.expected_bounds.second,
+                                         -param.expected_bounds.first);
+  EXPECT_EQ(QuotientBounds(param.a, -param.b), neg_bounds);
+}
+
+TEST_P(QuotientBoundsTest, NegPos) {
+  const auto param = GetParam();
+  const auto neg_bounds = std::make_pair(-param.expected_bounds.second,
+                                         -param.expected_bounds.first);
+  EXPECT_EQ(QuotientBounds(-param.a, param.b), neg_bounds);
+}
+
+TEST_P(QuotientBoundsTest, NegNeg) {
+  const auto param = GetParam();
+  EXPECT_EQ(QuotientBounds(-param.a, -param.b), param.expected_bounds);
+}
+
+// The expected bounds that are not exact are written as hexadecimal literals so
+// that they do not depend on the rounding of the division under test.
+INSTANTIATE_TEST_SUITE_P(
+    Values, QuotientBoundsTest,
+    testing::Values(
+        // Exact quotients.
+        QuotientBoundsTestCase{
+            .a = 0.0, .b = 3.0, .expected_bounds = {0.0, 0.0}},
+        QuotientBoundsTestCase{
+            .a = 6.0, .b = 3.0, .expected_bounds = {2.0, 2.0}},
+        QuotientBoundsTestCase{
+            .a = 1.0, .b = 4.0, .expected_bounds = {0.25, 0.25}},
+        QuotientBoundsTestCase{
+            .a = 3.75, .b = 2.5, .expected_bounds = {1.5, 1.5}},
+        QuotientBoundsTestCase{
+            .a = std::ldexp(3.75, 100),
+            .b = std::ldexp(2.5, -400),
+            .expected_bounds = {std::ldexp(1.5, 500), std::ldexp(1.5, 500)}},
+        QuotientBoundsTestCase{
+            .a = 4 * std::numeric_limits<double>::denorm_min(),
+            .b = 2.0,
+            .expected_bounds = {2 * std::numeric_limits<double>::denorm_min(),
+                                2 * std::numeric_limits<double>::denorm_min()}},
+        // The double `1.0 / 3.0` is below 1/3.
+        QuotientBoundsTestCase{
+            .a = 1.0,
+            .b = 3.0,
+            .expected_bounds = {0x1.5555555555555p-2, 0x1.5555555555556p-2}},
+        // The double `1.0 / 10.0` is above 1/10.
+        QuotientBoundsTestCase{
+            .a = 1.0,
+            .b = 10.0,
+            .expected_bounds = {0x1.9999999999999p-4, 0x1.999999999999ap-4}},
+        // The quotient of the doubles 0.3 and 0.1 is below 3.
+        QuotientBoundsTestCase{
+            .a = 0.3, .b = 0.1, .expected_bounds = {0x1.7ffffffffffffp+1, 3.0}},
+        // The double `q = max / 3.0` is above max/3 and `q * 3.0` is above max.
+        QuotientBoundsTestCase{.a = std::numeric_limits<double>::max(),
+                               .b = 3.0,
+                               .expected_bounds = {0x1.5555555555554p+1022,
+                                                   0x1.5555555555555p+1022}},
+        QuotientBoundsTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = std::nextafter(std::numeric_limits<double>::max(), 0.0),
+            .expected_bounds = {1.0, std::nextafter(1.0, 2.0)}},
+        // The quotient is too large to be representable.
+        QuotientBoundsTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = 0.5,
+            .expected_bounds = {std::numeric_limits<double>::max(), kInf}},
+        QuotientBoundsTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<double>::max(), kInf}},
+        // The quotient is too small to be representable.
+        QuotientBoundsTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = 4.0,
+            .expected_bounds = {0.0,
+                                std::numeric_limits<double>::denorm_min()}},
+        QuotientBoundsTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = 2.0,
+            .expected_bounds = {0.0,
+                                std::numeric_limits<double>::denorm_min()}},
+        QuotientBoundsTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = std::numeric_limits<double>::max(),
+            .expected_bounds = {0.0,
+                                std::numeric_limits<double>::denorm_min()}},
+        // Subnormal quotients.
+        QuotientBoundsTestCase{
+            .a = 3 * std::numeric_limits<double>::denorm_min(),
+            .b = 2.0,
+            .expected_bounds = {std::numeric_limits<double>::denorm_min(),
+                                2 * std::numeric_limits<double>::denorm_min()}},
+        QuotientBoundsTestCase{.a = std::numeric_limits<double>::min(),
+                               .b = 3.0,
+                               .expected_bounds = {0x0.5555555555555p-1022,
+                                                   0x0.5555555555556p-1022}},
+        // Unit divisor (b == +-1.0 fast path).
+        QuotientBoundsTestCase{
+            .a = 0.0, .b = 1.0, .expected_bounds = {0.0, 0.0}},
+        QuotientBoundsTestCase{
+            .a = 3.75, .b = 1.0, .expected_bounds = {3.75, 3.75}},
+        QuotientBoundsTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = 1.0,
+            .expected_bounds = {std::numeric_limits<double>::denorm_min(),
+                                std::numeric_limits<double>::denorm_min()}},
+        QuotientBoundsTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = 1.0,
+            .expected_bounds = {std::numeric_limits<double>::max(),
+                                std::numeric_limits<double>::max()}},
+        // Infinite dividend.
+        QuotientBoundsTestCase{
+            .a = kInf, .b = 1.0, .expected_bounds = {kInf, kInf}},
+        QuotientBoundsTestCase{
+            .a = kInf, .b = 3.0, .expected_bounds = {kInf, kInf}},
+        QuotientBoundsTestCase{.a = kInf,
+                               .b = std::numeric_limits<double>::denorm_min(),
+                               .expected_bounds = {kInf, kInf}},
+        QuotientBoundsTestCase{.a = kInf,
+                               .b = std::numeric_limits<double>::max(),
+                               .expected_bounds = {kInf, kInf}}));
+
+struct QuotientFloorCeilTestCase {
+  double a;
+  double b;
+  std::pair<std::optional<int64_t>, std::optional<int64_t>> expected_bounds;
+};
+
+using QuotientFloorCeilTest = testing::TestWithParam<QuotientFloorCeilTestCase>;
+
+void CheckQuotientFloorCeilContract(
+    double a, double b,
+    const std::pair<std::optional<int64_t>, std::optional<int64_t>>& res) {
+  const auto [fl, cl] = res;
+  ASSERT_TRUE(fl.has_value() || cl.has_value());
+  if (!std::isfinite(a)) {
+    const bool pos = (a > 0.0) == (b > 0.0);
+    if (pos) {
+      EXPECT_EQ(fl, std::numeric_limits<int64_t>::max());
+      EXPECT_EQ(cl, std::nullopt);
+    } else {
+      EXPECT_EQ(fl, std::nullopt);
+      EXPECT_EQ(cl, std::numeric_limits<int64_t>::min());
+    }
+    return;
+  }
+  const double a_norm = b < 0.0 ? -a : a;
+  const double b_pos = b < 0.0 ? -b : b;
+  if (fl.has_value() && cl.has_value()) {
+    if (*fl == *cl) {
+      EXPECT_EQ(TightSum().Add(a_norm).AddProd(-b_pos, *fl) <=> 0.0,
+                std::strong_ordering::equal);
+    } else {
+      EXPECT_EQ(*fl + 1, *cl);
+      EXPECT_EQ(TightSum().Add(a_norm).AddProd(-b_pos, *fl) <=> 0.0,
+                std::strong_ordering::greater);
+      EXPECT_EQ(TightSum().Add(a_norm).AddProd(-b_pos, *cl) <=> 0.0,
+                std::strong_ordering::less);
+    }
+  } else if (fl.has_value()) {
+    EXPECT_EQ(*fl, std::numeric_limits<int64_t>::max());
+    EXPECT_EQ(TightSum().Add(a_norm).AddProd(-b_pos, *fl) <=> 0.0,
+              std::strong_ordering::greater);
+  } else {
+    EXPECT_EQ(*cl, std::numeric_limits<int64_t>::min());
+    EXPECT_EQ(TightSum().Add(a_norm).AddProd(-b_pos, *cl) <=> 0.0,
+              std::strong_ordering::less);
+  }
+}
+
+std::pair<std::optional<int64_t>, std::optional<int64_t>> NegateFloorCeil(
+    const std::pair<std::optional<int64_t>, std::optional<int64_t>>& bounds) {
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  if (!bounds.first.has_value()) return {kMax, std::nullopt};
+  if (!bounds.second.has_value()) return {std::nullopt, kMin};
+  if (*bounds.first == kMin && *bounds.second == kMin) {
+    return {kMax, std::nullopt};
+  }
+  return {-*bounds.second, -*bounds.first};
+}
+
+TEST_P(QuotientFloorCeilTest, PosPos) {
+  const auto param = GetParam();
+  const auto res = QuotientFloorCeil(param.a, param.b);
+  EXPECT_EQ(res, param.expected_bounds);
+  CheckQuotientFloorCeilContract(param.a, param.b, res);
+}
+
+TEST_P(QuotientFloorCeilTest, NegNeg) {
+  const auto param = GetParam();
+  const auto res = QuotientFloorCeil(-param.a, -param.b);
+  EXPECT_EQ(res, param.expected_bounds);
+  CheckQuotientFloorCeilContract(-param.a, -param.b, res);
+}
+
+TEST_P(QuotientFloorCeilTest, NegatedSign) {
+  const auto param = GetParam();
+  // Skip positive quotients that saturate above kMax where -a/b can equal kMin
+  // exactly (tested separately below).
+  if (!param.expected_bounds.second.has_value()) return;
+  const auto expected_neg = NegateFloorCeil(param.expected_bounds);
+  const auto res_pos_neg = QuotientFloorCeil(param.a, -param.b);
+  EXPECT_EQ(res_pos_neg, expected_neg);
+  CheckQuotientFloorCeilContract(param.a, -param.b, res_pos_neg);
+  const auto res_neg_pos = QuotientFloorCeil(-param.a, param.b);
+  EXPECT_EQ(res_neg_pos, expected_neg);
+  CheckQuotientFloorCeilContract(-param.a, param.b, res_neg_pos);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, QuotientFloorCeilTest,
+    testing::Values(
+        // Exact integer quotients and zeros.
+        QuotientFloorCeilTestCase{
+            .a = 0.0, .b = 3.0, .expected_bounds = {0, 0}},
+        QuotientFloorCeilTestCase{
+            .a = -0.0, .b = 3.0, .expected_bounds = {0, 0}},
+        QuotientFloorCeilTestCase{
+            .a = 6.0, .b = 3.0, .expected_bounds = {2, 2}},
+        QuotientFloorCeilTestCase{
+            .a = 1.0, .b = 0.5, .expected_bounds = {2, 2}},
+        QuotientFloorCeilTestCase{
+            .a = 3.75, .b = 1.25, .expected_bounds = {3, 3}},
+        QuotientFloorCeilTestCase{.a = std::nextafter(1.0, 2.0),
+                                  .b = std::nextafter(1.0, 2.0),
+                                  .expected_bounds = {1, 1}},
+        QuotientFloorCeilTestCase{.a = std::numeric_limits<double>::max(),
+                                  .b = std::numeric_limits<double>::max(),
+                                  .expected_bounds = {1, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {1, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::min(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {int64_t{1} << 52, int64_t{1} << 52}},
+        // Decimal approximation: fl(0.5 / 0.1) == 5.0, exact 0.5 / 0.1 < 5.
+        QuotientFloorCeilTestCase{
+            .a = 0.5, .b = 0.1, .expected_bounds = {4, 5}},
+        QuotientFloorCeilTestCase{
+            .a = 0.3, .b = 0.1, .expected_bounds = {2, 3}},
+        QuotientFloorCeilTestCase{
+            .a = 0.6, .b = 0.1, .expected_bounds = {5, 6}},
+        QuotientFloorCeilTestCase{.a = std::ldexp(0.5, -500),
+                                  .b = std::ldexp(0.1, -500),
+                                  .expected_bounds = {4, 5}},
+        // Fractional and underflowing quotients in (0, 1).
+        QuotientFloorCeilTestCase{
+            .a = 1.0, .b = 3.0, .expected_bounds = {0, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::nextafter(1.0, 0.0), .b = 1.0, .expected_bounds = {0, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::nextafter(std::numeric_limits<double>::min(), 0.0),
+            .b = std::numeric_limits<double>::min(),
+            .expected_bounds = {0, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = 2.0,
+            .expected_bounds = {0, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::denorm_min(),
+            .b = std::numeric_limits<double>::max(),
+            .expected_bounds = {0, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::nextafter(std::numeric_limits<double>::max(), 0.0),
+            .b = std::numeric_limits<double>::max(),
+            .expected_bounds = {0, 1}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = std::nextafter(std::numeric_limits<double>::max(), 0.0),
+            .expected_bounds = {1, 2}},
+        // Huge and tiny matching magnitudes.
+        QuotientFloorCeilTestCase{.a = std::ldexp(3.0, 1000),
+                                  .b = std::ldexp(1.5, 999),
+                                  .expected_bounds = {4, 4}},
+        QuotientFloorCeilTestCase{.a = std::ldexp(1.0, -1000),
+                                  .b = std::ldexp(1.0, -1002),
+                                  .expected_bounds = {4, 4}},
+        QuotientFloorCeilTestCase{.a = std::ldexp(1.0, -1000),
+                                  .b = std::ldexp(3.0, -1003),
+                                  .expected_bounds = {2, 3}},
+        // Around 2^53 (including non-double integers and ulp > 1).
+        QuotientFloorCeilTestCase{
+            .a = std::ldexp(1.0, 53) - 1.0,
+            .b = std::nextafter(1.0, 0.0),
+            .expected_bounds = {int64_t{1} << 53, int64_t{1} << 53}},
+        QuotientFloorCeilTestCase{.a = std::ldexp(1.0, 53),
+                                  .b = std::nextafter(1.0, 0.0),
+                                  .expected_bounds = {(int64_t{1} << 53) + 1,
+                                                      (int64_t{1} << 53) + 2}},
+        QuotientFloorCeilTestCase{.a = 3.0 * std::ldexp(1.0, 52) + 2.0,
+                                  .b = 1.5,
+                                  .expected_bounds = {(int64_t{1} << 53) + 1,
+                                                      (int64_t{1} << 53) + 2}},
+        QuotientFloorCeilTestCase{.a = 3.0 * std::ldexp(1.0, 52) + 4.0,
+                                  .b = 1.5,
+                                  .expected_bounds = {(int64_t{1} << 53) + 2,
+                                                      (int64_t{1} << 53) + 3}},
+        QuotientFloorCeilTestCase{.a = 3.0 * std::ldexp(1.0, 54) + 8.0,
+                                  .b = 3.0,
+                                  .expected_bounds = {(int64_t{1} << 54) + 2,
+                                                      (int64_t{1} << 54) + 3}},
+        QuotientFloorCeilTestCase{
+            .a = std::ldexp(1.0, 62),
+            .b = 3.0,
+            .expected_bounds = {int64_t{1537228672809129301},
+                                int64_t{1537228672809129302}}},
+        // Near and past +/-2^63.
+        QuotientFloorCeilTestCase{
+            .a = std::nextafter(std::ldexp(1.0, 63), 0.0),
+            .b = 1.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::max() - 1023,
+                                std::numeric_limits<int64_t>::max() - 1023}},
+        QuotientFloorCeilTestCase{
+            .a = std::ldexp(1.0, 63),
+            .b = std::nextafter(1.0, 2.0),
+            .expected_bounds = {std::numeric_limits<int64_t>::max() - 2047,
+                                std::numeric_limits<int64_t>::max() - 2046}},
+        QuotientFloorCeilTestCase{
+            .a = std::ldexp(1.0, 63),
+            .b = 1.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        QuotientFloorCeilTestCase{
+            .a = std::nextafter(std::ldexp(1.0, 63), 0.0),
+            .b = std::nextafter(1.0, 0.0),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        QuotientFloorCeilTestCase{
+            .a = std::ldexp(1.0, 63),
+            .b = 0.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        QuotientFloorCeilTestCase{
+            .a = std::ldexp(1.0, 64),
+            .b = 0.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = 0.5,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        QuotientFloorCeilTestCase{
+            .a = std::numeric_limits<double>::max(),
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        // Infinite dividend.
+        QuotientFloorCeilTestCase{
+            .a = kInf,
+            .b = 3.0,
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}},
+        QuotientFloorCeilTestCase{
+            .a = kInf,
+            .b = std::numeric_limits<double>::denorm_min(),
+            .expected_bounds = {std::numeric_limits<int64_t>::max(),
+                                std::nullopt}}));
+
+TEST(QuotientFloorCeilBoundaryTest, Int64MinAndNegativeOverflow) {
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  const double two_63 = std::ldexp(1.0, 63);
+  const auto min_pair =
+      std::make_pair(std::make_optional(kMin), std::make_optional(kMin));
+  const auto under_pair =
+      std::make_pair(std::optional<int64_t>{}, std::make_optional(kMin));
+  const auto over_pair =
+      std::make_pair(std::make_optional(kMax), std::optional<int64_t>{});
+
+  EXPECT_EQ(QuotientFloorCeil(-two_63, 1.0), min_pair);
+  EXPECT_EQ(QuotientFloorCeil(two_63, -1.0), min_pair);
+  EXPECT_EQ(
+      QuotientFloorCeil(-std::nextafter(two_63, 0.0), std::nextafter(1.0, 0.0)),
+      min_pair);
+  EXPECT_EQ(
+      QuotientFloorCeil(std::ldexp(std::numeric_limits<double>::min(), 11),
+                        -std::numeric_limits<double>::denorm_min()),
+      min_pair);
+  EXPECT_EQ(QuotientFloorCeil(-two_63, std::nextafter(1.0, 0.0)), under_pair);
+  EXPECT_EQ(QuotientFloorCeil(-std::nextafter(two_63, kInf), 1.0), under_pair);
+  EXPECT_EQ(QuotientFloorCeil(-two_63, 0.5), under_pair);
+  EXPECT_EQ(QuotientFloorCeil(-std::ldexp(1.0, 64), 0.5), under_pair);
+  EXPECT_EQ(QuotientFloorCeil(std::numeric_limits<double>::max(), -0.5),
+            under_pair);
+  EXPECT_EQ(QuotientFloorCeil(-kInf, 3.0), under_pair);
+  EXPECT_EQ(QuotientFloorCeil(kInf, -3.0), under_pair);
+  EXPECT_EQ(QuotientFloorCeil(-kInf, -3.0), over_pair);
+  EXPECT_EQ(QuotientFloorCeil(0.5 / 1.0, 0.1),
+            std::make_pair(std::make_optional(int64_t{4}),
+                           std::make_optional(int64_t{5})));
+  ASSERT_EQ(0.5 / 0.1, 5.0);
+}
 
 TEST(TightSumTest, DefaultConstructedIsZero) {
   TightSum sum;
@@ -2058,6 +3497,598 @@ TEST(TightSumTest, Negate) {
             std::make_pair(-kInf, -kInf));
   EXPECT_EQ(TightSum().Add(-kInf).Negate().TightBounds(),
             std::make_pair(kInf, kInf));
+}
+
+TEST(FastILogBTest, SpecialValues) {
+  EXPECT_EQ(FastILogB(0.0), std::numeric_limits<int>::min());
+  EXPECT_EQ(FastILogB(-0.0), std::numeric_limits<int>::min());
+  EXPECT_EQ(FastILogB(kInf), std::numeric_limits<int>::max());
+  EXPECT_EQ(FastILogB(-kInf), std::numeric_limits<int>::max());
+}
+
+TEST(FastILogBTest, NormalAndSubnormalValues) {
+  constexpr double kDenormMin = std::numeric_limits<double>::denorm_min();
+  constexpr double kMinNormal = std::numeric_limits<double>::min();
+  constexpr double kMaxNormal = std::numeric_limits<double>::max();
+
+  // Subnormal boundaries: [2^-1074, 2^-1022).
+  EXPECT_EQ(FastILogB(kDenormMin), -1074);
+  EXPECT_EQ(FastILogB(-kDenormMin), -1074);
+  EXPECT_EQ(FastILogB(2.0 * kDenormMin), -1073);
+  EXPECT_EQ(FastILogB(-2.0 * kDenormMin), -1073);
+  EXPECT_EQ(FastILogB(3.0 * kDenormMin), -1073);
+  EXPECT_EQ(FastILogB(-3.0 * kDenormMin), -1073);
+  const double kMaxSubnormal = std::nextafter(kMinNormal, 0.0);
+  EXPECT_EQ(FastILogB(kMaxSubnormal), -1023);
+  EXPECT_EQ(FastILogB(-kMaxSubnormal), -1023);
+
+  // Normal boundaries: [2^-1022, 2^1024).
+  EXPECT_EQ(FastILogB(kMinNormal), -1022);
+  EXPECT_EQ(FastILogB(-kMinNormal), -1022);
+  EXPECT_EQ(FastILogB(0.5), -1);
+  EXPECT_EQ(FastILogB(-0.5), -1);
+  EXPECT_EQ(FastILogB(std::nextafter(1.0, 0.0)), -1);
+  EXPECT_EQ(FastILogB(-std::nextafter(1.0, 0.0)), -1);
+  EXPECT_EQ(FastILogB(1.0), 0);
+  EXPECT_EQ(FastILogB(-1.0), 0);
+  EXPECT_EQ(FastILogB(1.5), 0);
+  EXPECT_EQ(FastILogB(-1.5), 0);
+  EXPECT_EQ(FastILogB(std::nextafter(2.0, 1.0)), 0);
+  EXPECT_EQ(FastILogB(-std::nextafter(2.0, 1.0)), 0);
+  EXPECT_EQ(FastILogB(2.0), 1);
+  EXPECT_EQ(FastILogB(-2.0), 1);
+  EXPECT_EQ(FastILogB(kMaxNormal), 1023);
+  EXPECT_EQ(FastILogB(-kMaxNormal), 1023);
+}
+
+TEST(FastOneExpTest, NormalSubnormalAndOutOfRangeExponents) {
+  constexpr double kDenormMin = std::numeric_limits<double>::denorm_min();
+  constexpr double kMinNormal = std::numeric_limits<double>::min();
+
+  // Underflow (< -1074).
+  EXPECT_EQ(FastTwoExp(std::numeric_limits<int>::min()), 0.0);
+  EXPECT_EQ(FastTwoExp(-10000), 0.0);
+  EXPECT_EQ(FastTwoExp(-1075), 0.0);
+
+  // Subnormal powers of two [-1074, -1023].
+  EXPECT_EQ(FastTwoExp(-1074), kDenormMin);
+  EXPECT_EQ(FastTwoExp(-1073), 2.0 * kDenormMin);
+  EXPECT_EQ(FastTwoExp(-1050), std::ldexp(1.0, -1050));
+  EXPECT_EQ(FastTwoExp(-1023), std::ldexp(1.0, -1023));
+
+  // Normal powers of two [-1022, 1023].
+  EXPECT_EQ(FastTwoExp(-1022), kMinNormal);
+  EXPECT_EQ(FastTwoExp(-1), 0.5);
+  EXPECT_EQ(FastTwoExp(0), 1.0);
+  EXPECT_EQ(FastTwoExp(1), 2.0);
+  EXPECT_EQ(FastTwoExp(52), std::ldexp(1.0, 52));
+  EXPECT_EQ(FastTwoExp(1023), std::ldexp(1.0, 1023));
+
+  // Overflow (> 1023).
+  EXPECT_EQ(FastTwoExp(1024), kInf);
+  EXPECT_EQ(FastTwoExp(10000), kInf);
+  EXPECT_EQ(FastTwoExp(std::numeric_limits<int>::max()), kInf);
+}
+
+TEST(FastLdExpTest, ZeroAndInfinities) {
+  for (const int exp : {std::numeric_limits<int>::min(), -2000, -1, 0, 1, 2000,
+                        std::numeric_limits<int>::max()}) {
+    EXPECT_EQ(FastLdExp(0.0, exp), 0.0);
+    EXPECT_FALSE(std::signbit(FastLdExp(0.0, exp)));
+    EXPECT_EQ(FastLdExp(-0.0, exp), 0.0);
+    EXPECT_FALSE(std::signbit(FastLdExp(-0.0, exp)));
+    EXPECT_EQ(FastLdExp(kInf, exp), kInf);
+    EXPECT_EQ(FastLdExp(-kInf, exp), -kInf);
+  }
+}
+
+TEST(FastLdExpTest, NormalInputsToNormalSubnormalUnderflowAndOverflow) {
+  constexpr double kDenormMin = std::numeric_limits<double>::denorm_min();
+  constexpr double kMinNormal = std::numeric_limits<double>::min();
+  constexpr double kMaxNormal = std::numeric_limits<double>::max();
+
+  // Normal to normal.
+  EXPECT_EQ(FastLdExp(1.5, 0), 1.5);
+  EXPECT_EQ(FastLdExp(-1.5, 0), -1.5);
+  EXPECT_EQ(FastLdExp(1.5, 3), 12.0);
+  EXPECT_EQ(FastLdExp(-1.5, -2), -0.375);
+  EXPECT_EQ(FastLdExp(kMinNormal, 2045), std::ldexp(1.0, 1023));
+  EXPECT_EQ(FastLdExp(std::ldexp(1.0, 1023), -2045), kMinNormal);
+
+  // Normal to overflow.
+  EXPECT_EQ(FastLdExp(1.0, 1024), kInf);
+  EXPECT_EQ(FastLdExp(-1.0, 1024), -kInf);
+  EXPECT_EQ(FastLdExp(kMinNormal, 2046), kInf);
+  EXPECT_EQ(FastLdExp(-kMinNormal, 2046), -kInf);
+  EXPECT_EQ(FastLdExp(1.5, std::numeric_limits<int>::max()), kInf);
+  EXPECT_EQ(FastLdExp(-1.5, std::numeric_limits<int>::max()), -kInf);
+
+  // Normal to subnormal (exact and truncated toward zero).
+  EXPECT_EQ(FastLdExp(1.0, -1023), std::ldexp(1.0, -1023));
+  EXPECT_EQ(FastLdExp(-1.0, -1023), -std::ldexp(1.0, -1023));
+  EXPECT_EQ(FastLdExp(1.0, -1074), kDenormMin);
+  EXPECT_EQ(FastLdExp(-1.0, -1074), -kDenormMin);
+  EXPECT_EQ(FastLdExp(1.75, -1074), kDenormMin);
+  EXPECT_EQ(FastLdExp(-1.75, -1074), -kDenormMin);
+  EXPECT_EQ(FastLdExp(1.75, -1073), 3.0 * kDenormMin);
+  EXPECT_EQ(FastLdExp(-1.75, -1073), -3.0 * kDenormMin);
+  EXPECT_EQ(FastLdExp(kMaxNormal, -2097), kDenormMin);
+  EXPECT_EQ(FastLdExp(-kMaxNormal, -2097), -kDenormMin);
+
+  // Normal to underflow (returns +0.0).
+  EXPECT_EQ(FastLdExp(1.0, -1075), 0.0);
+  EXPECT_FALSE(std::signbit(FastLdExp(-1.0, -1075)));
+  EXPECT_EQ(FastLdExp(kMaxNormal, -2098), 0.0);
+  EXPECT_FALSE(std::signbit(FastLdExp(-kMaxNormal, -2098)));
+  EXPECT_EQ(FastLdExp(1.0, std::numeric_limits<int>::min()), 0.0);
+  EXPECT_FALSE(std::signbit(FastLdExp(-1.0, std::numeric_limits<int>::min())));
+}
+
+TEST(FastLdExpTest, SubnormalInputsToZeroSubnormalNormalAndOverflow) {
+  constexpr double kDenormMin = std::numeric_limits<double>::denorm_min();
+  constexpr double kMinNormal = std::numeric_limits<double>::min();
+
+  // Subnormal with negative exponent (truncating to smaller subnormal or +0.0).
+  EXPECT_EQ(FastLdExp(3.0 * kDenormMin, -1), kDenormMin);
+  EXPECT_EQ(FastLdExp(-3.0 * kDenormMin, -1), -kDenormMin);
+  EXPECT_EQ(FastLdExp(kDenormMin, -1), 0.0);
+  EXPECT_EQ(FastLdExp(-kDenormMin, -1), 0.0);
+  EXPECT_FALSE(std::signbit(FastLdExp(-kDenormMin, -1)));
+  EXPECT_EQ(FastLdExp(kDenormMin, -52), 0.0);
+  EXPECT_FALSE(std::signbit(FastLdExp(-kDenormMin, -52)));
+  EXPECT_EQ(FastLdExp(kDenormMin, std::numeric_limits<int>::min()), 0.0);
+
+  // Subnormal remaining subnormal (0 <= exponent < s).
+  EXPECT_EQ(FastLdExp(kDenormMin, 0), kDenormMin);
+  EXPECT_EQ(FastLdExp(-kDenormMin, 0), -kDenormMin);
+  EXPECT_EQ(FastLdExp(kDenormMin, 10), std::ldexp(kDenormMin, 10));
+  EXPECT_EQ(FastLdExp(-3.0 * kDenormMin, 50),
+            std::ldexp(-3.0 * kDenormMin, 50));
+
+  // Subnormal promoted to normal (exponent >= s).
+  EXPECT_EQ(FastLdExp(kDenormMin, 52), kMinNormal);
+  EXPECT_EQ(FastLdExp(-kDenormMin, 52), -kMinNormal);
+  EXPECT_EQ(FastLdExp(3.0 * kDenormMin, 51), 1.5 * kMinNormal);
+  EXPECT_EQ(FastLdExp(-3.0 * kDenormMin, 51), -1.5 * kMinNormal);
+  EXPECT_EQ(FastLdExp(kDenormMin, 2097), std::ldexp(1.0, 1023));
+  EXPECT_EQ(FastLdExp(-kDenormMin, 2097), -std::ldexp(1.0, 1023));
+
+  // Subnormal promoted to overflow.
+  EXPECT_EQ(FastLdExp(kDenormMin, 2098), kInf);
+  EXPECT_EQ(FastLdExp(-kDenormMin, 2098), -kInf);
+  EXPECT_EQ(FastLdExp(kDenormMin, std::numeric_limits<int>::max()), kInf);
+  EXPECT_EQ(FastLdExp(-kDenormMin, std::numeric_limits<int>::max()), -kInf);
+}
+
+void ExpectAllFivePrecisionFunctions(const double v, const int p,
+                                     const double expected_round,
+                                     const double expected_trunc,
+                                     const double expected_away) {
+  const double expected_floor = v < 0.0 ? expected_away : expected_trunc;
+  const double expected_ceil = v > 0.0 ? expected_away : expected_trunc;
+
+  const double r_round = RoundToPrecision(v, p);
+  const double r_trunc = TruncToPrecision(v, p);
+  const double r_away = RoundAwayFromZeroToPrecision(v, p);
+  const double r_floor = FloorToPrecision(v, p);
+  const double r_ceil = CeilToPrecision(v, p);
+
+  EXPECT_EQ(r_round, expected_round) << "v=" << v << " p=" << p;
+  EXPECT_EQ(r_trunc, expected_trunc) << "v=" << v << " p=" << p;
+  EXPECT_EQ(r_away, expected_away) << "v=" << v << " p=" << p;
+  EXPECT_EQ(r_floor, expected_floor) << "v=" << v << " p=" << p;
+  EXPECT_EQ(r_ceil, expected_ceil) << "v=" << v << " p=" << p;
+
+  if (r_round == 0.0) EXPECT_FALSE(std::signbit(r_round));
+  if (r_trunc == 0.0) EXPECT_FALSE(std::signbit(r_trunc));
+  if (r_away == 0.0) EXPECT_FALSE(std::signbit(r_away));
+  if (r_floor == 0.0) EXPECT_FALSE(std::signbit(r_floor));
+  if (r_ceil == 0.0) EXPECT_FALSE(std::signbit(r_ceil));
+}
+
+TEST(ToPrecisionTest, ZeroAndInfinities) {
+  for (const int p :
+       {std::numeric_limits<int>::min(), -2000, -1074, -1022, -1, 0, 1, 1023,
+        1024, 2000, std::numeric_limits<int>::max()}) {
+    ExpectAllFivePrecisionFunctions(0.0, p, 0.0, 0.0, 0.0);
+    ExpectAllFivePrecisionFunctions(-0.0, p, 0.0, 0.0, 0.0);
+    ExpectAllFivePrecisionFunctions(kInf, p, kInf, kInf, kInf);
+    ExpectAllFivePrecisionFunctions(-kInf, p, -kInf, -kInf, -kInf);
+  }
+}
+
+TEST(ToPrecisionTest, NormalValuesAndTieBreaking) {
+  // Exact multiples remain unchanged across all 5 functions.
+  for (const int p : {std::numeric_limits<int>::min(), -1074, -52, -1}) {
+    ExpectAllFivePrecisionFunctions(1.5, p, 1.5, 1.5, 1.5);
+    ExpectAllFivePrecisionFunctions(-1.5, p, -1.5, -1.5, -1.5);
+  }
+  ExpectAllFivePrecisionFunctions(1.0, 0, 1.0, 1.0, 1.0);
+  ExpectAllFivePrecisionFunctions(-1.0, 0, -1.0, -1.0, -1.0);
+
+  // Ties at 0.5 * 2^p when exp + 1 == p (e.g. v = +/-0.5, p = 0) and when
+  // exp == p (e.g. v = +/-1.5, p = 0; v = +/-1.25, p = -1).
+  ExpectAllFivePrecisionFunctions(0.5, 0, 1.0, 0.0, 1.0);
+  ExpectAllFivePrecisionFunctions(-0.5, 0, -1.0, 0.0, -1.0);
+  ExpectAllFivePrecisionFunctions(1.5, 0, 2.0, 1.0, 2.0);
+  ExpectAllFivePrecisionFunctions(-1.5, 0, -2.0, -1.0, -2.0);
+  ExpectAllFivePrecisionFunctions(1.25, -1, 1.5, 1.0, 1.5);
+  ExpectAllFivePrecisionFunctions(-1.25, -1, -1.5, -1.0, -1.5);
+
+  // Non-ties below and above the midpoint.
+  ExpectAllFivePrecisionFunctions(1.25, 0, 1.0, 1.0, 2.0);
+  ExpectAllFivePrecisionFunctions(-1.25, 0, -1.0, -1.0, -2.0);
+  ExpectAllFivePrecisionFunctions(1.75, 0, 2.0, 1.0, 2.0);
+  ExpectAllFivePrecisionFunctions(-1.75, 0, -2.0, -1.0, -2.0);
+  ExpectAllFivePrecisionFunctions(std::nextafter(0.5, 0.0), 0, 0.0, 0.0, 1.0);
+  ExpectAllFivePrecisionFunctions(-std::nextafter(0.5, 0.0), 0, 0.0, 0.0, -1.0);
+  ExpectAllFivePrecisionFunctions(0.75, 0, 1.0, 0.0, 1.0);
+  ExpectAllFivePrecisionFunctions(-0.75, 0, -1.0, 0.0, -1.0);
+
+  // Bit positions across 32-bit boundary (first_lost_position in [0, 51]).
+  for (int k = 0; k <= 52; ++k) {
+    const double base = 1.0;
+    const double delta = std::ldexp(1.0, -k);
+    const double v = base + (k > 0 ? delta : 0.0);
+    // At precision_exponent = -k + 1, delta = 0.5 * 2^p (exact tie).
+    if (k >= 1) {
+      const double step = std::ldexp(1.0, -k + 1);
+      ExpectAllFivePrecisionFunctions(v, -k + 1, base + step, base,
+                                      base + step);
+      ExpectAllFivePrecisionFunctions(-v, -k + 1, -(base + step), -base,
+                                      -(base + step));
+    }
+    // At precision_exponent = -k, v is an exact multiple.
+    ExpectAllFivePrecisionFunctions(v, -k, v, v, v);
+    ExpectAllFivePrecisionFunctions(-v, -k, -v, -v, -v);
+  }
+}
+
+TEST(ToPrecisionTest, CarryIntoExponentAndOverflowToInfinity) {
+  constexpr double kMaxNormal = std::numeric_limits<double>::max();
+
+  // Carry across a normal power-of-two boundary: 2.0 - ulp rounded to 2^-51.
+  const double below_two = std::nextafter(2.0, 1.0);
+  ExpectAllFivePrecisionFunctions(below_two, -51, 2.0,
+                                  std::nextafter(below_two, 1.0), 2.0);
+  ExpectAllFivePrecisionFunctions(-below_two, -51, -2.0,
+                                  -std::nextafter(below_two, 1.0), -2.0);
+
+  // Carry out of maximum finite double (exp = 1023) into +/-infinity.
+  ExpectAllFivePrecisionFunctions(kMaxNormal, 971, kMaxNormal, kMaxNormal,
+                                  kMaxNormal);
+  ExpectAllFivePrecisionFunctions(-kMaxNormal, 971, -kMaxNormal, -kMaxNormal,
+                                  -kMaxNormal);
+  const double max_trunc_972 = std::nextafter(kMaxNormal, 0.0);
+  ExpectAllFivePrecisionFunctions(kMaxNormal, 972, kInf, max_trunc_972, kInf);
+  ExpectAllFivePrecisionFunctions(-kMaxNormal, 972, -kInf, -max_trunc_972,
+                                  -kInf);
+  ExpectAllFivePrecisionFunctions(kMaxNormal, 1023, kInf, std::ldexp(1.0, 1023),
+                                  kInf);
+  ExpectAllFivePrecisionFunctions(-kMaxNormal, 1023, -kInf,
+                                  -std::ldexp(1.0, 1023), -kInf);
+  ExpectAllFivePrecisionFunctions(kMaxNormal, 1024, kInf, 0.0, kInf);
+  ExpectAllFivePrecisionFunctions(-kMaxNormal, 1024, -kInf, 0.0, -kInf);
+  ExpectAllFivePrecisionFunctions(kMaxNormal, 1025, 0.0, 0.0, kInf);
+  ExpectAllFivePrecisionFunctions(-kMaxNormal, 1025, 0.0, 0.0, -kInf);
+  ExpectAllFivePrecisionFunctions(1.0, std::numeric_limits<int>::max(), 0.0,
+                                  0.0, kInf);
+  ExpectAllFivePrecisionFunctions(-1.0, std::numeric_limits<int>::max(), 0.0,
+                                  0.0, -kInf);
+}
+
+TEST(ToPrecisionTest, SubnormalValuesAndPromotionToNormal) {
+  constexpr double kDenormMin = std::numeric_limits<double>::denorm_min();
+  constexpr double kMinNormal = std::numeric_limits<double>::min();
+  const double kMaxSubnormal = std::nextafter(kMinNormal, 0.0);
+
+  // Smallest subnormal (2^-1074).
+  ExpectAllFivePrecisionFunctions(kDenormMin, std::numeric_limits<int>::min(),
+                                  kDenormMin, kDenormMin, kDenormMin);
+  ExpectAllFivePrecisionFunctions(-kDenormMin, std::numeric_limits<int>::min(),
+                                  -kDenormMin, -kDenormMin, -kDenormMin);
+  ExpectAllFivePrecisionFunctions(kDenormMin, -1074, kDenormMin, kDenormMin,
+                                  kDenormMin);
+  ExpectAllFivePrecisionFunctions(-kDenormMin, -1074, -kDenormMin, -kDenormMin,
+                                  -kDenormMin);
+  // At p = -1073, kDenormMin == 0.5 * 2^-1073 (exact tie).
+  ExpectAllFivePrecisionFunctions(kDenormMin, -1073, 2.0 * kDenormMin, 0.0,
+                                  2.0 * kDenormMin);
+  ExpectAllFivePrecisionFunctions(-kDenormMin, -1073, -2.0 * kDenormMin, 0.0,
+                                  -2.0 * kDenormMin);
+  ExpectAllFivePrecisionFunctions(kDenormMin, -1072, 0.0, 0.0,
+                                  4.0 * kDenormMin);
+  ExpectAllFivePrecisionFunctions(-kDenormMin, -1072, 0.0, 0.0,
+                                  -4.0 * kDenormMin);
+  ExpectAllFivePrecisionFunctions(kDenormMin, -1022, 0.0, 0.0, kMinNormal);
+  ExpectAllFivePrecisionFunctions(-kDenormMin, -1022, 0.0, 0.0, -kMinNormal);
+  ExpectAllFivePrecisionFunctions(kDenormMin, -1021, 0.0, 0.0,
+                                  2.0 * kMinNormal);
+  ExpectAllFivePrecisionFunctions(-kDenormMin, -1021, 0.0, 0.0,
+                                  -2.0 * kMinNormal);
+
+  // 2^-1023 == 0.5 * kMinNormal (largest power-of-two subnormal).
+  const double half_min_normal = std::ldexp(1.0, -1023);
+  ExpectAllFivePrecisionFunctions(half_min_normal, -1023, half_min_normal,
+                                  half_min_normal, half_min_normal);
+  ExpectAllFivePrecisionFunctions(-half_min_normal, -1023, -half_min_normal,
+                                  -half_min_normal, -half_min_normal);
+  ExpectAllFivePrecisionFunctions(half_min_normal, -1022, kMinNormal, 0.0,
+                                  kMinNormal);
+  ExpectAllFivePrecisionFunctions(-half_min_normal, -1022, -kMinNormal, 0.0,
+                                  -kMinNormal);
+  ExpectAllFivePrecisionFunctions(half_min_normal, -1021, 0.0, 0.0,
+                                  2.0 * kMinNormal);
+  ExpectAllFivePrecisionFunctions(-half_min_normal, -1021, 0.0, 0.0,
+                                  -2.0 * kMinNormal);
+
+  // Largest subnormal (kMinNormal - kDenormMin) promoting into normal
+  // kMinNormal.
+  ExpectAllFivePrecisionFunctions(kMaxSubnormal, -1073, kMinNormal,
+                                  kMaxSubnormal - kDenormMin, kMinNormal);
+  ExpectAllFivePrecisionFunctions(-kMaxSubnormal, -1073, -kMinNormal,
+                                  -(kMaxSubnormal - kDenormMin), -kMinNormal);
+  ExpectAllFivePrecisionFunctions(kMaxSubnormal, -1022, kMinNormal, 0.0,
+                                  kMinNormal);
+  ExpectAllFivePrecisionFunctions(-kMaxSubnormal, -1022, -kMinNormal, 0.0,
+                                  -kMinNormal);
+}
+
+TEST(IsPowerOfTwoTest, NormalSubnormalAndEdgeCases) {
+  EXPECT_FALSE(IsPowerOfTwo(0.0));
+  EXPECT_FALSE(IsPowerOfTwo(-0.0));
+  EXPECT_FALSE(IsPowerOfTwo(-1.0));
+  EXPECT_FALSE(IsPowerOfTwo(-2.0));
+  EXPECT_FALSE(IsPowerOfTwo(kInf));
+  EXPECT_FALSE(IsPowerOfTwo(-kInf));
+  EXPECT_FALSE(IsPowerOfTwo(std::numeric_limits<double>::quiet_NaN()));
+  EXPECT_FALSE(IsPowerOfTwo(std::numeric_limits<double>::max()));
+  EXPECT_FALSE(IsPowerOfTwo(3.0 * std::numeric_limits<double>::denorm_min()));
+
+  for (int exp = -1074; exp <= 1023; ++exp) {
+    const double p = FastTwoExp(exp);
+    EXPECT_TRUE(IsPowerOfTwo(p)) << exp;
+    EXPECT_FALSE(IsPowerOfTwo(-p)) << exp;
+    // At `exp == -1073`, `FastStepDown(2^-1073) == 2^-1074` is still a power of
+    // two; for all larger exponents, `FastStepDown(2^exp)` has all 1-bits.
+    if (exp > -1073) EXPECT_FALSE(IsPowerOfTwo(FastStepDown(p))) << exp;
+    if (exp < 1023 && exp > -1074) {
+      EXPECT_FALSE(IsPowerOfTwo(FastStepUp(p))) << exp;
+    }
+  }
+}
+
+TEST(OddSignificandTest, NormalAndSubnormalValues) {
+  for (int exp = -1074; exp <= 1023; ++exp) {
+    EXPECT_EQ(OddSignificand(FastTwoExp(exp)), 1) << exp;
+  }
+  EXPECT_EQ(OddSignificand(3.0), 3);
+  EXPECT_EQ(OddSignificand(12.0), 3);
+  EXPECT_EQ(OddSignificand(0.375), 3);
+  EXPECT_EQ(OddSignificand(3.0 * std::numeric_limits<double>::denorm_min()), 3);
+  EXPECT_EQ(OddSignificand(std::ldexp(15625.0, -6)), 15625);
+  EXPECT_EQ(OddSignificand(std::numeric_limits<double>::max()),
+            (uint64_t{1} << 53) - 1);
+}
+
+TEST(HighestPowerOfTwoAtOrBelowTest, BasicTest) {
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(0.0), std::numeric_limits<int>::min());
+  EXPECT_EQ(
+      HighestPowerOfTwoAtOrBelow(std::numeric_limits<double>::denorm_min()),
+      -1074);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(0.25), -2);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(0.3), -2);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(0.5), -1);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(0.9), -1);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(1.0), 0);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(1.9999999), 0);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(2.0 - 1e-15), 0);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(2.0), 1);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(256.0), 8);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(300), 8);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(1e3), 9);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(1e6), 19);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(1e9), 29);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(std::numeric_limits<double>::max()),
+            1023);
+  EXPECT_EQ(HighestPowerOfTwoAtOrBelow(kInf), std::numeric_limits<int>::max());
+}
+
+TEST(LowestPowerOfTwoAtOrAboveTest, BasicTest) {
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(0.0), std::numeric_limits<int>::min());
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(0.25), -2);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(0.3), -1);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(0.5), -1);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(0.9), 0);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(1.0), 0);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(1 + 1e-15), 1);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(2.0), 1);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(2 + 1e-15), 2);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(256.0), 8);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(300.0), 9);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(1e3), 10);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(1e6), 20);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(1e9), 30);
+  EXPECT_EQ(
+      LowestPowerOfTwoAtOrAbove(std::numeric_limits<double>::denorm_min()),
+      -1074);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(std::numeric_limits<double>::max()),
+            1024);
+  EXPECT_EQ(LowestPowerOfTwoAtOrAbove(kInf), std::numeric_limits<int>::max());
+}
+
+TEST(MaxPowerOfTwoExponentWithinBoundTest, BasicAndRoundingBoundaryCases) {
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(1.0, 0.0),
+            std::numeric_limits<int>::min());
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(1.0, -4.0),
+            std::numeric_limits<int>::min());
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(1.0, kInf),
+            std::numeric_limits<int>::max());
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(5.0, 4.0), -1);
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(5.0, 2.5), -1);
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(5.0, FastStepDown(2.5)), -2);
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(1.0, 1.0), 0);
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(1.0, 8.0), 3);
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(1.5, 12.0), 3);
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(1.5, FastStepDown(12.0)), 2);
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(1.0, FastStepDown(2.0)), 0);
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(FastStepUp(3.0), 6.0), 0);
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(FastStepDown(3.0), 6.0), 1);
+  EXPECT_EQ(MaxPowerOfTwoExponentWithinBound(
+                std::numeric_limits<double>::denorm_min(),
+                std::numeric_limits<double>::max()),
+            2097);
+}
+
+TEST(SumAndProdBoundsInfiniteAndDeathTest, NonFiniteOperands) {
+  const double kNaN = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_EQ(SumBounds(kInf, 5.0), std::make_pair(kInf, kInf));
+  EXPECT_EQ(SumBounds(-kInf, -kInf), std::make_pair(-kInf, -kInf));
+  EXPECT_EQ(SumBounds(int64_t{-7}, kInf), std::make_pair(kInf, kInf));
+  EXPECT_EQ(SumBounds(-kInf, int64_t{7}), std::make_pair(-kInf, -kInf));
+
+  EXPECT_EQ(ProdBounds(kInf, -2.0, PowerOfTwo(5)),
+            std::make_pair(-kInf, -kInf));
+  EXPECT_EQ(ProdBounds(-kInf, -kInf), std::make_pair(kInf, kInf));
+  EXPECT_EQ(ProdBounds(int64_t{-3}, kInf), std::make_pair(-kInf, -kInf));
+  EXPECT_EQ(ProdBounds(-kInf, int64_t{-3}), std::make_pair(kInf, kInf));
+
+  EXPECT_DEATH(SumBounds(kNaN, 1.0), "NaN not supported");
+  EXPECT_DEATH(SumBounds(int64_t{1}, kNaN), "NaN not supported");
+  EXPECT_DEATH(SumBounds(kInf, -kInf), "Inconsistent infinite values in sum");
+  EXPECT_DEATH(ProdBounds(kNaN, 1.0), "NaN not supported");
+  EXPECT_DEATH(ProdBounds(int64_t{1}, kNaN), "NaN not supported");
+  EXPECT_DEATH(ProdBounds(kInf, 0.0), "inf \\* 0 would give NaN");
+  EXPECT_DEATH(ProdBounds(0.0, -kInf), "inf \\* 0 would give NaN");
+  EXPECT_DEATH(ProdBounds(int64_t{0}, -kInf), "inf \\* 0 would give NaN");
+}
+
+TEST(OutwardIntervalHelpersTest, SumProdQuotientAndIntervals) {
+  EXPECT_EQ(ExactSumLb(-kInf, 5.0), -kInf);
+  EXPECT_EQ(ExactSumUb(5.0, kInf), kInf);
+  EXPECT_EQ(ExactSumLb(1.0, -std::ldexp(1.0, -100)), FastStepDown(1.0));
+  EXPECT_EQ(ExactSumUb(1.0, std::ldexp(1.0, -100)), FastStepUp(1.0));
+
+  EXPECT_EQ(ExactScaledSumLb(1.0, 2.0, 1.0), 3.0);
+  EXPECT_EQ(ExactScaledSumUb(1.0, 2.0, 1.0), 3.0);
+  EXPECT_EQ(ExactScaledSumLb(1.0, 2.0, 2.0), 1.5);
+  EXPECT_EQ(ExactScaledSumUb(1.0, 2.0, 2.0), 1.5);
+  EXPECT_EQ(ExactScaledSumLb(1.0, 2.0, -2.0), -1.5);
+  EXPECT_EQ(ExactScaledSumUb(1.0, 2.0, -2.0), -1.5);
+  EXPECT_EQ(ExactScaledSumLb(1.0, 0.0, 3.0), 1.0 / 3.0);
+  EXPECT_EQ(ExactScaledSumUb(1.0, 0.0, 3.0), FastStepUp(1.0 / 3.0));
+  EXPECT_EQ(ExactScaledSumLb(1.0, 0.0, -3.0), -1.0 / 3.0);
+  EXPECT_EQ(ExactScaledSumUb(1.0, 0.0, -3.0), FastStepDown(-1.0 / 3.0));
+  EXPECT_EQ(ExactScaledSumLb(-kInf, 2.0, 3.0), -kInf);
+  EXPECT_EQ(ExactScaledSumLb(-kInf, 2.0, -3.0), kInf);
+
+  EXPECT_EQ(ExactProdLb(-kInf, 2.0), -kInf);
+  EXPECT_EQ(ExactProdUb(kInf, 2.0), kInf);
+  EXPECT_EQ(RelaxedMulInterval(-kInf, 1.0, 3.0), std::make_pair(-kInf, 3.0));
+  EXPECT_EQ(RelaxedMulInterval(-2.0, kInf, -3.0), std::make_pair(-kInf, 6.0));
+  EXPECT_EQ(RelaxedMulInterval(-kInf, kInf, 0.0), std::make_pair(0.0, 0.0));
+
+  EXPECT_EQ(ExactQuotientLb(1.0, 3.0), 1.0 / 3.0);
+  EXPECT_EQ(ExactQuotientUb(1.0, 3.0), FastStepUp(1.0 / 3.0));
+  EXPECT_EQ(ExactQuotientUb(kInf, 3.0), kInf);
+  EXPECT_EQ(RelaxedDivInterval(-1.0, 1.0, 3.0),
+            std::make_pair(-FastStepUp(1.0 / 3.0), FastStepUp(1.0 / 3.0)));
+  EXPECT_EQ(RelaxedDivInterval(-kInf, 6.0, -2.0), std::make_pair(-3.0, kInf));
+
+  TightSum sum;
+  sum.Add(1.0).Add(-4.0);
+  EXPECT_EQ(MaxAbsScaledTightSum(sum, 2.0), 1.5);
+}
+
+TEST(IntervalProdBoundsTest, QuadrantsRoundingAndInfiniteEndpoints) {
+  EXPECT_EQ(IntervalProdBounds(2.0, 3.0, 4.0, 5.0), std::make_pair(8.0, 15.0));
+  EXPECT_EQ(IntervalProdBounds(-3.0, -2.0, -5.0, -4.0),
+            std::make_pair(8.0, 15.0));
+  EXPECT_EQ(IntervalProdBounds(2.0, 3.0, -5.0, -4.0),
+            std::make_pair(-15.0, -8.0));
+  EXPECT_EQ(IntervalProdBounds(-2.0, 3.0, 4.0, 5.0),
+            std::make_pair(-10.0, 15.0));
+  EXPECT_EQ(IntervalProdBounds(-2.0, 3.0, -5.0, -4.0),
+            std::make_pair(-15.0, 10.0));
+  EXPECT_EQ(IntervalProdBounds(-2.0, 3.0, -4.0, 5.0),
+            std::make_pair(-12.0, 15.0));
+  EXPECT_EQ(IntervalProdBounds(-4.0, 2.0, -5.0, 3.0),
+            std::make_pair(-12.0, 20.0));
+
+  // Products where IEEE-754 round-to-nearest rounds inward:
+  // `(1 + 2^-30)^2 = 1 + 2^-29 + 2^-60`.
+  const double u = 1.0 + std::ldexp(1.0, -30);
+  const double u_sq_ub = FastStepUp(1.0 + std::ldexp(1.0, -29));
+  EXPECT_EQ(IntervalProdBounds(1.0, u, 1.0, u), std::make_pair(1.0, u_sq_ub));
+  EXPECT_EQ(IntervalProdBounds(-u, -1.0, 1.0, u),
+            std::make_pair(-u_sq_ub, -1.0));
+  EXPECT_EQ(IntervalProdBounds(-u, u, -u, u),
+            std::make_pair(-u_sq_ub, u_sq_ub));
+
+  // Subnormal underflow and overflow.
+  const double kDenormMin = std::numeric_limits<double>::denorm_min();
+  const double kMax = std::numeric_limits<double>::max();
+  EXPECT_EQ(IntervalProdBounds(0.5, 0.5, kDenormMin, kDenormMin),
+            std::make_pair(0.0, kDenormMin));
+  EXPECT_EQ(IntervalProdBounds(-0.5, 0.5, kDenormMin, kDenormMin),
+            std::make_pair(-kDenormMin, kDenormMin));
+  EXPECT_EQ(IntervalProdBounds(2.0, 2.0, kMax, kMax),
+            std::make_pair(kMax, kInf));
+  EXPECT_EQ(IntervalProdBounds(-2.0, -1.0, kMax, kMax),
+            std::make_pair(-kInf, -kMax));
+
+  // Zero and infinite endpoint combinations.
+  EXPECT_EQ(IntervalProdBounds(0.0, 0.0, -kInf, kInf),
+            std::make_pair(0.0, 0.0));
+  EXPECT_EQ(IntervalProdBounds(-kInf, kInf, 0.0, 0.0),
+            std::make_pair(0.0, 0.0));
+  EXPECT_EQ(IntervalProdBounds(0.0, kInf, -2.0, 0.0),
+            std::make_pair(-kInf, 0.0));
+  EXPECT_EQ(IntervalProdBounds(0.0, 2.0, -kInf, -3.0),
+            std::make_pair(-kInf, 0.0));
+  EXPECT_EQ(IntervalProdBounds(-kInf, 1.0, -2.0, 3.0),
+            std::make_pair(-kInf, kInf));
+
+  const std::vector<double> values = {-kInf,       -kMax, -3.0, -1.5,
+                                      -kDenormMin, -0.0,  0.0,  kDenormMin,
+                                      1.5,         3.0,   kMax, kInf};
+  const auto corner_bounds = [](double x,
+                                double y) -> std::pair<double, double> {
+    if (x == 0.0 || y == 0.0) return {0.0, 0.0};
+    return ProdBounds(x, y);
+  };
+  for (double a_lb : values) {
+    for (double a_ub : values) {
+      if (a_lb > a_ub) continue;
+      for (double b_lb : values) {
+        for (double b_ub : values) {
+          if (b_lb > b_ub) continue;
+          const auto [lb, ub] = IntervalProdBounds(a_lb, a_ub, b_lb, b_ub);
+          EXPECT_LE(lb, ub);
+          if (lb == 0.0) EXPECT_FALSE(std::signbit(lb));
+          if (ub == 0.0) EXPECT_FALSE(std::signbit(ub));
+          EXPECT_EQ(IntervalProdBounds(b_lb, b_ub, a_lb, a_ub),
+                    std::make_pair(lb, ub));
+          const double neg_lb = ub == 0.0 ? 0.0 : -ub;
+          const double neg_ub = lb == 0.0 ? 0.0 : -lb;
+          EXPECT_EQ(IntervalProdBounds(-a_ub, -a_lb, b_lb, b_ub),
+                    std::make_pair(neg_lb, neg_ub));
+          if (b_lb == b_ub && std::isfinite(b_lb)) {
+            EXPECT_EQ(std::make_pair(lb, ub),
+                      RelaxedMulInterval(a_lb, a_ub, b_lb));
+          }
+          const auto c1 = corner_bounds(a_lb, b_lb);
+          const auto c2 = corner_bounds(a_lb, b_ub);
+          const auto c3 = corner_bounds(a_ub, b_lb);
+          const auto c4 = corner_bounds(a_ub, b_ub);
+          EXPECT_EQ(lb, std::min(std::min(c1.first, c2.first),
+                                 std::min(c3.first, c4.first)));
+          EXPECT_EQ(ub, std::max(std::max(c1.second, c2.second),
+                                 std::max(c3.second, c4.second)));
+        }
+      }
+    }
+  }
 }
 
 }  // namespace

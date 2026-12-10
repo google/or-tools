@@ -2025,11 +2025,34 @@ void CpModelProtoWithMapping::OrToolsInverse(const fz::Constraint& fz_ct,
 
   const auto direct_variables = LookupVars(fz_ct.arguments[0]);
   const auto inverse_variables = LookupVars(fz_ct.arguments[1]);
-  const int base_direct = fz_ct.arguments[2].Value();
-  const int base_inverse = fz_ct.arguments[3].Value();
+  const int64_t base_direct = fz_ct.arguments[2].Value();
+  const int64_t base_inverse = fz_ct.arguments[3].Value();
 
   CHECK_EQ(direct_variables.size(), inverse_variables.size());
   const int num_variables = direct_variables.size();
+  if (num_variables == 0) return;
+
+  if (base_direct < 0 || base_inverse < 0) {
+    DCHECK_GT(base_direct, kint64min);
+    DCHECK_GT(base_inverse, kint64min);
+    // InverseConstraintProto indices are 0-based. Shift values by
+    // -base_inverse / -base_direct so both arrays map [0, num_variables - 1].
+    const int64_t direct_offset = -base_inverse;
+    const int64_t inverse_offset = -base_direct;
+    const auto add_shifted = [](int var, int64_t offset,
+                                LinearExpressionProto* expr) {
+      expr->add_vars(var);
+      expr->add_coeffs(1);
+      if (offset != 0) expr->set_offset(offset);
+    };
+    for (int i = 0; i < num_variables; ++i) {
+      add_shifted(direct_variables[i], direct_offset, arg->add_f_expr_direct());
+      add_shifted(inverse_variables[i], inverse_offset,
+                  arg->add_f_expr_inverse());
+    }
+    return;
+  }
+
   const int end_direct = base_direct + num_variables;
   const int end_inverse = base_inverse + num_variables;
 
@@ -4157,21 +4180,12 @@ CpSolverResponse SolveFzWithCpModelProto(const fz::Model& fz_model,
       SOLVER_LOG(logger, "  - setting up free search.");
       m.parameters.set_interleave_search(true);
       m.parameters.set_use_rins_lns(false);
-      if (has_objective) {
-        if (has_search_strategy) m.parameters.add_subsolvers("alt_fixed");
-        m.parameters.add_subsolvers("no_lp");
-        m.parameters.add_subsolvers("max_lp_sym");
-        m.parameters.add_subsolvers("quick_restart_no_lp");
-        m.parameters.add_subsolvers("core_or_shaving_no_lp");
-        m.parameters.set_num_violation_ls(1);  // Off if no objective.
-      } else {                                 // SAT problem.
-        if (has_search_strategy) m.parameters.add_subsolvers("alt_fixed");
-        m.parameters.add_subsolvers("no_lp");
-        m.parameters.add_subsolvers("max_lp_sym");
-        m.parameters.add_subsolvers("quick_restart_no_lp");
-        m.parameters.add_subsolvers("shaving_no_lp");
-        m.parameters.set_num_violation_ls(0);  // Off if no objective.
-      }
+      if (has_search_strategy) m.parameters.add_subsolvers("alt_fixed");
+      m.parameters.add_subsolvers("no_lp");
+      m.parameters.add_subsolvers("max_lp_sym");
+      m.parameters.add_subsolvers("quick_restart_no_lp");
+      m.parameters.add_subsolvers("core_or_shaving_no_lp");
+      m.parameters.set_num_violation_ls(1);
     } else {
       // Enumerate all solutions in minizinc mode.
       m.parameters.set_search_branching(SatParameters::AUTOMATIC_SEARCH);

@@ -76,7 +76,9 @@ template <class T>
 class RevArray {
  public:
   RevArray(int size, const T& val)
-      : stamps_(new uint64_t[size]), values_(new T[size]), size_(size) {
+      : stamps_(std::make_unique_for_overwrite<uint64_t[]>(size)),
+        values_(std::make_unique_for_overwrite<T[]>(size)),
+        size_(size) {
     for (int i = 0; i < size; ++i) {
       stamps_[i] = 0;
       values_[i] = val;
@@ -224,7 +226,7 @@ class RevIntSet {
 
   /// Capacity is the fixed size of the set (it cannot grow).
   explicit RevIntSet(int capacity)
-      : elements_(new T[capacity]),
+      : elements_(std::make_unique_for_overwrite<T[]>(capacity)),
         num_elements_(0),
         capacity_(capacity),
         position_(new int[capacity]),
@@ -236,7 +238,7 @@ class RevIntSet {
 
   /// Capacity is the fixed size of the set (it cannot grow).
   RevIntSet(int capacity, int* shared_positions, int shared_positions_size)
-      : elements_(new T[capacity]),
+      : elements_(std::make_unique_for_overwrite<T[]>(capacity)),
         num_elements_(0),
         capacity_(capacity),
         position_(shared_positions),
@@ -584,7 +586,7 @@ class RevPartialSequence {
         first_ranked_(0),
         last_ranked_(items.size() - 1),
         size_(items.size()),
-        position_(new int[size_]) {
+        position_(std::make_unique_for_overwrite<int[]>(size_)) {
     for (int i = 0; i < size_; ++i) {
       elements_[i] = items[i];
       position_[i] = i;
@@ -596,7 +598,7 @@ class RevPartialSequence {
         first_ranked_(0),
         last_ranked_(size - 1),
         size_(size),
-        position_(new int[size_]) {
+        position_(std::make_unique_for_overwrite<int[]>(size_)) {
     for (int i = 0; i < size_; ++i) {
       elements_[i] = i;
       position_[i] = i;

@@ -1,5 +1,5 @@
-[home](README.md) | [boolean logic](boolean_logic.md) | [integer arithmetic](integer_arithmetic.md) | [channeling constraints](channeling.md) | [scheduling](scheduling.md) | [Using the CP-SAT solver](solver.md) | [Model manipulation](model.md) | [Troubleshooting](troubleshooting.md) | [Python API](https://or-tools.github.io/docs/pdoc/ortools/sat/python/cp_model.html)
------------------ | --------------------------------- | ------------------------------------------- | --------------------------------------- | --------------------------- | ------------------------------------ | ------------------------------ | ------------------------------------- | -----------------------------------------------------------------------------------
+[home](README.md) | [boolean logic](boolean_logic.md) | [integer arithmetic](integer_arithmetic.md) | [channeling constraints](channeling.md) | [scheduling](scheduling.md) | [Using the CP-SAT solver](solver.md) | [Model manipulation](model.md) | [Troubleshooting](troubleshooting.md) | [Migration](migration.md) | [Python API](https://or-tools.github.io/docs/pdoc/ortools/sat/python/cp_model.html)
+----------------- | --------------------------------- | ------------------------------------------- | --------------------------------------- | --------------------------- | ------------------------------------ | ------------------------------ | ------------------------------------- | ------------------------- | -----------------------------------------------------------------------------------
 # Troubleshooting
 
 ## Enable logging
@@ -9,7 +9,7 @@ CP-SAT supports extensive logging of its internals.
 To enable it, just set the parameter `log_search_progress` to true.
 
 A good explanation of the log can be found in the
-[cpsat-primer](https://github.com/d-krupke/cpsat-primer/blob/main/understanding_the_log.md).
+[cpsat-primer](https://d-krupke.github.io/cpsat-primer/understanding_the_log.html).
 
 ## Exporting the model
 
@@ -32,17 +32,52 @@ There are several tiers of behavior:
 -   **[8 workers]** This is the minimum number of workers needed to trigger
     parallel search. It blends workers with different linear relaxations (none,
     default, maximal), core-based search if applicable, a quick_restart
-    subsolver, a feasibility_jump first solution subsolver, and dedicated Large
-    Neighborhood Search subsolvers to find improved solutions.
+    subsolver, a violation_ls subsolver, and dedicated Large Neighborhood Search
+    subsolvers to find improved solutions.
 -   **[16 workers]** Bumping to 16 workers adds a continuous probing subsolver,
-    more first solution subsolvers (random search and feasibility_jump), two
-    dual subsolvers dedicated to improving the lower bound of the objective
-    (when minimizing), and more LNS subsolvers.
+    more first solution subsolvers (random search and violation_ls), two dual
+    subsolvers dedicated to improving the lower bound of the objective (when
+    minimizing), and more LNS subsolvers.
 -   **[24 workers]** Adds more dual subsolvers, no_lp and max_lp variations of
-    previous subsolvers, more feasibility_jump first solution subsolvers, and
-    more LNS subsolvers.
+    previous subsolvers, more violation_ls subsolvers, and more LNS subsolvers.
 -   **[32 workers and more]** Adds more LNS workers, and more first solution
     subsolvers.
+
+## Getting deterministic results
+
+By default, CP-SAT is not deterministic when using multiple workers. Two solves
+of the same model can explore the search space differently, and return
+different solutions. This is a problem if you want to compare a solve against a
+known result, or to replay it.
+
+To get reproducible results, use the following parameters:
+
+-   **[num_workers]** With `num_workers` set to 1, the search is deterministic.
+-   **[interleave_search]** To use multiple workers, set `interleave_search` to
+    true. The log will display `Starting deterministic search`. Be aware that
+    it is much slower than the default parallel search, and that some
+    subsolvers are disabled in this mode.
+-   **[max_deterministic_time]** With a time limit in seconds
+    (`max_time_in_seconds`), the amount of work done by the solver depends on
+    the speed and the load of the machine. Use `max_deterministic_time`
+    instead. Its unit is as close as possible to a second.
+-   **[random_seed]** The default seed is fixed. If you change it, the solver
+    may make different choices during the search.
+
+These parameters are described in
+[sat_parameters.proto](/ortools/sat/sat_parameters.proto).
+
+Note that the model must be the same too. The code that builds a model is not
+always deterministic, as it can depend on the order of a hash table. To check
+that two models are the same, compare the `model_fingerprint` displayed at the
+beginning of the log.
+
+Finally, be aware that results are only reproducible with the same version of
+OR-Tools on the same platform. Floating point operations and hashing do not
+behave the same on different platforms. Therefore, the same model can yield
+different solutions on two different operating systems, CPU architectures, or
+compilers, even with the parameters above. Do not write tests that expect one
+specific solution: it can change with any new version of OR-Tools.
 
 ## Solve status
 

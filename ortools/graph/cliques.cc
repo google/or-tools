@@ -229,7 +229,7 @@ class FindAndEliminate {
 // algorithm to find all maximal cliques in a undirected graph.
 void FindCliques(std::function<bool(int, int)> graph, int node_count,
                  std::function<bool(const std::vector<int>&)> callback) {
-  std::unique_ptr<int[]> initial_candidates(new int[node_count]);
+  auto initial_candidates = std::make_unique_for_overwrite<int[]>(node_count);
   std::vector<int> actual;
 
   for (int c = 0; c < node_count; ++c) {
@@ -244,7 +244,7 @@ void FindCliques(std::function<bool(int, int)> graph, int node_count,
 void CoverArcsByCliques(std::function<bool(int, int)> graph, int node_count,
                         std::function<bool(const std::vector<int>&)> callback) {
   FindAndEliminate cache(std::move(graph), std::move(callback));
-  std::unique_ptr<int[]> initial_candidates(new int[node_count]);
+  auto initial_candidates = std::make_unique_for_overwrite<int[]>(node_count);
   std::vector<int> actual;
 
   std::function<bool(int, int)> cached_graph = [&cache](int i, int j) {

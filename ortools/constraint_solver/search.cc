@@ -14,6 +14,7 @@
 #include "ortools/constraint_solver/search.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -377,77 +378,6 @@ SearchMonitor* Solver::MakeSearchLog(SearchLogParameters parameters) {
       this, std::move(vars), "", std::move(scaling_factors), std::move(offsets),
       std::move(parameters.display_callback),
       parameters.display_on_new_solutions_only, parameters.branch_period));
-}
-
-// ---------- Search Trace ----------
-namespace {
-class SearchTrace : public SearchMonitor {
- public:
-  SearchTrace(Solver* s, const std::string& prefix)
-      : SearchMonitor(s), prefix_(prefix) {}
-  ~SearchTrace() override {}
-
-  void EnterSearch() override {
-    LOG(INFO) << prefix_ << " EnterSearch(" << solver()->SolveDepth() << ")";
-  }
-  void RestartSearch() override {
-    LOG(INFO) << prefix_ << " RestartSearch(" << solver()->SolveDepth() << ")";
-  }
-  void ExitSearch() override {
-    LOG(INFO) << prefix_ << " ExitSearch(" << solver()->SolveDepth() << ")";
-  }
-  void BeginNextDecision(DecisionBuilder* b) override {
-    LOG(INFO) << prefix_ << " BeginNextDecision(" << b << ") ";
-  }
-  void EndNextDecision(DecisionBuilder* b, Decision* d) override {
-    if (d) {
-      LOG(INFO) << prefix_ << " EndNextDecision(" << b << ", " << d << ") ";
-    } else {
-      LOG(INFO) << prefix_ << " EndNextDecision(" << b << ") ";
-    }
-  }
-  void ApplyDecision(Decision* d) override {
-    LOG(INFO) << prefix_ << " ApplyDecision(" << d << ") ";
-  }
-  void RefuteDecision(Decision* d) override {
-    LOG(INFO) << prefix_ << " RefuteDecision(" << d << ") ";
-  }
-  void AfterDecision(Decision* d, bool apply) override {
-    LOG(INFO) << prefix_ << " AfterDecision(" << d << ", " << apply << ") ";
-  }
-  void BeginFail() override {
-    LOG(INFO) << prefix_ << " BeginFail(" << solver()->SearchDepth() << ")";
-  }
-  void EndFail() override {
-    LOG(INFO) << prefix_ << " EndFail(" << solver()->SearchDepth() << ")";
-  }
-  void BeginInitialPropagation() override {
-    LOG(INFO) << prefix_ << " BeginInitialPropagation()";
-  }
-  void EndInitialPropagation() override {
-    LOG(INFO) << prefix_ << " EndInitialPropagation()";
-  }
-  bool AtSolution() override {
-    LOG(INFO) << prefix_ << " AtSolution()";
-    return false;
-  }
-  bool AcceptSolution() override {
-    LOG(INFO) << prefix_ << " AcceptSolution()";
-    return true;
-  }
-  void NoMoreSolutions() override {
-    LOG(INFO) << prefix_ << " NoMoreSolutions()";
-  }
-
-  std::string DebugString() const override { return "SearchTrace"; }
-
- private:
-  const std::string prefix_;
-};
-}  // namespace
-
-SearchMonitor* Solver::MakeSearchTrace(const std::string& prefix) {
-  return RevAlloc(new SearchTrace(this, prefix));
 }
 
 // ---------- Callback-based search monitors ----------
@@ -2986,7 +2916,7 @@ class RoundRobinCompoundObjectiveMonitor : public BaseObjectiveMonitor {
       int next_active_monitor = (active_monitor_ + 1) % monitors_.size();
       while (!enabled_monitors_[next_active_monitor]) {
         if (next_active_monitor == active_monitor_) return false;
-        next_active_monitor = (active_monitor_ + 1) % monitors_.size();
+        next_active_monitor = (next_active_monitor + 1) % monitors_.size();
       }
       active_monitor_ = next_active_monitor;
       monitors_[active_monitor_]->set_active(true);
@@ -5227,14 +5157,9 @@ namespace {
 int64_t NextLuby(int i) {
   DCHECK_GT(i, 0);
   DCHECK_LT(i, kint32max);
-  int64_t power;
-
-  // let's find the least power of 2 >= (i+1).
-  power = 2;
+  // Find the least power of 2 >= (i + 1).
   // Cannot overflow, because bounded by kint32max + 1.
-  while (power < (i + 1)) {
-    power <<= 1;
-  }
+  const int64_t power = std::bit_ceil(static_cast<uint64_t>(i) + 1);
   if (power == i + 1) {
     return (power / 2);
   }

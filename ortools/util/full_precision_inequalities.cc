@@ -23,9 +23,9 @@
 #include <tuple>
 #include <utility>
 
-#include "absl/base/casts.h"
 #include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
+#include "absl/numeric/bits.h"
 #include "absl/numeric/int128.h"
 #include "ortools/base/types.h"
 
@@ -238,9 +238,9 @@ double ReconstructDouble(uint64_t mantissa, int64_t biased_exp,
   static_assert(std::numeric_limits<double>::is_iec559);
   static_assert(std::numeric_limits<double>::radix == 2);
   static_assert(sizeof(double) == sizeof(uint64_t), "double must be 64 bits.");
-  return absl::bit_cast<double>((negative ? uint64_t{1} << 63 : 0) |
-                                (biased_exp << 52) |
-                                (mantissa & ~(uint64_t{1} << 52)));
+  return std::bit_cast<double>((negative ? uint64_t{1} << 63 : 0) |
+                               (biased_exp << 52) |
+                               (mantissa & ~(uint64_t{1} << 52)));
 }
 
 // Returns tight bounds for t, where t is a term.
@@ -570,7 +570,9 @@ void TightSum::AddTerm(const Term& term) {
     // Takes into account the term -2^(64 * digits_.size()).
     --rem;
   }
-  if (rem != 0) digits_.push_back(rem);
+  // Avoid pushing a redundant sign-extension limb (0 when non-negative,
+  // -1 / kuint64max when negative).
+  if (rem != (neg_added ? -1 : 0)) digits_.push_back(rem);
   negative_ = neg_added;
 }
 
@@ -581,6 +583,12 @@ std::pair<double, double> ProdBounds(const int64_t a, const int64_t b,
 
 std::pair<double, double> ProdBounds(const int64_t a, const double b,
                                      const PowerOfTwo p) {
+  CHECK(!std::isnan(b)) << "NaN not supported";
+  if (!std::isfinite(b)) {
+    CHECK_NE(a, 0) << "inf * 0 would give NaN";
+    const double res = a > 0 ? b : -b;
+    return {res, res};
+  }
   return TermDoubleBounds(ProdAsTerm(a, b, p));
 }
 
@@ -591,6 +599,12 @@ std::pair<double, double> ProdBounds(const double a, const int64_t b,
 
 std::pair<double, double> ProdBounds(const double a, const double b,
                                      const PowerOfTwo p) {
+  CHECK(!std::isnan(a) && !std::isnan(b)) << "NaN not supported";
+  if (!std::isfinite(a) || !std::isfinite(b)) {
+    CHECK(a != 0.0 && b != 0.0) << "inf * 0 would give NaN";
+    const double res = (a < 0.0) != (b < 0.0) ? -kInf : kInf;
+    return {res, res};
+  }
   return TermDoubleBounds(ProdAsTerm(a, b, p));
 }
 
@@ -614,13 +628,158 @@ std::pair<std::optional<int64_t>, std::optional<int64_t>> ProdFloorCeil(
   return TermFloorCeil(ProdAsTerm(a, b, p));
 }
 
+std::pair<double, double> SumBounds(const int64_t a, const int64_t b) {
+  return TermDoubleBounds(
+      {.mantissa = absl::int128{a} + absl::int128{b}, .exponent = 0});
+}
+
+std::pair<double, double> SumBounds(const int64_t a, const double b) {
+  CHECK(!std::isnan(b)) << "NaN not supported";
+  if (!std::isfinite(b)) return {b, b};
+  if (b == 0.0) return Int64DoubleBounds(a);
+  if (a == 0) return {b, b};
+
+  const Term b_term = ToTerm(b);
+  if (b_term.exponent >= 65) {
+    // Here |b| >= 2^(52 + 65) = 2^117, so the gap to either adjacent double is
+    // at least 2^64 > 2^63 >= |a| > 0.
+    return a > 0 ? std::make_pair(b, FastStepUp(b))
+                 : std::make_pair(FastStepDown(b), b);
+  }
+  if (b_term.exponent >= 0) {
+    // `b_term.mantissa` is in (-2^53, 2^53) and `exponent` <= 64, so the sum
+    // lies well within (-2^118, 2^118).
+    return TermDoubleBounds(
+        {.mantissa = absl::int128{a} + (b_term.mantissa << b_term.exponent),
+         .exponent = 0});
+  }
+  if (b_term.exponent >= -52) {
+    // |a| <= 2^63 and -exponent <= 52, so the shifted sum lies within
+    // (-2^116, 2^116).
+    return TermDoubleBounds(
+        {.mantissa = (absl::int128{a} << -b_term.exponent) + b_term.mantissa,
+         .exponent = b_term.exponent});
+  }
+  // Here |b| < 1.0 (b_term.exponent <= -53, including subnormals).
+  const auto [a_lb, a_ub] = Int64DoubleBounds(a);
+  if (a_lb == a_ub) return SumBounds(a_lb, b);
+  // Since `a` is not representable as a double, `|a| > 2^53`, so both `a_lb`
+  // and `a_ub` are consecutive exact integers bracketing `a`: `a_lb <= a - 1`
+  // and `a + 1 <= a_ub`. Because `|b| < 1`, `a + b` stays strictly inside
+  // `(a_lb, a_ub)`.
+  return {a_lb, a_ub};
+}
+
+std::pair<double, double> SumBounds(const double a, const int64_t b) {
+  return SumBounds(b, a);
+}
+
+std::pair<double, double> SumBounds(double a, double b) {
+  CHECK(!std::isnan(a) && !std::isnan(b)) << "NaN not supported";
+  if (!std::isfinite(a) || !std::isfinite(b)) {
+    CHECK(std::isfinite(a) || std::isfinite(b) || a == b)
+        << "Inconsistent infinite values in sum";
+    const double res = !std::isfinite(a) ? a : b;
+    return {res, res};
+  }
+  if (std::abs(a) < std::abs(b)) std::swap(a, b);
+  const double s = a + b;
+  if (!std::isfinite(s)) {
+    return s > 0.0 ? std::make_pair(kDoubleMax, kInf)
+                   : std::make_pair(-kInf, -kDoubleMax);
+  }
+  // Whatever the IEEE-754 rounding mode, `s` is one of the two doubles
+  // bracketing `a + b` (or exact). Because `|a| >= |b|` and `s` is finite,
+  // `z = s - a` is always exact in every rounding mode (by Sterbenz's lemma and
+  // subnormal exactness): `s = a + z` in R, so comparing `z` against `b`
+  // compares `s` against `a + b` exactly.
+  const double z = s - a;
+  if (z == b) {
+    const double normalized = s == 0.0 ? 0.0 : s;
+    return {normalized, normalized};
+  }
+  if (z < b) return {s, FastStepUp(s)};
+  return {FastStepDown(s), s};
+}
+
+std::pair<std::optional<int64_t>, std::optional<int64_t>> SumFloorCeil(
+    const int64_t a, const int64_t b) {
+  if (a > 0 && b > kint64max - a) return {kint64max, std::nullopt};
+  if (a < 0 && b < kint64min - a) return {std::nullopt, kint64min};
+  return {a + b, a + b};
+}
+
+std::pair<std::optional<int64_t>, std::optional<int64_t>> SumFloorCeil(
+    const int64_t a, const double b) {
+  DCHECK(std::isfinite(b));
+  if (b == 0.0) return {a, a};
+
+  const Term b_term = ToTerm(b);
+  if (b_term.exponent >= 12) {
+    // b is not subnormal so its mantissa is in [2^52, 2^53).
+    if (b < 0.0) return {std::nullopt, kint64min};
+    return {kint64max, std::nullopt};
+  }
+  if (b_term.exponent >= 0) {
+    return TermFloorCeil(
+        {.mantissa = absl::int128{a} + (b_term.mantissa << b_term.exponent),
+         .exponent = 0});
+  }
+  if (b_term.exponent >= -52) {
+    return TermFloorCeil(
+        {.mantissa = (absl::int128{a} << -b_term.exponent) + b_term.mantissa,
+         .exponent = b_term.exponent});
+  }
+  // Here 0 < |b| < 1, so a + b lies in the same open unit interval as a +- 0.5.
+  return TermFloorCeil({.mantissa = (absl::int128{a} << 1) + (b > 0.0 ? 1 : -1),
+                        .exponent = -1});
+}
+
+std::pair<std::optional<int64_t>, std::optional<int64_t>> SumFloorCeil(
+    const double a, const int64_t b) {
+  return SumFloorCeil(b, a);
+}
+
+std::pair<std::optional<int64_t>, std::optional<int64_t>> SumFloorCeil(
+    double a, double b) {
+  DCHECK(std::isfinite(a));
+  DCHECK(std::isfinite(b));
+  if (a == 0.0) return SumFloorCeil(int64_t{0}, b);
+  if (b == 0.0) return SumFloorCeil(int64_t{0}, a);
+
+  if (std::abs(a) < std::abs(b)) std::swap(a, b);
+  const Term a_term = ToTerm(a);
+  const Term b_term = ToTerm(b);
+  const int exp_diff = a_term.exponent - b_term.exponent;
+  DCHECK_GE(exp_diff, 0);
+  if (exp_diff <= 70) {
+    // a_term.mantissa << exp_diff is representable as int128.
+    return TermFloorCeil(
+        {.mantissa = (a_term.mantissa << exp_diff) + b_term.mantissa,
+         .exponent = b_term.exponent});
+  }
+  if (a_term.exponent >= 12) {
+    // Uses the fact that b is much smaller than a because of the previous test.
+    if (a < 0.0) return {std::nullopt, kint64min};
+    return {kint64max, std::nullopt};
+  }
+  // Since exp_diff > 70, a is normal and 0 < |b| < 2^(a_term.exponent - 18).
+  // Shifting to target_exp = min(a_term.exponent, 0) - 1 <= -1 and nudging by
+  // +-1 places the value in the exact same open unit interval as a + b.
+  const int target_exp = std::min(a_term.exponent, 0) - 1;
+  const int shift = a_term.exponent - target_exp;  // <= 11.
+  return TermFloorCeil(
+      {.mantissa = (a_term.mantissa << shift) + (b > 0.0 ? 1 : -1),
+       .exponent = target_exp});
+}
+
 std::pair<double, double> Int64DoubleBounds(const int64_t n) {
   // Avoid the overflow of std::abs when n ==
   // std::numeric_limits<int64_t>::min().
   const uint64_t abs_n = n == std::numeric_limits<int64_t>::min()
                              ? uint64_t{1} << 63
                              : static_cast<uint64_t>(std::abs(n));
-  const int lost_digits = 64 - std::countl_zero(abs_n) - 53;
+  const int lost_digits = absl::bit_width(abs_n) - 53;
   if (lost_digits <= 0) {
     const double res = static_cast<double>(n);
     return {res, res};
@@ -633,6 +792,98 @@ std::pair<double, double> Int64DoubleBounds(const int64_t n) {
   } else {
     return {lb, ub};
   }
+}
+
+std::pair<double, double> QuotientBounds(double a, double b) {
+  DCHECK(!std::isnan(a));
+  DCHECK(std::isfinite(b));
+  DCHECK_NE(b, 0.0);
+  if (b < 0.0) {
+    a = -a;
+    b = -b;
+  }
+  if (b == 1.0 || !std::isfinite(a)) return {a, a};
+
+  // Whatever the rounding mode, q is `a / b` if it is representable, and one of
+  // the two doubles surrounding `a / b` otherwise.
+  const double q = a / b;
+  if (!std::isfinite(q)) {
+    // Overflow: |a / b| > kDoubleMax.
+    return q > 0.0 ? std::make_pair(kDoubleMax, kInf)
+                   : std::make_pair(-kInf, -kDoubleMax);
+  }
+
+  // As b > 0, `a / b` compares to q as a compares to `q * b`, and the tight
+  // bounds of `q * b` give the latter comparison exactly: they are equal iff
+  // `q * b` is a double, and otherwise they are two consecutive doubles so the
+  // double a is not strictly between them. This also holds when `q * b`
+  // overflows: the infinite bound is then on the side opposite to a. Note that
+  // this covers q == 0, which happens when a == 0 or when `a / b` underflows.
+  const auto [prod_lb, prod_ub] = ProdBounds(q, b);
+  if (prod_lb == a && prod_ub == a) return {q, q};
+  if (prod_ub <= a) return {q, FastStepUp(q)};
+  DCHECK_GE(prod_lb, a);
+  return {FastStepDown(q), q};
+}
+
+std::pair<std::optional<int64_t>, std::optional<int64_t>> QuotientFloorCeil(
+    double a, double b) {
+  using FloorCeil = std::pair<std::optional<int64_t>, std::optional<int64_t>>;
+  DCHECK(!std::isnan(a));
+  DCHECK(std::isfinite(b));
+  DCHECK_NE(b, 0.0);
+  if (b < 0.0) {
+    a = -a;
+    b = -b;
+  }
+  if (!std::isfinite(a)) {
+    return a > 0.0 ? FloorCeil{kint64max, std::nullopt}
+                   : FloorCeil{std::nullopt, kint64min};
+  }
+  if (a == 0.0) return {0, 0};
+
+  const bool negative = a < 0.0;
+  const Term a_term = ToTerm(negative ? -a : a);
+  const Term b_term = ToTerm(b);
+  const int shift = a_term.exponent - b_term.exponent;
+  if (shift < 0) {
+    // Since `a_term.exponent >= -1074`, `b_term.exponent >= -1073`, so `b` is
+    // normal (`b_term.mantissa >= 2^52`) while `a_term.mantissa < 2^53`, giving
+    // `0 < |a / b| < 1`.
+    return negative ? FloorCeil{-1, 0} : FloorCeil{0, 1};
+  }
+  if (shift >= 65) {
+    // Since `b_term.exponent >= -1074`, `a_term.exponent >= -1009`, so `a` is
+    // normal (`a_term.mantissa >= 2^52`) while `b_term.mantissa < 2^53`, giving
+    // `|a / b| > 2^(52 + 65 - 53) = 2^64 > 2^63`.
+    return negative ? FloorCeil{std::nullopt, kint64min}
+                    : FloorCeil{kint64max, std::nullopt};
+  }
+
+  // Here `0 <= shift <= 64`, so `num < 2^(53 + 64) = 2^117 < 2^128` and
+  // `1 <= den < 2^53`.
+  const absl::uint128 num = static_cast<absl::uint128>(a_term.mantissa)
+                            << shift;
+  const absl::uint128 den = static_cast<absl::uint128>(b_term.mantissa);
+  const absl::uint128 q = num / den;
+  const absl::uint128 r = num % den;
+
+  constexpr absl::uint128 kMinIntMag = uint64_t{1} << 63;
+  if (!negative) {
+    if (q >= kMinIntMag) return {kint64max, std::nullopt};
+    const int64_t qi = static_cast<int64_t>(q);
+    if (r == 0) return {qi, qi};
+    if (qi == kint64max) return {kint64max, std::nullopt};
+    return {qi, qi + 1};
+  }
+  if (q > kMinIntMag) return {std::nullopt, kint64min};
+  if (q == kMinIntMag) {
+    if (r == 0) return {kint64min, kint64min};
+    return {std::nullopt, kint64min};
+  }
+  const int64_t neg_q = -static_cast<int64_t>(q);
+  if (r == 0) return {neg_q, neg_q};
+  return {neg_q - 1, neg_q};
 }
 
 }  // namespace operations_research

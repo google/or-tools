@@ -19,7 +19,7 @@ endif()
 if(RELEASE)
   set(JAVA_RELEASE "")
 else()
-  set(JAVA_RELEASE "-rc1")
+  set(JAVA_RELEASE "-rc${RC_VERSION}")
 endif()
 
 if(NOT TARGET ${PROJECT_NAMESPACE}::ortools)
@@ -67,22 +67,24 @@ set(JAVA_ARTIFACT "ortools")
 
 set(JAVA_PACKAGE "${JAVA_GROUP}.${JAVA_ARTIFACT}")
 if(APPLE)
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)")
-    set(NATIVE_IDENTIFIER darwin-aarch64)
-  else()
-    set(NATIVE_IDENTIFIER darwin-x86-64)
-  endif()
+  set(JAVA_PLATFORM_OS "darwin")
 elseif(UNIX)
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)")
-    set(NATIVE_IDENTIFIER linux-aarch64)
-  else()
-    set(NATIVE_IDENTIFIER linux-x86-64)
-  endif()
+  set(JAVA_PLATFORM_OS "linux")
 elseif(WIN32)
-  set(NATIVE_IDENTIFIER win32-x86-64)
+  set(JAVA_PLATFORM_OS "win32")
 else()
   message(FATAL_ERROR "Unsupported system !")
 endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)")
+  set(JAVA_PLATFORM_ARCH "aarch64")
+else()
+  set(JAVA_PLATFORM_ARCH "x86-64")
+endif()
+set(NATIVE_IDENTIFIER "${JAVA_PLATFORM_OS}-${JAVA_PLATFORM_ARCH}")
+# Java Automatic-Module-Name components must be valid Java identifiers (no '-'
+# or leading digits) and unique across all native jars listed in pom-full.xml.in.
+string(REPLACE "-" "_" JAVA_MODULE_ARCH "${JAVA_PLATFORM_ARCH}")
+set(JAVA_NATIVE_MODULE_NAME "${JAVA_PACKAGE}.${JAVA_PLATFORM_OS}.${JAVA_MODULE_ARCH}")
 set(JAVA_NATIVE_PROJECT ${JAVA_ARTIFACT}-${NATIVE_IDENTIFIER})
 message(STATUS "Java runtime project: ${JAVA_NATIVE_PROJECT}")
 set(JAVA_NATIVE_PROJECT_DIR ${PROJECT_BINARY_DIR}/java/${JAVA_NATIVE_PROJECT})
@@ -103,32 +105,9 @@ endif()
 ##  PROTO FILE  ##
 ##################
 # Generate Protobuf java sources
+include(generated/protos)
 set(PROTO_JAVAS)
-file(GLOB_RECURSE proto_java_files RELATIVE ${PROJECT_SOURCE_DIR}
-  "ortools/algorithms/*.proto"
-  "ortools/bop/*.proto"
-  "ortools/constraint_solver/*.proto"
-  "ortools/glop/*.proto"
-  "ortools/graph/*.proto"
-  "ortools/linear_solver/*.proto"
-  "ortools/routing/*.proto"
-  "ortools/sat/sat_parameters.proto"
-  "ortools/util/*.proto"
-  )
-list(REMOVE_ITEM proto_java_files "ortools/constraint_solver/assignment.proto")
-list(REMOVE_ITEM proto_java_files "ortools/util/testdata/wrappers_test_message.proto")
-if(BUILD_MATH_OPT)
-  file(GLOB_RECURSE mathopt_proto_java_files RELATIVE ${PROJECT_SOURCE_DIR}
-    "ortools/math_opt/*.proto"
-    "ortools/math_opt/solvers/*.proto"
-  )
-  list(APPEND proto_java_files ${mathopt_proto_java_files})
-endif()
-if(USE_PDLP OR BUILD_MATH_OPT)
-  file(GLOB_RECURSE pdlp_proto_java_files RELATIVE ${PROJECT_SOURCE_DIR} "ortools/pdlp/*.proto")
-  list(APPEND proto_java_files ${pdlp_proto_java_files})
-endif()
-foreach(PROTO_FILE IN LISTS proto_java_files)
+foreach(PROTO_FILE IN LISTS ORTOOLS_JAVA_PROTOS)
   #message(STATUS "protoc proto(java): ${PROTO_FILE}")
   get_filename_component(PROTO_DIR ${PROTO_FILE} DIRECTORY)
   string(REGEX REPLACE "_" "" PROTO_DIR ${PROTO_DIR})
@@ -244,12 +223,12 @@ function(add_java_test)
 
   add_custom_command(
     OUTPUT ${JAVA_TEST_DIR}/timestamp
-    COMMAND ${MAVEN_EXECUTABLE} compile -B
+    COMMAND ${MAVEN_EXECUTABLE} test-compile -B
     COMMAND ${CMAKE_COMMAND} -E touch ${JAVA_TEST_DIR}/timestamp
     DEPENDS
       ${JAVA_TEST_DIR}/pom.xml
       ${JAVA_TEST_DIR}/${JAVA_TEST_PATH}/${TEST_NAME}.java
-      java_package
+      java_maven_warmup
     BYPRODUCTS
       ${JAVA_TEST_DIR}/target
     COMMENT "Compiling Java ${COMPONENT_NAME}/${TEST_NAME}.java (${JAVA_TEST_DIR}/timestamp)"
@@ -499,6 +478,8 @@ add_custom_command(
 
   COMMAND ${CMAKE_COMMAND} -E
     $<IF:${is_ortools_shared},copy,true>
+    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_proto>>
+    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_proto>>
     $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_core>>
     $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_core>>
     $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_math_opt>>
@@ -517,8 +498,6 @@ add_custom_command(
     $<TARGET_FILE:jni${JAVA_ARTIFACT}>
     ${JAVA_RESSOURCES_PATH}/${JAVA_NATIVE_PROJECT}/
 
-  COMMAND ${MAVEN_EXECUTABLE} compile -B
-  COMMAND ${MAVEN_EXECUTABLE} package -B $<$<BOOL:${BUILD_FAT_JAR}>:-Dfatjar=true>
   COMMAND ${MAVEN_EXECUTABLE} install -B $<$<BOOL:${SKIP_GPG}>:-Dgpg.skip=true>
   COMMAND ${CMAKE_COMMAND} -E touch ${JAVA_NATIVE_PROJECT_DIR}/timestamp
   DEPENDS
@@ -530,15 +509,20 @@ add_custom_command(
   COMMENT "Generate Java native package ${JAVA_NATIVE_PROJECT} (${JAVA_NATIVE_PROJECT_DIR}/timestamp)"
   WORKING_DIRECTORY ${JAVA_NATIVE_PROJECT_DIR})
 
-add_custom_target(java_native_package
+add_custom_target(java_native_install
   DEPENDS
     ${JAVA_NATIVE_PROJECT_DIR}/timestamp
   WORKING_DIRECTORY ${JAVA_NATIVE_PROJECT_DIR})
 
+add_custom_target(java_native_package
+  COMMAND ${MAVEN_EXECUTABLE} package -B $<$<BOOL:${BUILD_FAT_JAR}>:-Dfatjar=true>
+  WORKING_DIRECTORY ${JAVA_NATIVE_PROJECT_DIR})
+add_dependencies(java_native_package java_native_install)
+
 add_custom_target(java_native_deploy
   COMMAND ${MAVEN_EXECUTABLE} deploy
   WORKING_DIRECTORY ${JAVA_NATIVE_PROJECT_DIR})
-add_dependencies(java_native_deploy java_native_package)
+add_dependencies(java_native_deploy java_native_install)
 
 ##########################
 ##  Java Maven Package  ##
@@ -578,30 +562,130 @@ endforeach()
 
 add_custom_command(
   OUTPUT ${JAVA_PROJECT_DIR}/timestamp
-  COMMAND ${MAVEN_EXECUTABLE} compile -B
-  COMMAND ${MAVEN_EXECUTABLE} package -B $<$<BOOL:${BUILD_FAT_JAR}>:-Dfatjar=true>
-  COMMAND ${MAVEN_EXECUTABLE} install -B $<$<BOOL:${SKIP_GPG}>:-Dgpg.skip=true>
+  COMMAND ${MAVEN_EXECUTABLE} install -B
+    -DMaven.javadoc.skip=true
+    $<$<BOOL:${SKIP_GPG}>:-Dgpg.skip=true>
   COMMAND ${CMAKE_COMMAND} -E touch ${JAVA_PROJECT_DIR}/timestamp
   DEPENDS
     ${JAVA_PROJECT_DIR}/pom.xml
     ${JAVA_SRCS}
     Java${PROJECT_NAME}_proto
     ${JAVA_NATIVE_PROJECT_DIR}/timestamp
-    java_native_package
+    java_native_install
   BYPRODUCTS
     ${JAVA_PROJECT_DIR}/target
   COMMENT "Generate Java package ${JAVA_PROJECT} (${JAVA_PROJECT_DIR}/timestamp)"
   WORKING_DIRECTORY ${JAVA_PROJECT_DIR})
 
-add_custom_target(java_package ALL
+add_custom_target(java_install ALL
   DEPENDS
     ${JAVA_PROJECT_DIR}/timestamp
   WORKING_DIRECTORY ${JAVA_PROJECT_DIR})
 
+add_custom_target(java_package
+  COMMAND ${MAVEN_EXECUTABLE} package -B $<$<BOOL:${BUILD_FAT_JAR}>:-Dfatjar=true>
+  WORKING_DIRECTORY ${JAVA_PROJECT_DIR})
+add_dependencies(java_package java_install)
+
 add_custom_target(java_deploy
   COMMAND ${MAVEN_EXECUTABLE} deploy
   WORKING_DIRECTORY ${JAVA_PROJECT_DIR})
-add_dependencies(java_deploy java_package)
+add_dependencies(java_deploy java_install)
+
+##########################
+##  Java Maven Warm-up  ##
+##########################
+# Pre-populate the shared local Maven repository sequentially before parallel
+# Java test, sample, or example builds and CTest runs start. Older Maven
+# releases (e.g. 3.6.x) lack multi-process file locking on -Dmaven.repo.local,
+# so concurrent downloads race on *.pom.part files.
+function(_add_java_maven_warmup)
+  set(WARMUP_DIR ${PROJECT_BINARY_DIR}/java/maven_warmup)
+  set(WARMUP_COMMANDS)
+  set(WARMUP_DEPENDS java_install)
+  set(WARMUP_BYPRODUCTS)
+
+  if(BUILD_JAVA_TESTING)
+    set(TEST_WARMUP_DIR ${WARMUP_DIR}/test)
+    set(JAVA_TEST_PROJECT "ortools-maven-warmup-test")
+    configure_file(
+      ${PROJECT_SOURCE_DIR}/ortools/java/pom-test.xml.in
+      ${TEST_WARMUP_DIR}/pom.xml
+      @ONLY)
+    set(WARMUP_TEST_JAVA ${TEST_WARMUP_DIR}/${JAVA_TEST_PATH}/WarmupTest.java)
+    set(WARMUP_TEST_CONTENT
+      "package ${JAVA_PACKAGE};\n\nimport org.junit.jupiter.api.Test;\n\npublic final class WarmupTest {\n  @Test\n  public void warmup() {}\n}\n")
+    set(WRITE_TEST_JAVA TRUE)
+    if(EXISTS "${WARMUP_TEST_JAVA}")
+      file(READ "${WARMUP_TEST_JAVA}" EXISTING_CONTENT)
+      if(EXISTING_CONTENT STREQUAL "${WARMUP_TEST_CONTENT}")
+        set(WRITE_TEST_JAVA FALSE)
+      endif()
+    endif()
+    if(WRITE_TEST_JAVA)
+      file(WRITE "${WARMUP_TEST_JAVA}" "${WARMUP_TEST_CONTENT}")
+    endif()
+    list(APPEND WARMUP_COMMANDS
+      COMMAND ${MAVEN_EXECUTABLE} -f "${TEST_WARMUP_DIR}/pom.xml" test -B)
+    list(APPEND WARMUP_DEPENDS
+      ${TEST_WARMUP_DIR}/pom.xml
+      ${WARMUP_TEST_JAVA})
+    list(APPEND WARMUP_BYPRODUCTS ${TEST_WARMUP_DIR}/target)
+  endif()
+
+  if(BUILD_JAVA_SAMPLES OR BUILD_JAVA_EXAMPLES)
+    set(SAMPLE_WARMUP_DIR ${WARMUP_DIR}/sample)
+    set(JAVA_SAMPLE_PROJECT "ortools-maven-warmup-sample")
+    set(JAVA_MAIN_CLASS "${JAVA_PACKAGE}.WarmupMain")
+    configure_file(
+      ${PROJECT_SOURCE_DIR}/ortools/java/pom-sample.xml.in
+      ${SAMPLE_WARMUP_DIR}/pom.xml
+      @ONLY)
+    set(WARMUP_MAIN_JAVA ${SAMPLE_WARMUP_DIR}/${JAVA_SRC_PATH}/WarmupMain.java)
+    set(WARMUP_MAIN_CONTENT
+      "package ${JAVA_PACKAGE};\n\npublic final class WarmupMain {\n  public static void main(String[] args) {}\n}\n")
+    set(WRITE_MAIN_JAVA TRUE)
+    if(EXISTS "${WARMUP_MAIN_JAVA}")
+      file(READ "${WARMUP_MAIN_JAVA}" EXISTING_CONTENT)
+      if(EXISTING_CONTENT STREQUAL "${WARMUP_MAIN_CONTENT}")
+        set(WRITE_MAIN_JAVA FALSE)
+      endif()
+    endif()
+    if(WRITE_MAIN_JAVA)
+      file(WRITE "${WARMUP_MAIN_JAVA}" "${WARMUP_MAIN_CONTENT}")
+    endif()
+    if(BUILD_JAVA_TESTING)
+      list(APPEND WARMUP_COMMANDS
+        COMMAND ${MAVEN_EXECUTABLE} -f "${SAMPLE_WARMUP_DIR}/pom.xml" compile exec:java -B)
+    else()
+      list(APPEND WARMUP_COMMANDS
+        COMMAND ${MAVEN_EXECUTABLE} -f "${SAMPLE_WARMUP_DIR}/pom.xml" compile -B)
+    endif()
+    list(APPEND WARMUP_DEPENDS
+      ${SAMPLE_WARMUP_DIR}/pom.xml
+      ${WARMUP_MAIN_JAVA})
+    list(APPEND WARMUP_BYPRODUCTS ${SAMPLE_WARMUP_DIR}/target)
+  endif()
+
+  if(WARMUP_COMMANDS)
+    add_custom_command(
+      OUTPUT ${WARMUP_DIR}/timestamp
+      ${WARMUP_COMMANDS}
+      COMMAND ${CMAKE_COMMAND} -E touch ${WARMUP_DIR}/timestamp
+      DEPENDS ${WARMUP_DEPENDS}
+      BYPRODUCTS ${WARMUP_BYPRODUCTS}
+      COMMENT "Pre-warming Maven repository for Java tests and samples (${WARMUP_DIR}/timestamp)"
+      WORKING_DIRECTORY ${WARMUP_DIR}
+      VERBATIM)
+    add_custom_target(java_maven_warmup
+      DEPENDS ${WARMUP_DIR}/timestamp
+      WORKING_DIRECTORY ${WARMUP_DIR})
+  else()
+    add_custom_target(java_maven_warmup
+      DEPENDS java_install)
+  endif()
+endfunction()
+_add_java_maven_warmup()
 
 #################
 ##  Java Test  ##
@@ -729,7 +813,7 @@ function(add_java_sample)
     DEPENDS
       ${SAMPLE_DIR}/pom.xml
       ${SAMPLE_DIR}/${JAVA_SRC_PATH}/${COMPONENT_NAME_LOWER}/samples/${SAMPLE_NAME}.java
-      java_package
+      java_maven_warmup
     BYPRODUCTS
       ${SAMPLE_DIR}/target
     COMMENT "Compiling Java sample ${COMPONENT_NAME}/${SAMPLE_NAME}.java (${SAMPLE_DIR}/timestamp)"
@@ -819,7 +903,7 @@ if(NOT EXAMPLE_FILE_NAME)
     DEPENDS
       ${JAVA_EXAMPLE_DIR}/pom.xml
       ${JAVA_EXAMPLE_DIR}/${JAVA_SRC_PATH}/${COMPONENT_NAME}/${EXAMPLE_NAME}.java
-      java_package
+      java_maven_warmup
     BYPRODUCTS
       ${JAVA_EXAMPLE_DIR}/target
     COMMENT "Compiling Java ${COMPONENT_NAME}/${EXAMPLE_NAME}.java (${JAVA_EXAMPLE_DIR}/timestamp)"

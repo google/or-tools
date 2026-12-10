@@ -28,11 +28,17 @@
 namespace operations_research {
 namespace sat {
 
-// Canonicalizes the table constraint by removing all unreachable tuples, and
-// all columns which have the same variable as a previous column.
-//
-// This also sorts all the tuples and removes all fixed columns from the table.
-void CanonicalizeTable(PresolveContext* context, ConstraintProto* ct);
+// Normalizes the table constraint so every column expression has the form
+// `1 * var + 0` with distinct unfixed variables, removing unreachable tuples,
+// fixed columns, and columns which have the same variable as a previous column,
+// and sorting the remaining tuples.
+void NormalizeTable(PresolveContext* context, ConstraintProto* ct);
+
+// Returns true if `ct.table()` has fixed, scaled, offset, or duplicate-variable
+// expressions (or an unnormalized empty-tuples representation) requiring a
+// `NormalizeTable()` pass before expansion.
+bool TableNeedsNormalization(const ConstraintProto& ct,
+                             const PresolveContext& context);
 
 // This method tries to compress a list of tuples by merging complementary
 // tuples, that is a set of tuples that only differ on one variable, and that
@@ -43,7 +49,8 @@ void CanonicalizeTable(PresolveContext* context, ConstraintProto* ct);
 // This method is exposed for testing purposes.
 constexpr int64_t kTableAnyValue = kint64min;
 void CompressTuples(absl::Span<const int64_t> domain_sizes,
-                    std::vector<std::vector<int64_t>>* tuples);
+                    std::vector<std::vector<int64_t>>* tuples,
+                    bool compress_first_column = true);
 
 // Similar to CompressTuples() but produces a final table where each cell is
 // a set of values. This should result in a table that can still be encoded
@@ -64,7 +71,8 @@ void CompressTuples(absl::Span<const int64_t> domain_sizes,
 // first.
 std::vector<std::vector<absl::InlinedVector<int64_t, 2>>> FullyCompressTuples(
     absl::Span<const int64_t> domain_sizes,
-    std::vector<std::vector<int64_t>>* tuples);
+    std::vector<std::vector<int64_t>>* tuples,
+    bool compress_first_column = true);
 
 // Fills and propagates the set of reachable states/labels.
 void PropagateAutomaton(const AutomatonConstraintProto& proto,

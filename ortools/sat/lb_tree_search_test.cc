@@ -31,6 +31,56 @@ TEST(LbTreeSearch, BooleanLinearOptimizationProblem) {
   EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
 }
 
+TEST(LbTreeSearch, SaveLpBasisMatchesDefaultOptimum) {
+  const CpModelProto model_proto = RandomLinearProblem(40, 40);
+  SatParameters ref_params;
+  const CpSolverResponse ref = SolveWithParameters(model_proto, ref_params);
+  ASSERT_EQ(ref.status(), CpSolverStatus::OPTIMAL);
+
+  for (const bool save_basis : {false, true}) {
+    SatParameters params;
+    params.set_num_workers(1);
+    params.add_subsolvers("lb_tree_search");
+    params.set_save_lp_basis_in_lb_tree_search(save_basis);
+    const CpSolverResponse response = SolveWithParameters(model_proto, params);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_DOUBLE_EQ(response.objective_value(), ref.objective_value());
+  }
+}
+
+TEST(LbTreeSearch, PortfolioStopDuringDiveDoesNotCrash) {
+  const CpModelProto model_proto = RandomLinearProblem(60, 60);
+  for (int seed = 0; seed < 5; ++seed) {
+    SatParameters params;
+    params.set_num_workers(4);
+    params.set_random_seed(seed);
+    params.set_max_deterministic_time(0.02);
+    const CpSolverResponse response = SolveWithParameters(model_proto, params);
+    EXPECT_NE(response.status(), CpSolverStatus::MODEL_INVALID);
+  }
+}
+
+TEST(LbTreeSearch, MultiDiveAndResolutionMatchDefaultOptimum) {
+  const CpModelProto model_proto = RandomLinearProblem(40, 40);
+  SatParameters ref_params;
+  const CpSolverResponse ref = SolveWithParameters(model_proto, ref_params);
+  ASSERT_EQ(ref.status(), CpSolverStatus::OPTIMAL);
+
+  for (const int num_dives : {1, 2, 5}) {
+    for (const bool use_resolution : {false, true}) {
+      SatParameters params;
+      params.set_num_workers(1);
+      params.add_subsolvers("lb_tree_search");
+      params.set_lb_tree_search_num_dives(num_dives);
+      params.set_lb_tree_search_use_resolution(use_resolution);
+      const CpSolverResponse response =
+          SolveWithParameters(model_proto, params);
+      EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+      EXPECT_DOUBLE_EQ(response.objective_value(), ref.objective_value());
+    }
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

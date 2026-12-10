@@ -30,6 +30,15 @@ or_pybind_extension(
     deps = ["//ortools/graph:assignment"],
 )
 
+py_test(
+    name = "linear_sum_assignment_test",
+    srcs = ["linear_sum_assignment_test.py"],
+    deps = [
+        ":linear_sum_assignment",
+        "@pip_deps//absl_py",
+    ],
+)
+
 or_pybind_extension(
     name = "max_flow",
     srcs = ["max_flow.cc"],
@@ -37,11 +46,29 @@ or_pybind_extension(
     deps = ["//ortools/graph:max_flow"],
 )
 
+py_test(
+    name = "max_flow_test",
+    srcs = ["max_flow_test.py"],
+    deps = [
+        ":max_flow",
+        "@pip_deps//absl_py",
+    ],
+)
+
 or_pybind_extension(
     name = "min_cost_flow",
     srcs = ["min_cost_flow.cc"],
     visibility = ["//visibility:public"],
     deps = ["//ortools/graph:min_cost_flow"],
+)
+
+py_test(
+    name = "min_cost_flow_test",
+    srcs = ["min_cost_flow_test.py"],
+    deps = [
+        ":min_cost_flow",
+        "@pip_deps//absl_py",
+    ],
 )
 
 or_pybind_extension(

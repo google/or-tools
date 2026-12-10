@@ -11,22 +11,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "absl/log/check.h"
-#if defined(_WIN32)
-#define _USE_MATH_DEFINES
-#include <cmath>
-#endif
-
 #include "ortools/base/mathutil.h"
+
+#include <cmath>
+#include <numbers>
+
+#include "absl/log/check.h"
 
 namespace operations_research {
 
 // The formula is extracted from the following page
 // http://en.wikipedia.org/w/index.php?title=Stirling%27s_approximation
 double MathUtil::Stirling(double n) {
-  static const double kLog2Pi = log(2 * M_PI);
-  const double logN = log(n);
-  return (n * logN - n + 0.5 * (kLog2Pi + logN)  // 0.5 * log(2 * M_PI * n)
+  static const double kLog2Pi = std::log(2 * std::numbers::pi);
+  const double logN = std::log(n);
+  return (n * logN - n + 0.5 * (kLog2Pi + logN)  // 0.5 * log(2 * pi * n)
           + 1 / (12 * n) - 1 / (360 * n * n * n));
 }
 

@@ -28,12 +28,12 @@
 #include <variant>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/functional/overload.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "ortools/base/iterator_adaptors.h"
 #include "ortools/base/strong_vector.h"
 #include "ortools/lp_data/lp_data.h"
@@ -44,6 +44,7 @@
 #include "ortools/lp_data/sparse.h"
 #include "ortools/lp_data/sparse_column.h"
 #include "ortools/util/fp_utils.h"
+#include "ortools/util/full_precision_inequalities.h"
 #include "ortools/util/logging.h"
 #include "ortools/util/return_macros.h"
 #include "ortools/util/stats.h"
@@ -260,11 +261,12 @@ void ColumnsSaver::SaveColumn(ColIndex col, const SparseColumn& column) {
   saved_columns_.push_back(column);
 }
 
-void ColumnsSaver::SaveColumnIfNotAlreadyDone(ColIndex col,
-                                              const SparseColumn& column) {
+LocalIndex ColumnsSaver::SaveColumnIfNotAlreadyDone(
+    ColIndex col, const SparseColumn& column) {
   const int index = saved_columns_.size();
-  const bool inserted = saved_columns_index_.insert({col, index}).second;
+  const auto [it, inserted] = saved_columns_index_.insert({col, index});
   if (inserted) saved_columns_.push_back(column);
+  return LocalIndex{it->second};
 }
 
 const SparseColumn& ColumnsSaver::SavedColumn(ColIndex col) const {
@@ -327,6 +329,14 @@ void ColumnDeletionHelper::RestoreDeletedColumns(
   }
   new_primal_values.swap(solution->primal_values);
   new_variable_statuses.swap(solution->variable_statuses);
+}
+
+void ColumnDeletionHelper::RestoreDeletedColumnsForMip(
+    DenseRow* mip_solution) const {
+  ProblemSolution solution(RowIndex(0), mip_solution->size());
+  mip_solution->swap(solution.primal_values);
+  RestoreDeletedColumns(&solution);
+  mip_solution->swap(solution.primal_values);
 }
 
 // --------------------------------------------------------
@@ -481,6 +491,12 @@ Preprocessor::Result EmptyColumnPreprocessor::Run(LinearProgram* lp) {
     }
   }
   lp->DeleteColumns(column_deletion_helper_.GetMarkedColumns());
+  if (in_mip_context_) {
+    DCHECK(lp->BoundsOfIntegerVariablesAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+    DCHECK(lp->BoundsOfIntegerConstraintsAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+  }
   return {.postsolve_is_needed = !column_deletion_helper_.IsEmpty()};
 }
 
@@ -573,7 +589,7 @@ Preprocessor::Result ProportionalColumnPreprocessor::Run(LinearProgram* lp) {
           << " columns which belong to " << num_proportionality_classes
           << " proportionality classes.";
 
-  // NOTE(user): using the first coefficient may not give the best precision.
+  // NOTE(fdid): using the first coefficient may not give the best precision.
   const ColIndex num_cols = lp->num_variables();
   column_factors_.assign(num_cols, 0.0);
   for (const ColIndex col : proportional_columns) {
@@ -770,6 +786,12 @@ Preprocessor::Result ProportionalColumnPreprocessor::Run(LinearProgram* lp) {
   }
 
   lp->DeleteColumns(column_deletion_helper_.GetMarkedColumns());
+  if (in_mip_context_) {
+    DCHECK(lp->BoundsOfIntegerVariablesAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+    DCHECK(lp->BoundsOfIntegerConstraintsAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+  }
   return {.postsolve_is_needed = !column_deletion_helper_.IsEmpty()};
 }
 
@@ -900,7 +922,7 @@ Preprocessor::Result ProportionalRowPreprocessor::Run(LinearProgram* lp) {
   // Use the first coefficient of each row to compute the proportionality
   // factor. Note that the sign is important.
   //
-  // NOTE(user): using the first coefficient may not give the best precision.
+  // NOTE(fdid): using the first coefficient may not give the best precision.
   row_factors_.assign(num_rows, 0.0);
   for (RowIndex row(0); row < num_rows; ++row) {
     const SparseColumn& row_transpose = transpose.column(RowToColIndex(row));
@@ -1449,7 +1471,7 @@ Preprocessor::Result ImpliedFreePreprocessor::Run(LinearProgram* lp) {
   // use two handy utility classes that allow us to do that efficiently while
   // dealing properly with infinite bounds.
   const int size = num_rows.value();
-  // TODO(user) : Replace SumWithNegativeInfiniteAndOneMissing and
+  // TODO(krunalp) : Replace SumWithNegativeInfiniteAndOneMissing and
   // SumWithPositiveInfiniteAndOneMissing with IntervalSumWithOneMissing.
   util_intops::StrongVector<RowIndex, SumWithNegativeInfiniteAndOneMissing>
       lb_sums(size);
@@ -1631,6 +1653,13 @@ Preprocessor::Result ImpliedFreePreprocessor::Run(LinearProgram* lp) {
   VLOG(1) << num_implied_free_variables << " implied free columns.";
   VLOG(1) << num_fixed_variables << " variables can be fixed.";
 
+  if (in_mip_context_) {
+    DCHECK(lp->BoundsOfIntegerVariablesAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+    DCHECK(lp->BoundsOfIntegerConstraintsAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+  }
+
   return {.postsolve_is_needed = num_implied_free_variables > 0};
 }
 
@@ -1708,6 +1737,21 @@ Preprocessor::Result DoubletonFreeColumnPreprocessor::Run(LinearProgram* lp) {
       std::swap(r.row[DELETED], r.row[MODIFIED]);
     }
 
+    if (in_mip_context_ && lp->IsVariableInteger(r.col)) {
+      // Check that all other variables and coefficient ratios in deleted row
+      // are integer.
+      if (!IsValidForIntegerSubstitution(*lp, r)) {
+        // Try with the other row.
+        std::swap(r.coeff[DELETED], r.coeff[MODIFIED]);
+        std::swap(r.row[DELETED], r.row[MODIFIED]);
+      }
+
+      if (!IsValidForIntegerSubstitution(*lp, r)) {
+        // This variable can't be substituted.
+        continue;
+      }
+    }
+
     // Save the deleted row for postsolve. Note that we remove it from the
     // transpose at the same time. This last operation is not strictly needed,
     // but it is faster to do it this way (both here and later when we will take
@@ -1763,9 +1807,36 @@ Preprocessor::Result DoubletonFreeColumnPreprocessor::Run(LinearProgram* lp) {
     // The order is important.
     lp->UseTransposeMatrixAsReference();
     lp->DeleteRows(row_deletion_helper_.GetMarkedRows());
+    if (in_mip_context_) {
+      DCHECK(lp->BoundsOfIntegerVariablesAreInteger(
+          parameters_.solution_feasibility_tolerance()));
+      DCHECK(lp->BoundsOfIntegerConstraintsAreInteger(
+          parameters_.solution_feasibility_tolerance()));
+    }
     return {.postsolve_is_needed = true};
   }
   return {.postsolve_is_needed = false};
+}
+
+bool DoubletonFreeColumnPreprocessor::IsValidForIntegerSubstitution(
+    const LinearProgram& lp, const RestoreInfo& r) const {
+  const SparseMatrix& transpose = lp.GetTransposeSparseMatrix();
+  for (const SparseColumn::Entry entry :
+       transpose.column(RowToColIndex(r.row[DELETED]))) {
+    const ColIndex variable = RowToColIndex(entry.row());
+    const Fractional coefficient = entry.coefficient();
+    if (variable == r.col) continue;
+    const Fractional substitution_coefficient = coefficient / r.coeff[DELETED];
+
+    if (!IsIntegerWithinTolerance(
+            substitution_coefficient,
+            Fractional(parameters_.solution_feasibility_tolerance())) ||
+        !lp.IsVariableInteger(variable)) {
+      // This variable can not be substituted using this constraint.
+      return false;
+    }
+  }
+  return true;
 }
 
 void DoubletonFreeColumnPreprocessor::RecoverSolutionImpl(
@@ -2294,6 +2365,12 @@ Preprocessor::Result EmptyConstraintPreprocessor::Run(LinearProgram* lp) {
     }
   }
   lp->DeleteRows(row_deletion_helper_.GetMarkedRows());
+  if (in_mip_context_) {
+    DCHECK(lp->BoundsOfIntegerVariablesAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+    DCHECK(lp->BoundsOfIntegerConstraintsAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+  }
   return {.postsolve_is_needed = !row_deletion_helper_.IsEmpty()};
 }
 
@@ -2308,10 +2385,123 @@ void EmptyConstraintPreprocessor::RecoverSolutionImpl(
 // SingletonPreprocessor
 // --------------------------------------------------------
 
+template <typename IndexType>
+IncrementalScalarProducts<IndexType>::IncrementalScalarProducts(int size)
+    : values_(IndexType{size}, 0.0) {
+  DCHECK_GE(size, 0);
+}
+
+template <typename IndexType>
+IncrementalScalarProducts<IndexType>::IncrementalScalarProducts(
+    absl::Span<const Fractional> initial_values)
+    : values_(initial_values.begin(), initial_values.end()) {
+  for (const Fractional value : values_) {
+    DCHECK(std::isfinite(value));
+  }
+}
+
+template <typename IndexType>
+void IncrementalScalarProducts<IndexType>::Add(
+    LocalIndex index, const SparseColumn& sparse_vector) {
+  DCHECK_GE(index, 0);
+  if (index == vectors_.size()) {
+    vectors_.push_back({&sparse_vector});
+    return;
+  }
+  if (index > vectors_.size()) {
+    if (index + 1 > vectors_.capacity()) {
+      vectors_.reserve(std::max(index + 1, 2 * vectors_.capacity()));
+    }
+    vectors_.resize(index + 1);
+  }
+  DCHECK_EQ(vectors_[index].vector, nullptr);
+  vectors_[index].vector = &sparse_vector;
+}
+
+template <typename IndexType>
+void IncrementalScalarProducts<IndexType>::SetValue(IndexType index,
+                                                    Fractional new_value) {
+  DCHECK_GE(index, 0);
+  DCHECK_LT(index, values_.size());
+  DCHECK(std::isfinite(new_value));
+  const Fractional old_value = values_[index];
+  if (old_value == new_value) return;
+  values_[index] = new_value;
+  if (first_occurrence_.empty() || first_occurrence_[index] == -1) return;
+
+  for (int node_index = first_occurrence_[index]; node_index != -1;
+       node_index = occurrences_[node_index].next_occurrence) {
+    const OccurrenceNode& node = occurrences_[node_index];
+    TightSum& sum = sums_[node.sum_index];
+    if (old_value != 0.0) {
+      sum.AddProd(-node.coefficient, old_value);
+    }
+    if (new_value != 0.0) {
+      sum.AddProd(node.coefficient, new_value);
+    }
+    ++num_scanned_entries_;
+  }
+}
+
+template <typename IndexType>
+Fractional IncrementalScalarProducts<IndexType>::Get(LocalIndex index) const {
+  DCHECK_GE(index, 0);
+  DCHECK_LT(index, vectors_.size());
+  RegisteredColumn& entry = vectors_[index];
+  DCHECK_NE(entry.vector, nullptr);
+  if (entry.num_evaluations < kMaxExactEvaluations) {
+    ++entry.num_evaluations;
+    num_scanned_entries_ += entry.vector->num_entries().value();
+    return ScalarProduct(values_, *entry.vector);
+  }
+  if (entry.sum_index == -1) {
+    entry.sum_index = PromoteVector(*entry.vector);
+  }
+  return sums_[entry.sum_index].TightLowerBound();
+}
+
+template <typename IndexType>
+LocalIndex IncrementalScalarProducts<IndexType>::PromoteVector(
+    const SparseColumn& vector) const {
+  const LocalIndex sum_index = sums_.size();
+  sums_.emplace_back();
+  TightSum& sum = sums_.back();
+  if (first_occurrence_.empty()) {
+    first_occurrence_.assign(values_.size(), -1);
+  }
+  const size_t needed_occurrences =
+      occurrences_.size() + vector.num_entries().value();
+  if (needed_occurrences > occurrences_.capacity()) {
+    occurrences_.reserve(
+        std::max(needed_occurrences, 2 * occurrences_.capacity()));
+  }
+  for (const SparseColumn::Entry e : vector) {
+    const IndexType index = IndexType{e.row().value()};
+    DCHECK_GE(index, 0);
+    DCHECK_LT(index, values_.size());
+    const Fractional coeff = e.coefficient();
+    DCHECK(std::isfinite(coeff));
+    const Fractional value = values_[index];
+    const int node_index = occurrences_.size();
+    occurrences_.push_back({sum_index, first_occurrence_[index], coeff});
+    first_occurrence_[index] = node_index;
+    if (value != 0.0) {
+      sum.AddProd(coeff, value);
+    }
+  }
+  num_scanned_entries_ += vector.num_entries().value();
+  return sum_index;
+}
+
+template class IncrementalScalarProducts<ColIndex>;
+template class IncrementalScalarProducts<RowIndex>;
+
 SingletonUndo::SingletonUndo(OperationType type, const LinearProgram& lp,
-                             MatrixEntry e, ConstraintStatus status)
+                             MatrixEntry e, ConstraintStatus status,
+                             LocalIndex saved_vector_index)
     : type_(type),
       is_maximization_(lp.IsMaximizationProblem()),
+      saved_vector_index_(saved_vector_index),
       e_(e),
       cost_(lp.objective_coefficients()[e.col]),
       variable_lower_bound_(lp.variable_lower_bounds()[e.col]),
@@ -2320,19 +2510,20 @@ SingletonUndo::SingletonUndo(OperationType type, const LinearProgram& lp,
       constraint_upper_bound_(lp.constraint_upper_bounds()[e.row]),
       constraint_status_(status) {}
 
-void SingletonUndo::Undo(const GlopParameters& parameters,
-                         const SparseColumn& saved_column,
-                         const SparseColumn& saved_row,
-                         ProblemSolution* solution) const {
+void SingletonUndo::Undo(
+    const GlopParameters& parameters,
+    const IncrementalScalarProducts<ColIndex>& row_activities,
+    const IncrementalScalarProducts<RowIndex>& column_dual_activities,
+    ProblemSolution* solution) const {
   switch (type_) {
     case SINGLETON_ROW:
-      SingletonRowUndo(saved_column, solution);
+      SingletonRowUndo(column_dual_activities, solution);
       break;
     case ZERO_COST_SINGLETON_COLUMN:
-      ZeroCostSingletonColumnUndo(parameters, saved_row, solution);
+      ZeroCostSingletonColumnUndo(parameters, row_activities, solution);
       break;
     case SINGLETON_COLUMN_IN_EQUALITY:
-      SingletonColumnInEqualityUndo(parameters, saved_row, solution);
+      SingletonColumnInEqualityUndo(parameters, row_activities, solution);
       break;
     case MAKE_CONSTRAINT_AN_EQUALITY:
       MakeConstraintAnEqualityUndo(solution);
@@ -2363,6 +2554,16 @@ void SingletonPreprocessor::DeleteSingletonRow(MatrixEntry e,
       implied_upper_bound + potential_error < old_upper_bound
           ? implied_upper_bound
           : old_upper_bound;
+
+  // If the variable is integer, make the new bounds integers.
+  if (in_mip_context_ && lp->IsVariableInteger(e.col)) {
+    // TODO(krunalp) : solution_feasibility_tolerance is not the best tolerance
+    // to use here. This should be integer_feasibility_tolerance present in MIP
+    // parameters.
+    const double tolerance = parameters_.solution_feasibility_tolerance();
+    new_lower_bound = std::ceil(new_lower_bound - tolerance);
+    new_upper_bound = std::floor(new_upper_bound + tolerance);
+  }
 
   // This can happen if we ask for 1e-300 * x to be >= 1e9.
   if (new_upper_bound == -kInfinity || new_lower_bound == kInfinity) {
@@ -2402,16 +2603,18 @@ void SingletonPreprocessor::DeleteSingletonRow(MatrixEntry e,
     new_upper_bound = new_lower_bound;
   }
   row_deletion_helper_.MarkRowForDeletion(e.row);
+  const LocalIndex saved_col_index = columns_saver_.SaveColumnIfNotAlreadyDone(
+      e.col, lp->GetSparseColumn(e.col));
   undo_stack_.push_back(SingletonUndo(SingletonUndo::SINGLETON_ROW, *lp, e,
-                                      ConstraintStatus::FREE));
-  columns_saver_.SaveColumnIfNotAlreadyDone(e.col, lp->GetSparseColumn(e.col));
+                                      ConstraintStatus::FREE, saved_col_index));
 
   lp->SetVariableBounds(e.col, new_lower_bound, new_upper_bound);
 }
 
 // The dual value of the row needs to be corrected to stay at the optimal.
-void SingletonUndo::SingletonRowUndo(const SparseColumn& saved_column,
-                                     ProblemSolution* solution) const {
+void SingletonUndo::SingletonRowUndo(
+    const IncrementalScalarProducts<RowIndex>& column_dual_activities,
+    ProblemSolution* solution) const {
   DCHECK_EQ(0, solution->dual_values[e_.row]);
 
   // If the variable is basic or free, we can just keep the constraint
@@ -2435,7 +2638,7 @@ void SingletonUndo::SingletonRowUndo(const SparseColumn& saved_column,
   // This is the reduced cost of the variable before the singleton constraint is
   // added back.
   const Fractional reduced_cost =
-      cost_ - ScalarProduct(solution->dual_values, saved_column);
+      cost_ - column_dual_activities.Get(saved_vector_index_);
   const Fractional reduced_cost_for_minimization =
       is_maximization_ ? -reduced_cost : reduced_cost;
 
@@ -2541,17 +2744,20 @@ bool SingletonPreprocessor::IntegerSingletonColumnIsRemovable(
 void SingletonPreprocessor::DeleteZeroCostSingletonColumn(
     const SparseMatrix& transpose, MatrixEntry e, LinearProgram* lp) {
   const ColIndex transpose_col = RowToColIndex(e.row);
-  undo_stack_.push_back(SingletonUndo(SingletonUndo::ZERO_COST_SINGLETON_COLUMN,
-                                      *lp, e, ConstraintStatus::FREE));
   const SparseColumn& row_as_col = transpose.column(transpose_col);
-  rows_saver_.SaveColumnIfNotAlreadyDone(RowToColIndex(e.row), row_as_col);
+  const LocalIndex saved_row_index =
+      rows_saver_.SaveColumnIfNotAlreadyDone(transpose_col, row_as_col);
+  undo_stack_.push_back(SingletonUndo(SingletonUndo::ZERO_COST_SINGLETON_COLUMN,
+                                      *lp, e, ConstraintStatus::FREE,
+                                      saved_row_index));
   UpdateConstraintBoundsWithVariableBounds(e, lp);
   column_deletion_helper_.MarkColumnForDeletion(e.col);
 }
 
 // We need to restore the variable value in order to satisfy the constraint.
 void SingletonUndo::ZeroCostSingletonColumnUndo(
-    const GlopParameters& parameters, const SparseColumn& saved_row,
+    const GlopParameters& parameters,
+    const IncrementalScalarProducts<ColIndex>& row_activities,
     ProblemSolution* solution) const {
   // If the variable was fixed, this is easy. Note that this is the only
   // possible case if the current constraint status is FIXED, except if the
@@ -2598,7 +2804,7 @@ void SingletonUndo::ZeroCostSingletonColumnUndo(
 
   // This is the activity of the constraint before the singleton variable is
   // added back to it.
-  const Fractional activity = ScalarProduct(solution->primal_values, saved_row);
+  const Fractional activity = row_activities.Get(saved_vector_index_);
 
   // First we try to fix the variable at its lower or upper bound and leave the
   // constraint VariableStatus::BASIC. Note that we use the same logic as in
@@ -2681,10 +2887,11 @@ void SingletonPreprocessor::DeleteSingletonColumnInEquality(
   // Save information for the undo.
   const ColIndex transpose_col = RowToColIndex(e.row);
   const SparseColumn& row_as_column = transpose.column(transpose_col);
+  const LocalIndex saved_row_index =
+      rows_saver_.SaveColumnIfNotAlreadyDone(transpose_col, row_as_column);
   undo_stack_.push_back(
       SingletonUndo(SingletonUndo::SINGLETON_COLUMN_IN_EQUALITY, *lp, e,
-                    ConstraintStatus::FREE));
-  rows_saver_.SaveColumnIfNotAlreadyDone(RowToColIndex(e.row), row_as_column);
+                    ConstraintStatus::FREE, saved_row_index));
 
   // Update the objective function using the equality constraint. We have
   //     v_col*coeff + expression = rhs,
@@ -2719,10 +2926,11 @@ void SingletonPreprocessor::DeleteSingletonColumnInEquality(
 }
 
 void SingletonUndo::SingletonColumnInEqualityUndo(
-    const GlopParameters& parameters, const SparseColumn& saved_row,
+    const GlopParameters& parameters,
+    const IncrementalScalarProducts<ColIndex>& row_activities,
     ProblemSolution* solution) const {
   // First do the same as a zero-cost singleton column.
-  ZeroCostSingletonColumnUndo(parameters, saved_row, solution);
+  ZeroCostSingletonColumnUndo(parameters, row_activities, solution);
 
   // Then, restore the dual optimal value taking into account the cost
   // modification.
@@ -2766,6 +2974,9 @@ bool SingletonPreprocessor::MakeConstraintAnEqualityIfPossible(
       row_sum_is_cached_.resize(new_size);
       row_lb_sum_.resize(new_size);
       row_ub_sum_.resize(new_size);
+    } else {
+      row_lb_sum_[e.row] = SumWithNegativeInfiniteAndOneMissing();
+      row_ub_sum_[e.row] = SumWithPositiveInfiniteAndOneMissing();
     }
     row_sum_is_cached_[e.row] = true;
     row_lb_sum_[e.row].Add(cst_lower_bound);
@@ -2774,12 +2985,12 @@ bool SingletonPreprocessor::MakeConstraintAnEqualityIfPossible(
          transpose.column(RowToColIndex(e.row))) {
       const ColIndex row_as_col = RowToColIndex(entry.row());
 
-      // Tricky: Even if later more columns are deleted, these "cached" sums
-      // will actually still be valid because we only delete columns in a
-      // compatible way.
-      //
-      // TODO(user): Find a more robust way? it seems easy to add new deletion
-      // rules that may break this assumption.
+      // Tricky: Zero-cost singleton column deletions keep these cached sums
+      // valid because `UpdateConstraintBoundsWithVariableBounds()` folds the
+      // deleted column's exact contribution into the constraint bounds.
+      // Relaxing a finite constraint bound to infinity in
+      // `MakeConstraintAnEqualityIfPossible()` breaks that invariant and
+      // explicitly invalidates `row_sum_is_cached_`.
       if (column_deletion_helper_.IsColumnMarked(row_as_col)) continue;
       if (entry.coefficient() > 0.0) {
         row_lb_sum_[e.row].Add(-entry.coefficient() * variable_ubs[row_as_col]);
@@ -2796,6 +3007,9 @@ bool SingletonPreprocessor::MakeConstraintAnEqualityIfPossible(
   // Now that the lb/ub sum for the row is cached, we can use it to compute the
   // implied bounds on the variable from this constraint and the other
   // variables.
+  DCHECK(cst_lower_bound != -kInfinity ||
+         row_lb_sum_[e.row].Sum() == -kInfinity);
+  DCHECK(cst_upper_bound != kInfinity || row_ub_sum_[e.row].Sum() == kInfinity);
   const Fractional c = e.coeff;
   const Fractional lb =
       c > 0.0 ? row_lb_sum_[e.row].SumWithoutLb(-c * variable_ubs[e.col]) / c
@@ -2855,6 +3069,13 @@ bool SingletonPreprocessor::MakeConstraintAnEqualityIfPossible(
     // is needed for the optimality of the initial problem since the
     // constraint will be at its upper bound, and the corresponding slack
     // condition is that the dual value needs to be <= 0.
+    //
+    // Relaxing the variable bound makes one constraint bound infinite in
+    // DeleteSingletonColumnInEquality(), so the cached sums become stale if
+    // that bound was finite.
+    if (IsFinite(cst_lower_bound) && IsFinite(cst_upper_bound)) {
+      row_sum_is_cached_[e.row] = false;
+    }
     lp->SetVariableBounds(e.col, lp->variable_lower_bounds()[e.col], kInfinity);
   }
   if (cost > 0.0 && IsSmallerWithinPreprocessorZeroTolerance(
@@ -2886,6 +3107,13 @@ bool SingletonPreprocessor::MakeConstraintAnEqualityIfPossible(
     }
 
     // Same remark as above for a lower bounded variable this time.
+    //
+    // Relaxing the variable bound makes one constraint bound infinite in
+    // DeleteSingletonColumnInEquality(), so the cached sums become stale if
+    // that bound was finite.
+    if (IsFinite(cst_lower_bound) && IsFinite(cst_upper_bound)) {
+      row_sum_is_cached_[e.row] = false;
+    }
     lp->SetVariableBounds(e.col, -kInfinity,
                           lp->variable_upper_bounds()[e.col]);
   }
@@ -3014,12 +3242,35 @@ void SingletonPreprocessor::RecoverSolutionImpl(
 
   // It is important to undo the operations in the correct order, i.e. in the
   // reverse order in which they were done.
+  //
+  // The Undo() functions only modify the primal value of Entry().col and the
+  // dual value of Entry().row, so we report these changes to the
+  // IncrementalScalarProducts to keep the row activities and column dual
+  // activities up to date. This avoids a quadratic complexity when many
+  // singleton columns are removed from the same long row.
+  //
+  // TODO(user): Maybe it make more sense to store the saved row directly in the
+  // IncrementalScalarProduct calls since I think the saved row are only used to
+  // compute scalar products.
+  IncrementalScalarProducts<ColIndex> row_activities(solution->primal_values);
+  const LocalIndex num_saved_rows = rows_saver_.NumSavedColumns();
+  for (LocalIndex i{0}; i < num_saved_rows; ++i) {
+    const SparseColumn& saved_row = rows_saver_.SavedColumnFromIndex(i);
+    row_activities.Add(i, saved_row);
+  }
+  IncrementalScalarProducts<RowIndex> column_dual_activities(
+      solution->dual_values);
+  const LocalIndex num_saved_cols = columns_saver_.NumSavedColumns();
+  for (LocalIndex i{0}; i < num_saved_cols; ++i) {
+    const SparseColumn& saved_col = columns_saver_.SavedColumnFromIndex(i);
+    column_dual_activities.Add(i, saved_col);
+  }
   for (int i = undo_stack_.size() - 1; i >= 0; --i) {
-    const SparseColumn& saved_col =
-        columns_saver_.SavedOrEmptyColumn(undo_stack_[i].Entry().col);
-    const SparseColumn& saved_row = rows_saver_.SavedOrEmptyColumn(
-        RowToColIndex(undo_stack_[i].Entry().row));
-    undo_stack_[i].Undo(parameters_, saved_col, saved_row, solution);
+    const MatrixEntry e = undo_stack_[i].Entry();
+    undo_stack_[i].Undo(parameters_, row_activities, column_dual_activities,
+                        solution);
+    row_activities.SetValue(e.col, solution->primal_values[e.col]);
+    column_dual_activities.SetValue(e.row, solution->dual_values[e.row]);
   }
 }
 
@@ -3090,6 +3341,12 @@ Preprocessor::Result SingletonColumnSignPreprocessor::Run(LinearProgram* lp) {
   }
   VLOG(1) << "Changed the sign of " << changed_columns_.size() << " columns.";
   VLOG(1) << num_singletons << " singleton columns left.";
+  if (in_mip_context_) {
+    DCHECK(lp->BoundsOfIntegerVariablesAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+    DCHECK(lp->BoundsOfIntegerConstraintsAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+  }
   return {.postsolve_is_needed = !changed_columns_.empty()};
 }
 
@@ -3169,7 +3426,7 @@ Preprocessor::Result DoubletonEqualityRowPreprocessor::Run(LinearProgram* lp) {
     // Collect the two row items. Skip the ones involving a deleted column.
     // Note: we filled r.col[] and r.coeff[] by item order, and currently we
     // always pick the first column as the to-be-deleted one.
-    // TODO(user): make a smarter choice of which column to delete, and
+    // TODO(viger): make a smarter choice of which column to delete, and
     // swap col[] and coeff[] accordingly.
     RestoreInfo r;  // Use a short name since we're using it everywhere.
     int entry_index = 0;
@@ -3204,6 +3461,18 @@ Preprocessor::Result DoubletonEqualityRowPreprocessor::Run(LinearProgram* lp) {
       continue;
     }
 
+    if (in_mip_context_ && lp->IsVariableInteger(r.col[DELETED])) {
+      if (!lp->IsVariableInteger(r.col[MODIFIED])) {
+        SwapDeletedAndModifiedVariableRestoreInfo(&r);
+      } else {
+        // If both variables are integer choose the variable with a smaller
+        // coefficient for deletion.
+        if (r.coeff[DELETED] > r.coeff[MODIFIED]) {
+          SwapDeletedAndModifiedVariableRestoreInfo(&r);
+        }
+      }
+    }
+
     // Look at the bounds of both variables and exit early if we can delegate
     // to another pre-processor; otherwise adjust the bounds of the remaining
     // variable as necessary.
@@ -3214,7 +3483,7 @@ Preprocessor::Result DoubletonEqualityRowPreprocessor::Run(LinearProgram* lp) {
     // underflows/overflows that could be avoided if we did the computations
     // more carefully; but for now we just treat those cases as
     // ProblemStatus::ABNORMAL.
-    // TODO(user): consider skipping the problematic rows in this preprocessor,
+    // TODO(viger): consider skipping the problematic rows in this preprocessor,
     // or trying harder to avoid the under/overflow.
     {
       const Fractional carry_over_offset = r.rhs / r.coeff[MODIFIED];
@@ -3226,6 +3495,29 @@ Preprocessor::Result DoubletonEqualityRowPreprocessor::Run(LinearProgram* lp) {
             .postsolve_is_needed = false,
             .solve_status = AbnormalSolveStatus(
                 AbnormalityCause::kDoubletonEqualityRowPreprocessorOverflow)};
+      }
+
+      // If substituted variable is integer then the other variable and
+      // substituted coefficient (b/a) should also be integers. If this
+      // condition is not satisfied then skip the substitution.
+      if (in_mip_context_ && lp->IsVariableInteger(r.col[DELETED]) &&
+          lp->IsVariableInteger(r.col[MODIFIED])) {
+        // TODO(krunalp): If both variables are integer, scale up the
+        // coefficients such that c/a and b/a are integers.
+        if (!IsIntegerWithinTolerance(
+                r.coeff[MODIFIED] / r.coeff[DELETED],
+                Fractional(parameters_.solution_feasibility_tolerance()))) {
+          continue;
+        }
+
+        // If the previous condition is satisfied but the substituted offset
+        // (c/a) is not integer then the problem is mip infeasible.
+        if (!IsIntegerWithinTolerance(
+                r.rhs / r.coeff[DELETED],
+                Fractional(parameters_.solution_feasibility_tolerance()))) {
+          return {.postsolve_is_needed = false,
+                  .solve_status = PrimalInfeasibleSolveStatus()};
+        }
       }
 
       Fractional lb = r.lb[MODIFIED];
@@ -3315,7 +3607,7 @@ Preprocessor::Result DoubletonEqualityRowPreprocessor::Run(LinearProgram* lp) {
     }
 
     // Carry over the constant factor of the substitution as well.
-    // TODO(user): rename that method to reflect the fact that it also updates
+    // TODO(viger): rename that method to reflect the fact that it also updates
     // the objective offset, in the other direction.
     SubtractColumnMultipleFromConstraintBound(r.col[DELETED],
                                               constant_offset_factor, lp);
@@ -3332,6 +3624,13 @@ Preprocessor::Result DoubletonEqualityRowPreprocessor::Run(LinearProgram* lp) {
   }
   lp->DeleteColumns(column_deletion_helper_.GetMarkedColumns());
   lp->DeleteRows(row_deletion_helper_.GetMarkedRows());
+
+  if (in_mip_context_) {
+    DCHECK(lp->BoundsOfIntegerVariablesAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+    DCHECK(lp->BoundsOfIntegerConstraintsAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+  }
 
   return {.postsolve_is_needed = !column_deletion_helper_.IsEmpty()};
 }
@@ -3356,7 +3655,7 @@ void DoubletonEqualityRowPreprocessor::RecoverSolutionImpl(
       // When the modified variable is either basic or free, we keep it as is,
       // and simply make the deleted one basic.
       case VariableStatus::FREE:
-        ABSL_FALLTHROUGH_INTENDED;
+        [[fallthrough]];
       case VariableStatus::BASIC:
         // Several code paths set the deleted column as basic. The code that
         // sets its value in that case is below, after the switch() block.
@@ -3364,7 +3663,7 @@ void DoubletonEqualityRowPreprocessor::RecoverSolutionImpl(
         new_basic_columns[r.col[DELETED]] = true;
         break;
       case VariableStatus::AT_LOWER_BOUND:
-        ABSL_FALLTHROUGH_INTENDED;
+        [[fallthrough]];
       case VariableStatus::AT_UPPER_BOUND: {
         // The bound was induced by a bound of one of the two original
         // variables. Put that original variable at its bound, and make
@@ -3413,7 +3712,7 @@ void DoubletonEqualityRowPreprocessor::RecoverSolutionImpl(
   // was in the submatrix we have a singleton column. If it is outside, we have
   // 2 n - 1 entries for a matrix with n columns, so one must be singleton.
   //
-  // NOTE(user): Another advantage of working on the "original" matrix before
+  // NOTE(fdid): Another advantage of working on the "original" matrix before
   // this presolve is an increased precision.
   //
   // TODO(user): We can probably use something better than a vector of set,
@@ -3617,7 +3916,7 @@ Preprocessor::Result DualizerPreprocessor::Run(LinearProgram* lp) {
   return {.postsolve_is_needed = true};
 }
 
-// NOTE(user): This assumes that LinearProgram.PopulateFromDual() uses
+// NOTE(fdid): This assumes that LinearProgram.PopulateFromDual() uses
 // the first ColIndex and RowIndex for the rows and columns of the given
 // problem.
 void DualizerPreprocessor::RecoverSolutionImpl(
@@ -3865,7 +4164,7 @@ void ShiftVariableBoundsPreprocessor::RecoverSolutionImpl(
     } else {
       switch (solution->variable_statuses[col]) {
         case VariableStatus::FIXED_VALUE:
-          ABSL_FALLTHROUGH_INTENDED;
+          [[fallthrough]];
         case VariableStatus::AT_LOWER_BOUND:
           solution->primal_values[col] = variable_initial_lbs_[col];
           break;
@@ -3873,7 +4172,7 @@ void ShiftVariableBoundsPreprocessor::RecoverSolutionImpl(
           solution->primal_values[col] = variable_initial_ubs_[col];
           break;
         case VariableStatus::BASIC:
-          ABSL_FALLTHROUGH_INTENDED;
+          [[fallthrough]];
         case VariableStatus::FREE:
           solution->primal_values[col] += offsets_[col];
           break;
@@ -3905,6 +4204,16 @@ Preprocessor::Result ScalingPreprocessor::Run(LinearProgram* lp) {
   Scale(lp, &scaler_, parameters_.scaling_method());
   cost_scaling_factor_ = lp->ScaleObjective(parameters_.cost_scaling());
   bound_scaling_factor_ = lp->ScaleBounds();
+
+  // TODO(user): Remove this code snippet that is duplicated amongst all
+  // preprocessors and simply check this in the MIP presolve loop after each
+  // preprocessor is run.
+  if (in_mip_context_) {
+    DCHECK(lp->BoundsOfIntegerVariablesAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+    DCHECK(lp->BoundsOfIntegerConstraintsAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+  }
 
   return {.postsolve_is_needed = true};
 }
@@ -3940,7 +4249,7 @@ void ScalingPreprocessor::RecoverSolutionImpl(SolveStatus& solve_status,
   for (ColIndex col(0); col < num_cols; ++col) {
     switch (solution->variable_statuses[col]) {
       case VariableStatus::AT_UPPER_BOUND:
-        ABSL_FALLTHROUGH_INTENDED;
+        [[fallthrough]];
       case VariableStatus::FIXED_VALUE:
         solution->primal_values[col] = variable_upper_bounds_[col];
         break;
@@ -3948,7 +4257,7 @@ void ScalingPreprocessor::RecoverSolutionImpl(SolveStatus& solve_status,
         solution->primal_values[col] = variable_lower_bounds_[col];
         break;
       case VariableStatus::FREE:
-        ABSL_FALLTHROUGH_INTENDED;
+        [[fallthrough]];
       case VariableStatus::BASIC:
         break;
     }
@@ -3973,6 +4282,12 @@ Preprocessor::Result ToMinimizationPreprocessor::Run(LinearProgram* lp) {
     lp->SetObjectiveOffset(-lp->objective_offset());
     lp->SetObjectiveScalingFactor(-lp->objective_scaling_factor());
   }
+  if (in_mip_context_) {
+    DCHECK(lp->BoundsOfIntegerVariablesAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+    DCHECK(lp->BoundsOfIntegerConstraintsAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+  }
   return {.postsolve_is_needed = false};
 }
 
@@ -3989,6 +4304,12 @@ Preprocessor::Result AddSlackVariablesPreprocessor::Run(LinearProgram* lp) {
   lp->AddSlackVariablesWhereNecessary(
       /*detect_integer_constraints=*/true);
   first_slack_col_ = lp->GetFirstSlackVariable();
+  if (in_mip_context_) {
+    DCHECK(lp->BoundsOfIntegerVariablesAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+    DCHECK(lp->BoundsOfIntegerConstraintsAreInteger(
+        parameters_.solution_feasibility_tolerance()));
+  }
   return {.postsolve_is_needed = true};
 }
 

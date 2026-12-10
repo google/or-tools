@@ -14,10 +14,10 @@
 #include "ortools/sat/python/pybind_linearexpr.h"
 
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ortools/base/types.h"
@@ -57,7 +57,7 @@ void ThrowError(PyObject* py_exception, const std::string& message) {
   throw py::error_already_set();
 }
 
-void RaiseIfNone(std::shared_ptr<LinearExpr> expr) {
+void RaiseIfNone(const std::shared_ptr<LinearExpr>& expr) {
   if (expr == nullptr) {
     ThrowError(PyExc_TypeError,
                "Linear constraints do not accept None as argument.");
@@ -91,7 +91,7 @@ void ProcessExprArg(
   }
 }
 
-std::shared_ptr<LinearExpr> SumArguments(py::args expressions) {
+std::shared_ptr<LinearExpr> SumArguments(const py::args& expressions) {
   std::vector<std::shared_ptr<LinearExpr>> linear_exprs;
   int64_t int_offset = 0;
   double float_offset = 0.0;
@@ -100,7 +100,9 @@ std::shared_ptr<LinearExpr> SumArguments(py::args expressions) {
   const auto process_arg = [&](const py::handle& arg) -> void {
     ProcessExprArg(
         arg,
-        [&](std::shared_ptr<LinearExpr> expr) { linear_exprs.push_back(expr); },
+        [&](std::shared_ptr<LinearExpr> expr) {
+          linear_exprs.push_back(std::move(expr));
+        },
         [&](int64_t value) { int_offset += value; },
         [&](double value) {
           if (value != 0.0) {
@@ -158,8 +160,8 @@ std::shared_ptr<LinearExpr> SumArguments(py::args expressions) {
   }
 }
 
-std::shared_ptr<LinearExpr> WeightedSumArguments(py::sequence expressions,
-                                                 py::sequence coefficients) {
+std::shared_ptr<LinearExpr> WeightedSumArguments(
+    const py::sequence& expressions, const py::sequence& coefficients) {
   const int64_t size = expressions.size();
   if (size != coefficients.size()) {
     ThrowError(PyExc_ValueError,
@@ -371,8 +373,8 @@ std::shared_ptr<LinearExpr> WeightedSumArguments(py::sequence expressions,
 // Checks that the result is not null and throws an error if it is.
 std::shared_ptr<BoundedLinearExpression> CheckBoundedLinearExpression(
     std::shared_ptr<BoundedLinearExpression> result,
-    std::shared_ptr<LinearExpr> lhs,
-    std::shared_ptr<LinearExpr> rhs = nullptr) {
+    const std::shared_ptr<LinearExpr>& lhs,
+    const std::shared_ptr<LinearExpr>& rhs = nullptr) {
   if (!result->ok()) {
     if (rhs == nullptr) {
       ThrowError(PyExc_TypeError,
@@ -403,7 +405,7 @@ constexpr Py_ssize_t EXPECTED_PYBIND_REFCOUNT =
 #if PY_VERSION_HEX >= 0x030E00A7 && !defined(PYPY_VERSION)
 bool was_optimized_in_function_call(PyObject* op) {
   PyFrameObject* frame = PyEval_GetFrame();
-  if (frame == NULL) {
+  if (frame == nullptr) {
     return false;
   }
   _PyInterpreterFrame* f = frame->f_frame;
@@ -412,41 +414,81 @@ bool was_optimized_in_function_call(PyObject* op) {
 
   while (stackpointer > base) {
     stackpointer--;
-    if (op == PyStackRef_AsPyObjectBorrow(*stackpointer)) {
+    _PyStackRef ref = *stackpointer;
+#if PY_VERSION_HEX >= 0x030F0000  // Python >= 3.15
+    if (!PyStackRef_IsValid(ref) || PyStackRef_IsMalformed(ref) ||
+        PyStackRef_IsTaggedInt(ref)) {
+      continue;
+    }
+#else
+    if (PyStackRef_IsNull(ref) || PyStackRef_IsTaggedInt(ref)) {
+      continue;
+    }
+#endif
+    if (op == PyStackRef_AsPyObjectBorrow(ref)) {
       // We want detect if the object is a temporary and borrowed. If so, it
       // should be only referenced once in the stack, but it should not be safe.
-      return !PyStackRef_IsHeapSafe(*stackpointer);
+      return !PyStackRef_IsHeapSafe(ref);
     }
   }
   return false;
 }
 
-bool IsOnwedExclusivelyThroughPyBind11(PyObject* op) {
+bool HasExpectedPyRefCount(PyObject* op, Py_ssize_t expected) {
 #if !defined(Py_GIL_DISABLED)
-  return Py_REFCNT(op) == EXPECTED_PYBIND_REFCOUNT;
+  return Py_REFCNT(op) == expected;
 #else
   // NOTE: the entire ob_ref_shared field must be zero, including flags, to
   // ensure that other threads cannot concurrently create new references to
   // this object.
   return (_Py_IsOwnedByCurrentThread(op) &&
-          _Py_atomic_load_uint32_relaxed(&op->ob_ref_local) ==
-              EXPECTED_PYBIND_REFCOUNT &&
+          _Py_atomic_load_uint32_relaxed(&op->ob_ref_local) == expected &&
           _Py_atomic_load_ssize_relaxed(&op->ob_ref_shared) == 0);
 #endif
 }
 
-template <class T>
-bool IsFree(std::shared_ptr<T> expr) {
-  PyObject* op = py::cast(expr).ptr();
-  return IsOnwedExclusivelyThroughPyBind11(op) &&
+// Returns true if `self` (wrapping `expr`) is a temporary owned exclusively
+// by the current expression evaluation, with no other Python references and
+// no other C++ shared_ptr references (e.g., from another LinearExpr).
+bool IsFree(py::handle self, const LinearExpr& expr) {
+  if (expr.weak_from_this().use_count() != 1) return false;
+  PyObject* op = self.ptr();
+  return HasExpectedPyRefCount(op, EXPECTED_PYBIND_REFCOUNT) &&
          !was_optimized_in_function_call(op);
 }
+
+// Returns true if `self` (wrapping `expr`) can be mutated in-place by
+// `__iadd__` / `__isub__`. Unlike `IsFree`, the target variable itself holds
+// one reference in the caller's frame (or container), so we allow one Python
+// owner while still rejecting both C++ sharing (`expr = expr1 + expr2;
+// expr1 += ...`) and Python aliasing (`expr2 = expr1; expr1 += ...`).
+bool IsFreeForInPlace(py::handle self, const LinearExpr& expr) {
+  if (expr.weak_from_this().use_count() != 1) return false;
+  PyObject* op = self.ptr();
+  const Py_ssize_t expected = was_optimized_in_function_call(op)
+                                  ? EXPECTED_PYBIND_REFCOUNT
+                                  : EXPECTED_PYBIND_REFCOUNT + 1;
+  return HasExpectedPyRefCount(op, expected);
+}
 #else
-template <class T>
-bool IsFree(std::shared_ptr<T> expr) {
-  return Py_REFCNT(py::cast(expr).ptr()) == EXPECTED_PYBIND_REFCOUNT + 1;
+bool IsFree(py::handle self, const LinearExpr& expr) {
+  if (expr.weak_from_this().use_count() != 1) return false;
+  return Py_REFCNT(self.ptr()) == EXPECTED_PYBIND_REFCOUNT;
+}
+
+bool IsFreeForInPlace(py::handle self, const LinearExpr& expr) {
+  if (expr.weak_from_this().use_count() != 1) return false;
+  return Py_REFCNT(self.ptr()) <= EXPECTED_PYBIND_REFCOUNT + 1;
 }
 #endif
+
+py::object ReturnExpr(py::handle self, const LinearExpr& expr,
+                      const std::shared_ptr<LinearExpr>& result) {
+  if (result.get() == &expr) {
+    return py::reinterpret_borrow<py::object>(self);
+  }
+  return py::cast(result);
+}
 
 }  // namespace
 
@@ -486,16 +528,16 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
                   py::arg("coeff"), "Returns expr * coeff.")
       // Methods.
       .def("__str__",
-           [](std::shared_ptr<LinearExpr> expr) -> std::string {
+           [](const std::shared_ptr<LinearExpr>& expr) -> std::string {
              return expr->ToString();
            })
       .def("__repr__",
-           [](std::shared_ptr<LinearExpr> expr) -> std::string {
+           [](const std::shared_ptr<LinearExpr>& expr) -> std::string {
              return expr->DebugString();
            })
       .def(
           "is_integer",
-          [](std::shared_ptr<LinearExpr> expr) -> bool {
+          [](const std::shared_ptr<LinearExpr>& expr) -> bool {
             return expr->IsInteger();
           },
           DOC(operations_research, sat, python, LinearExpr, IsInteger))
@@ -534,14 +576,15 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
            DOC(operations_research, sat, python, LinearExpr, Neg))
       .def(
           "__eq__",
-          [](std::shared_ptr<LinearExpr> lhs, std::shared_ptr<LinearExpr> rhs) {
+          [](const std::shared_ptr<LinearExpr>& lhs,
+             const std::shared_ptr<LinearExpr>& rhs) {
             RaiseIfNone(rhs);
             return CheckBoundedLinearExpression(lhs->Eq(rhs), lhs, rhs);
           },
           DOC(operations_research, sat, python, LinearExpr, Eq))
       .def(
           "__eq__",
-          [](std::shared_ptr<LinearExpr> lhs, int64_t rhs) {
+          [](const std::shared_ptr<LinearExpr>& lhs, int64_t rhs) {
             if (rhs == kint64max || rhs == kint64min) {
               ThrowError(PyExc_ValueError,
                          "== INT_MIN or INT_MAX is not supported");
@@ -551,27 +594,29 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
           DOC(operations_research, sat, python, LinearExpr, EqCst))
       .def(
           "__ne__",
-          [](std::shared_ptr<LinearExpr> lhs, std::shared_ptr<LinearExpr> rhs) {
+          [](const std::shared_ptr<LinearExpr>& lhs,
+             const std::shared_ptr<LinearExpr>& rhs) {
             RaiseIfNone(rhs);
             return CheckBoundedLinearExpression(lhs->Ne(rhs), lhs, rhs);
           },
           DOC(operations_research, sat, python, LinearExpr, Ne))
       .def(
           "__ne__",
-          [](std::shared_ptr<LinearExpr> lhs, int64_t rhs) {
+          [](const std::shared_ptr<LinearExpr>& lhs, int64_t rhs) {
             return CheckBoundedLinearExpression(lhs->NeCst(rhs), lhs);
           },
           DOC(operations_research, sat, python, LinearExpr, NeCst))
       .def(
           "__le__",
-          [](std::shared_ptr<LinearExpr> lhs, std::shared_ptr<LinearExpr> rhs) {
+          [](const std::shared_ptr<LinearExpr>& lhs,
+             const std::shared_ptr<LinearExpr>& rhs) {
             RaiseIfNone(rhs);
             return CheckBoundedLinearExpression(lhs->Le(rhs), lhs, rhs);
           },
           DOC(operations_research, sat, python, LinearExpr, Le))
       .def(
           "__le__",
-          [](std::shared_ptr<LinearExpr> lhs, int64_t rhs) {
+          [](const std::shared_ptr<LinearExpr>& lhs, int64_t rhs) {
             if (rhs == kint64min) {
               ThrowError(PyExc_ArithmeticError, "<= INT_MIN is not supported");
             }
@@ -580,14 +625,15 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
           DOC(operations_research, sat, python, LinearExpr, LeCst))
       .def(
           "__lt__",
-          [](std::shared_ptr<LinearExpr> lhs, std::shared_ptr<LinearExpr> rhs) {
+          [](const std::shared_ptr<LinearExpr>& lhs,
+             const std::shared_ptr<LinearExpr>& rhs) {
             RaiseIfNone(rhs);
             return CheckBoundedLinearExpression(lhs->Lt(rhs), lhs, rhs);
           },
           DOC(operations_research, sat, python, LinearExpr, Lt))
       .def(
           "__lt__",
-          [](std::shared_ptr<LinearExpr> lhs, int64_t rhs) {
+          [](const std::shared_ptr<LinearExpr>& lhs, int64_t rhs) {
             if (rhs == kint64min) {
               ThrowError(PyExc_ArithmeticError, "< INT_MIN is not supported");
             }
@@ -596,14 +642,15 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
           DOC(operations_research, sat, python, LinearExpr, LtCst))
       .def(
           "__ge__",
-          [](std::shared_ptr<LinearExpr> lhs, std::shared_ptr<LinearExpr> rhs) {
+          [](const std::shared_ptr<LinearExpr>& lhs,
+             const std::shared_ptr<LinearExpr>& rhs) {
             RaiseIfNone(rhs);
             return CheckBoundedLinearExpression(lhs->Ge(rhs), lhs, rhs);
           },
           DOC(operations_research, sat, python, LinearExpr, Ge))
       .def(
           "__ge__",
-          [](std::shared_ptr<LinearExpr> lhs, int64_t rhs) {
+          [](const std::shared_ptr<LinearExpr>& lhs, int64_t rhs) {
             if (rhs == kint64max) {
               ThrowError(PyExc_ArithmeticError, ">= INT_MAX is not supported");
             }
@@ -612,14 +659,15 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
           DOC(operations_research, sat, python, LinearExpr, GeCst))
       .def(
           "__gt__",
-          [](std::shared_ptr<LinearExpr> lhs, std::shared_ptr<LinearExpr> rhs) {
+          [](const std::shared_ptr<LinearExpr>& lhs,
+             const std::shared_ptr<LinearExpr>& rhs) {
             RaiseIfNone(rhs);
             return CheckBoundedLinearExpression(lhs->Gt(rhs), lhs, rhs);
           },
           DOC(operations_research, sat, python, LinearExpr, Gt))
       .def(
           "__gt__",
-          [](std::shared_ptr<LinearExpr> lhs, int64_t rhs) {
+          [](const std::shared_ptr<LinearExpr>& lhs, int64_t rhs) {
             if (rhs == kint64max) {
               ThrowError(PyExc_ArithmeticError, "> INT_MAX is not supported");
             }
@@ -628,64 +676,73 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
           DOC(operations_research, sat, python, LinearExpr, GtCst))
       // Disable other operators as they are not supported.
       .def("__div__",
-           [](std::shared_ptr<LinearExpr> /*self*/, py::handle /*other*/) {
+           [](const std::shared_ptr<LinearExpr>& /*self*/,
+              py::handle /*other*/) {
              ThrowError(PyExc_NotImplementedError,
                         "calling / on a linear expression is not supported, "
                         "please use CpModel.add_division_equality");
            })
       .def("__truediv__",
-           [](std::shared_ptr<LinearExpr> /*self*/, py::handle /*other*/) {
+           [](const std::shared_ptr<LinearExpr>& /*self*/,
+              py::handle /*other*/) {
              ThrowError(PyExc_NotImplementedError,
                         "calling // on a linear expression is not supported, "
                         "please use CpModel.add_division_equality");
            })
       .def("__mod__",
-           [](std::shared_ptr<LinearExpr> /*self*/, py::handle /*other*/) {
+           [](const std::shared_ptr<LinearExpr>& /*self*/,
+              py::handle /*other*/) {
              ThrowError(PyExc_NotImplementedError,
                         "calling %% on a linear expression is not supported, "
                         "please use CpModel.add_modulo_equality");
            })
       .def("__pow__",
-           [](std::shared_ptr<LinearExpr> /*self*/, py::handle /*other*/) {
+           [](const std::shared_ptr<LinearExpr>& /*self*/,
+              py::handle /*other*/) {
              ThrowError(PyExc_NotImplementedError,
                         "calling ** on a linear expression is not supported, "
                         "please use CpModel.add_multiplication_equality");
            })
       .def("__lshift__",
-           [](std::shared_ptr<LinearExpr> /*self*/, py::handle /*other*/) {
+           [](const std::shared_ptr<LinearExpr>& /*self*/,
+              py::handle /*other*/) {
              ThrowError(PyExc_NotImplementedError,
                         "calling left shift on a linear expression is not "
                         "supported");
            })
       .def("__rshift__",
-           [](std::shared_ptr<LinearExpr> /*self*/, py::handle /*other*/) {
+           [](const std::shared_ptr<LinearExpr>& /*self*/,
+              py::handle /*other*/) {
              ThrowError(PyExc_NotImplementedError,
                         "calling right shift on a linear expression is "
                         "not supported");
            })
       .def("__and__",
-           [](std::shared_ptr<LinearExpr> /*self*/, py::handle /*other*/) {
+           [](const std::shared_ptr<LinearExpr>& /*self*/,
+              py::handle /*other*/) {
              ThrowError(PyExc_NotImplementedError,
                         "calling and on a linear expression is not supported");
            })
       .def("__or__",
-           [](std::shared_ptr<LinearExpr> /*self*/, py::handle /*other*/) {
+           [](const std::shared_ptr<LinearExpr>& /*self*/,
+              py::handle /*other*/) {
              ThrowError(PyExc_NotImplementedError,
                         "calling or on a linear expression is not supported");
            })
       .def("__xor__",
-           [](std::shared_ptr<LinearExpr> /*self*/, py::handle /*other*/) {
+           [](const std::shared_ptr<LinearExpr>& /*self*/,
+              py::handle /*other*/) {
              ThrowError(PyExc_NotImplementedError,
                         "calling xor on a linear expression is not supported");
            })
       .def("__abs__",
-           [](std::shared_ptr<LinearExpr> /*self*/) {
+           [](const std::shared_ptr<LinearExpr>& /*self*/) {
              ThrowError(
                  PyExc_NotImplementedError,
                  "calling abs() on a linear expression is not supported, "
                  "please use CpModel.add_abs_equality");
            })
-      .def("__bool__", [](std::shared_ptr<LinearExpr> /*self*/) {
+      .def("__bool__", [](const std::shared_ptr<LinearExpr>& /*self*/) {
         ThrowError(PyExc_NotImplementedError,
                    "Evaluating a LinearExpr instance as a Boolean is "
                    "not supported.");
@@ -705,122 +762,155 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
           py::init<std::vector<std::shared_ptr<LinearExpr>>, int64_t, double>())
       .def(
           "__add__",
-          [](std::shared_ptr<SumArray> expr,
-             std::shared_ptr<LinearExpr> other) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddInPlace(other) : expr->Add(other);
+          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFree(self, expr) ? expr.AddInPlace(std::move(other))
+                                             : expr.Add(std::move(other));
+            return ReturnExpr(self, expr, result);
           },
           py::arg("other").none(false),
           DOC(operations_research, sat, python, LinearExpr, Add))
       .def(
           "__add__",
-          [](std::shared_ptr<SumArray> expr,
-             int64_t cst) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddIntInPlace(cst) : expr->AddInt(cst);
+          [](py::handle self, int64_t cst) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result =
+                IsFree(self, expr) ? expr.AddIntInPlace(cst) : expr.AddInt(cst);
+            return ReturnExpr(self, expr, result);
           },
           DOC(operations_research, sat, python, LinearExpr, AddInt))
       .def(
           "__add__",
-          [](std::shared_ptr<SumArray> expr,
-             double cst) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddFloatInPlace(cst)
-                                : expr->AddFloat(cst);
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFree(self, expr) ? expr.AddFloatInPlace(cst)
+                                             : expr.AddFloat(cst);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("other").none(false),
           DOC(operations_research, sat, python, LinearExpr, AddFloat))
       .def(
           "__radd__",
-          [](std::shared_ptr<SumArray> expr,
-             std::shared_ptr<LinearExpr> other) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddInPlace(other) : expr->Add(other);
+          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFree(self, expr) ? expr.AddInPlace(std::move(other))
+                                             : expr.Add(std::move(other));
+            return ReturnExpr(self, expr, result);
           },
           py::arg("other").none(false),
           DOC(operations_research, sat, python, LinearExpr, Add))
       .def(
           "__radd__",
-          [](std::shared_ptr<SumArray> expr,
-             int64_t cst) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddIntInPlace(cst) : expr->AddInt(cst);
+          [](py::handle self, int64_t cst) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result =
+                IsFree(self, expr) ? expr.AddIntInPlace(cst) : expr.AddInt(cst);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("cst"),
           DOC(operations_research, sat, python, LinearExpr, AddInt))
       .def(
           "__radd__",
-          [](std::shared_ptr<SumArray> expr,
-             double cst) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddFloatInPlace(cst)
-                                : expr->AddFloat(cst);
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFree(self, expr) ? expr.AddFloatInPlace(cst)
+                                             : expr.AddFloat(cst);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("cst"),
           DOC(operations_research, sat, python, LinearExpr, AddFloat))
       .def(
           "__iadd__",
-          [](std::shared_ptr<SumArray> expr,
-             std::shared_ptr<LinearExpr> other) -> std::shared_ptr<LinearExpr> {
-            return expr->AddInPlace(other);
+          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.AddInPlace(std::move(other))
+                              : expr.Add(std::move(other));
+            return ReturnExpr(self, expr, result);
           },
           py::arg("other").none(false),
           DOC(operations_research, sat, python, LinearExpr, Add))
       .def(
           "__iadd__",
-          [](std::shared_ptr<SumArray> expr,
-             int64_t cst) -> std::shared_ptr<LinearExpr> {
-            return expr->AddIntInPlace(cst);
+          [](py::handle self, int64_t cst) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFreeForInPlace(self, expr) ? expr.AddIntInPlace(cst)
+                                                       : expr.AddInt(cst);
+            return ReturnExpr(self, expr, result);
           },
           DOC(operations_research, sat, python, LinearExpr, AddInt))
       .def(
           "__iadd__",
-          [](std::shared_ptr<SumArray> expr,
-             double cst) -> std::shared_ptr<LinearExpr> {
-            return expr->AddFloatInPlace(cst);
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.AddFloatInPlace(cst)
+                              : expr.AddFloat(cst);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("other").none(false),
           DOC(operations_research, sat, python, LinearExpr, AddFloat))
       .def(
           "__sub__",
-          [](std::shared_ptr<SumArray> expr,
-             std::shared_ptr<LinearExpr> other) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddInPlace(other->Neg())
-                                : expr->Sub(other);
+          [](py::handle self,
+             const std::shared_ptr<LinearExpr>& other) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFree(self, expr) ? expr.AddInPlace(other->Neg())
+                                             : expr.Sub(other);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("other").none(false),
           DOC(operations_research, sat, python, LinearExpr, Sub))
       .def(
           "__sub__",
-          [](std::shared_ptr<SumArray> expr,
-             int64_t cst) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddIntInPlace(-cst) : expr->SubInt(cst);
+          [](py::handle self, int64_t cst) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFree(self, expr) ? expr.AddIntInPlace(-cst)
+                                             : expr.SubInt(cst);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("cst"),
           DOC(operations_research, sat, python, LinearExpr, SubInt))
       .def(
           "__sub__",
-          [](std::shared_ptr<SumArray> expr,
-             double cst) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddFloatInPlace(-cst)
-                                : expr->SubFloat(cst);
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFree(self, expr) ? expr.AddFloatInPlace(-cst)
+                                             : expr.SubFloat(cst);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("cst"),
           DOC(operations_research, sat, python, LinearExpr, SubFloat))
       .def(
           "__isub__",
-          [](std::shared_ptr<SumArray> expr,
-             std::shared_ptr<LinearExpr> other) -> std::shared_ptr<LinearExpr> {
-            return expr->AddInPlace(other->Neg());
+          [](py::handle self,
+             const std::shared_ptr<LinearExpr>& other) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.AddInPlace(other->Neg())
+                              : expr.Sub(other);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("other").none(false),
           DOC(operations_research, sat, python, LinearExpr, Sub))
       .def(
           "__isub__",
-          [](std::shared_ptr<SumArray> expr,
-             int64_t cst) -> std::shared_ptr<LinearExpr> {
-            return expr->AddIntInPlace(-cst);
+          [](py::handle self, int64_t cst) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.AddIntInPlace(-cst)
+                              : expr.SubInt(cst);
+            return ReturnExpr(self, expr, result);
           },
           DOC(operations_research, sat, python, LinearExpr, SubInt))
       .def(
           "__isub__",
-          [](std::shared_ptr<SumArray> expr,
-             double cst) -> std::shared_ptr<LinearExpr> {
-            return expr->AddFloatInPlace(-cst);
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<SumArray&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.AddFloatInPlace(-cst)
+                              : expr.SubFloat(cst);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("other").none(false),
           DOC(operations_research, sat, python, LinearExpr, SubFloat))
@@ -847,7 +937,7 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
 
   py::class_<FlatIntExpr, std::shared_ptr<FlatIntExpr>, LinearExpr>(
       m, "FlatIntExpr", DOC(operations_research, sat, python, FlatIntExpr))
-      .def(py::init([](std::shared_ptr<LinearExpr> expr) {
+      .def(py::init([](const std::shared_ptr<LinearExpr>& expr) {
         FlatIntExpr* result = new FlatIntExpr(expr);
         if (!result->ok()) {
           ThrowError(PyExc_TypeError,
@@ -873,7 +963,7 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
       .def("__invert__", &Literal::negated,
            DOC(operations_research, sat, python, Literal, negated))
       .def("__bool__",
-           [](std::shared_ptr<Literal> /*self*/) {
+           [](const std::shared_ptr<Literal>& /*self*/) {
              ThrowError(PyExc_NotImplementedError,
                         "Evaluating a Literal as a Boolean value is "
                         "not supported.");
@@ -923,7 +1013,7 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
       .def("__repr__", &IntVar::DebugString)
       .def(
           "negated",
-          [](std::shared_ptr<IntVar> self) {
+          [](const std::shared_ptr<IntVar>& self) {
             if (!self->is_boolean()) {
               ThrowError(PyExc_TypeError,
                          "negated() is only supported for Boolean variables.");
@@ -933,7 +1023,7 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
           DOC(operations_research, sat, python, IntVar, negated))
       .def(
           "__invert__",
-          [](std::shared_ptr<IntVar> self) {
+          [](const std::shared_ptr<IntVar>& self) {
             if (!self->is_boolean()) {
               ThrowError(PyExc_TypeError,
                          "negated() is only supported for Boolean variables.");
@@ -947,11 +1037,11 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
                                              self->index());
            })
       .def(py::pickle(
-          [](std::shared_ptr<IntVar> p) {  // __getstate__
+          [](const std::shared_ptr<IntVar>& p) {  // __getstate__
             /* Return a tuple that fully encodes the state of the object */
             return py::make_tuple(p->model_proto(), p->index());
           },
-          [](py::tuple t) {  // __setstate__
+          [](const py::tuple& t) {  // __setstate__
             if (t.size() != 2) throw std::runtime_error("Invalid state!");
 
             return std::make_shared<IntVar>(
@@ -963,7 +1053,7 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
            py::keep_alive<1, 0>(),
            "Returns the IntegerVariableProto of this variable.")
       .def("Not",
-           [](std::shared_ptr<IntVar> self) {
+           [](const std::shared_ptr<IntVar>& self) {
              if (!self->is_boolean()) {
                ThrowError(PyExc_TypeError,
                           "negated() is only supported for Boolean variables.");
@@ -977,32 +1067,30 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
       DOC(operations_research, sat, python, NotBooleanVariable))
       .def_property_readonly(
           "index",
-          [](std::shared_ptr<NotBooleanVariable> not_var) -> int {
+          [](const std::shared_ptr<NotBooleanVariable>& not_var) -> int {
             return not_var->index();
           },
           DOC(operations_research, sat, python, NotBooleanVariable, index))
       .def("__str__",
-           [](std::shared_ptr<NotBooleanVariable> not_var) -> std::string {
-             return not_var->ToString();
-           })
+           [](const std::shared_ptr<NotBooleanVariable>& not_var)
+               -> std::string { return not_var->ToString(); })
       .def("__repr__",
-           [](std::shared_ptr<NotBooleanVariable> not_var) -> std::string {
-             return not_var->DebugString();
-           })
+           [](const std::shared_ptr<NotBooleanVariable>& not_var)
+               -> std::string { return not_var->DebugString(); })
       .def(
           "negated",
-          [](std::shared_ptr<NotBooleanVariable> not_var)
+          [](const std::shared_ptr<NotBooleanVariable>& not_var)
               -> std::shared_ptr<Literal> { return not_var->negated(); },
           DOC(operations_research, sat, python, NotBooleanVariable, negated))
       .def(
           "__invert__",
-          [](std::shared_ptr<NotBooleanVariable> not_var)
+          [](const std::shared_ptr<NotBooleanVariable>& not_var)
               -> std::shared_ptr<Literal> { return not_var->negated(); },
           DOC(operations_research, sat, python, NotBooleanVariable, negated))
       // Pre PEP8 compatibility layer.
       .def(
           "Not",
-          [](std::shared_ptr<NotBooleanVariable> not_var)
+          [](const std::shared_ptr<NotBooleanVariable>& not_var)
               -> std::shared_ptr<Literal> { return not_var->negated(); },
           DOC(operations_research, sat, python, NotBooleanVariable, negated));
 

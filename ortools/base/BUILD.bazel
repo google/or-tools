@@ -11,6 +11,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
 load("//bazel:or_cc_rules.bzl", "or_cc_binary", "or_cc_library", "or_cc_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -59,10 +61,10 @@ or_cc_library(
     name = "version",
     srcs = ["version.cc"],
     hdrs = ["version.h"],
-    copts = [
-        "-DOR_TOOLS_MAJOR=10",
-        "-DOR_TOOLS_MINOR=0",
-        "-DOR_TOOLS_PATCH=9999",
+    local_defines = [
+        "OR_TOOLS_MAJOR=10",
+        "OR_TOOLS_MINOR=0",
+        "OR_TOOLS_PATCH=9999",
     ],
     deps = ["@abseil-cpp//absl/strings"],
 )
@@ -160,6 +162,21 @@ or_cc_library(
     ],
 )
 
+or_cc_test(
+    name = "file_test",
+    size = "small",
+    srcs = ["file_test.cc"],
+    deps = [
+        ":file",
+        ":gmock",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+        "@googletest//:gtest_main",
+    ],
+)
+
 or_cc_library(
     name = "gmock",
     testonly = True,
@@ -245,6 +262,28 @@ or_cc_library(
     ],
 )
 
+or_cc_test(
+    name = "parse_test_proto_test",
+    srcs = ["parse_test_proto_test.cc"],
+    deps = [
+        ":gmock_main",
+        ":parse_test_proto",
+        ":parse_test_proto_test_cc_proto",
+    ],
+)
+
+proto_library(
+    name = "parse_test_proto_test_proto",
+    testonly = True,
+    srcs = ["parse_test_proto_test_proto.proto"],
+)
+
+cc_proto_library(
+    name = "parse_test_proto_test_cc_proto",
+    testonly = True,
+    deps = [":parse_test_proto_test_proto"],
+)
+
 or_cc_library(
     name = "path",
     srcs = ["path.cc"],
@@ -290,9 +329,24 @@ or_cc_library(
     deps = [
         ":base_export",
         ":file",
+        "@abseil-cpp//absl/base:nullability",
         "@abseil-cpp//absl/log",
-        "@abseil-cpp//absl/log:check",
         "@zlib",
+    ],
+)
+
+or_cc_test(
+    name = "recordio_test",
+    srcs = ["recordio_test.cc"],
+    deps = [
+        ":file",
+        ":gmock_main",
+        ":recordio",
+        ":recordio_test_cc_proto",
+        ":temp_file",
+        "//ortools/port:attributes",
+        "@abseil-cpp//absl/base:core_headers",
+        "@abseil-cpp//absl/log:check",
     ],
 )
 
@@ -325,10 +379,6 @@ or_cc_test(
 or_cc_library(
     name = "stl_util",
     hdrs = ["stl_util.h"],
-    deps = [
-        "@abseil-cpp//absl/base:core_headers",
-        "@abseil-cpp//absl/meta:type_traits",
-    ],
 )
 
 or_cc_library(
@@ -421,6 +471,17 @@ or_cc_library(
     ],
 )
 
+or_cc_test(
+    name = "timer_test",
+    size = "small",
+    srcs = ["timer_test.cc"],
+    deps = [
+        ":timer",
+        "@abseil-cpp//absl/time",
+        "@googletest//:gtest_main",
+    ],
+)
+
 or_cc_library(
     name = "top_n",
     hdrs = ["top_n.h"],
@@ -481,9 +542,10 @@ or_cc_test(
     srcs = ["gzipfile_test.cc"],
     deps = [
         ":file",
-        ":gmock_main",
         ":gzipfile",
+        "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/strings",
+        "@googletest//:gtest_main",
         "@zlib",
     ],
 )
@@ -508,8 +570,21 @@ or_cc_test(
     deps = [
         ":bzip2file",
         ":file",
-        ":gmock_main",
+        "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/strings",
         "@bzip2//:bz2",
+        "@googletest//:gtest_main",
     ],
+)
+
+proto_library(
+    name = "recordio_test_proto",
+    testonly = True,
+    srcs = ["recordio_test.proto"],
+)
+
+cc_proto_library(
+    name = "recordio_test_cc_proto",
+    testonly = True,
+    deps = [":recordio_test_proto"],
 )

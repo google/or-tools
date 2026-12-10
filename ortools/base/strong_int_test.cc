@@ -14,6 +14,7 @@
 // Unit test cases for StrongInt.
 #include "ortools/base/strong_int.h"
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -739,6 +740,10 @@ TYPED_TEST(StrongIntTest, TestComparisonOperators) {
   EXPECT_TRUE(T(94) >= x);
   EXPECT_TRUE(x >= T(93));
   EXPECT_TRUE(T(93) >= x);
+
+  EXPECT_EQ(x <=> T(93), std::strong_ordering::equal);
+  EXPECT_EQ(x <=> T(94), std::strong_ordering::less);
+  EXPECT_EQ(x <=> T(76), std::strong_ordering::greater);
 }
 
 TYPED_TEST(StrongIntTest, TestStreamOutputOperator) {
@@ -975,9 +980,8 @@ TEST(StrongIntTest, TestConversion) {
 // static_cast<ValueType>(init_value) in the _constexpr_ constructor body.
 template <typename T>
 struct StrongIntTestHelper {
-  template <typename U, typename = typename std::enable_if<
-                            std::is_constructible<StrongInt<void, T>, U>::value,
-                            void>::type>
+  template <typename U>
+    requires std::is_constructible_v<StrongInt<void, T>, U>
   StrongIntTestHelper(U /*x*/) {}  // NOLINT
 };
 

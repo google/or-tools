@@ -25,11 +25,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
 #include "absl/types/span.h"
+#include "ortools/base/types.h"
 #include "ortools/util/full_precision_inequalities.h"
 
 namespace operations_research {
@@ -163,6 +163,42 @@ inline bool IsIntegerWithinTolerance(FloatType x, FloatType tolerance) {
   return std::abs(x - std::round(x)) <= tolerance;
 }
 
+// Converts a double to int64_t and caps large magnitudes at kint64min/max.
+// We also arbitrarily return 0 for NaNs.
+inline int64_t SafeDoubleToInt64(double value) {
+  if (std::isnan(value)) return 0;
+  if (value >= static_cast<double>(kint64max)) {
+    return kint64max;
+  }
+  if (value <= static_cast<double>(kint64min)) {
+    return kint64min;
+  }
+  return static_cast<int64_t>(value);
+}
+
+// Rounds a scaled lower bound `y` outward to `floor(y)`, except when `y` is
+// within `tol >= 0` below `round(y)` (snapping to `round(y)`).
+double RoundScaledLowerBound(double y, double tol);
+
+// Symmetric version for a scaled upper bound `y`: rounds outward to `ceil(y)`,
+// except when `y` is within `tol >= 0` above `round(y)`.
+inline double RoundScaledUpperBound(double y, double tol) {
+  const double w = -RoundScaledLowerBound(-y, tol);
+  return w == 0.0 ? 0.0 : w;
+}
+
+// Returns the smallest factor f such that f * abs(x) is integer modulo the
+// given tolerance relative to f (we use f * tolerance). It is only looking
+// for f smaller than the given limit. Returns zero if no such factor exists
+// below the limit.
+//
+// The complexity is a lot less than O(limit), but it is possible that we might
+// miss the smallest such factor if the tolerance used is too low. This is
+// because we only rely on the best rational approximations of x with increasing
+// denominator.
+int64_t FindRationalFactor(double x, int64_t limit = 1e4,
+                           double tolerance = 1e-6);
+
 // Given an array of doubles, this computes a positive scaling factor such that
 // the scaled doubles can then be rounded to integers with little or no loss of
 // precision, and so that the L1 norm of these integers is <= max_sum. More
@@ -214,10 +250,80 @@ void ComputeScalingErrors(absl::Span<const double> input,
                           double* max_relative_coeff_error,
                           double* max_scaled_sum_error);
 
+// A linear expression `sum_i coeffs[i] * X_i` together with the domain
+// `[var_lbs[i], var_ubs[i]]` of each variable `X_i`.
+struct BoundedLinearExpression {
+  std::vector<double> coeffs;
+  std::vector<double> var_lbs;
+  std::vector<double> var_ubs;
+
+  void Clear() {
+    coeffs.clear();
+    var_lbs.clear();
+    var_ubs.clear();
+  }
+  void AddTerm(double coeff, double var_lb, double var_ub) {
+    coeffs.push_back(coeff);
+    var_lbs.push_back(var_lb);
+    var_ubs.push_back(var_ub);
+  }
+};
+
+inline void ComputeScalingErrors(const BoundedLinearExpression& expr,
+                                 double scaling_factor,
+                                 double* max_relative_coeff_error,
+                                 double* max_scaled_sum_error) {
+  ComputeScalingErrors(expr.coeffs, expr.var_lbs, expr.var_ubs, scaling_factor,
+                       max_relative_coeff_error, max_scaled_sum_error);
+}
+
+// Given a linear expression Sum_i c_i * X_i with each X_i in [lb_i, ub_i],
+// this returns a scaling factor f such that
+// 1/ the rounded expression cannot overflow given the domains of the X_i:
+//    Sum |std::round(f * c_i) * X_i| <= max_absolute_activity
+// 2/ the error is bounded:
+//    | Sum_i (std::round(f * c_i) - f * c_i) * X_i |
+//         < f * wanted_absolute_activity_precision
+//
+// This also fills the exact errors made by using the returned scaling factor.
+// The heuristics try to minimize the magnitude of the scaled expression while
+// satisfying the requested precision.
+//
+// Returns 0.0 if no scaling factor can be found under the condition 1/. Note
+// that we try really hard to satisfy 2/ but we still return our best shot even
+// when 2/ is not satisfied. One can check this by comparing the returned
+// scaled_sum_error / f with wanted_absolute_activity_precision.
+//
+// TODO(user): Ideally the lower/upper should be int64_t so that we can have
+// an exact definition for the max_absolute_activity allowed.
+double FindBestScalingAndComputeErrors(
+    absl::Span<const double> coefficients,
+    absl::Span<const double> lower_bounds,
+    absl::Span<const double> upper_bounds, int64_t max_absolute_activity,
+    double wanted_absolute_activity_precision, double* relative_coeff_error,
+    double* scaled_sum_error, double* max_scaling_factor = nullptr);
+inline double FindBestScalingAndComputeErrors(
+    const BoundedLinearExpression& expr, int64_t max_absolute_activity,
+    double wanted_absolute_activity_precision, double* relative_coeff_error,
+    double* scaled_sum_error, double* max_scaling_factor = nullptr) {
+  return FindBestScalingAndComputeErrors(
+      expr.coeffs, expr.var_lbs, expr.var_ubs, max_absolute_activity,
+      wanted_absolute_activity_precision, relative_coeff_error,
+      scaled_sum_error, max_scaling_factor);
+}
+
 // Given a constraint constraint_lb <= sum input_coeffs[i] Xi <= constraints_ub.
 // Where each Xi is an integer in [input_lbs[i], input_ubs[i]]. This assumes we
 // scale it via std::round(input_coeffs[i] * scaling_factor) and it computes
 // "tight" errors. See the Get*Error() functions for more details.
+//
+// The exact scaled coefficient input_coeffs[i] * scaling_factor is usually not
+// representable as a double. Internally, each scaled coefficient is thus kept
+// as an interval [scaled_lb, scaled_ub] containing its exact value (computed
+// with ProdBounds()), and Optimize() picks, for each term and each bound, the
+// end of the interval that makes the computed error conservative. The errors
+// returned by this class are therefore valid with respect to the exact scaled
+// constraint, not just its double approximation.
 class TightScalingErrorHelper {
  public:
   // Loads an unscaled constraint. We use a class and this API so the memory
@@ -229,17 +335,44 @@ class TightScalingErrorHelper {
                               absl::Span<const int64_t> input_lbs,
                               absl::Span<const int64_t> input_ubs);
 
+  // Same as above when each exact unscaled coefficient is bounded by
+  // [input_coeffs_lb[i], input_coeffs_ub[i]] (for instance when dividing an
+  // exact coefficient by a variable scaling that is not a power of two), while
+  // `input_coeffs[i]` is the double approximation used by the caller to compute
+  // std::round(input_coeffs[i] * scaling_factor). Each interval must have a
+  // single sign and contain `input_coeffs[i]`.
+  void LoadUnscaledConstraint(absl::Span<const double> input_coeffs,
+                              absl::Span<const double> input_coeffs_lb,
+                              absl::Span<const double> input_coeffs_ub,
+                              absl::Span<const int64_t> input_lbs,
+                              absl::Span<const int64_t> input_ubs);
+
   // This and LoadUnscaledConstraint() must be called before any of the
   // GetLowerBoundRoundingError() functions. The API is done like this so we can
   // compute the error for multiple scaling factor on the same constraint.
   // Checked preconditions: finite scaling_factor >= 0.
+  //
+  // The rounded coefficients are std::round(input_coeffs[i] * scaling_factor)
+  // (computed in double, like the callers do) while the scaled coefficients
+  // are the exact products input_coeffs[i] * scaling_factor, bounded with
+  // ProdBounds().
   void LoadScalingFactor(double scaling_factor);
 
   // Alternative to LoadUnscaledConstraint()/LoadScalingFactor(), this loads
   // directly the scaled/rounded pair. Note that we keep the same name, but the
   // two set of coeff can really be anything as long as they have the same size.
   // kint64min < input_lbs[i] <= input_ubs[i] < kint64max.
+  //
+  // The second version takes bounds [scaled_coeffs_lb[i], scaled_coeffs_ub[i]]
+  // on each exact scaled coefficient (for instance the output of ProdBounds())
+  // and the first one is the special case scaled_coeffs_lb == scaled_coeffs_ub.
+  // The bounds of a term must have the same sign.
   void LoadBothConstraints(absl::Span<const double> scaled_coeffs,
+                           absl::Span<const double> rounded_coeffs,
+                           absl::Span<const int64_t> input_lbs,
+                           absl::Span<const int64_t> input_ubs);
+  void LoadBothConstraints(absl::Span<const double> scaled_coeffs_lb,
+                           absl::Span<const double> scaled_coeffs_ub,
                            absl::Span<const double> rounded_coeffs,
                            absl::Span<const int64_t> input_lbs,
                            absl::Span<const int64_t> input_ubs);
@@ -252,59 +385,159 @@ class TightScalingErrorHelper {
   // Given
   //   SCALED_TERMS = sum xi * (input_coeffs[i] * scaling_factor)
   //   ROUNDED_TERMS = sum xi * std::round(input_coeffs[i] * scaling_factor)
+  // where the products of SCALED_TERMS are exact (not rounded to double).
   // For any feasible solution of:
   //   (SCALED_TERMS >= constraint_lb)
   // we should have:
   //   (ROUNDED_TERMS >= constraint_lb - rounding_error)
-  // Moreover, if x' is a solution of the above constraint, we have:
-  //   (SCALED_TERMS' >= constraint_lb - rounding_error - unrounding_error)
+  // Moreover, if x' is a solution of `ROUNDED_TERMS >= relaxed_lb` (for
+  // instance `relaxed_lb = ceil(constraint_lb - rounding_error)`), evaluating
+  // `unrounding_error = GetLowerBoundUnroundingError(relaxed_lb)` at that
+  // relaxed bound gives:
+  //   (SCALED_TERMS' >= relaxed_lb - unrounding_error)
   //
-  // Note: all computations are done with double, so these bounds are not exact,
-  // but should be relatively precise for reasonable constraints.
+  // Note: the final error is returned as a double rounded towards the
+  // conservative direction, see the TightSum versions below for full precision.
   //
   // Note: For the upper bound, the sign of the errors are inverted, so
-  // we will have ROUNDED_TERMS <= constraints_ub + rounding_error.
+  // we will have ROUNDED_TERMS <= constraint_ub + rounding_error, and for a
+  // solution of `ROUNDED_TERMS <= relaxed_ub`, `SCALED_TERMS' <= relaxed_ub +
+  // GetUpperBoundUnroundingError(relaxed_ub)`.
   //
-  // Note: The bounds are "monotonous" in the sense that the lower the
-  // constraint lb (resp. the higher the constraint ub), the lower the error
-  // will be.
+  // Note: Relaxing a bound (lowering `constraint_lb` or raising
+  // `constraint_ub`) enlarges the feasible set of the knapsack and therefore
+  // monotonically increases (or keeps equal) the worst-case error, so
+  // unrounding errors must be evaluated at the relaxed bound actually enforced
+  // in the rounded model rather than at the original unrelaxed bound.
   double GetLowerBoundRoundingError(double constraint_lb) {
-    bound_.Clear();
-    bound_.Add(constraint_lb);
-    return -Optimize<true>(scaled_coeffs_, rounded_coeffs_, bound_);
+    slack_.Clear();
+    slack_.Add(constraint_lb);
+    total_sum_.Clear();
+    return -Optimize<true>(ScaledBounds(), RoundedBounds(), slack_, total_sum_);
   }
   double GetLowerBoundUnroundingError(double constraint_lb) {
-    bound_.Clear();
-    bound_.Add(constraint_lb);
-    return -Optimize<true>(rounded_coeffs_, scaled_coeffs_, bound_);
+    slack_.Clear();
+    slack_.Add(constraint_lb);
+    total_sum_.Clear();
+    return -Optimize<true>(RoundedBounds(), ScaledBounds(), slack_, total_sum_);
   }
   double GetUpperBoundRoundingError(double constraint_ub) {
-    bound_.Clear();
-    bound_.Add(-constraint_ub);
-    return Optimize<false>(scaled_coeffs_, rounded_coeffs_, bound_);
+    slack_.Clear();
+    slack_.Add(-constraint_ub);
+    total_sum_.Clear();
+    return Optimize<false>(ScaledBounds(), RoundedBounds(), slack_, total_sum_);
   }
   double GetUpperBoundUnroundingError(double constraint_ub) {
-    bound_.Clear();
-    bound_.Add(-constraint_ub);
-    return Optimize<false>(rounded_coeffs_, scaled_coeffs_, bound_);
+    slack_.Clear();
+    slack_.Add(-constraint_ub);
+    total_sum_.Clear();
+    return Optimize<false>(RoundedBounds(), ScaledBounds(), slack_, total_sum_);
   }
 
   // Assuming ROUNDED_TERMS >= constraint_lb, returns a guaranteed lower bound
   // on SCALED_TERMS + scaled_offset.
   double GetScaledLowerBoundFromRoundedLowerBound(TightSum constraint_lb,
                                                   double scaled_offset = 0.0) {
-    return Optimize<true, /*compute_error=*/false>(
-        rounded_coeffs_, scaled_coeffs_, constraint_lb, scaled_offset);
+    total_sum_.Clear();
+    total_sum_.Add(scaled_offset);
+    return Optimize<true, /*minimize=*/true, /*compute_error=*/false>(
+        RoundedBounds(), ScaledBounds(), constraint_lb, total_sum_);
+  }
+
+  // Convenience wrappers around GetRoundingError() for the four combinations
+  // of constraint side (lower bound / upper bound) and discretization mode
+  // (relaxation / restriction).
+  const TightSum& GetRelaxationLowerBoundError(const TightSum& constraint_lb) {
+    return GetRoundingError</*is_ge_constraint=*/true,
+                            /*minimize_error=*/true>(constraint_lb);
+  }
+  const TightSum& GetRestrictionLowerBoundError(const TightSum& constraint_lb) {
+    return GetRoundingError</*is_ge_constraint=*/true,
+                            /*minimize_error=*/false>(constraint_lb);
+  }
+  const TightSum& GetRelaxationUpperBoundError(const TightSum& constraint_ub) {
+    return GetRoundingError</*is_ge_constraint=*/false,
+                            /*minimize_error=*/false>(constraint_ub);
+  }
+  const TightSum& GetRestrictionUpperBoundError(const TightSum& constraint_ub) {
+    return GetRoundingError</*is_ge_constraint=*/false,
+                            /*minimize_error=*/true>(constraint_ub);
+  }
+
+  // Assuming ROUNDED_TERMS >= constraint_lb (resp. <= constraint_ub), returns
+  // `err` such that SCALED_TERMS >= constraint_lb + err (resp. <=
+  // constraint_ub + err) for all xi in [lbs[i], ubs[i]]. The returned reference
+  // points to internal storage and is only valid until the next call to a
+  // method of this class.
+  const TightSum& GetUnroundingLowerBoundError(const TightSum& constraint_lb) {
+    slack_ = constraint_lb;
+    total_sum_.Clear();
+    Optimize</*is_ge_constraint=*/true, /*minimize=*/true,
+             /*compute_error=*/true>(RoundedBounds(), ScaledBounds(), slack_,
+                                     total_sum_);
+    return total_sum_;
+  }
+  const TightSum& GetUnroundingUpperBoundError(const TightSum& constraint_ub) {
+    slack_ = constraint_ub;
+    slack_.Negate();
+    total_sum_.Clear();
+    Optimize</*is_ge_constraint=*/false, /*minimize=*/false,
+             /*compute_error=*/true>(RoundedBounds(), ScaledBounds(), slack_,
+                                     total_sum_);
+    return total_sum_;
   }
 
  private:
-  // Returns the minimum of (sum (new_coeffs[i] - coeffs[i]) * Xi) where:
-  // - Xi in [lbs_[i], ubs_[i]],
-  // - sum coeffs[i] * Xi >= slack (or <= -slack if is_ge_constraint is false).
+  // Bounds [lb[i], ub[i]] on a vector of exact coefficients.
+  struct CoeffBounds {
+    absl::Span<const double> lb;
+    absl::Span<const double> ub;
+  };
+  CoeffBounds ScaledBounds() const {
+    return {scaled_coeffs_lb_, scaled_coeffs_ub_};
+  }
+  CoeffBounds RoundedBounds() const {
+    return {rounded_coeffs_, rounded_coeffs_};
+  }
+
+  // Let `OP` be `>=` if `is_ge_constraint` is true and `<=` if false.
+  // Returns `err` such that, for all xi in  [lbs[i], ubs[i]]:
+  //   - if `minimize_error == is_ge_constraint` (relaxation):
+  //       sum xi * scaled_coeffs[i] OP constraint_bound
+  //         =>  sum xi * rounded_coeffs[i] OP constraint_bound + err,
+  //   - otherwise (restriction):
+  //       sum xi * rounded_coeffs[i] OP constraint_bound + err
+  //         =>  sum xi * scaled_coeffs[i] OP constraint_bound.
   //
-  // If `compute_error` is false, returns a guaranteed lower bound on
-  // offset + (sum new_coeffs[i] * Xi) directly instead of subtracting
-  // `coeffs[i] * Xi`.
+  // The returned reference points to internal storage and is only valid until
+  // the next call to a method of this class.
+  template <bool is_ge_constraint, bool minimize_error>
+  const TightSum& GetRoundingError(const TightSum& constraint_bound) {
+    slack_ = constraint_bound;
+    if constexpr (!is_ge_constraint) {
+      slack_.Negate();
+    }
+    total_sum_.Clear();
+    Optimize<is_ge_constraint, minimize_error, /*compute_error=*/true>(
+        ScaledBounds(), RoundedBounds(), slack_, total_sum_);
+    return total_sum_;
+  }
+
+  // Optimizes (sum (new_coeffs[i] - coeffs[i]) * Xi) (minimizing if `minimize`
+  // is true, maximizing if `minimize` is false) where:
+  // - Xi in [lbs_[i], ubs_[i]],
+  // - sum coeffs[i] * Xi >= slack (or <= -slack if is_ge_constraint is false),
+  // adding the resulting terms into `result_sum` and returning the tight lower
+  // bound (if `minimize` is true) or upper bound (if `minimize` is false) of
+  // `result_sum`.
+  //
+  // If `compute_error` is false, optimizes (sum new_coeffs[i] * Xi) directly
+  // instead of subtracting `coeffs[i] * Xi`.
+  //
+  // Each coefficient is only known to lie in the given interval. The returned
+  // value is a valid bound for any choice of the exact coefficients within
+  // their intervals, see the implementation for how the ends of the intervals
+  // are selected.
   //
   // If we declare that we have `ubs_[i] - lbs_[i]` items of cost
   // `new_coeffs[i]`, the problem we are solving can be seen as a knapsack
@@ -316,36 +549,57 @@ class TightScalingErrorHelper {
   // This is the same problem if we reformulate the constraint as distance
   // to the maximum activity.
   //
+  // By default, `minimize` is set to `is_ge_constraint` (minimizing for >=
+  // constraints and maximizing for <= constraints, which corresponds to
+  // relaxation bounds). Setting `minimize` explicitly overrides the
+  // optimization direction: when true, it minimizes the objective and returns a
+  // lower bound (`result_sum.TightLowerBound()`); when false, it maximizes the
+  // objective and returns an upper bound (`result_sum.TightUpperBound()`). When
+  // `minimize != is_ge_constraint` (used for restriction bounds), the greedy
+  // selection order is reversed and variables with `new_coeffs[i] == 0` are
+  // fixed at their initial bound.
+  //
   // Warning: modifies the passed slack.
   //
   // Note that since this shouldn't be used on an infeasible problem, we don't
   // explicitly detect infeasibility and still return something in this case.
-  template <bool is_ge_constraint, bool compute_error = true>
-  double Optimize(absl::Span<const double> coeffs,
-                  absl::Span<const double> new_coeffs, TightSum& slack,
-                  double offset = 0.0);
-  // Temporary data for Optimize().
-  struct KnapsackItem {
-    double coeff;           // coeffs[i]
-    double delta;           // new_coeffs[i] - coeffs[i] (usually small)
-    int64_t range;          // upper_bounds[i] - lower_bounds[i]
-    int64_t initial_bound;  // lower_bounds[i] for >= constraint
-    int64_t other_bound;    // upper_bounds[i] for >= constraint
-  };
-  std::vector<KnapsackItem> items_;
-  TightSum total_sum_;
-  TightSum bound_;
+  template <bool is_ge_constraint, bool minimize = is_ge_constraint,
+            bool compute_error = true>
+  double Optimize(CoeffBounds coeffs, CoeffBounds new_coeffs, TightSum& slack,
+                  TightSum& result_sum);
 
   // Input constraint data. only change on LoadConstraint().
-  std::vector<double> coeffs_;  // non-negative.
+  std::vector<double> coeffs_;     // non-negative.
+  std::vector<double> coeffs_lb_;  // non-negative.
+  std::vector<double> coeffs_ub_;  // non-negative.
   std::vector<int64_t> lbs_;
   std::vector<int64_t> ubs_;
 
   // Just to make the code shorter.
   // We shouldn't care too much about speed here.
-  std::vector<double> scaled_coeffs_;
+  //
+  // The exact scaled coefficients are in [scaled_coeffs_lb_, scaled_coeffs_ub_]
+  // and the rounded ones are exact doubles.
+  std::vector<double> scaled_coeffs_lb_;
+  std::vector<double> scaled_coeffs_ub_;
   std::vector<double> rounded_coeffs_;
   bool has_overflow_ = false;
+
+  // Temporary data for Optimize(). The knapsack is expressed in the shifted
+  // variables Yi = +/-(Xi - initial_bound_i) in [0, range_i], but the result
+  // is accumulated as one term delta * Xi per variable, see Optimize().
+  struct KnapsackItem {
+    double coeff;           // knapsack weight of one unit of Yi.
+    double delta;           // objective cost of one unit of Yi (before +/-).
+    int64_t range;          // upper_bounds[i] - lower_bounds[i]
+    int64_t initial_bound;  // lower_bounds[i] for >= constraint
+    int64_t other_bound;    // upper_bounds[i] for >= constraint
+  };
+  std::vector<KnapsackItem> items_;
+
+  // Temporary data for Get*Error().
+  TightSum total_sum_;
+  TightSum slack_;
 };
 
 // Returns the Greatest Common Divisor of the numbers
@@ -354,12 +608,6 @@ class TightScalingErrorHelper {
 // fabs(round()) since the numbers are rounded away from zero.
 int64_t ComputeGcdOfRoundedDoubles(absl::Span<const double> x,
                                    double scaling_factor);
-
-// Returns alpha * x + (1 - alpha) * y.
-template <typename FloatType>
-inline FloatType Interpolate(FloatType x, FloatType y, FloatType alpha) {
-  return alpha * x + (1.0 - alpha) * y;
-}
 
 }  // namespace operations_research
 

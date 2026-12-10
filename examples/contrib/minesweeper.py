@@ -80,7 +80,7 @@ default_game = [
 ]
 
 
-def main(game="", r="", c=""):
+def main(game=None, r=0, c=0):
 
     # Create the solver.
     solver = cp.Solver("Minesweeper")
@@ -90,7 +90,7 @@ def main(game="", r="", c=""):
     #
 
     # Set default problem
-    if game == "":
+    if game is None:
         game = default_game
         r = default_r
         c = default_c
@@ -239,8 +239,8 @@ if __name__ == "__main__":
     if len(sys.argv) > 1:
         file = sys.argv[1]
         print("Problem instance from", file)
-        [game, rows, cols] = read_problem(file)
-        # print_game(game, rows, cols)
-        main(game, rows, cols)
+        [loaded_game, rows, cols] = read_problem(file)
+        # print_game(loaded_game, rows, cols)
+        main(loaded_game, rows, cols)
     else:
         main()

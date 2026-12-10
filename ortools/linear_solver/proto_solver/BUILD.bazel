@@ -11,7 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("//bazel:or_cc_rules.bzl", "or_cc_binary", "or_cc_library", "or_cc_test")
+load("//bazel:or_cc_rules.bzl", "or_cc_library", "or_cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -222,12 +222,14 @@ or_cc_library(
         "//ortools/sat:mp_model_wrapper",
         "//ortools/sat:parameters_validation",
         "//ortools/sat:sat_parameters_cc_proto",
+        "//ortools/sat:tum",
         "//ortools/util:lazy_mutable_copy",
         "//ortools/util:logging",
         "//ortools/util:mp_model_solution_checker",
         "//ortools/util:time_limit",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/types:span",
     ],
@@ -250,7 +252,6 @@ or_cc_library(
         "//ortools/linear_solver:model_validator",
         "//ortools/linear_solver:scip_helper_macros",
         "//ortools/util:lazy_mutable_copy",
-        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/cleanup",
         "@abseil-cpp//absl/container:btree",
         "@abseil-cpp//absl/flags:flag",
@@ -275,13 +276,14 @@ or_cc_library(
         "//ortools/base:types",
         "//ortools/glop:parameters_cc_proto",
         "//ortools/glop:preprocessor",
-        "//ortools/linear_solver:linear_solver_cc_proto",
         "//ortools/lp_data",
         "//ortools/lp_data:lp_types",
         "//ortools/lp_data:lp_utils",
         "//ortools/lp_data:sparse",
         "//ortools/lp_data:sparse_column",
+        "//ortools/sat:exact_bound_propagator",
         "//ortools/sat:lp_utils",
+        "//ortools/sat:mip_model_cc_proto",
         "//ortools/sat:mp_model_wrapper",
         "//ortools/sat:sat_parameters_cc_proto",
         "//ortools/sat:util",
@@ -291,6 +293,9 @@ or_cc_library(
         "//ortools/util:logging",
         "//ortools/util:return_macros",
         "//ortools/util:stats",
+        "//ortools/util:time_limit",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/types:span",
@@ -303,6 +308,7 @@ or_cc_test(
     deps = [
         ":preprocessor",
         "//ortools/base:gmock_main",
+        "//ortools/base:parse_text_proto",
         "//ortools/glop:parameters_cc_proto",
         "//ortools/glop:preprocessor",
         "//ortools/glop:preprocessor_testing",
@@ -313,26 +319,15 @@ or_cc_test(
         "//ortools/lp_data:lp_types",
         "//ortools/lp_data:proto_utils",
         "//ortools/lp_data:sparse_column",
+        "//ortools/sat:mip_model_cc_proto",
         "//ortools/sat:mp_model_wrapper",
         "//ortools/sat:sat_parameters_cc_proto",
+        "//ortools/util:full_precision_inequalities",
         "//ortools/util:time_limit",
+        "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:string_view",
         "@abseil-cpp//absl/types:span",
-    ],
-)
-
-or_cc_binary(
-    name = "preprocessor_benchmark",
-    testonly = True,
-    srcs = ["preprocessor_benchmark.cc"],
-    deps = [
-        ":preprocessor",
-        "//ortools/linear_solver:linear_solver_cc_proto",
-        "//ortools/lp_data:lp_types",
-        "//ortools/sat:mp_model_wrapper",
-        "@abseil-cpp//absl/types:span",
-        "@google_benchmark//:benchmark_main",
     ],
 )
 
@@ -347,9 +342,28 @@ or_cc_library(
         "//ortools/lp_data",
         "//ortools/lp_data:lp_types",
         "//ortools/lp_data:proto_utils",
+        "//ortools/sat:mip_model_cc_proto",
+        "//ortools/sat:mp_model_wrapper",
         "//ortools/util:logging",
         "//ortools/util:time_limit",
         "@abseil-cpp//absl/log:check",
+    ],
+)
+
+or_cc_test(
+    name = "sat_solver_utils_test",
+    size = "small",
+    srcs = ["sat_solver_utils_test.cc"],
+    deps = [
+        ":sat_solver_utils",
+        "//ortools/base:gmock_main",
+        "//ortools/base:parse_test_proto",
+        "//ortools/glop:parameters_cc_proto",
+        "//ortools/glop:preprocessor",
+        "//ortools/lp_data:lp_types",
+        "//ortools/sat:mip_model_cc_proto",
+        "//ortools/sat:mp_model_wrapper",
+        "//ortools/util:logging",
     ],
 )
 
@@ -369,7 +383,6 @@ or_cc_library(
         "//ortools/linear_solver:model_validator",
         "//ortools/third_party_solvers:gurobi_environment",
         "//ortools/util:lazy_mutable_copy",
-        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/cleanup",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",

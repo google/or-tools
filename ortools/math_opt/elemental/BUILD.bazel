@@ -86,6 +86,7 @@ or_cc_test(
     name = "elemental_test",
     srcs = ["elemental_test.cc"],
     deps = [
+        ":arrays",
         ":attr_key",
         ":attributes",
         ":derived_data",
@@ -438,7 +439,7 @@ or_cc_library(
 
 or_cc_library(
     name = "testing",
-    testonly = 1,
+    testonly = True,
     hdrs = ["testing.h"],
     deps = [":attr_key"],
 )
@@ -478,7 +479,7 @@ or_cc_library(
 
 or_cc_library(
     name = "elemental_matcher",
-    testonly = 1,
+    testonly = True,
     srcs = ["elemental_matcher.cc"],
     hdrs = ["elemental_matcher.h"],
     deps = [
@@ -553,7 +554,6 @@ or_cc_library(
     name = "thread_safe_id_map",
     hdrs = ["thread_safe_id_map.h"],
     deps = [
-        "//ortools/base:stl_util",
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/synchronization",

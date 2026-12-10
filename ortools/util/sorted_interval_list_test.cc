@@ -15,7 +15,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstdint>
 #include <iterator>
 #include <optional>
@@ -23,8 +22,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
-#include "absl/base/macros.h"
 #include "absl/numeric/int128.h"
 #include "absl/random/distributions.h"
 #include "absl/types/span.h"
@@ -445,10 +442,33 @@ TEST(DomainTest, NegationCornerCases) {
 
 TEST(DomainTest, ContinuousMultiplicationByBasicCases) {
   EXPECT_EQ(Domain().ContinuousMultiplicationBy(3), Domain());
+  EXPECT_EQ(Domain().ContinuousMultiplicationBy(-2), Domain());
+  EXPECT_EQ(Domain().ContinuousMultiplicationBy(kint64min), Domain());
+  EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(0), Domain(0));
   EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(3), Domain(15, 21));
   EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(-2), Domain(-14, -10));
-  EXPECT_EQ(Domain::AllValues().ContinuousMultiplicationBy(-2),
+  EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(kint64min),
+            Domain(kint64min));
+  EXPECT_EQ(Domain::AllValues().ContinuousMultiplicationBy(-1),
             Domain(-kint64max, kint64max));
+  EXPECT_EQ(Domain::AllValues().ContinuousMultiplicationBy(-2),
+            Domain::AllValues());
+}
+
+TEST(DomainTest, ContinuousMultiplicationByDomainBasicCases) {
+  EXPECT_EQ(Domain().ContinuousMultiplicationBy(Domain(3)), Domain());
+  EXPECT_EQ(Domain().ContinuousMultiplicationBy(Domain(-2)), Domain());
+  EXPECT_EQ(Domain().ContinuousMultiplicationBy(Domain(kint64min)), Domain());
+  EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(Domain(0)), Domain(0));
+  EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(Domain(3)), Domain(15, 21));
+  EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(Domain(-2)),
+            Domain(-14, -10));
+  EXPECT_EQ(Domain(5, 7).ContinuousMultiplicationBy(Domain(kint64min)),
+            Domain(kint64min));
+  EXPECT_EQ(Domain::AllValues().ContinuousMultiplicationBy(Domain(-1)),
+            Domain(-kint64max, kint64max));
+  EXPECT_EQ(Domain::AllValues().ContinuousMultiplicationBy(Domain(-2)),
+            Domain::AllValues());
 }
 
 TEST(DomainTest, ContinuousMultiplicationBetweenDomains) {
@@ -1131,8 +1151,35 @@ TEST(SortedDisjointIntervalListTest, ComplementInterval) {
 }
 
 TEST(SortedDisjointIntervalListTest, ComplementIntervalOnEmptyList) {
-  SortedDisjointIntervalList list;
+  const SortedDisjointIntervalList list;
   ExpectIntervalListEqual(list.BuildComplementOnInterval(0, 50), {0}, {50});
+  ExpectIntervalListEqual(list.BuildComplementOnInterval(kint64min, kint64max),
+                          {kint64min}, {kint64max});
+  ExpectIntervalListEqual(list.BuildComplementOnInterval(10, 5), {}, {});
+}
+
+TEST(SortedDisjointIntervalListTest, ComplementIntervalExtremes) {
+  SortedDisjointIntervalList list;
+  list.InsertInterval(kint64min, 9);
+  list.InsertInterval(21, kint64max);
+  const SortedDisjointIntervalList& const_list = list;
+  ExpectIntervalListEqual(
+      const_list.BuildComplementOnInterval(kint64min, kint64max), {10}, {20});
+  ExpectIntervalListEqual(const_list.BuildComplementOnInterval(0, kint64max),
+                          {10}, {20});
+  ExpectIntervalListEqual(const_list.BuildComplementOnInterval(kint64min, 50),
+                          {10}, {20});
+
+  SortedDisjointIntervalList full;
+  full.InsertInterval(kint64min, kint64max);
+  ExpectIntervalListEqual(full.BuildComplementOnInterval(kint64min, kint64max),
+                          {}, {});
+
+  SortedDisjointIntervalList near_extremes;
+  near_extremes.InsertInterval(kint64min + 1, kint64max - 1);
+  ExpectIntervalListEqual(
+      near_extremes.BuildComplementOnInterval(kint64min, kint64max),
+      {kint64min, kint64max}, {kint64min, kint64max});
 }
 
 TEST(SortedDisjointIntervalListTest, RandomizedStressTest) {

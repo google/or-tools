@@ -22,6 +22,9 @@
 #include "ortools/base/parse_test_proto.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_loader.h"
+#include "ortools/sat/cp_model_mapping.h"
+#include "ortools/sat/integer_base.h"
+#include "ortools/sat/linear_constraint.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/util/random_engine.h"
@@ -172,6 +175,202 @@ TEST(GetRinsRensNeighborhoodTest, GetRinsRensNeighborhoodLP) {
   EXPECT_EQ(rins_neighborhood.fixed_vars.size(), 1);
   EXPECT_EQ(rins_neighborhood.fixed_vars[0].first, 1);
   EXPECT_EQ(rins_neighborhood.fixed_vars[0].second, 5);
+}
+
+TEST(GetRinsRensNeighborhoodTest, GetRENSNeighborhoodSkipsContinuousVariables) {
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables {
+      name: 'y0'
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: 'y1'
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: 'x_cont'
+      domain: [ 0, 10000 ]
+    }
+  )pb");
+
+  Model model;
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &model);
+  const auto* mapping = model.Get<CpModelMapping>();
+  model.GetOrCreate<ContinuousVariables>()->MarkContinuous(mapping->Integer(2));
+
+  auto* lp_solutions = new SharedLPSolutionRepository(1);
+  model.Register<SharedLPSolutionRepository>(lp_solutions);
+  model.TakeOwnership(lp_solutions);
+  auto* lp_values = model.GetOrCreate<ModelLpValues>();
+  lp_values->resize(mapping->NumProtoVariables() * 2 + 2, 0.0);
+  (*lp_values)[mapping->Integer(0)] = 1.0;
+  (*lp_values)[mapping->Integer(1)] = 0.4;
+  (*lp_values)[mapping->Integer(2)] = 0.0;
+  RecordLPRelaxationValues(&model);
+  lp_solutions->Synchronize();
+
+  ASSERT_TRUE(lp_solutions->HasContinuousVariables());
+  SharedIncompleteSolutionManager incomplete_solutions;
+  random_engine_t random;
+  const ReducedDomainNeighborhood rens_neighborhood = GetRinsRensNeighborhood(
+      /*response_manager=*/nullptr, lp_solutions, &incomplete_solutions,
+      /*difficulty=*/0.5, random);
+
+  // Continuous variable 2 must be left completely free (neither fixed nor
+  // domain-clamped), even though its LP value 0.0 is integral.
+  EXPECT_TRUE(rens_neighborhood.emphasis_lp);
+  for (const auto& [var, val] : rens_neighborhood.fixed_vars) {
+    EXPECT_NE(var, 2);
+  }
+  for (const auto& [var, dom] : rens_neighborhood.reduced_domain_vars) {
+    EXPECT_NE(var, 2);
+  }
+  ASSERT_EQ(rens_neighborhood.fixed_vars.size(), 1);
+  EXPECT_EQ(rens_neighborhood.fixed_vars[0].first, 0);
+  EXPECT_EQ(rens_neighborhood.fixed_vars[0].second, 1);
+  ASSERT_EQ(rens_neighborhood.reduced_domain_vars.size(), 1);
+  EXPECT_EQ(rens_neighborhood.reduced_domain_vars[0].first, 1);
+
+  // Once a feasible solution exists, RENS should revert to fast level-0 mode
+  // without emphasis_lp.
+  auto* response_manager = model.GetOrCreate<SharedResponseManager>();
+  response_manager->InitializeObjective(proto);
+  response_manager->NewSolution({1, 0, 0}, "init", &model);
+  response_manager->Synchronize();
+  bool saw_rens = false;
+  for (int i = 0; i < 100; ++i) {
+    const ReducedDomainNeighborhood post_sol = GetRinsRensNeighborhood(
+        response_manager, lp_solutions, &incomplete_solutions,
+        /*difficulty=*/0.5, random);
+    if (absl::StartsWith(post_sol.source_info, "rens")) {
+      saw_rens = true;
+      EXPECT_FALSE(post_sol.emphasis_lp);
+      for (const auto& [var, val] : post_sol.fixed_vars) {
+        EXPECT_NE(var, 2);
+      }
+      for (const auto& [var, dom] : post_sol.reduced_domain_vars) {
+        EXPECT_NE(var, 2);
+      }
+      break;
+    }
+  }
+  EXPECT_TRUE(saw_rens);
+}
+
+TEST(DetectContinuousVariablesTest, ClassifiesLinearOnlyLargeDomainVars) {
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables {
+      name: 'y_bin'
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: 'x_cont'
+      domain: [ 0, 10000 ]
+    }
+    variables {
+      name: 'z_small'
+      domain: [ 0, 50 ]
+    }
+    variables {
+      name: 'w_sparse'
+      domain: [ 0, 0, 10000, 10000 ]
+    }
+    variables {
+      name: 'u_nonlin'
+      domain: [ 0, 10000 ]
+    }
+    variables {
+      name: 'v_nonlin2'
+      domain: [ 0, 10000 ]
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2, 3 ]
+        coeffs: [ 10000, -1, 1, 1 ]
+        domain: [ 0, 100000 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 0 ]
+      linear {
+        vars: [ 1 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 0 ]
+      }
+    }
+    constraints {
+      all_diff {
+        exprs { vars: 4 coeffs: 1 }
+        exprs { vars: 5 coeffs: 1 }
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 4, 5 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 0, 20000 ]
+      }
+    }
+  )pb");
+
+  Model model;
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &model);
+  DetectContinuousVariables(proto, &model);
+
+  const auto* mapping = model.Get<CpModelMapping>();
+  const auto* continuous = model.Get<ContinuousVariables>();
+  ASSERT_NE(continuous, nullptr);
+  EXPECT_EQ(continuous->num_continuous, 1);
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(0)));
+  EXPECT_TRUE(continuous->IsContinuous(mapping->Integer(1)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(2)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(3)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(4)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(5)));
+}
+
+TEST(DetectContinuousVariablesTest,
+     RejectsLargeDomainIntegerInTightCoveringConstraint) {
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables {
+      name: 'x_cover'
+      domain: [ 0, 1000000 ]
+    }
+    variables {
+      name: 'y_cover'
+      domain: [ 0, 1000000 ]
+    }
+    variables {
+      name: 'z_moderate'
+      domain: [ 0, 500 ]
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ -12, -12 ]
+        domain: [ -1000000000, -210 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 2 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 500 ]
+      }
+    }
+  )pb");
+
+  Model model;
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &model);
+  DetectContinuousVariables(proto, &model);
+
+  const auto* mapping = model.Get<CpModelMapping>();
+  const auto* continuous = model.Get<ContinuousVariables>();
+  ASSERT_NE(continuous, nullptr);
+  EXPECT_EQ(continuous->num_continuous, 0);
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(0)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(1)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(2)));
 }
 
 }  // namespace

@@ -438,14 +438,8 @@ class safe_hash_map {
     bool operator==(const iterator& rhs) const {
       return _bucket == rhs._bucket;
     }
-    bool operator!=(const iterator& rhs) const {
-      return _bucket != rhs._bucket;
-    }
     bool operator==(const const_iterator& rhs) const {
       return _bucket == rhs._bucket;
-    }
-    bool operator!=(const const_iterator& rhs) const {
-      return _bucket != rhs._bucket;
     }
 
    private:
@@ -534,9 +528,6 @@ class safe_hash_map {
 
     bool operator==(const const_iterator& rhs) const {
       return _bucket == rhs._bucket;
-    }
-    bool operator!=(const const_iterator& rhs) const {
-      return _bucket != rhs._bucket;
     }
 
    private:
@@ -663,11 +654,6 @@ class safe_hash_map {
       if (oi == rhs.end() || it->second != oi->second) return false;
     }
     return true;
-  }
-
-  template <typename Con>
-  bool operator!=(const Con& rhs) const {
-    return !(*this == rhs);
   }
 
   ~safe_hash_map() noexcept {
@@ -1096,21 +1082,13 @@ class safe_hash_map {
   }
 
   static constexpr bool is_trivially_destructible() {
-#if __cplusplus >= 201402L || _MSC_VER > 1600
-    return (std::is_trivially_destructible<KeyT>::value &&
-            std::is_trivially_destructible<ValueT>::value);
-#else
-    return (std::is_pod<KeyT>::value && std::is_pod<ValueT>::value);
-#endif
+    return std::is_trivially_destructible_v<KeyT> &&
+           std::is_trivially_destructible_v<ValueT>;
   }
 
   static constexpr bool is_trivially_copyable() {
-#if __cplusplus >= 201402L || _MSC_VER > 1600
-    return (std::is_trivially_copyable<KeyT>::value &&
-            std::is_trivially_copyable<ValueT>::value);
-#else
-    return (std::is_pod<KeyT>::value && std::is_pod<ValueT>::value);
-#endif
+    return std::is_trivially_copyable_v<KeyT> &&
+           std::is_trivially_copyable_v<ValueT>;
   }
 
   static void prefetch_heap_block(char* ctrl) {

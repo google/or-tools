@@ -470,7 +470,11 @@ def assign_matches(
 
     screen_dump_results(solver, fixtures, num_teams, num_matchdays)
 
-    if status != cp_model.OPTIMAL and solver.WallTime() >= time_limit:
+    if (
+        status != cp_model.OPTIMAL
+        and time_limit is not None
+        and solver.WallTime() >= time_limit
+    ):
         print("Please note that solver reached maximum time allowed %i." % time_limit)
         print(
             "A better solution than %i might be found by adding more time using the"

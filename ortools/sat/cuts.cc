@@ -19,12 +19,12 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/container/btree_map.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
@@ -32,6 +32,7 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
+#include "absl/numeric/bits.h"
 #include "absl/numeric/int128.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
@@ -47,11 +48,15 @@
 #include "ortools/sat/linear_constraint_manager.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_literal.h"
+#include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_trail.h"
 #include "ortools/sat/synchronization.h"
+#include "ortools/util/bitset.h"
+#include "ortools/util/deterministic_time.h"
 #include "ortools/util/saturated_arithmetic.h"
 #include "ortools/util/sorted_interval_list.h"
 #include "ortools/util/strong_integers.h"
+#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {
@@ -61,6 +66,315 @@ namespace {
 // TODO(user): the function ToDouble() does some testing for min/max integer
 // value and we don't need that here.
 double AsDouble(IntegerValue v) { return static_cast<double>(v.value()); }
+
+// Fills `indices` with the positions of the terms of `cut` that are not simple
+// Booleans, i.e. the only terms that can be large-domain negative terms or
+// implied-bound slacks. Complementing a term or adjusting its coefficient never
+// changes this property, so the result stays valid as long as cut.terms is not
+// reordered.
+void FillLargeDomainIndices(const CutData& cut, std::vector<int>* indices) {
+  indices->clear();
+  const int num_terms = cut.terms.size();
+  for (int i = 0; i < num_terms; ++i) {
+    const CutTerm& term = cut.terms[i];
+    if (term.bound_diff > 1 || !term.IsSimple()) indices->push_back(i);
+  }
+}
+
+// Returns true if `cut` already has a negative non-simple slack term (such as
+// -c_i * S_i from an earlier X_i = d_i * (1 - B_i) - S_i implied-bound
+// expansion), or if `ib_processor != nullptr` and a negative integer term has a
+// cached implied lower bound that PostprocessWithImpliedBound() will decompose
+// into -c_i * d_i * B_i - c_i * S_i. Only the terms at `large_domain_indices`
+// (see FillLargeDomainIndices()) are inspected.
+bool WillHaveNegativeIbSlack(const CutData& cut,
+                             absl::Span<const int> large_domain_indices,
+                             const ImpliedBoundsProcessor* ib_processor) {
+  for (const int i : large_domain_indices) {
+    const CutTerm& term = cut.terms[i];
+    if (term.coeff >= 0) continue;
+    if (!term.IsSimple()) return true;
+    if (ib_processor != nullptr && term.bound_diff > 1 &&
+        term.cached_implied_lb >= 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Safely converts a rounded double to an IntegerValue in
+// [0, max(0, bound_diff)] without float-to-int64_t overflow UB (at >= 2^63) or
+// IEEE-754 upward-rounding drift when bound_diff > 2^53.
+IntegerValue ClampRoundedDoubleToBound(double rounded,
+                                       IntegerValue bound_diff) {
+  if (!(rounded > 0.0) || bound_diff <= 0) return IntegerValue(0);
+  // 2^63 is the smallest positive double not representable in signed int64_t.
+  constexpr double kTwoPow63 = 9223372036854775808.0;
+  if (rounded >= kTwoPow63) return bound_diff;
+  return std::min(bound_diff, IntegerValue(static_cast<int64_t>(rounded)));
+}
+
+constexpr IntegerValue kSafeActivityCap = kMaxIntegerValue / 4;
+
+// Returns true iff a * b >= rhs in exact integer arithmetic, for a, b >= 0.
+bool NonNegativeProdGe(IntegerValue a, IntegerValue b, IntegerValue rhs) {
+  DCHECK_GE(a, 0);
+  DCHECK_GE(b, 0);
+  IntegerValue prod;
+  return MulIntoOverflow(a, b, &prod) || prod >= rhs;
+}
+
+// Computes the divisor-independent contribution of a single `term` (with
+// `mag = |term.coeff| > 0`) to ComputeMaxSafeUnscaledScaling(). Returns false
+// if the term's activity span alone exceeds `kSafeActivityCap`.
+bool ComputeTermUnscaledSafety(const CutData& cut, const CutTerm& term,
+                               IntegerValue mag, IntegerValue* term_max_mag,
+                               IntegerValue* term_span) {
+  DCHECK_GT(mag, 0);
+  if (term.expr_offset.value() == kint64min) return false;
+  const IntegerValue max_expr = cut.SubstitutedInfinityNorm(term);
+  const int64_t bound_diff = std::max<int64_t>(0, term.bound_diff.value());
+  int64_t half_span = bound_diff;
+  if (AddIntoOverflow(max_expr.value(), &half_span)) return false;
+  int64_t var_span = half_span;
+  if (AddIntoOverflow(half_span, &var_span) ||
+      AddIntoOverflow(std::abs(term.expr_offset.value()), &var_span)) {
+    return false;
+  }
+  int64_t span;
+  if (MulIntoOverflow(mag.value(), var_span, &span) ||
+      span > kSafeActivityCap.value()) {
+    return false;
+  }
+  *term_span = IntegerValue(span);
+
+  // Since mag >= 1 and var_span >= 2 * (bound_diff + max_expr), having
+  // mag * var_span <= kSafeActivityCap guarantees that both mag * max_expr and
+  // mag * bound_diff fit in int64_t without overflow.
+  int64_t max_m = std::max(mag.value(), mag.value() * max_expr.value());
+  if (term.IsSimple() && bound_diff > 1 &&
+      (term.cached_implied_lb >= 0 || term.cached_implied_ub >= 0)) {
+    max_m = std::max(max_m, mag.value() * bound_diff);
+  }
+  *term_max_mag = IntegerValue(max_m);
+  return true;
+}
+
+// Precomputes the divisor-independent `terms_max_mag` and `terms_span` of
+// `cut.terms` for ComputeMaxSafeUnscaledScaling(). Sets `*terms_span` to
+// `kMaxIntegerValue` (`> kSafeActivityCap`) when the span overflows the cap.
+void ComputeUnscaledSafetyTerms(const CutData& cut, IntegerValue* terms_max_mag,
+                                IntegerValue* terms_span) {
+  *terms_max_mag = IntegerValue(0);
+  int64_t total_terms_span = 0;
+  for (const CutTerm& term : cut.terms) {
+    if (term.coeff.value() == kint64min) {
+      *terms_span = kMaxIntegerValue;
+      return;
+    }
+    const IntegerValue mag = IntTypeAbs(term.coeff);
+    if (mag == 0) continue;
+    IntegerValue term_max_mag;
+    IntegerValue term_span;
+    if (!ComputeTermUnscaledSafety(cut, term, mag, &term_max_mag, &term_span) ||
+        AddIntoOverflow(term_span.value(), &total_terms_span) ||
+        total_terms_span > kSafeActivityCap.value()) {
+      *terms_span = kMaxIntegerValue;
+      return;
+    }
+    *terms_max_mag = std::max(*terms_max_mag, term_max_mag);
+  }
+  *terms_span = IntegerValue(total_terms_span);
+}
+
+// Updates a cached `terms_span` in O(1) when a single `old_term` of `cut` is
+// complemented into `new_term` (`terms_max_mag` is invariant under
+// CutTerm::Complement()).
+void UpdateUnscaledSafetyTermsForComplement(const CutData& cut,
+                                            const CutTerm& old_term,
+                                            const CutTerm& new_term,
+                                            IntegerValue* terms_span) {
+  if (*terms_span < 0) return;
+  if (*terms_span > kSafeActivityCap) {
+    // Complementing a term can shrink |expr_offset|; recompute lazily if
+    // needed.
+    *terms_span = IntegerValue(-1);
+    return;
+  }
+  const IntegerValue mag = IntTypeAbs(old_term.coeff);
+  if (mag == 0) return;
+  IntegerValue old_max_mag;
+  IntegerValue old_term_span;
+  const bool old_ok = ComputeTermUnscaledSafety(cut, old_term, mag,
+                                                &old_max_mag, &old_term_span);
+  DCHECK(old_ok);
+  DCHECK_LE(old_term_span, *terms_span);
+
+  IntegerValue new_max_mag;
+  IntegerValue new_term_span;
+  if (!ComputeTermUnscaledSafety(cut, new_term, mag, &new_max_mag,
+                                 &new_term_span)) {
+    *terms_span = kMaxIntegerValue;
+    return;
+  }
+  DCHECK_EQ(old_max_mag, new_max_mag);
+  int64_t updated_span = (*terms_span - old_term_span).value();
+  if (AddIntoOverflow(new_term_span.value(), &updated_span) ||
+      updated_span > kSafeActivityCap.value()) {
+    *terms_span = kMaxIntegerValue;
+  } else {
+    *terms_span = IntegerValue(updated_span);
+  }
+}
+
+// Computes the largest safe `max_scaling` (for t = 1 MIR / strengthening
+// functions, which satisfy |f(v)| <= |v| for all v in Z when unscaled) so that
+// negative implied-bound slacks -c_i * S_i are not diluted when `divisor` is
+// large (e.g. c_i * U_i ~ 5e13 under mip_scale_for_precision), while keeping
+// all post-f coefficients in exact 53-bit IEEE-754 integer range once LP slacks
+// are substituted back by their rows (see CutData::SubstitutedInfinityNorm())
+// and keeping the final cut's activity span well within int64_t bounds.
+IntegerValue ComputeMaxSafeUnscaledScaling(absl::int128 rhs,
+                                           IntegerValue terms_max_mag,
+                                           IntegerValue terms_span,
+                                           IntegerValue divisor) {
+  DCHECK_GT(divisor, 0);
+  DCHECK_GE(terms_span, 0);
+  constexpr int64_t kMaxExactDoubleScaling = int64_t{1} << 51;
+  constexpr int64_t kMaxPostFCoeff = int64_t{1} << 52;
+  if (terms_span > kSafeActivityCap ||
+      rhs > absl::int128(kSafeActivityCap.value()) ||
+      rhs < -absl::int128(kSafeActivityCap.value())) {
+    return IntegerValue(1);
+  }
+  int64_t total_span = std::abs(static_cast<int64_t>(rhs));
+  if (AddIntoOverflow(terms_span.value(), &total_span) ||
+      total_span > kSafeActivityCap.value()) {
+    return IntegerValue(1);
+  }
+
+  const IntegerValue max_mag = std::max(divisor, terms_max_mag);
+  int64_t max_multiple = CeilRatio(max_mag, divisor).value();
+  if (AddIntoOverflow(int64_t{2}, &max_multiple)) {
+    return IntegerValue(1);
+  }
+  const int64_t safe_scaling =
+      std::min(kMaxExactDoubleScaling, kMaxPostFCoeff / max_multiple);
+  return IntegerValue(std::max<int64_t>(1, safe_scaling));
+}
+
+IntegerValue ComputeMaxSafeUnscaledScaling(const CutData& cut,
+                                           IntegerValue divisor) {
+  DCHECK_GT(divisor, 0);
+  if (cut.rhs > absl::int128(kSafeActivityCap.value()) ||
+      cut.rhs < -absl::int128(kSafeActivityCap.value())) {
+    return IntegerValue(1);
+  }
+  IntegerValue terms_max_mag;
+  IntegerValue terms_span;
+  ComputeUnscaledSafetyTerms(cut, &terms_max_mag, &terms_span);
+  return ComputeMaxSafeUnscaledScaling(cut.rhs, terms_max_mag, terms_span,
+                                       divisor);
+}
+
+// Returns true if rounding `cut` by `divisor` (with `rhs_remainder` in
+// [0, divisor)) using `max_scaling` buckets or `GetFactorT() > 1` would dilute
+// a negative implied-bound slack or a large-domain negative term (such as a
+// discretized continuous flow/inventory variable or LP row slack) compared to
+// exact t = 1 unscaled MIR. Only the terms at `large_domain_indices` (see
+// FillLargeDomainIndices()) are inspected. `adjusted_coeffs` (sorted by term
+// index) optionally overrides `cut.terms[i]` coefficients during
+// GetScaledViolation().
+bool NeedsUnscaledRounding(
+    const CutData& cut, absl::Span<const int> large_domain_indices,
+    IntegerValue divisor, IntegerValue rhs_remainder, IntegerValue max_scaling,
+    bool has_neg_ib_slack,
+    absl::Span<const std::pair<int, IntegerValue>> adjusted_coeffs = {}) {
+  if (has_neg_ib_slack) return true;
+  const IntegerValue size = divisor - rhs_remainder;
+  const IntegerValue t = GetFactorT(rhs_remainder, divisor);
+  if (size <= max_scaling && t <= 1) return false;
+
+  int adj_idx = 0;
+  for (const int i : large_domain_indices) {
+    const CutTerm& term = cut.terms[i];
+    IntegerValue coeff = term.coeff;
+    while (adj_idx < adjusted_coeffs.size() &&
+           adjusted_coeffs[adj_idx].first < i) {
+      ++adj_idx;
+    }
+    if (adj_idx < adjusted_coeffs.size() &&
+        adjusted_coeffs[adj_idx].first == i) {
+      coeff = adjusted_coeffs[adj_idx].second;
+    }
+    if (coeff >= 0 || term.bound_diff <= 1) continue;
+    const IntegerValue rem = PositiveRemainder(coeff, divisor);
+    if (rem == 0 || rem <= rhs_remainder) continue;
+    const IntegerValue neg_rem = divisor - rem;
+    if (!NonNegativeProdGe(neg_rem, term.bound_diff, size)) continue;
+    if (term.bound_diff <= max_scaling &&
+        NonNegativeProdGe(neg_rem, max_scaling, size)) {
+      continue;
+    }
+    if (size > max_scaling || (t > 1 && !NonNegativeProdGe(t, neg_rem, size))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Same as NeedsUnscaledRounding() for flow-cover coefficient strengthening in
+// TrySingleNodeFlow(), where all complemented cover / slack terms have
+// `term.coeff < 0` against `-positive_rhs`.
+bool NeedsUnscaledStrengthening(const CutData& cut,
+                                absl::Span<const int> large_domain_indices,
+                                IntegerValue positive_rhs,
+                                IntegerValue scaled_cap,
+                                const ImpliedBoundsProcessor* ib_processor) {
+  if (WillHaveNegativeIbSlack(cut, large_domain_indices, ib_processor)) {
+    return true;
+  }
+  if (positive_rhs <= scaled_cap) return false;
+  for (const int i : large_domain_indices) {
+    const CutTerm& term = cut.terms[i];
+    if (term.coeff >= 0 || term.bound_diff <= 1) continue;
+    const IntegerValue mag = -term.coeff;
+    if (mag >= positive_rhs) continue;
+    if (!NonNegativeProdGe(mag, term.bound_diff, positive_rhs)) continue;
+    if (term.bound_diff <= scaled_cap &&
+        NonNegativeProdGe(mag, scaled_cap, positive_rhs)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+// When bucket scaling or t > 1 would dilute a large-domain negative term (see
+// NeedsUnscaledRounding()), returns the number of t = 1 rounding buckets to use
+// instead: the exact unscaled `size` when it is safe, or otherwise the largest
+// safe scaling from ComputeMaxSafeUnscaledScaling() if it still improves on
+// `max_scaling`. Returns 0 when the caller should keep its default scaling.
+IntegerValue GetUnscaledOrSafeScaling(absl::int128 rhs,
+                                      IntegerValue terms_max_mag,
+                                      IntegerValue terms_span,
+                                      IntegerValue divisor, IntegerValue size,
+                                      IntegerValue max_scaling) {
+  const IntegerValue safe_scaling =
+      ComputeMaxSafeUnscaledScaling(rhs, terms_max_mag, terms_span, divisor);
+  if (size <= safe_scaling) return std::max(IntegerValue(1), size);
+  if (safe_scaling <= max_scaling) return IntegerValue(0);
+  return safe_scaling;
+}
+
+IntegerValue GetUnscaledOrSafeScaling(const CutData& cut, IntegerValue divisor,
+                                      IntegerValue size,
+                                      IntegerValue max_scaling) {
+  const IntegerValue safe_scaling = ComputeMaxSafeUnscaledScaling(cut, divisor);
+  if (size <= safe_scaling) return std::max(IntegerValue(1), size);
+  if (safe_scaling <= max_scaling) return IntegerValue(0);
+  return safe_scaling;
+}
 
 }  // namespace
 
@@ -176,6 +490,8 @@ bool CutData::FillFromLinearConstraint(
     IntegerTrail* integer_trail) {
   rhs = absl::int128(base_ct.ub.value());
   terms.clear();
+  first_slack = kNoSlackVariable;
+  slack_infinity_norms.clear();
   const int num_terms = base_ct.num_terms;
   for (int i = 0; i < num_terms; ++i) {
     const IntegerVariable var = base_ct.vars[i];
@@ -195,6 +511,8 @@ bool CutData::FillFromParallelVectors(
     absl::Span<const IntegerValue> upper_bounds) {
   rhs = absl::int128(ub.value());
   terms.clear();
+  first_slack = kNoSlackVariable;
+  slack_infinity_norms.clear();
 
   const int size = lp_values.size();
   if (size == 0) return true;
@@ -212,6 +530,22 @@ bool CutData::FillFromParallelVectors(
   }
 
   return true;
+}
+
+IntegerValue CutData::SubstitutedInfinityNorm(const CutTerm& term) const {
+  IntegerValue result = IntTypeAbs(term.expr_coeffs[1]);
+  const IntegerValue coeff0 = IntTypeAbs(term.expr_coeffs[0]);
+  if (coeff0 == 0) return result;
+  if (term.expr_vars[0] >= first_slack) {
+    const int index = (term.expr_vars[0] - first_slack).value() / 2;
+    DCHECK_LT(index, slack_infinity_norms.size());
+    IntegerValue prod;
+    if (MulIntoOverflow(coeff0, slack_infinity_norms[index], &prod)) {
+      return IntegerValue(kint64max);
+    }
+    return std::max(result, prod);
+  }
+  return std::max(result, coeff0);
 }
 
 void CutData::ComplementForPositiveCoefficients() {
@@ -233,6 +567,15 @@ bool CutData::AllCoefficientsArePositive() const {
     if (term.coeff < 0) return false;
   }
   return true;
+}
+
+void CutData::RemoveZeroTerms() {
+  int new_size = 0;
+  for (const CutTerm& term : terms) {
+    if (term.coeff == 0) continue;
+    terms[new_size++] = term;
+  }
+  terms.resize(new_size);
 }
 
 void CutData::SortRelevantEntries() {
@@ -269,26 +612,22 @@ double CutData::ComputeEfficacy() const {
     violation += term.lp_value * coeff;
     norm += coeff * coeff;
   }
-  return violation / std::sqrt(norm);
+  return norm == 0.0 ? 0.0 : violation / std::sqrt(norm);
 }
 
-// We can only merge the terms if term.coeff + old_coeff does not overflow and
-// if t * new_coeff does not overflow.
+// We can only merge the terms if term.coeff + old_coeff does not overflow.
 //
 // If we cannot merge the terms, we will keep them separate. The produced cut
 // will be less strong, but can still be used.
-bool CutDataBuilder::MergeIfPossible(IntegerValue t, CutTerm& to_add,
-                                     CutTerm& target) {
+bool CutDataBuilder::MergeIfPossible(CutTerm& to_add, CutTerm& target) {
   DCHECK_EQ(to_add.expr_vars[0], target.expr_vars[0]);
   DCHECK_EQ(to_add.expr_coeffs[0], target.expr_coeffs[0]);
 
-  const IntegerValue new_coeff = CapAddI(to_add.coeff, target.coeff);
-  if (AtMinOrMaxInt64I(new_coeff) || ProdOverflow(t, new_coeff)) {
+  if (!AddTo(to_add.coeff, &target.coeff)) {
     return false;
   }
 
   to_add.coeff = 0;  // Clear since we merge it.
-  target.coeff = new_coeff;
   return true;
 }
 
@@ -297,7 +636,7 @@ bool CutDataBuilder::MergeIfPossible(IntegerValue t, CutTerm& to_add,
 // TODO(user): Because of merges, we might have entries with a coefficient of
 // zero that are not useful. Remove them?
 int CutDataBuilder::AddOrMergeBooleanTerms(absl::Span<CutTerm> new_terms,
-                                           IntegerValue t, CutData* cut) {
+                                           CutData* cut) {
   if (new_terms.empty()) return 0;
 
   bool_index_.clear();
@@ -311,7 +650,7 @@ int CutDataBuilder::AddOrMergeBooleanTerms(absl::Span<CutTerm> new_terms,
     auto& map = term.expr_coeffs[0] > 0 ? bool_index_ : secondary_bool_index_;
     const auto [it, inserted] = map.insert({var, i});
     if (!inserted) {
-      if (MergeIfPossible(t, term, new_terms[it->second])) {
+      if (MergeIfPossible(term, new_terms[it->second])) {
         ++num_merges;
       }
     }
@@ -332,7 +671,7 @@ int CutDataBuilder::AddOrMergeBooleanTerms(absl::Span<CutTerm> new_terms,
     // We found a match, try to merge the map entry into the cut.
     // Note that we don't waste time erasing this entry from the map since
     // we should have no duplicates in the original cut.
-    if (MergeIfPossible(t, new_terms[it->second], term)) {
+    if (MergeIfPossible(new_terms[it->second], term)) {
       ++num_merges;
     }
   }
@@ -348,11 +687,11 @@ int CutDataBuilder::AddOrMergeBooleanTerms(absl::Span<CutTerm> new_terms,
 
 // TODO(user): Divide by gcd first to avoid possible overflow in the
 // conversion? It is however unlikely given that our coeffs should be small.
-ABSL_DEPRECATED("Only used in tests, this will be removed.")
+[[deprecated("Only used in tests, this will be removed.")]]
 bool CutDataBuilder::ConvertToLinearConstraint(const CutData& cut,
                                                LinearConstraint* output) {
   tmp_map_.clear();
-  if (cut.rhs > absl::int128(kint64max) || cut.rhs < absl::int128(kint64min)) {
+  if (cut.rhs > absl::int128(kint64max) || cut.rhs <= absl::int128(kint64min)) {
     return false;
   }
   IntegerValue new_rhs = static_cast<int64_t>(cut.rhs);
@@ -389,6 +728,35 @@ namespace {
 // Minimum amount of violation of the cut constraint by the solution. This
 // is needed to avoid numerical issues and adding cuts with minor effect.
 const double kMinCutViolation = 1e-4;
+constexpr absl::int128 kMaxSafeCutInt128 =
+    absl::MakeInt128(int64_t{1} << 61, 0);
+
+// Largest |coeff| for which f(coeff), GetBumpedCoeff(), and ApplyGubLifting()
+// stay strictly within int64_t bounds without checking inside f().
+IntegerValue MaxSafeCoeffForFunction(IntegerValue divisor,
+                                     IntegerValue f_divisor) {
+  DCHECK_GT(divisor, 0);
+  const int64_t denom = std::max<int64_t>(1, IntTypeAbs(f_divisor).value());
+  const int64_t max_quotient_plus_one =
+      (kMaxIntegerValue.value() / 4) / denom - 2;
+  if (max_quotient_plus_one <= 0) return IntegerValue(0);
+  if (max_quotient_plus_one > kint64max / divisor.value()) {
+    return IntegerValue(kint64max);
+  }
+  return IntegerValue(max_quotient_plus_one * divisor.value() - 1);
+}
+
+bool CanApplyToInt128Safely(IntegerValue divisor, IntegerValue f_divisor,
+                            absl::int128 value) {
+  if (value >= -absl::int128(kint64max) && value <= absl::int128(kint64max)) {
+    return true;
+  }
+  if (value < -kMaxSafeCutInt128 || value > kMaxSafeCutInt128) return false;
+  if (f_divisor <= divisor) return true;
+  const absl::int128 abs_val = value >= 0 ? value : -value;
+  const absl::int128 max_q = abs_val / absl::int128(divisor.value()) + 2;
+  return max_q <= kMaxSafeCutInt128 / absl::int128(f_divisor.value());
+}
 
 IntegerValue PositiveRemainder(absl::int128 dividend,
                                IntegerValue positive_divisor) {
@@ -419,142 +787,240 @@ absl::int128 ApplyToInt128(const std::function<IntegerValue(IntegerValue)>& f,
 //   f(terms) <= f(b) * (1 - X) + f(b - a) * X
 // Which changes the final coeff of X from f(a) to [f(b) - f(b - a)].
 // This can only improve the cut since f(b) >= f(b - a) + f(a)
-int ApplyWithPotentialBump(const std::function<IntegerValue(IntegerValue)>& f,
-                           const IntegerValue divisor, CutData* cut) {
-  int bump_index = -1;
-  double bump_score = -1.0;
-  IntegerValue bump_coeff;
-  const IntegerValue remainder = PositiveRemainder(cut->rhs, divisor);
-  const IntegerValue f_remainder = f(remainder);
-  cut->rhs = ApplyToInt128(f, divisor, cut->rhs);
-  for (int i = 0; i < cut->terms.size(); ++i) {
-    CutTerm& entry = cut->terms[i];
-    const IntegerValue f_coeff = f(entry.coeff);
-    if (entry.bound_diff == 1) {
-      // TODO(user): we probably don't need int128 here, but we need
-      // t * (remainder - entry.coeff) not to overflow, and we can't really be
-      // sure.
-      const IntegerValue alternative =
-          entry.coeff > 0
-              ? f_remainder - f(remainder - entry.coeff)
-              : f_remainder - IntegerValue(static_cast<int64_t>(ApplyToInt128(
-                                  f, divisor,
-                                  absl::int128(remainder.value()) -
-                                      absl::int128(entry.coeff.value()))));
-      DCHECK_GE(alternative, f_coeff);
-      if (alternative > f_coeff) {
-        const double score = ToDouble(alternative - f_coeff) * entry.lp_value;
-        if (score > bump_score) {
-          bump_index = i;
-          bump_score = score;
-          bump_coeff = alternative;
-        }
-      }
-    }
-    entry.coeff = f_coeff;
+IntegerValue GetBumpedCoeff(const std::function<IntegerValue(IntegerValue)>& f,
+                            const IntegerValue divisor,
+                            const IntegerValue f_divisor,
+                            const IntegerValue remainder,
+                            const IntegerValue f_remainder,
+                            const IntegerValue coeff) {
+  if (coeff >= 0) return f_remainder - f(remainder - coeff);
+  IntegerValue k = -(coeff / divisor);
+  IntegerValue rest = (remainder - divisor) - coeff % divisor;
+  if (rest >= 0) {
+    ++k;
+  } else {
+    rest += divisor;
   }
-  if (bump_index >= 0) {
-    cut->terms[bump_index].coeff = bump_coeff;
-  }
-  return bump_index;
+  return f_remainder - k * f_divisor - f(rest);
 }
 
 }  // namespace
+
+int ZeroLossCoefficientAdjuster::Adjust(
+    IntegerValue divisor, IntegerValue factor_t, IntegerValue max_scaling,
+    CutData* cut, std::function<IntegerValue(IntegerValue)>* f) {
+  const IntegerValue rhs_remainder = PositiveRemainder(cut->rhs, divisor);
+  const IntegerValue max_rem_cap =
+      rhs_remainder + (divisor - 1 - factor_t * rhs_remainder) / (2 * factor_t);
+  if (max_rem_cap <= rhs_remainder) return 0;
+
+  bool has_adjustable_neg = false;
+  IntegerValue sum_active_neg_prod(0);
+  for (const CutTerm& entry : cut->terms) {
+    if (entry.coeff >= 0) continue;
+    const IntegerValue remainder = PositiveRemainder(entry.coeff, divisor);
+    if (remainder == 0) continue;
+    has_adjustable_neg = true;
+    if (entry.lp_value > 1e-6) {
+      const IntegerValue prod = CapProdI(divisor - remainder, entry.bound_diff);
+      sum_active_neg_prod = CapAddI(sum_active_neg_prod, prod);
+    }
+  }
+  if (!has_adjustable_neg) return 0;
+
+  // Returns the largest rhs remainder in [rhs_remainder, max_rem_cap] for
+  // which the rebuilt rounding function agrees with *f on the divisor and on
+  // the remainders of all terms with a non-zero LP value (optionally ignoring
+  // negative terms, which we are about to adjust anyway).
+  const IntegerValue f_divisor = (*f)(divisor);
+  const auto find_max_zero_loss_rem = [&](bool protect_negative_terms) {
+    remainders_.clear();
+    for (const CutTerm& entry : cut->terms) {
+      if (entry.lp_value <= 1e-6) continue;
+      if (!protect_negative_terms && entry.coeff < 0) continue;
+      const IntegerValue r = PositiveRemainder(entry.coeff, divisor);
+      if (r > 0) remainders_.push_back(r);
+    }
+    gtl::STLSortAndRemoveDuplicates(&remainders_);
+    best_rs_.clear();
+    for (const IntegerValue r : remainders_) {
+      best_rs_.push_back((*f)(r));
+    }
+
+    const auto preserves_f = [&](IntegerValue rem) {
+      const auto g =
+          GetSuperAdditiveRoundingFunction(rem, divisor, factor_t, max_scaling);
+      if (g(divisor) != f_divisor) return false;
+      for (int i = 0; i < remainders_.size(); ++i) {
+        if (g(remainders_[i]) != best_rs_[i]) return false;
+      }
+      return true;
+    };
+
+    if (!preserves_f(rhs_remainder + 1)) return rhs_remainder;
+    if (preserves_f(max_rem_cap)) return max_rem_cap;
+    IntegerValue low = rhs_remainder + 1;
+    IntegerValue high = max_rem_cap;
+    while (high - low > 1) {
+      const IntegerValue mid = low + (high - low) / 2;
+      if (preserves_f(mid)) {
+        low = mid;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
+  };
+
+  IntegerValue slack_budget =
+      find_max_zero_loss_rem(/*protect_negative_terms=*/false) - rhs_remainder;
+  const bool adjust_all_active_neg = sum_active_neg_prod <= slack_budget;
+  if (!adjust_all_active_neg && slack_budget > 0) {
+    slack_budget =
+        find_max_zero_loss_rem(/*protect_negative_terms=*/true) - rhs_remainder;
+  }
+  if (slack_budget <= 0) return 0;
+
+  adjusts_.clear();
+  const int num_terms = cut->terms.size();
+  for (int i = 0; i < num_terms; ++i) {
+    const CutTerm& entry = cut->terms[i];
+    if (entry.coeff >= 0) continue;
+    const IntegerValue remainder = PositiveRemainder(entry.coeff, divisor);
+    if (remainder == 0) continue;
+    const IntegerValue prod = CapProdI(divisor - remainder, entry.bound_diff);
+    if (prod <= slack_budget) adjusts_.push_back({i, prod});
+  }
+  if (adjusts_.empty()) return 0;
+
+  // Adjust the cheapest terms first (and when everything active fits, the
+  // active ones first) so that the budget benefits as many terms as possible.
+  std::sort(
+      adjusts_.begin(), adjusts_.end(),
+      [cut, adjust_all_active_neg](const std::pair<int, IntegerValue>& a,
+                                   const std::pair<int, IntegerValue>& b) {
+        if (adjust_all_active_neg) {
+          const bool active_a = cut->terms[a.first].lp_value > 1e-6;
+          const bool active_b = cut->terms[b.first].lp_value > 1e-6;
+          if (active_a != active_b) return active_a;
+        }
+        if (a.second != b.second) return a.second < b.second;
+        const double lp_a = cut->terms[a.first].lp_value;
+        const double lp_b = cut->terms[b.first].lp_value;
+        if (lp_a != lp_b) return lp_a > lp_b;
+        return a.first < b.first;
+      });
+  int num_adjusts = 0;
+  for (const auto [index, prod] : adjusts_) {
+    if (prod > slack_budget) break;
+    slack_budget -= prod;
+    ++num_adjusts;
+    CutTerm& entry = cut->terms[index];
+    entry.coeff += divisor - PositiveRemainder(entry.coeff, divisor);
+    cut->rhs += absl::int128(prod.value());
+  }
+  if (num_adjusts > 0) {
+    *f = GetSuperAdditiveRoundingFunction(PositiveRemainder(cut->rhs, divisor),
+                                          divisor, factor_t, max_scaling);
+  }
+  return num_adjusts;
+}
 
 GUBHelper::~GUBHelper() {
   if (!VLOG_IS_ON(1)) return;
   if (shared_stats_ == nullptr) return;
   std::vector<std::pair<std::string, int64_t>> stats;
   stats.push_back({"gub/num_improvements", num_improvements_});
-  stats.push_back(
-      {"gub/num_todo_both_complements", num_todo_both_complements_});
+  stats.push_back({"gub/num_duplicates", num_duplicates_});
+  stats.push_back({"gub/num_both_complements", num_both_complements_});
   shared_stats_->AddStats(stats);
 }
 
-void GUBHelper::ApplyWithPotentialBumpAndGUB(
-    const std::function<IntegerValue(IntegerValue)>& f,
-    const IntegerValue divisor, CutData* cut) {
-  // Reset.
-  last_num_bumps_ = 0;
-  last_num_lifts_ = 0;
-  last_num_gubs_ = 0;
+void GUBHelper::ExtractAndSortAmoLiterals(const CutData& cut) {
+  {
+    DeterministicTimer2<{.scale1 = 1.7e-07, .scale2 = 2.1e-08}> timer(
+        time_limit_);
+    literals_.clear();
+    amo_count_.clear();
 
-  // Keep initial coeffs.
-  const absl::int128 original_rhs = cut->rhs;
-  const int num_terms = cut->terms.size();
-  initial_coeffs_.resize(num_terms);
-  for (int i = 0; i < num_terms; ++i) {
-    const CutTerm& entry = cut->terms[i];
-    initial_coeffs_[i] = entry.coeff;
-  }
+    // Recover the LiteralIndex corresponding to the simple Boolean terms.
+    const int num_terms = cut.terms.size();
+    const int limit = integer_encoder_->NumVariables();
+    uint64_t stage2_work = 0;
+    uint64_t stage3_work = 0;
+    for (int i = 0; i < num_terms; ++i) {
+      const CutTerm& entry = cut.terms[i];
+      if (entry.bound_diff != 1) continue;
+      if (!entry.IsSimple()) continue;
+      if (!VariableIsPositive(entry.expr_vars[0])) continue;
+      if (entry.expr_vars[0] >= limit) continue;
+      if (integer_trail_->LevelZeroLowerBound(entry.expr_vars[0]) != 0)
+        continue;
+      if (integer_trail_->LevelZeroUpperBound(entry.expr_vars[0]) != 1)
+        continue;
 
-  // Apply f().
-  const int bump_index = ApplyWithPotentialBump(f, divisor, cut);
-  last_num_bumps_ += (bump_index >= 0);
+      bool complemented;
+      if (entry.expr_offset == 0 && entry.expr_coeffs[0] == 1) {
+        complemented = false;
+      } else if (entry.expr_offset == 1 && entry.expr_coeffs[0] == -1) {
+        complemented = true;
+      } else {
+        continue;
+      }
+      ++stage2_work;
 
-  // We consider a positive coeff staying positive a lift.
-  // TODO(user): adjust as needed.
-  for (int i = 0; i < num_terms; ++i) {
-    if (initial_coeffs_[i] > 0 && cut->terms[i].coeff > 0) ++last_num_lifts_;
-  }
-
-  // Do not spend extra effort if we don't have a violated cut at this stage.
-  // TODO(user): also skip if there are no at-most-ones.
-  if (cut->ComputeViolation() <= 1e-6) return;
-
-  // Clear tmp data.
-  literals_.clear();
-  already_seen_.clear();
-  amo_count_.clear();
-
-  // Recover the LiteralIndex corresponding to the simple Boolean terms.
-  const int limit = integer_encoder_->NumVariables();
-  for (int i = 0; i < num_terms; ++i) {
-    const CutTerm& entry = cut->terms[i];
-    if (entry.bound_diff != 1) continue;
-    if (!entry.IsSimple()) continue;
-    if (!VariableIsPositive(entry.expr_vars[0])) continue;
-    if (entry.expr_vars[0] >= limit) continue;
-    if (integer_trail_->LevelZeroLowerBound(entry.expr_vars[0]) != 0) continue;
-    if (integer_trail_->LevelZeroUpperBound(entry.expr_vars[0]) != 1) continue;
-
-    bool complemented;
-    if (entry.expr_offset == 0 && entry.expr_coeffs[0] == 1) {
-      complemented = false;
-    } else if (entry.expr_offset == 1 && entry.expr_coeffs[0] == -1) {
-      complemented = true;
-    } else {
-      continue;
-    }
-
-    // TODO(user): Make this faster by keeping a vector in
-    // integer_encoder_.
-    const LiteralIndex literal_index = integer_encoder_->GetAssociatedLiteral(
-        IntegerLiteral::GreaterOrEqual(entry.expr_vars[0], 1));
-    if (literal_index != -1) {
-      absl::Span<const int> indices =
-          implications_->AtMostOneIndices(Literal(literal_index));
-      if (!indices.empty()) {
-        if (!complemented) {
-          // Because currently we only "lift" uncomplemented terms in an amo
-          // with one complemented term, as a heuristic we only count the
-          // uncomplemented entries in each amo.
-          for (const int index : indices) amo_count_[index]++;
+      // TODO(user): Make this faster by keeping a vector in
+      // integer_encoder_.
+      const LiteralIndex literal_index = integer_encoder_->GetAssociatedLiteral(
+          IntegerLiteral::GreaterOrEqual(entry.expr_vars[0], 1));
+      if (literal_index != -1) {
+        const Literal literal(literal_index);
+        absl::Span<const int> indices =
+            implications_->AtMostOneIndices(literal);
+        if (!indices.empty() ||
+            (complemented &&
+             !implications_->AtMostOneIndices(literal.Negated()).empty())) {
+          literals_.push_back({i, literal, initial_coeffs_[i], complemented});
+          if (!complemented) {
+            // Because we mainly lift uncomplemented terms in an AMO with one
+            // complemented term, as a heuristic we only count the
+            // uncomplemented entries in each AMO.
+            stage3_work += indices.size();
+            for (const int index : indices) amo_count_[index]++;
+          }
         }
-        literals_.push_back(
-            {i, Literal(literal_index), initial_coeffs_[i], complemented});
       }
     }
+    timer.Advance(stage2_work, stage3_work);
   }
 
-  // Sort.
-  // TODO(user): This is a heuristic for cover cut. Generalize?
+  // Sort complemented literals first, then by decreasing coefficient magnitude.
   std::sort(literals_.begin(), literals_.end(),
             [](const LiteralInCut a, LiteralInCut b) {
               if (a.complemented != b.complemented) return a.complemented;
-              return a.original_coeff > b.original_coeff;
+              return IntTypeAbs(a.original_coeff) >
+                     IntTypeAbs(b.original_coeff);
             });
 
+  // Corner case where sometimes we have a term and its complement.
+  // Ideally they should be merged as it should be always beneficial to do
+  // so ? Add a step for this.
+  already_seen_.clear();
+  int new_size = 0;
+  for (const LiteralInCut& curr : literals_) {
+    if (!already_seen_.insert(curr.literal).second) {
+      ++num_duplicates_;
+      continue;
+    }
+    literals_[new_size++] = curr;
+  }
+  literals_.resize(new_size);
+}
+
+void GUBHelper::ApplyGubLifting(
+    const std::function<IntegerValue(IntegerValue)>& f,
+    const IntegerValue divisor, const IntegerValue f_divisor,
+    absl::int128* original_rhs, CutData* cut) {
   // Partition the literals into AMOs.
   // The index is the one of the "representative", i.e. the first literal.
   //
@@ -566,47 +1032,43 @@ void GUBHelper::ApplyWithPotentialBumpAndGUB(
   //
   // TODO(user): If a literal can go into more than one amo, choose in a wiser
   // way :)
-  bool rhs_changed_once = false;
-  const int num_literals = literals_.size();
-  const IntegerValue f_divisor = f(divisor);
-  for (int i = 0; i < num_literals; ++i) {
-    int best = -1;
-    int64_t best_sum = 0;
-    bool was_lifted = false;
-    const LiteralInCut& curr = literals_[i];
+  {
+    DeterministicTimer2<{.scale1 = 1.2e-07, .scale2 = 2.8e-08}> timer(
+        time_limit_);
+    const int num_literals = literals_.size();
+    uint64_t inner_iters = 0;
+    for (int i = 0; i < num_literals; ++i) {
+      int best = -1;
+      int64_t best_sum = 0;
+      bool was_lifted = false;
+      LiteralInCut& curr = literals_[i];
 
-    // Corner case where sometimes we have a term and its complement.
-    // Ideally they should be merged as it should be always beneficial to do
-    // so ? Add a step for this.
-    if (already_seen_.contains(curr.literal)) continue;
-    already_seen_.insert(curr.literal);
+      const IntegerValue uncomplemented_coeff =
+          curr.complemented ? -curr.original_coeff : curr.original_coeff;
+      const IntegerValue x_d = uncomplemented_coeff / divisor;
+      const IntegerValue x_r = uncomplemented_coeff % divisor;
+      for (const int amo_index :
+           implications_->AtMostOneIndices(curr.literal)) {
+        ++inner_iters;
+        const int64_t count_or_index = amo_count_[amo_index];
 
-    for (const int amo_index : implications_->AtMostOneIndices(curr.literal)) {
-      const int64_t count_or_index = amo_count_[amo_index];
+        // Tricky/Optim: we use negative amo_count_ to indicate if this amo was
+        // already used and encode the index as -1 -count_or_index.
+        if (count_or_index < 0) {
+          // We have a potential simplification!
+          const int rep_index_in_literals = -count_or_index - 1;
+          CHECK_LT(rep_index_in_literals, i);
+          LiteralInCut& rep = literals_[rep_index_in_literals];
+          DCHECK(rep.complemented);
 
-      // Tricky/Optim: we use negative amo_count_ to indicate if this amo was
-      // already used and encode the index as -1 -count_or_index.
-      if (count_or_index < 0) {
-        // We have a potential simplification!
-        const int rep_index_in_literals = -count_or_index - 1;
-        CHECK_LT(rep_index_in_literals, i);
-        const LiteralInCut& rep = literals_[rep_index_in_literals];
-        if (rep.complemented && !curr.complemented) {
+          // We can split the uncomplemented term in "two": one goes with the
+          // at-most-one in the term that is complemented, the rest gets through
+          // f() normally.
+          //
+          // So this replaces f(b) with -f(-a) + f(b - a), which is always
+          // beneficial by super-additivity. To avoid overflow when computing
+          // f(b - a), we use f(k * divisor + rest) = k * f(divisor) + f(rest).
           const IntegerValue f_rep = cut->terms[rep.index].coeff;
-
-          // We can split the original term in "two": one goes with the at-most-
-          // one in the term that is complemented, the rest gets through f()
-          // normally.
-          //
-          // So this replaces f(b) with -f(a) + f(a + b), which is always
-          // beneficial. It is unclear if there is more than one choice of a,
-          // which one is the best though.
-          //
-          // To avoid overflow when computing
-          // f(curr.original_coeff + rep.original_coeff), we use the fact that
-          // f(k * divisor + rest) = k * f(divisor) + f(rest)
-          const IntegerValue x_d = curr.original_coeff / divisor;
-          const IntegerValue x_r = curr.original_coeff % divisor;
           IntegerValue y_d = rep.original_coeff / divisor;
           IntegerValue y_r = rep.original_coeff % divisor;
           // We never want to apply f() outside [-divisor, divisor].
@@ -617,91 +1079,243 @@ void GUBHelper::ApplyWithPotentialBumpAndGUB(
             y_r += divisor;
             y_d -= 1;
           }
-
           const IntegerValue new_coeff =
               -f_rep + (x_d + y_d) * f_divisor + f(x_r + y_r);
 
-          // Note that it is okay if we already lifted this term, we can
-          // lift it further by selecting a different at-most-one.
-          if (new_coeff > cut->terms[curr.index].coeff) {
-            was_lifted = true;
-            ++last_num_gubs_;
-            ++num_improvements_;
-            cut->terms[curr.index].coeff = new_coeff;  // Lifting
-          }
-        }
-
-        // Note that in practice this rarely triggers.
-        if (rep.original_coeff < 0 && rep.complemented &&
-            curr.original_coeff < 0 && curr.complemented) {
-          ++num_todo_both_complements_;
-
-          // TODO(user): Finish the demonstration when both coeffs are
-          // different. Also it might be better to not merge such terms and use
-          // the second one for lifting other terms? We seem to have some wrong
-          // cuts too, Fix. Actually we cannot bump and then change the rhs
-          // since the bump value does depend on the rhs...
-          if (/* DISABLES CODE*/ (true)) continue;
-
-          // Lets start with both coeff equal to a > 0:
-          // The initial term aX + aY was rewritten as
-          //      -a(1-X)-a(1-Y) + a + a + ... <= ...
-          //      -a(1-X)-a(1-Y)         + ... <= rhs
-          //    f(-a)(1-X) + f(-a)(1-Y)  + ... <= rhs
-          // Alternatively, we could write:
-          //        -a(1 -(X+Y))         + ... <= rhs + a
-          // And because of the AMO, we can apply f() to this.
-          //      f(-a).(1-X) -f(-a).Y  <= f(rhs + a)
-          //      f(-a).(1-X) + f(-a) -f(-a).Y  <= f(rhs + a) + f(-a)
-          //        same here                   <=  f(rhs) here !
-          //
-          // TODO(user): We can do more than two changes, but then the original
-          // rhs is not the same! and we need to track the correction. fix.
-          if (!rhs_changed_once && rep.original_coeff == curr.original_coeff) {
-            const int64_t a = -rep.original_coeff.value();
-            const absl::int128 new_rhs =
-                ApplyToInt128(f, divisor, original_rhs + a) + f(-a).value();
-            CHECK_LE(new_rhs, cut->rhs);
-            if (new_rhs < cut->rhs) {
+          if (!curr.complemented) {
+            // Note that it is okay if we already lifted this term, we can
+            // lift it further by selecting a different at-most-one.
+            if (new_coeff > cut->terms[curr.index].coeff) {
               was_lifted = true;
-              cut->rhs = new_rhs;
-              rhs_changed_once = true;
+              rep.can_bump = false;
+              used_in_gub_[rep.index] = true;
+              used_in_gub_[curr.index] = true;
+              ++last_stats_.num_gubs;
+              ++num_improvements_;
+              cut->terms[curr.index].coeff = new_coeff;  // Lifting
+              curr.original_coeff = x_r + y_r;
+              curr.lifted_amo = amo_index;
+            }
+          } else if (rep.original_coeff < 0 && uncomplemented_coeff > 0) {
+            // Both rep (1 - X) and curr (1 - Y) are complemented in the same
+            // AMO (X + Y <= 1) with pre-rounded terms -a(1 - X) - b(1 - Y) <=
+            // rhs (a, b > 0). We can uncomplement Y back to +b*Y (shifting
+            // original_rhs by +b) and GUB-lift Y with X:
+            //   -a(1 - X - Y) + (b - a)Y <= rhs + b
+            // Applying f() gives:
+            //   f(-a)(1 - X) + (-f(-a) + f(b - a))Y <= f(rhs + b).
+            ++num_both_complements_;
+            const absl::int128 new_original_rhs =
+                *original_rhs + absl::int128(uncomplemented_coeff.value());
+            if (!CanApplyToInt128Safely(divisor, f_divisor, new_original_rhs)) {
+              continue;
+            }
+            const absl::int128 new_cut_rhs =
+                ApplyToInt128(f, divisor, new_original_rhs);
+            const IntegerValue delta_rhs(
+                static_cast<int64_t>(cut->rhs - new_cut_rhs));
+            CutTerm& term = cut->terms[curr.index];
+            const IntegerValue gain_at_y0 = delta_rhs - term.coeff;
+            const IntegerValue gain_at_y1 = delta_rhs + new_coeff;
+            DCHECK_GE(gain_at_y0, 0);
+            if (gain_at_y1 >= 0 && (gain_at_y0 > 0 || gain_at_y1 > 0)) {
+              absl::int128 unused_rhs = 0;
+              term.Complement(&unused_rhs);
+              term.coeff = new_coeff;
+              *original_rhs = new_original_rhs;
+              cut->rhs = new_cut_rhs;
+              curr.complemented = false;
+              curr.original_coeff = x_r + y_r;
+              curr.lifted_amo = amo_index;
+              rep.can_bump = false;
+              used_in_gub_[rep.index] = true;
+              used_in_gub_[curr.index] = true;
+              was_lifted = true;
+              ++last_stats_.num_gubs;
+              ++num_improvements_;
+              break;
             }
           }
+        } else {
+          if (count_or_index > best_sum) {
+            best_sum = count_or_index;
+            best = amo_index;
+          }
         }
-      } else {
-        if (count_or_index > best_sum) {
-          best_sum = count_or_index;
-          best = amo_index;
+      }
+      if (was_lifted) continue;
+
+      // Select a new AMO for this term.
+      // All future terms will try "lifting" with this entry on that AMO.
+      if (curr.complemented && best != -1) {
+        amo_count_[best] = -i - 1;
+      }
+    }
+    timer.Advance(num_literals, inner_iters);
+  }
+}
+
+void GUBHelper::ApplyBump(const std::function<IntegerValue(IntegerValue)>& f,
+                          const IntegerValue divisor,
+                          const IntegerValue f_divisor,
+                          const absl::int128 original_rhs, CutData* cut) {
+  DeterministicTimer<{.scale = 5.9e-08}> timer(time_limit_, cut->terms.size());
+  // Bump all Booleans in one AMO simultaneously, or a single Boolean term.
+  const IntegerValue remainder = PositiveRemainder(original_rhs, divisor);
+  const IntegerValue f_remainder = f(remainder);
+  amo_score_.clear();
+  int best_amo = -1;
+  double best_score = 0.0;
+  for (LiteralInCut& curr : literals_) {
+    if (!curr.can_bump) continue;
+    const IntegerValue gain = GetBumpedCoeff(f, divisor, f_divisor, remainder,
+                                             f_remainder, curr.original_coeff) -
+                              f(curr.original_coeff);
+    if (gain <= 0) {
+      curr.can_bump = false;
+      continue;
+    }
+
+    curr.bumped_coeff = cut->terms[curr.index].coeff + gain;
+    const double score =
+        ToDouble(gain) * (cut->terms[curr.index].lp_value + 1e-9);
+    if (curr.lifted_amo != -1) {
+      const double new_score = (amo_score_[curr.lifted_amo] += score);
+      if (new_score > best_score) {
+        best_score = new_score;
+        best_amo = curr.lifted_amo;
+      }
+      continue;
+    }
+    const Literal cut_literal =
+        curr.complemented ? curr.literal.Negated() : curr.literal;
+    for (const int amo_index : implications_->AtMostOneIndices(cut_literal)) {
+      const double new_score = (amo_score_[amo_index] += score);
+      if (new_score > best_score) {
+        best_score = new_score;
+        best_amo = amo_index;
+      }
+    }
+  }
+
+  // See if a single bump outside AMO is better.
+  int bump_index = -1;
+  IntegerValue bump_coeff = 0;
+  const int num_terms = cut->terms.size();
+  for (int i = 0; i < num_terms; ++i) {
+    const CutTerm& entry = cut->terms[i];
+    if (entry.bound_diff != 1 || used_in_gub_[i]) continue;
+    const IntegerValue alternative = GetBumpedCoeff(
+        f, divisor, f_divisor, remainder, f_remainder, initial_coeffs_[i]);
+    if (alternative > entry.coeff) {
+      const double score = ToDouble(alternative - entry.coeff) * entry.lp_value;
+      if (score > best_score) {
+        best_score = score;
+        bump_index = i;
+        bump_coeff = alternative;
+      }
+    }
+  }
+
+  if (bump_index != -1) {
+    ++last_stats_.num_bumps;
+    cut->terms[bump_index].coeff = bump_coeff;
+  } else if (best_amo != -1) {
+    for (const LiteralInCut& curr : literals_) {
+      if (!curr.can_bump) continue;
+      if (curr.lifted_amo != -1) {
+        if (curr.lifted_amo == best_amo) {
+          ++last_stats_.num_bumps;
+          ++num_improvements_;
+          cut->terms[curr.index].coeff = curr.bumped_coeff;
+        }
+        continue;
+      }
+      const Literal cut_literal =
+          curr.complemented ? curr.literal.Negated() : curr.literal;
+      for (const int amo_index : implications_->AtMostOneIndices(cut_literal)) {
+        if (amo_index == best_amo) {
+          ++last_stats_.num_bumps;
+          ++num_improvements_;
+          cut->terms[curr.index].coeff = curr.bumped_coeff;
+          break;
         }
       }
     }
-    if (was_lifted) continue;
-
-    // Select a new AMO for this term.
-    // All future terms will try "lifting" with this entry on that AMO.
-    if (curr.complemented && best != -1) {
-      amo_count_[best] = -i - 1;
-    }
   }
+}
+
+bool GUBHelper::ApplyWithPostprocessing(
+    const std::function<IntegerValue(IntegerValue)>& f,
+    const IntegerValue divisor, ImpliedBoundsProcessor* ib_processor,
+    CutData* cut) {
+  // Reset stats.
+  last_stats_ = {};
+  cut->RemoveZeroTerms();
+  const IntegerValue f_divisor = f(divisor);
+  const IntegerValue max_safe_coeff =
+      MaxSafeCoeffForFunction(divisor, f_divisor);
+
+  if (ib_processor != nullptr) {
+    DeterministicTimer<{.scale = 2.4e-08, .offset = 8.3e-07}> ib_timer(
+        time_limit_, cut->terms.size());
+    const auto [num_lb, num_ub, num_merges] =
+        ib_processor->PostprocessWithImpliedBound(f, cut, max_safe_coeff);
+    last_stats_.num_lb_ibs = num_lb;
+    last_stats_.num_ub_ibs = num_ub;
+    last_stats_.num_merges = num_merges;
+    cut->RemoveZeroTerms();
+  }
+
+  // Keep initial coeffs and apply f().
+  absl::int128 original_rhs = cut->rhs;
+  if (!CanApplyToInt128Safely(divisor, f_divisor, original_rhs)) return false;
+  double initial_violation = 0.0;
+  {
+    const int num_terms = cut->terms.size();
+    DeterministicTimer<{.scale = 3.4e-08, .offset = 5.7e-08}> timer(time_limit_,
+                                                                    num_terms);
+    cut->rhs = ApplyToInt128(f, divisor, original_rhs);
+
+    initial_coeffs_.resize(num_terms);
+    used_in_gub_.assign(num_terms, false);
+    for (int i = 0; i < num_terms; ++i) {
+      CutTerm& entry = cut->terms[i];
+      if (entry.coeff.value() == kint64min ||
+          IntTypeAbs(entry.coeff) > max_safe_coeff) {
+        return false;
+      }
+      initial_coeffs_[i] = entry.coeff;
+      entry.coeff = f(entry.coeff);
+      if (initial_coeffs_[i] > 0 && entry.coeff > 0) ++last_stats_.num_lifts;
+    }
+
+    // Do not spend extra effort if we don't have a violated cut at this stage.
+    initial_violation = cut->ComputeViolation();
+    if (initial_violation <= 1e-6) return false;
+  }
+
+  // GUB lifting needs at-most-ones; skip the per-literal lookups otherwise.
+  if (implications_->HasAtMostOnes()) {
+    ExtractAndSortAmoLiterals(*cut);
+    ApplyGubLifting(f, divisor, f_divisor, &original_rhs, cut);
+  } else {
+    literals_.clear();
+  }
+  ApplyBump(f, divisor, f_divisor, original_rhs, cut);
+  if (last_stats_.num_gubs == 0 && last_stats_.num_bumps == 0) {
+    return initial_violation >= kMinCutViolation;
+  }
+  return cut->ComputeViolation() >= kMinCutViolation;
 }
 
 // Compute the largest t <= max_t such that t * rhs_remainder >= divisor / 2.
 //
 // This is just a separate function as it is slightly faster to compute the
 // result only once.
-IntegerValue GetFactorT(IntegerValue rhs_remainder, IntegerValue divisor,
-                        IntegerValue max_magnitude) {
-  // Make sure that when we multiply the rhs or the coefficient by a factor t,
-  // we do not have an integer overflow. Note that the rhs should be counted
-  // in max_magnitude since we will apply f() on it.
-  IntegerValue max_t(kint64max);
-  if (max_magnitude != 0) {
-    max_t = max_t / max_magnitude;
-  }
-  return rhs_remainder == 0
-             ? max_t
-             : std::min(max_t, CeilRatio(divisor / 2, rhs_remainder));
+IntegerValue GetFactorT(IntegerValue rhs_remainder, IntegerValue divisor) {
+  if (rhs_remainder == 0) return IntegerValue(1);
+  return std::min(kint64max / divisor, CeilRatio(divisor / 2, rhs_remainder));
 }
 
 std::function<IntegerValue(IntegerValue)> GetSuperAdditiveRoundingFunction(
@@ -714,26 +1328,47 @@ std::function<IntegerValue(IntegerValue)> GetSuperAdditiveRoundingFunction(
   rhs_remainder *= t;
   DCHECK_LT(rhs_remainder, divisor);
 
+  const IntegerValue size = divisor - rhs_remainder;
+  if (t == 1 && size > 1 && size <= max_scaling &&
+      size <= kMaxIntegerValue / 16) {
+    return [size, rhs_remainder, divisor](IntegerValue coeff) {
+      const IntegerValue ratio = FloorRatio(coeff, divisor);
+      const IntegerValue remainder = PositiveRemainder(coeff, divisor);
+      const IntegerValue bucket =
+          std::max(IntegerValue(0), remainder - rhs_remainder);
+      return ratio >= 0 ? size * ratio + bucket
+                        : size * (ratio + 1) + (bucket - size);
+    };
+  }
+
   // Make sure we don't have an integer overflow below. Note that we assume that
   // divisor and the maximum coeff magnitude are not too different (maybe a
   // factor 1000 at most) so that the final result will never overflow.
-  max_scaling = std::min(max_scaling, kint64max / divisor);
+  max_scaling =
+      std::min({max_scaling, IntegerValue(kint64max) / divisor,
+                (kMaxIntegerValue / 16) / std::max(IntegerValue(1), t)});
 
-  const IntegerValue size = divisor - rhs_remainder;
   if (max_scaling == 1 || size == 1) {
-    // TODO(user): Use everywhere a two-step computation to avoid overflow?
-    // First divide by divisor, then multiply by t. For now, we limit t so that
-    // we never have an overflow instead.
+    if (t == 1) {
+      return
+          [divisor](IntegerValue coeff) { return FloorRatio(coeff, divisor); };
+    }
     return [t, divisor](IntegerValue coeff) {
-      return FloorRatio(t * coeff, divisor);
+      const IntegerValue outer_ratio = FloorRatio(coeff, divisor);
+      const IntegerValue outer_remainder = PositiveRemainder(coeff, divisor);
+      return t * outer_ratio + FloorRatio(t * outer_remainder, divisor);
     };
   } else if (size <= max_scaling) {
     return [size, rhs_remainder, t, divisor](IntegerValue coeff) {
-      const IntegerValue t_coeff = t * coeff;
-      const IntegerValue ratio = FloorRatio(t_coeff, divisor);
+      const IntegerValue outer_ratio = FloorRatio(coeff, divisor);
+      const IntegerValue outer_remainder = PositiveRemainder(coeff, divisor);
+      const IntegerValue t_coeff = t * outer_remainder;
+      const IntegerValue ratio = t * outer_ratio + FloorRatio(t_coeff, divisor);
       const IntegerValue remainder = PositiveRemainder(t_coeff, divisor);
-      const IntegerValue diff = remainder - rhs_remainder;
-      return size * ratio + std::max(IntegerValue(0), diff);
+      const IntegerValue bucket =
+          std::max(IntegerValue(0), remainder - rhs_remainder);
+      return ratio >= 0 ? size * ratio + bucket
+                        : size * (ratio + 1) + (bucket - size);
     };
   } else if (max_scaling.value() * rhs_remainder.value() < divisor) {
     // Because of our max_t limitation, the rhs_remainder might stay small.
@@ -746,8 +1381,10 @@ std::function<IntegerValue(IntegerValue)> GetSuperAdditiveRoundingFunction(
     // overflows. Maybe we should just always do the computation like this so
     // that we can use larger t even if coeff is close to kint64max.
     return [t, divisor, max_scaling](IntegerValue coeff) {
-      const IntegerValue t_coeff = t * coeff;
-      const IntegerValue ratio = FloorRatio(t_coeff, divisor);
+      const IntegerValue outer_ratio = FloorRatio(coeff, divisor);
+      const IntegerValue outer_remainder = PositiveRemainder(coeff, divisor);
+      const IntegerValue t_coeff = t * outer_remainder;
+      const IntegerValue ratio = t * outer_ratio + FloorRatio(t_coeff, divisor);
       const IntegerValue remainder = PositiveRemainder(t_coeff, divisor);
       const IntegerValue bucket = FloorRatio(remainder * max_scaling, divisor);
       return max_scaling * ratio + bucket;
@@ -773,16 +1410,28 @@ std::function<IntegerValue(IntegerValue)> GetSuperAdditiveRoundingFunction(
     // We can prove that this alpha is of the form (n - 1) / n, and it will
     // be reached by such function for a max_scaling of n.
     //
-    // TODO(user): This function is not always maximal when
-    // size % (max_scaling - 1) == 0. Improve?
-    return [size, rhs_remainder, t, divisor, max_scaling](IntegerValue coeff) {
-      const IntegerValue t_coeff = t * coeff;
-      const IntegerValue ratio = FloorRatio(t_coeff, divisor);
+    // At exact multiples diff * (max_scaling - 1) == k * size, the ceiling
+    // formula leaves a complementary slack f(r) + f(divisor + rhs_remainder -
+    // r) == max_scaling - 1 < max_scaling. When max_scaling * rhs_remainder >
+    // divisor, shifting the numerator by +1 in the lower half (2 * diff < size)
+    // bumps those exact multiples by 1, closing this slack and making the
+    // function maximal while preserving super-additivity.
+    const bool bump_lower_half =
+        max_scaling.value() * rhs_remainder.value() > divisor;
+    return [size, rhs_remainder, t, divisor, max_scaling,
+            bump_lower_half](IntegerValue coeff) {
+      const IntegerValue outer_ratio = FloorRatio(coeff, divisor);
+      const IntegerValue outer_remainder = PositiveRemainder(coeff, divisor);
+      const IntegerValue t_coeff = t * outer_remainder;
+      const IntegerValue ratio = t * outer_ratio + FloorRatio(t_coeff, divisor);
       const IntegerValue remainder = PositiveRemainder(t_coeff, divisor);
       const IntegerValue diff = remainder - rhs_remainder;
       const IntegerValue bucket =
-          diff > 0 ? CeilRatio(diff * (max_scaling - 1), size)
-                   : IntegerValue(0);
+          diff > 0
+              ? CeilRatio(diff * (max_scaling - 1) +
+                              IntegerValue(bump_lower_half && 2 * diff < size),
+                          size)
+              : IntegerValue(0);
       return max_scaling * ratio + bucket;
     };
   }
@@ -836,7 +1485,7 @@ GetSuperAdditiveStrengtheningMirFunction(IntegerValue positive_rhs,
 
   // We need to scale.
   scaling = std::min(scaling, IntegerValue(kint64max) / positive_rhs);
-  if (scaling == 1) {
+  if (scaling <= 1) {
     return [](IntegerValue v) {
       if (v >= 0) return IntegerValue(0);
       return IntegerValue(-1);
@@ -858,25 +1507,35 @@ IntegerRoundingCutHelper::~IntegerRoundingCutHelper() {
   stats.push_back({"rounding_cut/num_initial_ibs_", total_num_initial_ibs_});
   stats.push_back(
       {"rounding_cut/num_initial_merges_", total_num_initial_merges_});
-  stats.push_back({"rounding_cut/num_pos_lifts", total_num_pos_lifts_});
-  stats.push_back({"rounding_cut/num_neg_lifts", total_num_neg_lifts_});
   stats.push_back(
       {"rounding_cut/num_post_complements", total_num_post_complements_});
-  stats.push_back({"rounding_cut/num_overflows", total_num_overflow_abort_});
   stats.push_back({"rounding_cut/num_adjusts", total_num_coeff_adjust_});
-  stats.push_back({"rounding_cut/num_merges", total_num_merges_});
-  stats.push_back({"rounding_cut/num_bumps", total_num_bumps_});
   stats.push_back(
-      {"rounding_cut/num_final_complements", total_num_final_complements_});
+      {"rounding_cut/num_zero_loss_adjusts", total_num_zero_loss_adjust_});
   stats.push_back({"rounding_cut/num_dominating_f", total_num_dominating_f_});
+  postprocessing_stats_.AppendToStats("rounding_cut/", &stats);
   shared_stats_->AddStats(stats);
+}
+
+IntegerValue IntegerRoundingCutHelper::GetCachedUnscaledOrSafeScaling(
+    IntegerValue divisor, IntegerValue size, IntegerValue max_scaling) {
+  if (unscaled_terms_span_ < 0) {
+    ComputeUnscaledSafetyTerms(cut_, &unscaled_terms_max_mag_,
+                               &unscaled_terms_span_);
+  }
+  DCHECK_EQ(ComputeMaxSafeUnscaledScaling(cut_.rhs, unscaled_terms_max_mag_,
+                                          unscaled_terms_span_, divisor),
+            ComputeMaxSafeUnscaledScaling(cut_, divisor));
+  return GetUnscaledOrSafeScaling(cut_.rhs, unscaled_terms_max_mag_,
+                                  unscaled_terms_span_, divisor, size,
+                                  max_scaling);
 }
 
 double IntegerRoundingCutHelper::GetScaledViolation(
     IntegerValue divisor, IntegerValue max_scaling,
-    IntegerValue remainder_threshold, const CutData& cut) {
+    IntegerValue remainder_threshold, bool unscaled_neg_slack,
+    const CutData& cut) {
   absl::int128 rhs = cut.rhs;
-  IntegerValue max_magnitude = cut.max_magnitude;
   const IntegerValue initial_rhs_remainder = PositiveRemainder(rhs, divisor);
   if (initial_rhs_remainder < remainder_threshold) return 0.0;
 
@@ -920,24 +1579,53 @@ double IntegerRoundingCutHelper::GetScaledViolation(
 
       // Adjust coeff of the form k * divisor - epsilon.
       const IntegerValue adjust = divisor - remainder;
-      const IntegerValue prod = CapProdI(adjust, entry.bound_diff);
-      if (prod <= adjust_threshold) {
+      IntegerValue prod;
+      if (!MulIntoOverflow(adjust, entry.bound_diff, &prod) &&
+          prod <= adjust_threshold) {
         // TODO(user): This overflow seems pretty rare and might be avoidable
         // more efficiently.
-        const IntegerValue new_coeff = CapAddI(entry.coeff, adjust);
-        if (!AtMinOrMaxInt64I(new_coeff)) {
+        IntegerValue new_coeff = entry.coeff;
+        if (AddTo(adjust, &new_coeff)) {
           rhs += absl::int128(prod.value());
           adjusted_coeffs_.push_back({i, new_coeff});
-          max_magnitude = std::max(max_magnitude, IntTypeAbs(new_coeff));
         }
       }
     }
   }
 
   const IntegerValue rhs_remainder = PositiveRemainder(rhs, divisor);
-  const IntegerValue t = GetFactorT(rhs_remainder, divisor, max_magnitude);
-  const auto f =
-      GetSuperAdditiveRoundingFunction(rhs_remainder, divisor, t, max_scaling);
+  const IntegerValue size = divisor - rhs_remainder;
+
+  // Normally we pick `t` via GetFactorT() and cap the number of rounding
+  // buckets at `max_scaling` to keep cut coefficients small. However, when
+  // `max_scaling < size`, bucket-scaled rounding maps any small negative
+  // coefficient `-c_i` (with `c_i * (max_scaling - 1) < size`) to `-1` while
+  // mapping `divisor` to `max_scaling`. Normalized by `f(divisor)`, a negative
+  // implied-bound slack `-c_i * S_i` gets weight `-1 / max_scaling` instead of
+  // `-c_i / size`, diluting the cut by up to `size / max_scaling` when `S_i` is
+  // substituted back on finely scaled variables (large `divisor`, small `c_i`).
+  //
+  // When `unscaled_neg_slack` is true or such a term exists, we instead keep
+  // `t = 1` and raise `effective_max_scaling` to `size` (the exact unscaled
+  // MIR function, with `f(divisor) = size` and `f(-c_i) = -min(c_i, size)` for
+  // `0 < c_i <= divisor`), or to the largest scaling that keeps all post-f
+  // coefficients within the 53-bit double and int64_t safety bounds from
+  // ComputeMaxSafeUnscaledScaling() when `size` itself is too large.
+  IntegerValue t = IntegerValue(1);
+  IntegerValue effective_max_scaling(0);
+  if (NeedsUnscaledRounding(cut, large_domain_indices_, divisor, rhs_remainder,
+                            max_scaling, unscaled_neg_slack,
+                            adjusted_coeffs_)) {
+    DCHECK_EQ(&cut, &cut_);
+    effective_max_scaling =
+        GetCachedUnscaledOrSafeScaling(divisor, size, max_scaling);
+  }
+  if (effective_max_scaling <= 0) {
+    effective_max_scaling = max_scaling;
+    t = GetFactorT(rhs_remainder, divisor);
+  }
+  const auto f = GetSuperAdditiveRoundingFunction(rhs_remainder, divisor, t,
+                                                  effective_max_scaling);
 
   // As we round coefficients, we will compute the loss compared to the
   // current scaled constraint activity. As soon as this loss crosses the
@@ -946,7 +1634,15 @@ double IntegerRoundingCutHelper::GetScaledViolation(
   // TODO(user): modulo the scaling, we could compute the exact threshold
   // using our current best cut. Note that we also have to account for the
   // change in slack due to the adjust code above.
-  const double scaling = ToDouble(f(divisor)) / ToDouble(divisor);
+  const IntegerValue f_divisor = f(divisor);
+  const IntegerValue max_safe_coeff =
+      MaxSafeCoeffForFunction(divisor, f_divisor);
+  if (max_safe_coeff.value() < kint64max &&
+      cut.max_magnitude > max_safe_coeff - divisor) {
+    return 0.0;
+  }
+  if (!CanApplyToInt128Safely(divisor, f_divisor, rhs)) return 0.0;
+  const double scaling = ToDouble(f_divisor) / ToDouble(divisor);
   double max_violation = scaling * ToDouble(rhs_remainder);
 
   // Apply f() to the cut and compute the cut violation. Note that it is
@@ -1001,32 +1697,59 @@ bool IntegerRoundingCutHelper::ComputeCut(
   // This should be better except it can mess up the norm and the divisors.
   cut_ = base_ct;
   if (options.use_ib_before_heuristic && ib_processor != nullptr) {
+    DeterministicTimer<{.scale = 1.6e-08, .offset = 1.2e-09}> timer(
+        time_limit_);
     bool some_positive_ib = false;
     std::vector<CutTerm>* new_bool_terms =
         ib_processor->ClearedMutableTempTerms();
+    CutTerm lb_bool_term;
+    CutTerm lb_slack_term;
     for (CutTerm& term : cut_.terms) {
       if (term.bound_diff <= 1) continue;
       if (!term.HasRelevantLpValue()) continue;
 
       if (options.prefer_positive_ib && term.coeff < 0) {
-        // We complement the term before trying the implied bound.
-        term.Complement(&cut_.rhs);
-        if (ib_processor->TryToExpandWithLowerImpliedbound(
-                IntegerValue(1),
-                /*complement=*/true, &term, &cut_.rhs, new_bool_terms)) {
-          ++total_num_initial_ibs_;
-          some_positive_ib = true;
-          continue;
+        bool try_complement = true;
+        if (options.use_tight_upper_ib &&
+            ib_processor->DecomposeWithImpliedLowerBound(term, lb_bool_term,
+                                                         lb_slack_term)) {
+          absl::int128 unused_rhs = 0;
+          CutTerm comp = term;
+          comp.Complement(&unused_rhs);
+          CutTerm comp_bool;
+          CutTerm comp_slack;
+          if (!ib_processor->DecomposeWithImpliedLowerBound(comp, comp_bool,
+                                                            comp_slack) ||
+              lb_slack_term.lp_value + 1e-2 < comp_slack.lp_value) {
+            try_complement = false;
+          }
         }
-        term.Complement(&cut_.rhs);
+        if (try_complement) {
+          // We complement the term before trying the implied bound. Because
+          // CutTerm::Complement() is not exactly involutive in floating point
+          // (lp_value = bound_diff - lp_value loses precision when bound_diff
+          // is large), we restore the saved copy on failure.
+          const CutTerm saved_term = term;
+          const absl::int128 saved_rhs = cut_.rhs;
+          term.Complement(&cut_.rhs);
+          if (ib_processor->TryToExpandWithLowerImpliedbound(
+                  /*complement=*/true, &term, &cut_.rhs, new_bool_terms)) {
+            ++total_num_initial_ibs_;
+            some_positive_ib = true;
+            continue;
+          }
+          term = saved_term;
+          cut_.rhs = saved_rhs;
+        }
       }
 
-      if (ib_processor->TryToExpandWithLowerImpliedbound(
-              IntegerValue(1),
-              /*complement=*/true, &term, &cut_.rhs, new_bool_terms)) {
+      if (ib_processor->TryToExpandWithImpliedBound(
+              options.use_tight_upper_ib, /*complement=*/true, &term, &cut_.rhs,
+              new_bool_terms)) {
         ++total_num_initial_ibs_;
       }
     }
+    timer.Advance(cut_.terms.size());
 
     // TODO(user): We assume that this is called with and without the option
     // use_ib_before_heuristic, so that we can abort if no IB has been applied
@@ -1035,7 +1758,7 @@ bool IntegerRoundingCutHelper::ComputeCut(
     if (options.prefer_positive_ib && !some_positive_ib) return false;
     total_num_initial_merges_ +=
         ib_processor->MutableCutBuilder()->AddOrMergeBooleanTerms(
-            absl::MakeSpan(*new_bool_terms), IntegerValue(1), &cut_);
+            absl::MakeSpan(*new_bool_terms), &cut_);
   }
 
   // Our heuristic will try to generate a few different cuts, and we will keep
@@ -1073,13 +1796,38 @@ bool IntegerRoundingCutHelper::ComputeCut(
     const IntegerValue magnitude = IntTypeAbs(entry.coeff);
     if (magnitude <= remainder_threshold) continue;
     divisors_.push_back(magnitude);
-
-    // If we have too many divisors to try, restrict to the first ones which
-    // should correspond to the highest lp values.
-    if (divisors_.size() > 50) break;
   }
   if (divisors_.empty()) return false;
-  gtl::STLSortAndRemoveDuplicates(&divisors_, std::greater<IntegerValue>());
+  {
+    const uint64_t n = divisors_.size();
+    DeterministicTimer<{.scale = 1.8e-09}> timer(time_limit_,
+                                                 n * absl::bit_width(n));
+    gtl::STLSortAndRemoveDuplicates(&divisors_, std::greater<IntegerValue>());
+  }
+  if (divisors_.size() > 50) {
+    // Keep the largest distinct magnitudes (such as integer batch / setup
+    // capacities) as well as the distinct magnitudes of the highest-LP-value
+    // fractional and relevant terms so > 50 continuous terms never crowd out
+    // integer divisors.
+    divisors_.resize(25);
+    const auto add_unique_divisor = [&](IntegerValue mag) {
+      if (mag <= remainder_threshold) return;
+      if (std::find(divisors_.begin(), divisors_.end(), mag) ==
+          divisors_.end()) {
+        divisors_.push_back(mag);
+      }
+    };
+    for (int i = 0; i < cut_.num_relevant_entries && divisors_.size() <= 50;
+         ++i) {
+      if (!cut_.terms[i].IsFractional()) continue;
+      add_unique_divisor(IntTypeAbs(cut_.terms[i].coeff));
+    }
+    for (const CutTerm& entry : cut_.terms) {
+      if (divisors_.size() > 50) break;
+      add_unique_divisor(IntTypeAbs(entry.coeff));
+    }
+    std::sort(divisors_.begin(), divisors_.end(), std::greater<IntegerValue>());
+  }
 
   // Note that most of the time is spent here since we call this function on
   // many linear equations, and just a few of them have a good enough scaled
@@ -1088,27 +1836,41 @@ bool IntegerRoundingCutHelper::ComputeCut(
   // TODO(user): Avoid quadratic algorithm? Note that we are quadratic in
   // relevant positions not the full cut size, but this is still too much on
   // some problems.
+  FillLargeDomainIndices(cut_, &large_domain_indices_);
+  unscaled_terms_max_mag_ = IntegerValue(0);
+  unscaled_terms_span_ = IntegerValue(-1);
+  const auto has_unscaled_neg_slack = [&]() {
+    return options.use_tight_upper_ib &&
+           WillHaveNegativeIbSlack(cut_, large_domain_indices_, ib_processor);
+  };
   IntegerValue best_divisor(0);
   double best_scaled_violation = 1e-3;
-  for (const IntegerValue divisor : divisors_) {
-    // Note that the function will abort right away if PositiveRemainder() is
-    // not good enough, so it is quick for a bad divisor.
-    const double violation = GetScaledViolation(divisor, options.max_scaling,
-                                                remainder_threshold, cut_);
-    if (violation > best_scaled_violation) {
-      best_scaled_violation = violation;
-      best_adjusted_coeffs_ = adjusted_coeffs_;
-      best_divisor = divisor;
+  const bool initial_unscaled_neg_slack = has_unscaled_neg_slack();
+  {
+    DeterministicTimer<{.scale = 5.6e-07}> timer(time_limit_, divisors_.size());
+    for (const IntegerValue divisor : divisors_) {
+      // Note that the function will abort right away if PositiveRemainder() is
+      // not good enough, so it is quick for a bad divisor.
+      const double violation =
+          GetScaledViolation(divisor, options.max_scaling, remainder_threshold,
+                             initial_unscaled_neg_slack, cut_);
+      if (violation > best_scaled_violation) {
+        best_scaled_violation = violation;
+        best_adjusted_coeffs_ = adjusted_coeffs_;
+        best_divisor = divisor;
+      }
     }
   }
   if (best_divisor == 0) return false;
 
   // Try best_divisor divided by small number.
+  const IntegerValue base_divisor = best_divisor;
   for (int div = 2; div < 9; ++div) {
-    const IntegerValue divisor = best_divisor / IntegerValue(div);
+    const IntegerValue divisor = base_divisor / IntegerValue(div);
     if (divisor <= 1) continue;
-    const double violation = GetScaledViolation(divisor, options.max_scaling,
-                                                remainder_threshold, cut_);
+    const double violation =
+        GetScaledViolation(divisor, options.max_scaling, remainder_threshold,
+                           initial_unscaled_neg_slack, cut_);
     if (violation > best_scaled_violation) {
       best_scaled_violation = violation;
       best_adjusted_coeffs_ = adjusted_coeffs_;
@@ -1124,11 +1886,18 @@ bool IntegerRoundingCutHelper::ComputeCut(
     if (!entry.HasRelevantLpValue()) break;
     if (entry.coeff % best_divisor == 0) continue;
 
-    // Temporary complement this variable.
+    // Temporary complement this variable. We keep a copy to restore it exactly
+    // since CutTerm::Complement() is not involutive in floating point.
+    const CutTerm saved_entry = entry;
+    const absl::int128 saved_rhs = cut_.rhs;
+    const IntegerValue saved_terms_span = unscaled_terms_span_;
     entry.Complement(&cut_.rhs);
+    UpdateUnscaledSafetyTermsForComplement(cut_, saved_entry, entry,
+                                           &unscaled_terms_span_);
 
-    const double violation = GetScaledViolation(
-        best_divisor, options.max_scaling, remainder_threshold, cut_);
+    const double violation =
+        GetScaledViolation(best_divisor, options.max_scaling,
+                           remainder_threshold, has_unscaled_neg_slack(), cut_);
     if (violation > best_scaled_violation) {
       // keep the change.
       ++total_num_post_complements_;
@@ -1136,11 +1905,16 @@ bool IntegerRoundingCutHelper::ComputeCut(
       best_adjusted_coeffs_ = adjusted_coeffs_;
     } else {
       // Restore.
-      entry.Complement(&cut_.rhs);
+      entry = saved_entry;
+      cut_.rhs = saved_rhs;
+      unscaled_terms_span_ = saved_terms_span;
     }
   }
 
   // Adjust coefficients as computed by the best GetScaledViolation().
+  if (!best_adjusted_coeffs_.empty()) {
+    unscaled_terms_span_ = IntegerValue(-1);
+  }
   for (const auto [index, new_coeff] : best_adjusted_coeffs_) {
     ++total_num_coeff_adjust_;
     CutTerm& entry = cut_.terms[index];
@@ -1152,12 +1926,25 @@ bool IntegerRoundingCutHelper::ComputeCut(
     cut_.max_magnitude = std::max(cut_.max_magnitude, IntTypeAbs(new_coeff));
   }
 
-  // Create the base super-additive function f().
+  // Create the base super-additive function f(), matching the unscaled negative
+  // slack / large-domain handling in GetScaledViolation() above.
   const IntegerValue rhs_remainder = PositiveRemainder(cut_.rhs, best_divisor);
-  IntegerValue factor_t =
-      GetFactorT(rhs_remainder, best_divisor, cut_.max_magnitude);
+  const IntegerValue size = best_divisor - rhs_remainder;
+  IntegerValue factor_t(1);
+  IntegerValue best_scaling(0);
+  if (NeedsUnscaledRounding(cut_, large_domain_indices_, best_divisor,
+                            rhs_remainder, options.max_scaling,
+                            has_unscaled_neg_slack())) {
+    best_scaling =
+        GetCachedUnscaledOrSafeScaling(best_divisor, size, options.max_scaling);
+  }
+  const bool use_unscaled = best_scaling > 0;
+  if (!use_unscaled) {
+    factor_t = GetFactorT(rhs_remainder, best_divisor);
+    best_scaling = std::min(options.max_scaling, kint64max / best_divisor);
+  }
   auto f = GetSuperAdditiveRoundingFunction(rhs_remainder, best_divisor,
-                                            factor_t, options.max_scaling);
+                                            factor_t, best_scaling);
 
   // Look amongst all our possible functions f() for one that dominates greedily
   // our current best one. Note that we prefer a lower scaling factor since that
@@ -1173,7 +1960,7 @@ bool IntegerRoundingCutHelper::ComputeCut(
     if (r > rhs_remainder) remainders_.push_back(r);
   }
   gtl::STLSortAndRemoveDuplicates(&remainders_);
-  if (remainders_.size() <= 100) {
+  if (!use_unscaled && remainders_.size() <= 100) {
     best_rs_.clear();
     for (const IntegerValue r : remainders_) {
       best_rs_.push_back(f(r));
@@ -1184,8 +1971,7 @@ bool IntegerRoundingCutHelper::ComputeCut(
     // this only runs on cuts that are already efficient and the inner loop
     // tends to abort quickly. I didn't see this code in the cpu profile so far.
     for (const IntegerValue t :
-         {IntegerValue(1),
-          GetFactorT(rhs_remainder, best_divisor, cut_.max_magnitude)}) {
+         {IntegerValue(1), GetFactorT(rhs_remainder, best_divisor)}) {
       for (IntegerValue s(2); s <= options.max_scaling; ++s) {
         const auto g =
             GetSuperAdditiveRoundingFunction(rhs_remainder, best_divisor, t, s);
@@ -1194,14 +1980,19 @@ bool IntegerRoundingCutHelper::ComputeCut(
         const IntegerValue d = g(best_divisor);
         for (int i = 0; i < best_rs_.size(); ++i) {
           const IntegerValue temp = g(remainders_[i]);
-          if (temp * best_d < best_rs_[i] * d) break;
-          if (temp * best_d > best_rs_[i] * d) num_strictly_better++;
+          const absl::int128 lhs =
+              absl::int128(temp.value()) * absl::int128(best_d.value());
+          const absl::int128 rhs =
+              absl::int128(best_rs_[i].value()) * absl::int128(d.value());
+          if (lhs < rhs) break;
+          if (lhs > rhs) num_strictly_better++;
           rs_.push_back(temp);
         }
         if (rs_.size() == best_rs_.size() && num_strictly_better > 0) {
           ++total_num_dominating_f_;
           f = g;
           factor_t = t;
+          best_scaling = std::min(s, kint64max / best_divisor);
           best_rs_ = rs_;
           best_d = d;
         }
@@ -1209,63 +2000,19 @@ bool IntegerRoundingCutHelper::ComputeCut(
     }
   }
 
-  // Use implied bounds to "lift" Booleans into the cut.
-  // This should lead to stronger cuts even if the norms might be worse.
-  num_ib_used_ = 0;
-  if (ib_processor != nullptr) {
-    const auto [num_lb, num_ub, num_merges] =
-        ib_processor->PostprocessWithImpliedBound(f, factor_t, &cut_);
-    total_num_pos_lifts_ += num_lb;
-    total_num_neg_lifts_ += num_ub;
-    total_num_merges_ += num_merges;
-    num_ib_used_ = num_lb + num_ub;
+  // Adjust negative coefficients up to an exact multiple of best_divisor with
+  // zero loss of LP violation (see ZeroLossCoefficientAdjuster).
+  const int num_zero_loss_adjusts = zero_loss_adjuster_.Adjust(
+      best_divisor, factor_t, best_scaling, &cut_, &f);
+
+  if (!gub_helper_.ApplyWithPostprocessing(f, best_divisor, ib_processor,
+                                           &cut_)) {
+    return false;
   }
-
-  // More complementation, but for the same f.
-  // If we can do that, it probably means our heuristics above are not great.
-  for (int i = 0; i < 3; ++i) {
-    const int64_t saved = total_num_final_complements_;
-    for (CutTerm& entry : cut_.terms) {
-      // Complementing an entry gives:
-      // [a * X <= b] -> [-a * (diff - X) <= b - a * diff]
-      //
-      // We will compare what happens when we apply f:
-      // [f(b) - f(a) * lp(X)] -> [f(b - a * diff) - f(-a) * (diff - lp(X))].
-      //
-      // If lp(X) is zero, then the transformation is always worse.
-      // Because f(b - a * diff) >= f(b) + f(-a) * diff by super-additivity.
-      //
-      // However, the larger X is, the better it gets since at diff, we have
-      // f(b) >= f(b - a * diff) + f(a * diff) >= f(b - a * diff) + f(a) * diff.
-      //
-      // TODO(user): It is still unclear if we have a * X + b * (1 - X) <= rhs
-      // for a Boolean X, what the best way to apply f is and if we should merge
-      // the terms. If there are no other terms, best is probably
-      // f(rhs - a) * X + f(rhs - b) * (1 - X).
-      if (entry.coeff % best_divisor == 0) continue;
-      if (!entry.HasRelevantLpValue()) continue;
-
-      // Avoid potential overflow here.
-      const IntegerValue prod(CapProdI(entry.bound_diff, entry.coeff));
-      const IntegerValue remainder = PositiveRemainder(cut_.rhs, best_divisor);
-      if (ProdOverflow(factor_t, prod)) continue;
-      if (ProdOverflow(factor_t, CapSubI(remainder, prod))) continue;
-
-      const double lp1 =
-          ToDouble(f(remainder)) - ToDouble(f(entry.coeff)) * entry.lp_value;
-      const double lp2 = ToDouble(f(remainder - prod)) -
-                         ToDouble(f(-entry.coeff)) *
-                             (ToDouble(entry.bound_diff) - entry.lp_value);
-      if (lp2 + 1e-2 < lp1) {
-        entry.Complement(&cut_.rhs);
-        ++total_num_final_complements_;
-      }
-    }
-    if (total_num_final_complements_ == saved) break;
-  }
-
-  gub_helper_.ApplyWithPotentialBumpAndGUB(f, best_divisor, &cut_);
-  total_num_bumps_ += gub_helper_.last_num_bumps();
+  total_num_zero_loss_adjust_ += num_zero_loss_adjusts;
+  const CutPostprocessingStats& last = gub_helper_.last_stats();
+  postprocessing_stats_.Add(last);
+  num_ib_used_ = last.num_lb_ibs + last.num_ub_ibs;
   return true;
 }
 
@@ -1277,14 +2024,11 @@ CoverCutHelper::~CoverCutHelper() {
   const auto add_stats = [&stats](absl::string_view name, const CutStats& s) {
     stats.push_back(
         {absl::StrCat(name, "num_overflows"), s.num_overflow_aborts});
-    stats.push_back({absl::StrCat(name, "num_lifting"), s.num_lifting});
     stats.push_back({absl::StrCat(name, "num_initial_ib"), s.num_initial_ibs});
-    stats.push_back({absl::StrCat(name, "num_implied_lb"), s.num_lb_ibs});
-    stats.push_back({absl::StrCat(name, "num_implied_ub"), s.num_ub_ibs});
-    stats.push_back({absl::StrCat(name, "num_bumps"), s.num_bumps});
-    stats.push_back({absl::StrCat(name, "num_gubs"), s.num_gubs});
     stats.push_back({absl::StrCat(name, "num_cuts"), s.num_cuts});
-    stats.push_back({absl::StrCat(name, "num_merges"), s.num_merges});
+    stats.push_back(
+        {absl::StrCat(name, "num_zero_loss_adjusts"), s.num_zero_loss_adjusts});
+    s.postprocessing_stats.AppendToStats(name, &stats);
   };
   add_stats("cover_cut/", cover_stats_);
   add_stats("flow_cut/", flow_stats_);
@@ -1303,19 +2047,15 @@ struct LargeCoeffFirst {
   }
 };
 
-struct SmallContribFirst {
-  bool operator()(const CutTerm& a, const CutTerm& b) const {
-    const double contrib_a = a.lp_value * static_cast<double>(a.coeff.value());
-    const double contrib_b = b.lp_value * static_cast<double>(b.coeff.value());
-    return contrib_a < contrib_b;
-  }
-};
+double RelativeContrib(const CutTerm& term) {
+  if (term.bound_diff <= 0) return 0.0;
+  return (term.lp_value / static_cast<double>(term.bound_diff.value())) *
+         static_cast<double>(term.coeff.value());
+}
 
 struct LargeContribFirst {
   bool operator()(const CutTerm& a, const CutTerm& b) const {
-    const double contrib_a = a.lp_value * static_cast<double>(a.coeff.value());
-    const double contrib_b = b.lp_value * static_cast<double>(b.coeff.value());
-    return contrib_a > contrib_b;
+    return RelativeContrib(a) > RelativeContrib(b);
   }
 };
 
@@ -1330,26 +2070,33 @@ struct LargeLpValueFirst {
   }
 };
 
-// When minimizing a cover we want to remove bad score (large dist) divided by
-// item size. Note that here we assume items are "boolean" fully taken or not.
-// For general int we use (lp_dist / bound_diff) / (coeff * bound_diff) which
-// leads to the same formula as for Booleans.
+// When building or minimizing a cover we score each candidate by its normalized
+// distance to upper bound (lp_dist / bound_diff) divided by the effective
+// coefficient that strengthening can truncate. When a variable has a cached
+// implied bound (e.g. X <= bound_diff * B), TrySingleNodeFlow() decomposes it
+// into a Boolean term of size coeff * bound_diff; otherwise strengthening only
+// truncates coeff itself (e.g. general integers or discretized continuous flow
+// / inventory slacks), so dividing by bound_diff^2 would spuriously prioritize
+// huge-domain slacks near zero ahead of fractional integer or Boolean terms.
+double EffectiveKnapsackDenom(const CutTerm& term) {
+  const double bound_diff = static_cast<double>(term.bound_diff.value());
+  double effective_coeff = static_cast<double>(term.coeff.value());
+  if (term.cached_implied_lb >= 0 || term.cached_implied_ub >= 0) {
+    effective_coeff *= bound_diff;
+  }
+  return effective_coeff * bound_diff;
+}
+
 struct KnapsackAdd {
   bool operator()(const CutTerm& a, const CutTerm& b) const {
-    const double contrib_a =
-        a.LpDistToMaxValue() / static_cast<double>(a.coeff.value());
-    const double contrib_b =
-        b.LpDistToMaxValue() / static_cast<double>(b.coeff.value());
-    return contrib_a < contrib_b;
+    return a.LpDistToMaxValue() / EffectiveKnapsackDenom(a) <
+           b.LpDistToMaxValue() / EffectiveKnapsackDenom(b);
   }
 };
 struct KnapsackRemove {
   bool operator()(const CutTerm& a, const CutTerm& b) const {
-    const double contrib_a =
-        a.LpDistToMaxValue() / static_cast<double>(a.coeff.value());
-    const double contrib_b =
-        b.LpDistToMaxValue() / static_cast<double>(b.coeff.value());
-    return contrib_a > contrib_b;
+    return a.LpDistToMaxValue() / EffectiveKnapsackDenom(a) >
+           b.LpDistToMaxValue() / EffectiveKnapsackDenom(b);
   }
 };
 
@@ -1362,26 +2109,31 @@ struct KnapsackRemove {
 template <class Compare>
 int CoverCutHelper::MinimizeCover(int cover_size, absl::int128 slack) {
   CHECK_GT(slack, 0);
+  DeterministicTimer<{.scale = 4.4e-08}> timer(time_limit_, cover_size);
   absl::Span<CutTerm> terms = absl::MakeSpan(cut_.terms);
   std::sort(terms.begin(), terms.begin() + cover_size, Compare());
-  for (int i = 0; i < cover_size;) {
+  int new_cover_size = 0;
+  for (int i = 0; i < cover_size; ++i) {
     const CutTerm& t = terms[i];
     const absl::int128 contrib =
         absl::int128(t.bound_diff.value()) * absl::int128(t.coeff.value());
     if (contrib < slack) {
       slack -= contrib;
-      std::swap(terms[i], terms[--cover_size]);
     } else {
-      ++i;
+      std::swap(terms[i], terms[new_cover_size++]);
     }
   }
-  DCHECK_GT(cover_size, 0);
-  return cover_size;
+  DCHECK_GT(new_cover_size, 0);
+  return new_cover_size;
 }
 
 template <class CompareAdd, class CompareRemove>
-int CoverCutHelper::GetCoverSize(int relevant_size) {
+int CoverCutHelper::GetCoverSize(int relevant_size,
+                                 const ImpliedBoundsProcessor* ib_processor) {
   if (relevant_size == 0) return 0;
+  const int initial_relevant_size = relevant_size;
+  DeterministicTimer2<{.scale1 = 1.3e-08, .scale2 = 1.3e-08, .offset = 1.6e-07}>
+      timer(time_limit_);
   absl::Span<CutTerm> terms = absl::MakeSpan(cut_.terms);
 
   // Take first all variables at upper bound, and ignore the ones at lower
@@ -1389,6 +2141,12 @@ int CoverCutHelper::GetCoverSize(int relevant_size) {
   int part1 = 0;
   for (int i = 0; i < relevant_size;) {
     CutTerm& term = terms[i];
+    if (term.coeff <= 0 || term.bound_diff <= 0) {
+      // Exclude non-positive or fixed slack terms from the cover (part 3).
+      --relevant_size;
+      std::swap(term, terms[relevant_size]);
+      continue;
+    }
     const double dist = term.LpDistToMaxValue();
     if (dist < 1e-6) {
       // Move to part 1.
@@ -1404,6 +2162,7 @@ int CoverCutHelper::GetCoverSize(int relevant_size) {
       std::swap(term, terms[relevant_size]);
     }
   }
+  const uint64_t sort_size = relevant_size - part1;
   std::sort(terms.begin() + part1, terms.begin() + relevant_size, CompareAdd());
 
   // We subtract the initial rhs to avoid overflow.
@@ -1416,10 +2175,16 @@ int CoverCutHelper::GetCoverSize(int relevant_size) {
     const CutTerm& term = terms[cover_size];
     max_shifted_activity += absl::int128(term.coeff.value()) *
                             absl::int128(term.bound_diff.value());
-    shifted_round_up += absl::int128(term.coeff.value()) *
-                        std::min(absl::int128(term.bound_diff.value()),
-                                 absl::int128(std::ceil(term.lp_value - 1e-6)));
+    const IntegerValue rounded_up =
+        ib_processor != nullptr
+            ? ib_processor->ImpliedRoundedUpValue(term)
+            : ClampRoundedDoubleToBound(std::ceil(term.lp_value - 1e-6),
+                                        term.bound_diff);
+    shifted_round_up +=
+        absl::int128(term.coeff.value()) * absl::int128(rounded_up.value());
   }
+  timer.Advance(initial_relevant_size + cover_size,
+                sort_size * absl::bit_width(sort_size));
 
   DCHECK_GE(cover_size, 0);
   if (shifted_round_up <= 0) {
@@ -1431,6 +2196,7 @@ int CoverCutHelper::GetCoverSize(int relevant_size) {
 // Try a simple cover heuristic.
 // Look for violated CUT of the form: sum (UB - X) or (X - LB) >= 1.
 int CoverCutHelper::GetCoverSizeForBooleans() {
+  DeterministicTimer<{.scale = 1.3e-08, .offset = 1.9e-07}> timer(time_limit_);
   absl::Span<CutTerm> terms = absl::MakeSpan(cut_.terms);
 
   // Sorting can be slow, so we start by splitting the vector in 3 parts
@@ -1444,8 +2210,8 @@ int CoverCutHelper::GetCoverSizeForBooleans() {
   for (int i = 0; i < relevant_size;) {
     const double lp_value = terms[i].lp_value;
 
-    // Exclude non-Boolean.
-    if (terms[i].bound_diff > 1) {
+    // Exclude non-Boolean or non-positive terms.
+    if (terms[i].bound_diff != 1 || terms[i].coeff <= 0) {
       --relevant_size;
       std::swap(terms[i], terms[relevant_size]);
       continue;
@@ -1504,6 +2270,7 @@ int CoverCutHelper::GetCoverSizeForBooleans() {
     slack += absl::int128(term.coeff.value()) *
              absl::int128(term.bound_diff.value());
   }
+  timer.Advance(terms.size() + cover_size);
 
   // If the rhs is now negative, we have a cut.
   //
@@ -1520,6 +2287,8 @@ int CoverCutHelper::GetCoverSizeForBooleans() {
 }
 
 void CoverCutHelper::InitializeCut(const CutData& input_ct) {
+  DeterministicTimer<{.scale = 1.2e-08}> timer(time_limit_,
+                                               input_ct.terms.size());
   cut_ = input_ct;
   num_lifting_ = 0;
 
@@ -1532,10 +2301,14 @@ void CoverCutHelper::InitializeCut(const CutData& input_ct) {
 bool CoverCutHelper::TrySimpleKnapsack(const CutData& input_ct,
                                        ImpliedBoundsProcessor* ib_processor) {
   InitializeCut(input_ct);
+  const bool use_tight_upper_ib =
+      parameters_.use_tight_upper_implied_bounds_in_cuts();
 
-  // Tricky: This only works because the cut absl128 rhs is not changed by these
-  // operations.
+  // Tricky: This only works because the cut absl::int128 rhs is not changed by
+  // these operations.
   if (ib_processor != nullptr) {
+    DeterministicTimer<{.scale = 2.2e-08, .offset = 2.5e-07}> ib_timer(
+        time_limit_, cut_.terms.size());
     std::vector<CutTerm>* new_bool_terms =
         ib_processor->ClearedMutableTempTerms();
     for (CutTerm& term : cut_.terms) {
@@ -1544,30 +2317,35 @@ bool CoverCutHelper::TrySimpleKnapsack(const CutData& input_ct,
       if (term.bound_diff <= 1) continue;
       if (term.lp_value + 1e-4 > AsDouble(term.bound_diff)) continue;
 
-      if (ib_processor->TryToExpandWithLowerImpliedbound(
-              IntegerValue(1),
-              /*complement=*/false, &term, &cut_.rhs, new_bool_terms)) {
+      if (ib_processor->TryToExpandWithImpliedBound(
+              use_tight_upper_ib, /*complement=*/false, &term, &cut_.rhs,
+              new_bool_terms)) {
         ++cover_stats_.num_initial_ibs;
       }
     }
-
     ib_processor->MutableCutBuilder()->AddOrMergeBooleanTerms(
-        absl::MakeSpan(*new_bool_terms), IntegerValue(1), &cut_);
+        absl::MakeSpan(*new_bool_terms), &cut_);
   }
 
   bool has_relevant_int = false;
-  for (const CutTerm& term : cut_.terms) {
-    if (term.HasRelevantLpValue() && term.bound_diff > 1) {
-      has_relevant_int = true;
-      break;
+  {
+    DeterministicTimer<{.scale = 6.3e-09}> scan_timer(time_limit_);
+    int scanned = 0;
+    for (const CutTerm& term : cut_.terms) {
+      ++scanned;
+      if (term.HasRelevantLpValue() && term.bound_diff > 1) {
+        has_relevant_int = true;
+        break;
+      }
     }
+    scan_timer.Advance(scanned);
   }
 
   const int base_size = static_cast<int>(cut_.terms.size());
-  const int cover_size =
-      has_relevant_int
-          ? GetCoverSize<LargeContribFirst, LargeCoeffFirst>(base_size)
-          : GetCoverSizeForBooleans();
+  const int cover_size = has_relevant_int
+                             ? GetCoverSize<LargeContribFirst, LargeCoeffFirst>(
+                                   base_size, ib_processor)
+                             : GetCoverSizeForBooleans();
   if (!has_relevant_int && ib_processor == nullptr) {
     // If some implied bound substitutions are possible, we do not cache
     // anything currently because the logic is currently slightly different
@@ -1580,7 +2358,8 @@ bool CoverCutHelper::TrySimpleKnapsack(const CutData& input_ct,
   if (cover_size == 0) return false;
 
   // The cut is just obtained by complementing the variable in the cover and
-  // applying the MIR super additive function.
+  // applying the MIR super additive function with the largest coefficient in
+  // the cover as divisor.
   //
   // Note that since all coeffs in the cover will now be negative. If we do no
   // scaling, and if we use max_coeff_in_cover to construct f(), they will be
@@ -1594,54 +2373,57 @@ bool CoverCutHelper::TrySimpleKnapsack(const CutData& input_ct,
   //
   // TODO(user): It seems we could use a more advanced lifting function
   // described later in the paper. Investigate.
-  IntegerValue best_coeff = 0;
-  double best_score = -1.0;
   IntegerValue max_coeff_in_cover(0);
   for (int i = 0; i < cover_size; ++i) {
     CutTerm& term = cut_.terms[i];
     max_coeff_in_cover = std::max(max_coeff_in_cover, term.coeff);
-    const double score =
-        std::abs(term.lp_value - std::floor(term.lp_value + 1e-6)) *
-        ToDouble(term.coeff);
-    if (score > best_score) {
-      best_score = score;
-      best_coeff = term.coeff;
-    }
     term.Complement(&cut_.rhs);
   }
   CHECK_LT(cut_.rhs, 0);  // Because we complemented a cover.
-
-  // TODO(user): Experiment without this line that basically disables scoring.
-  best_coeff = max_coeff_in_cover;
+  const IntegerValue divisor = max_coeff_in_cover;
 
   // TODO(user): experiment with different values of scaling and param t.
   std::function<IntegerValue(IntegerValue)> f;
+  IntegerValue max_scaling;
   {
     IntegerValue max_magnitude = 0;
     for (const CutTerm& term : cut_.terms) {
       max_magnitude = std::max(max_magnitude, IntTypeAbs(term.coeff));
     }
-    const IntegerValue max_scaling(std::min(
-        IntegerValue(6000), FloorRatio(kMaxIntegerValue, max_magnitude)));
-    const IntegerValue remainder = PositiveRemainder(cut_.rhs, best_coeff);
-    f = GetSuperAdditiveRoundingFunction(remainder, best_coeff, IntegerValue(1),
+    const IntegerValue remainder = PositiveRemainder(cut_.rhs, divisor);
+    const IntegerValue size = divisor - remainder;
+    const IntegerValue scaled_cap = std::max(
+        IntegerValue(1),
+        std::min(IntegerValue(6000),
+                 FloorRatio(kMaxIntegerValue,
+                            std::max(IntegerValue(1), max_magnitude))));
+    FillLargeDomainIndices(cut_, &large_domain_indices_);
+    const bool has_neg_ib_slack =
+        use_tight_upper_ib &&
+        WillHaveNegativeIbSlack(cut_, large_domain_indices_, ib_processor);
+    max_scaling = IntegerValue(0);
+    if (NeedsUnscaledRounding(cut_, large_domain_indices_, divisor, remainder,
+                              scaled_cap, has_neg_ib_slack)) {
+      max_scaling = GetUnscaledOrSafeScaling(cut_, divisor, size, scaled_cap);
+    }
+    if (max_scaling <= 0) max_scaling = scaled_cap;
+    f = GetSuperAdditiveRoundingFunction(remainder, divisor, IntegerValue(1),
                                          max_scaling);
   }
 
-  if (ib_processor != nullptr) {
-    const auto [num_lb, num_ub, num_merges] =
-        ib_processor->PostprocessWithImpliedBound(f, /*factor_t=*/1, &cut_);
-    cover_stats_.num_lb_ibs += num_lb;
-    cover_stats_.num_ub_ibs += num_ub;
-    cover_stats_.num_merges += num_merges;
-  }
+  // Adjust negative coefficients up to an exact multiple of the divisor with
+  // zero loss of LP violation (see ZeroLossCoefficientAdjuster).
+  const int num_zero_loss_adjusts = zero_loss_adjuster_.Adjust(
+      divisor, IntegerValue(1), max_scaling, &cut_, &f);
 
   // TODO(user): It might be better to merge terms in AMO before the cover
   // heuristic rather than after the fact?
-  gub_helper_.ApplyWithPotentialBumpAndGUB(f, best_coeff, &cut_);
-  cover_stats_.num_bumps += gub_helper_.last_num_bumps();
-  cover_stats_.num_gubs += gub_helper_.last_num_gubs();
-  cover_stats_.num_lifting += num_lifting_ = gub_helper_.last_num_lifts();
+  if (!gub_helper_.ApplyWithPostprocessing(f, divisor, ib_processor, &cut_)) {
+    return false;
+  }
+  cover_stats_.num_zero_loss_adjusts += num_zero_loss_adjusts;
+  cover_stats_.postprocessing_stats.Add(gub_helper_.last_stats());
+  num_lifting_ = gub_helper_.last_stats().num_lifts;
   ++cover_stats_.num_cuts;
   return true;
 }
@@ -1650,12 +2432,13 @@ bool CoverCutHelper::TrySingleNodeFlow(const CutData& input_ct,
                                        ImpliedBoundsProcessor* ib_processor) {
   InitializeCut(input_ct);
 
-  // TODO(user): Change the heuristic to depend on the lp_value of the implied
-  // bounds. This way we can exactly match what happened in the old
-  // FlowCoverCutHelper.
   const int base_size = static_cast<int>(cut_.terms.size());
-  const int cover_size = GetCoverSize<KnapsackAdd, KnapsackRemove>(base_size);
+  const int cover_size =
+      GetCoverSize<KnapsackAdd, KnapsackRemove>(base_size, ib_processor);
   if (cover_size == 0) return false;
+
+  DeterministicTimer2<{.scale1 = 7.0e-09, .scale2 = 1.9e-08, .offset = 4.0e-07}>
+      timer(time_limit_);
 
   // After complementing the term in the cover, we have
   // sum -ci.X + other_terms <= -slack;
@@ -1663,7 +2446,10 @@ bool CoverCutHelper::TrySingleNodeFlow(const CutData& input_ct,
     cut_.terms[i].Complement(&cut_.rhs);
 
     // We do not support complex terms, but we shouldn't get any.
-    if (cut_.terms[i].expr_coeffs[1] != 0) return false;
+    if (cut_.terms[i].expr_coeffs[1] != 0) {
+      timer.Advance(i + 1, 0);
+      return false;
+    }
   }
 
   // The algorithm goes as follows:
@@ -1680,70 +2466,144 @@ bool CoverCutHelper::TrySingleNodeFlow(const CutData& input_ct,
   // heuristic.
   CHECK_LT(cut_.rhs, 0);
   if (cut_.rhs <= absl::int128(kint64min)) {
+    timer.Advance(cover_size, 0);
     return false;
   }
 
-  bool has_large_coeff = false;
-  for (const CutTerm& term : cut_.terms) {
-    if (IntTypeAbs(term.coeff) > 1'000'000) {
-      has_large_coeff = true;
-      break;
+  // Decompose complemented cover terms with their implied lower bounds (which
+  // correspond to the original variables' implied upper bounds, e.g.
+  // X_i <= d_i * Z_i => complement(X_i) = d_i * (1 - Z_i) + S_i) before
+  // computing the strengthening function and its period when (1 - Z_i) has a
+  // non-zero LP value, so that -c_i * d_i does not wrap across multiple
+  // negative periods in ExtendNegativeFunction() and so we avoid diluting the
+  // cut with X_i - d_i * Z_i <= 0 via kScaling. When (1 - Z_i) has zero LP
+  // value (Z_i == 1), deferring decomposition to PostprocessWithImpliedBound()
+  // avoids inflating base_period without losing any LP violation on Z_i.
+  if (ib_processor != nullptr) {
+    const bool use_tight_upper_ib =
+        parameters_.use_tight_upper_implied_bounds_in_cuts();
+    std::vector<CutTerm>* new_bool_terms =
+        ib_processor->ClearedMutableTempTerms();
+    CutTerm bool_term;
+    CutTerm slack_term;
+    for (int i = 0; i < cover_size; ++i) {
+      const bool decomposed = ib_processor->DecomposeWithImpliedLowerBound(
+                                  cut_.terms[i], bool_term, slack_term) ||
+                              (use_tight_upper_ib &&
+                               ib_processor->DecomposeWithImpliedUpperBound(
+                                   cut_.terms[i], bool_term, slack_term) &&
+                               !slack_term.HasRelevantLpValue());
+      if (decomposed && bool_term.HasRelevantLpValue()) {
+        cut_.terms[i] = slack_term;
+        new_bool_terms->push_back(bool_term);
+        ++flow_stats_.num_initial_ibs;
+      }
     }
+    ib_processor->MutableCutBuilder()->AddOrMergeBooleanTerms(
+        absl::MakeSpan(*new_bool_terms), &cut_);
   }
 
   // TODO(user): Shouldn't we just use rounding f() with maximum coeff to allow
   // lifting all other terms? But then except for the heuristic the cut is
   // really similar to the cover cut.
   const IntegerValue positive_rhs = -static_cast<int64_t>(cut_.rhs);
+  IntegerValue max_magnitude = positive_rhs;
   IntegerValue min_magnitude = kMaxIntegerValue;
-  for (int i = 0; i < cover_size; ++i) {
-    const IntegerValue magnitude = IntTypeAbs(cut_.terms[i].coeff);
-    min_magnitude = std::min(min_magnitude, magnitude);
+  IntegerValue base_period = positive_rhs;
+  for (const CutTerm& term : cut_.terms) {
+    const IntegerValue magnitude = IntTypeAbs(term.coeff);
+    max_magnitude = std::max(max_magnitude, magnitude);
+    if (term.coeff < 0) {
+      min_magnitude = std::min(min_magnitude, magnitude);
+      base_period = std::max(base_period, magnitude);
+    }
   }
-  const bool use_scaling =
-      has_large_coeff || min_magnitude == 1 || min_magnitude >= positive_rhs;
-  auto f = use_scaling ? GetSuperAdditiveStrengtheningMirFunction(
-                             positive_rhs, /*scaling=*/6000)
-                       : GetSuperAdditiveStrengtheningFunction(positive_rhs,
-                                                               min_magnitude);
-
-  if (ib_processor != nullptr) {
-    const auto [num_lb, num_ub, num_merges] =
-        ib_processor->PostprocessWithImpliedBound(f, /*factor_t=*/1, &cut_);
-    flow_stats_.num_lb_ibs += num_lb;
-    flow_stats_.num_ub_ibs += num_ub;
-    flow_stats_.num_merges += num_merges;
+  if (min_magnitude == kMaxIntegerValue) {
+    timer.Advance(2 * cover_size, cut_.terms.size());
+    return false;
   }
 
-  // Lifting.
-  IntegerValue period = positive_rhs;
-  {
+  const IntegerValue scaled_cap =
+      std::min(IntegerValue(6000), kint64max / positive_rhs);
+  const bool has_large_coeff = max_magnitude > 1'000'000;
+  FillLargeDomainIndices(cut_, &large_domain_indices_);
+  IntegerValue max_scaling(0);
+  if (NeedsUnscaledStrengthening(cut_, large_domain_indices_, positive_rhs,
+                                 scaled_cap, ib_processor)) {
+    max_scaling =
+        GetUnscaledOrSafeScaling(cut_, base_period, positive_rhs, scaled_cap);
+
+    // GetSuperAdditiveStrengtheningMirFunction() caps its scaling at
+    // kint64max / positive_rhs. The period computed below must be derived from
+    // the same value, otherwise ExtendNegativeFunction() is not super-additive
+    // and the lifted positive coefficients are invalid. When this cap does not
+    // improve on scaled_cap, keep the default scaling.
+    if (max_scaling < positive_rhs) {
+      max_scaling = std::min(max_scaling, kint64max / positive_rhs);
+      if (max_scaling <= scaled_cap) max_scaling = IntegerValue(0);
+    }
+  }
+  const bool use_unscaled = max_scaling > 0;
+  if (!use_unscaled) max_scaling = scaled_cap;
+  const bool use_scaling = (!use_unscaled && has_large_coeff) ||
+                           min_magnitude == 1 || min_magnitude >= positive_rhs;
+  auto f =
+      use_scaling
+          ? GetSuperAdditiveStrengtheningMirFunction(positive_rhs, max_scaling)
+          : GetSuperAdditiveStrengtheningFunction(positive_rhs, min_magnitude);
+
+  // When f() is the identity on (-positive_rhs, 0) except for the truncation of
+  // large magnitudes (the two "exact" cases below), it satisfies f(v) >= v for
+  // v < 0, f(-positive_rhs) = -positive_rhs and, once extended, f(c) <= c for
+  // c > 0. So if no complemented cover term is strictly strengthened and no
+  // implied bound can decompose one into a larger Boolean coefficient, the cut
+  // is dominated by the base constraint. Detecting this here avoids producing
+  // "cuts" that are only violated by floating point drift, which was common on
+  // finely discretized continuous variables.
+  const bool f_is_exact = use_scaling
+                              ? max_scaling >= positive_rhs
+                              : min_magnitude < CeilRatio(positive_rhs, 2);
+  if (f_is_exact) {
+    bool strengthened = false;
     for (const CutTerm& term : cut_.terms) {
-      if (term.coeff > 0) continue;
-      period = std::max(period, -term.coeff);
+      if (term.coeff >= 0) continue;
+      if (f(term.coeff) > term.coeff ||
+          (ib_processor != nullptr &&
+           (term.cached_implied_lb >= 0 || term.cached_implied_ub >= 0))) {
+        strengthened = true;
+        break;
+      }
     }
-
-    // Compute good period.
-    // We don't want to extend it in the simpler case where f(x)=-1 if x < 0.
-    //
-    // TODO(user): If the Mir*() function is used, we don't need to extend the
-    // period that much. Fix.
-    if (f(-period + FloorRatio(period, 2)) != f(-period)) {
-      // TODO(user): do exact binary search to find highest x in
-      // [-max_neg_magnitude, 0] such that f(x) == f(-max_neg_magnitude) ? not
-      // really needed though since we know that we have this equality:
-      CHECK_EQ(f(-period), f(-positive_rhs));
-      period = std::max(period, CapProdI(2, positive_rhs) - 1);
-    }
-
-    f = ExtendNegativeFunction(f, period);
+    if (!strengthened) return false;
   }
+
+  // Extend f() periodically so we can lift positive coefficients too. We
+  // compute the minimum period >= max(positive_rhs, max_{c_i < 0} -c_i) for
+  // which ExtendNegativeFunction(f, period) remains super-additive.
+  IntegerValue period = base_period;
+  if (use_scaling) {
+    if (max_scaling > 1 && max_scaling < positive_rhs) {
+      period = std::max(period,
+                        CapAddI(positive_rhs - 1,
+                                CeilRatio(positive_rhs - 1, max_scaling - 1)));
+    }
+  } else {
+    if (CapProdI(3, min_magnitude) <= positive_rhs) {
+      period = std::max(period, CapAddI(positive_rhs, 2 * min_magnitude - 2));
+    } else {
+      period = std::max(period, CapAddI(positive_rhs, positive_rhs - 2));
+    }
+  }
+  timer.Advance(2 * cover_size,
+                (ib_processor != nullptr ? 2 : 1) * cut_.terms.size());
+  if (AtMinOrMaxInt64I(period)) return false;
+  f = ExtendNegativeFunction(f, period);
 
   // Generate the cut.
-  gub_helper_.ApplyWithPotentialBumpAndGUB(f, period, &cut_);
-  flow_stats_.num_bumps += gub_helper_.last_num_bumps();
-  flow_stats_.num_gubs += gub_helper_.last_num_gubs();
-  flow_stats_.num_lifting += gub_helper_.last_num_lifts();
+  if (!gub_helper_.ApplyWithPostprocessing(f, period, ib_processor, &cut_)) {
+    return false;
+  }
+  flow_stats_.postprocessing_stats.Add(gub_helper_.last_stats());
   ++flow_stats_.num_cuts;
   return true;
 }
@@ -1766,19 +2626,19 @@ bool CoverCutHelper::TryWithLetchfordSouliLifting(
     //
     // TODO(user): Merge Boolean terms that are complement of each other.
     if (ib_processor != nullptr) {
+      DeterministicTimer<{.scale = 1.9e-08, .offset = 2.8e-07}> ib_timer(
+          time_limit_, cut_.terms.size());
       std::vector<CutTerm>* new_bool_terms =
           ib_processor->ClearedMutableTempTerms();
       for (CutTerm& term : cut_.terms) {
         if (term.bound_diff <= 1) continue;
         if (ib_processor->TryToExpandWithLowerImpliedbound(
-                IntegerValue(1),
                 /*complement=*/false, &term, &cut_.rhs, new_bool_terms)) {
           ++ls_stats_.num_initial_ibs;
         }
       }
-
       ib_processor->MutableCutBuilder()->AddOrMergeBooleanTerms(
-          absl::MakeSpan(*new_bool_terms), IntegerValue(1), &cut_);
+          absl::MakeSpan(*new_bool_terms), &cut_);
     }
 
     // TODO(user): we currently only deal with Boolean in the cover. Fix.
@@ -1801,11 +2661,10 @@ bool CoverCutHelper::TryWithLetchfordSouliLifting(
     CHECK_EQ(cut_.terms[i].bound_diff, 1);
     CHECK_GT(cut_.terms[i].coeff, 0);
     cover_weights.push_back(cut_.terms[i].coeff);
-    sum = CapAddI(sum, cut_.terms[i].coeff);
-  }
-  if (AtMinOrMaxInt64(sum.value())) {
-    ++ls_stats_.num_overflow_aborts;
-    return false;
+    if (!AddTo(cut_.terms[i].coeff, &sum)) {
+      ++ls_stats_.num_overflow_aborts;
+      return false;
+    }
   }
   CHECK_GT(sum, rhs);
 
@@ -1830,12 +2689,12 @@ bool CoverCutHelper::TryWithLetchfordSouliLifting(
   // q * threshold[i] > p * (i + 1).
   std::vector<IntegerValue> thresholds;
   for (int i = 0; i < q; ++i) {
-    // TODO(user): compute this in an overflow-safe way.
-    if (CapProd(p.value(), i + 1) >= kint64max - 1) {
+    IntegerValue numerator(1);
+    if (!AddProductTo(p, IntegerValue(i + 1), &numerator)) {
       ++ls_stats_.num_overflow_aborts;
       return false;
     }
-    thresholds.push_back(CeilRatio(p * (i + 1) + 1, q));
+    thresholds.push_back(CeilRatio(numerator, q));
   }
 
   // For the other values, we just add the weights.
@@ -1856,7 +2715,9 @@ bool CoverCutHelper::TryWithLetchfordSouliLifting(
   temp_cut_.rhs = cover_size - 1;
   temp_cut_.terms.clear();
 
+  int num_lifts = 0;
   const int base_size = static_cast<int>(cut_.terms.size());
+  DCHECK(std::is_sorted(thresholds.begin(), thresholds.end()));
   for (int i = 0; i < base_size; ++i) {
     const CutTerm& term = cut_.terms[i];
     const IntegerValue coeff = term.coeff;
@@ -1864,23 +2725,27 @@ bool CoverCutHelper::TryWithLetchfordSouliLifting(
     if (coeff < thresholds[0]) {
       if (i >= cover_size) continue;
     } else {
-      // Find the largest index <= coeff.
+      // The coefficient is the number of thresholds <= coeff.
       //
       // TODO(user): For exact multiple of p/q we can increase the coeff by 1/2.
       // See section in the paper on getting maximal super additive function.
-      for (int i = 1; i < cover_size; ++i) {
-        if (coeff < thresholds[i]) break;
-        cut_coeff = IntegerValue(i + 1);
+      cut_coeff = IntegerValue(
+          std::upper_bound(thresholds.begin(), thresholds.end(), coeff) -
+          thresholds.begin());
+      if (i >= cover_size) {
+        ++num_lifts;
+      } else if (cut_coeff > 1) {
+        ++num_lifts;  // happens?
       }
-      if (cut_coeff != 0 && i >= cover_size) ++ls_stats_.num_lifting;
-      if (cut_coeff > 1 && i < cover_size) ++ls_stats_.num_lifting;  // happens?
     }
 
     temp_cut_.terms.push_back(term);
     temp_cut_.terms.back().coeff = cut_coeff;
   }
 
+  if (temp_cut_.ComputeViolation() < kMinCutViolation) return false;
   cut_ = temp_cut_;
+  ls_stats_.postprocessing_stats.num_lifts += num_lifts;
   ++ls_stats_.num_cuts;
   return true;
 }
@@ -2006,6 +2871,8 @@ double BoolRLTCutHelper::GetLiteralLpValue(IntegerVariable var) const {
 
 bool BoolRLTCutHelper::TryProduct(IntegerVariable factor,
                                   const CutData& input) {
+  DeterministicTimer<{.scale = 5.3e-08, .offset = 1.3e-06}> timer(
+      time_limit_, input.terms.size());
   cut_.terms.clear();
   cut_.rhs = 0;
   absl::int128 old_rhs = input.rhs;
@@ -2298,6 +3165,11 @@ CutGenerator CreateSquareCutGenerator(AffineExpression y, AffineExpression x,
     // Check for potential overflows.
     if (x_ub > (int64_t{1} << 31)) return true;
     if (x_lb < -(int64_t{1} << 31)) return true;
+    if (IntTypeAbs(x.coeff) > (int64_t{1} << 29) ||
+        IntTypeAbs(x.constant) > (int64_t{1} << 29) ||
+        IntTypeAbs(y.constant) > (int64_t{1} << 60)) {
+      return true;
+    }
 
     manager->AddCut(ComputeHyperplanAboveSquare(x, y, x_lb, x_ub),
                     "SquareUpper");
@@ -2311,11 +3183,170 @@ CutGenerator CreateSquareCutGenerator(AffineExpression y, AffineExpression x,
   return result;
 }
 
+LiteralIndex ImpliedBoundsProcessor::GetLiteralIndexForView(
+    IntegerVariable literal_view) {
+  if (integer_encoder_ == nullptr) return kNoLiteralIndex;
+  const IntegerVariable pos_var = PositiveVariable(literal_view);
+  DCHECK_EQ(integer_trail_->LevelZeroLowerBound(pos_var), IntegerValue(0));
+  DCHECK_EQ(integer_trail_->LevelZeroUpperBound(pos_var), IntegerValue(1));
+  const PositiveOnlyIndex index = GetPositiveOnlyIndex(literal_view);
+  if (index >= var_to_literal_index_.size()) {
+    var_to_literal_index_.resize(index.value() + 1, kNoLiteralIndex);
+  }
+  LiteralIndex li = var_to_literal_index_[index];
+  if (li == kNoLiteralIndex) {
+    li = integer_encoder_->GetAssociatedLiteral(
+        IntegerLiteral::GreaterOrEqual(pos_var, IntegerValue(1)));
+    var_to_literal_index_[index] = li;
+  }
+  if (li == kNoLiteralIndex) return kNoLiteralIndex;
+  return VariableIsPositive(literal_view) ? li : Literal(li).NegatedIndex();
+}
+
+void ImpliedBoundsProcessor::SeparateAmoImpliedBoundCuts(
+    IntegerVariable var, IntegerValue lb,
+    const util_intops::StrongVector<IntegerVariable, double>& lp_values) {
+  if (lb == kMinIntegerValue) return;
+  constexpr double kViolationTolerance = 1e-4;
+  constexpr double kCliqueSumTolerance = 1.0 + 1e-4;
+  constexpr int kMaxActiveEntries = 256;
+
+  auto& active = tmp_active_entries_;
+  // Keep only entries whose canonical literal belongs to at least one stored
+  // At-Most-One constraint, then deduplicate equivalence classes keeping
+  // max(diff) and the literal view with the largest bool_lp.
+  int resolved = 0;
+  for (ActiveIbEntry& e : active) {
+    const LiteralIndex li = GetLiteralIndexForView(e.literal_view);
+    if (li == kNoLiteralIndex) continue;
+    const Literal rep = implications_->RepresentativeOf(Literal(li));
+    if (implications_->AtMostOneIndices(rep).empty()) continue;
+    e.literal = rep;
+    active[resolved++] = e;
+  }
+  active.resize(resolved);
+  if (active.size() < 2) return;
+
+  std::sort(active.begin(), active.end(),
+            [](const ActiveIbEntry& a, const ActiveIbEntry& b) {
+              if (a.literal != b.literal) return a.literal < b.literal;
+              if (a.literal_view != b.literal_view) {
+                return a.literal_view < b.literal_view;
+              }
+              return a.diff > b.diff;
+            });
+  int new_size = 0;
+  for (const ActiveIbEntry& e : active) {
+    if (new_size > 0 && active[new_size - 1].literal == e.literal) {
+      ActiveIbEntry& prev = active[new_size - 1];
+      if (e.diff > prev.diff) prev.diff = e.diff;
+      if (e.bool_lp > prev.bool_lp) {
+        prev.bool_lp = e.bool_lp;
+        prev.literal_view = e.literal_view;
+      }
+    } else {
+      active[new_size++] = e;
+    }
+  }
+  active.resize(new_size);
+  if (active.size() < 2) return;
+
+  if (active.size() > kMaxActiveEntries) {
+    std::nth_element(
+        active.begin(), active.begin() + kMaxActiveEntries, active.end(),
+        [](const ActiveIbEntry& a, const ActiveIbEntry& b) {
+          return ToDouble(a.diff) * a.bool_lp > ToDouble(b.diff) * b.bool_lp;
+        });
+    active.resize(kMaxActiveEntries);
+  }
+
+  // Group active entries by stored AMO constraint index and find the most
+  // violated group whose AMO is respected by the current LP solution
+  // (sum bool_lp <= 1 + tol).
+  const int n = active.size();
+  int64_t work = n;
+  tmp_amo_entries_.clear();
+  for (int i = 0; i < n; ++i) {
+    const auto amo_indices = implications_->AtMostOneIndices(active[i].literal);
+    work += amo_indices.size() + 1;
+    for (const int amo_idx : amo_indices) {
+      tmp_amo_entries_.push_back({amo_idx, i});
+    }
+  }
+  amo_ib_work_in_call_ += work;
+  if (time_limit_ != nullptr) {
+    time_limit_->AdvanceDeterministicTime(work * 1e-8);
+  }
+  if (tmp_amo_entries_.size() < 2) return;
+
+  std::sort(tmp_amo_entries_.begin(), tmp_amo_entries_.end());
+  int best_start = -1;
+  int best_end = -1;
+  double best_rhs = 0.0;
+  for (int start = 0; start < tmp_amo_entries_.size();) {
+    int end = start + 1;
+    while (end < tmp_amo_entries_.size() &&
+           tmp_amo_entries_[end].first == tmp_amo_entries_[start].first) {
+      ++end;
+    }
+    if (end - start >= 2) {
+      double lp_sum = 0.0;
+      double rhs = 0.0;
+      for (int k = start; k < end; ++k) {
+        const ActiveIbEntry& e = active[tmp_amo_entries_[k].second];
+        lp_sum += e.bool_lp;
+        rhs += ToDouble(e.diff) * e.bool_lp;
+      }
+      if (lp_sum <= kCliqueSumTolerance && rhs > best_rhs) {
+        best_rhs = rhs;
+        best_start = start;
+        best_end = end;
+      }
+    }
+    start = end;
+  }
+
+  const double var_slack_base = lp_values[var] - ToDouble(lb);
+  if (best_start == -1 || var_slack_base - best_rhs >= -kViolationTolerance) {
+    return;
+  }
+
+  // Emit sum_{i in best_group} diff_i * l_i - var <= -lb.
+  absl::int128 ub = -absl::int128(lb.value());
+  tmp_cut_terms_.clear();
+  tmp_cut_terms_.push_back({PositiveVariable(var), VariableIsPositive(var)
+                                                       ? IntegerValue(-1)
+                                                       : IntegerValue(1)});
+  for (int k = best_start; k < best_end; ++k) {
+    const ActiveIbEntry& e = active[tmp_amo_entries_[k].second];
+    const IntegerVariable pos_var = PositiveVariable(e.literal_view);
+    if (VariableIsPositive(e.literal_view)) {
+      tmp_cut_terms_.push_back({pos_var, e.diff});
+    } else {
+      tmp_cut_terms_.push_back({pos_var, -e.diff});
+      ub -= absl::int128(e.diff.value());
+    }
+  }
+  if (ub < absl::int128(kMinIntegerValue.value()) ||
+      ub > absl::int128(kMaxIntegerValue.value())) {
+    return;
+  }
+  LinearConstraint ib_cut;
+  ib_cut.lb = kMinIntegerValue;
+  ib_cut.ub = IntegerValue(static_cast<int64_t>(ub));
+  if (!MergePositiveVariableTermsAndCheckForOverflow(&tmp_cut_terms_,
+                                                     &ib_cut)) {
+    return;
+  }
+  if (ib_cut.num_terms == 0) return;
+  if (PossibleOverflow(*integer_trail_, ib_cut)) return;
+  amo_ib_cut_pool_.AddCut(std::move(ib_cut), "IB_AMO", lp_values);
+}
+
 ImpliedBoundsProcessor::BestImpliedBoundInfo
 ImpliedBoundsProcessor::GetCachedImpliedBoundInfo(IntegerVariable var) const {
-  auto it = cache_.find(var);
-  if (it != cache_.end()) {
-    BestImpliedBoundInfo result = it->second;
+  if (var >= 0 && var < is_cached_.size() && is_cached_[var]) {
+    BestImpliedBoundInfo result = cache_[var];
     if (result.bool_var == kNoIntegerVariable) return BestImpliedBoundInfo();
     if (integer_trail_->IsFixed(result.bool_var)) return BestImpliedBoundInfo();
     return result;
@@ -2327,11 +3358,26 @@ ImpliedBoundsProcessor::BestImpliedBoundInfo
 ImpliedBoundsProcessor::ComputeBestImpliedBound(
     IntegerVariable var,
     const util_intops::StrongVector<IntegerVariable, double>& lp_values) {
-  auto it = cache_.find(var);
-  if (it != cache_.end()) return it->second;
+  if (var >= 0 && var < is_cached_.size() && is_cached_[var]) {
+    return cache_[var];
+  }
   BestImpliedBoundInfo result;
   double result_slack_lp_value = std::numeric_limits<double>::infinity();
   const IntegerValue lb = integer_trail_->LevelZeroLowerBound(var);
+  const IntegerVariable lp_vars_size = lp_vars_.size();
+  const auto lp_vars_view = lp_vars_.const_view();
+  constexpr int64_t kMaxAmoIbWorkPerCall = 1'000'000;
+  const bool collect_for_amo =
+      implications_ != nullptr && implications_->HasAtMostOnes() &&
+      integer_encoder_ != nullptr &&
+      (trail_ == nullptr || trail_->CurrentDecisionLevel() == 0) &&
+      amo_ib_work_in_call_ < kMaxAmoIbWorkPerCall;
+  IntegerValue max_diff(0);
+  double sum_lp = 0.0;
+  double sum_diff_lp = 0.0;
+  if (collect_for_amo) {
+    tmp_active_entries_.clear();
+  }
   for (const ImpliedBoundEntry& entry :
        implied_bounds_->GetImpliedBounds(var)) {
     // Only process entries with a Boolean variable currently part of the LP
@@ -2339,20 +3385,29 @@ ImpliedBoundsProcessor::ComputeBestImpliedBound(
     //
     // TODO(user): the more we use cuts, the less it makes sense to have a
     // lot of small independent LPs.
-    if (!lp_vars_.contains(PositiveVariable(entry.literal_view))) {
+    const IntegerVariable pos_var = PositiveVariable(entry.literal_view);
+    if (pos_var >= lp_vars_size || !lp_vars_view[pos_var]) {
       continue;
     }
+    if (integer_trail_->IsFixedAtLevelZero(pos_var)) continue;
 
     // The equation is X = lb + diff * Bool + Slack where Bool is in [0, 1]
     // and slack in [0, ub - lb].
     const IntegerValue diff = entry.lower_bound - lb;
     CHECK_GE(diff, 0);
-    const double bool_lp_value =
-        VariableIsPositive(entry.literal_view)
-            ? lp_values[entry.literal_view]
-            : 1.0 - lp_values[PositiveVariable(entry.literal_view)];
+    const double bool_lp_value = VariableIsPositive(entry.literal_view)
+                                     ? lp_values[entry.literal_view]
+                                     : 1.0 - lp_values[pos_var];
     const double slack_lp_value =
         lp_values[var] - ToDouble(lb) - bool_lp_value * ToDouble(diff);
+
+    if (collect_for_amo && diff > 0 && bool_lp_value > 1e-6) {
+      if (diff > max_diff) max_diff = diff;
+      sum_lp += bool_lp_value;
+      sum_diff_lp += ToDouble(diff) * bool_lp_value;
+      tmp_active_entries_.push_back(
+          {Literal(kNoLiteralIndex), entry.literal_view, diff, bool_lp_value});
+    }
 
     // If the implied bound equation is not respected, we just add it
     // to implied_bound_cuts, and skip the entry for now.
@@ -2367,7 +3422,7 @@ ImpliedBoundsProcessor::ComputeBestImpliedBound(
         ib_cut.ub = -lb;
       } else {
         // X >= -Indicator * (bound - lb) + bound
-        terms.push_back({PositiveVariable(entry.literal_view), -diff});
+        terms.push_back({pos_var, -diff});
         terms.push_back({var, IntegerValue(-1)});
         ib_cut.ub = -entry.lower_bound;
       }
@@ -2388,23 +3443,73 @@ ImpliedBoundsProcessor::ComputeBestImpliedBound(
       result.bool_var = entry.literal_view;
     }
   }
+  if (collect_for_amo && tmp_active_entries_.size() >= 2) {
+    // Any AMO subset G with sum_{i in G} lp(l_i) <= 1 + 1e-4 satisfies
+    // sum_{i in G} diff_i * lp(l_i) <= min(sum_diff_lp, max_diff * min(1+1e-4,
+    // sum_lp)). Skip AMO lookup if even this upper bound cannot violate var >=
+    // lb + rhs.
+    const double upper_bound = std::min(
+        sum_diff_lp, ToDouble(max_diff) * std::min(1.0 + 1e-4, sum_lp));
+    if (lp_values[var] - ToDouble(lb) - upper_bound < -1e-4) {
+      SeparateAmoImpliedBoundCuts(var, lb, lp_values);
+    }
+  }
+  if (var >= cache_.size()) {
+    cache_.resize(std::max<int>(var.value() + 1, 2 * cache_.size()));
+  }
+  if (var >= is_cached_.size()) {
+    is_cached_.Resize(IntegerVariable(
+        std::max<int>(var.value() + 1, 2 * is_cached_.size().value())));
+  }
   cache_[var] = result;
+  is_cached_.Set(var);
   return result;
 }
 
 void ImpliedBoundsProcessor::RecomputeCacheAndSeparateSomeImpliedBoundCuts(
+    absl::Span<const IntegerVariable> lp_vars,
     const util_intops::StrongVector<IntegerVariable, double>& lp_values) {
-  cache_.clear();
+  amo_ib_work_in_call_ = 0;
+  ib_cut_pool_.Clear();
+  amo_ib_cut_pool_.Clear();
+  if (cache_.size() < lp_values.size()) {
+    cache_.resize(lp_values.size());
+  }
+  is_cached_.ClearAndResize(IntegerVariable(lp_values.size()));
+  lp_vars_.ClearAndResize(IntegerVariable(lp_values.size()));
+  for (const IntegerVariable var : lp_vars) {
+    const IntegerVariable pos_var = PositiveVariable(var);
+    if (pos_var >= 0 && pos_var < lp_vars_.size()) {
+      lp_vars_.Set(pos_var);
+    }
+  }
+  if (2 * lp_vars.size() <
+      implied_bounds_->VariablesWithImpliedBounds().size()) {
+    for (const IntegerVariable var : lp_vars) {
+      const IntegerVariable pos_var = PositiveVariable(var);
+      if (pos_var < 0 || pos_var >= lp_values.size()) continue;
+      if (implied_bounds_->HasImpliedBounds(pos_var)) {
+        ComputeBestImpliedBound(pos_var, lp_values);
+      }
+      const IntegerVariable neg_var = NegationOf(pos_var);
+      if (neg_var < lp_values.size() &&
+          implied_bounds_->HasImpliedBounds(neg_var)) {
+        ComputeBestImpliedBound(neg_var, lp_values);
+      }
+    }
+    return;
+  }
   for (const IntegerVariable var :
        implied_bounds_->VariablesWithImpliedBounds()) {
-    if (!lp_vars_.contains(PositiveVariable(var))) continue;
+    if (var >= lp_values.size() || !HasLpVariable(PositiveVariable(var))) {
+      continue;
+    }
     ComputeBestImpliedBound(var, lp_values);
   }
 }
 
 bool ImpliedBoundsProcessor::DecomposeWithImpliedLowerBound(
-    const CutTerm& term, IntegerValue factor_t, CutTerm& bool_term,
-    CutTerm& slack_term) {
+    const CutTerm& term, CutTerm& bool_term, CutTerm& slack_term) {
   // We only want to expand non-Boolean and non-slack terms!
   if (term.bound_diff <= 1) return false;
   if (!term.IsSimple()) return false;
@@ -2429,14 +3534,17 @@ bool ImpliedBoundsProcessor::DecomposeWithImpliedLowerBound(
   // TODO(user): Only do it if coeff_b > 0 ? But again we could still merge
   // B with an existing Boolean for a better cut even if coeff_b == 0.
   if (term.cached_implied_lb < 0) return false;
+  if (term.expr_offset.value() == kint64min) return false;
   const BestImpliedBoundInfo info = cached_data_[term.cached_implied_lb];
   const IntegerValue lb = -term.expr_offset;
-  const IntegerValue bound_diff = info.implied_bound - lb;
+  IntegerValue bound_diff = term.expr_offset;
+  if (!AddTo(info.implied_bound, &bound_diff)) return false;
   if (bound_diff <= 0) return false;
-  if (ProdOverflow(factor_t, CapProdI(term.coeff, bound_diff))) return false;
 
   // We have X/-X = info.diff * Boolean + slack.
-  bool_term.coeff = term.coeff * bound_diff;
+  if (MulIntoOverflow(term.coeff, bound_diff, &bool_term.coeff)) {
+    return false;
+  }
   bool_term.expr_vars[0] = PositiveVariable(info.bool_var);
   bool_term.expr_coeffs[1] = 0;
   bool_term.bound_diff = IntegerValue(1);
@@ -2457,8 +3565,15 @@ bool ImpliedBoundsProcessor::DecomposeWithImpliedLowerBound(
   slack_term.expr_coeffs[0] = term.expr_coeffs[0];
   slack_term.expr_vars[1] = bool_term.expr_vars[0];
   slack_term.expr_coeffs[1] = -bound_diff * bool_term.expr_coeffs[0];
-  slack_term.expr_offset =
-      term.expr_offset - bound_diff * bool_term.expr_offset;
+  slack_term.expr_offset = term.expr_offset;
+  if (!AddProductTo(-bound_diff, bool_term.expr_offset,
+                    &slack_term.expr_offset)) {
+    return false;
+  }
+  IntegerValue comp_offset = -slack_term.expr_offset;
+  if (!AddTo(term.bound_diff, &comp_offset)) {
+    return false;
+  }
 
   slack_term.lp_value = info.SlackLpValue(lb);
   slack_term.coeff = term.coeff;
@@ -2473,19 +3588,19 @@ bool ImpliedBoundsProcessor::DecomposeWithImpliedLowerBound(
 // - (diff - X) = -diff.(1 -(1- B)) - slack
 // X = diff.(1 - B) - slack;
 bool ImpliedBoundsProcessor::DecomposeWithImpliedUpperBound(
-    const CutTerm& term, IntegerValue factor_t, CutTerm& bool_term,
-    CutTerm& slack_term) {
+    const CutTerm& term, CutTerm& bool_term, CutTerm& slack_term) {
   absl::int128 unused = 0;
   CutTerm complement = term;
   complement.Complement(&unused);
-  if (!DecomposeWithImpliedLowerBound(complement, factor_t, bool_term,
-                                      slack_term)) {
+  if (!DecomposeWithImpliedLowerBound(complement, bool_term, slack_term)) {
     return false;
   }
   // This is required not to have a constant term which might mess up our cut
   // heuristics.
-  if (IntTypeAbs(bool_term.coeff) !=
-      CapProdI(IntTypeAbs(term.bound_diff), IntTypeAbs(term.coeff))) {
+  IntegerValue expected_abs_coeff;
+  if (MulIntoOverflow(IntTypeAbs(term.bound_diff), IntTypeAbs(term.coeff),
+                      &expected_abs_coeff) ||
+      IntTypeAbs(bool_term.coeff) != expected_abs_coeff) {
     return false;
   }
   bool_term.Complement(&unused);
@@ -2494,8 +3609,8 @@ bool ImpliedBoundsProcessor::DecomposeWithImpliedUpperBound(
 }
 
 std::tuple<int, int, int> ImpliedBoundsProcessor::PostprocessWithImpliedBound(
-    const std::function<IntegerValue(IntegerValue)>& f, IntegerValue factor_t,
-    CutData* cut) {
+    const std::function<IntegerValue(IntegerValue)>& f, CutData* cut,
+    IntegerValue max_safe_coeff) {
   int num_applied_lb = 0;
   int num_applied_ub = 0;
 
@@ -2508,12 +3623,17 @@ std::tuple<int, int, int> ImpliedBoundsProcessor::PostprocessWithImpliedBound(
   for (CutTerm& term : cut->terms) {
     if (term.bound_diff <= 1) continue;
     if (!term.IsSimple()) continue;
+    if (term.coeff.value() == kint64min ||
+        IntTypeAbs(term.coeff) > max_safe_coeff) {
+      continue;
+    }
 
     // Score is just the final lp value.
     // Higher is better since it is a <= constraint.
     double base_score;
     bool expand = false;
-    if (DecomposeWithImpliedLowerBound(term, factor_t, bool_term, slack_term)) {
+    if (DecomposeWithImpliedLowerBound(term, bool_term, slack_term) &&
+        IntTypeAbs(bool_term.coeff) <= max_safe_coeff) {
       // This side is always good.
       //   c.X = c.d.B + c.S
       // applying f to the result we have f(c.d).B + f(c).[X - d.B]
@@ -2546,8 +3666,8 @@ std::tuple<int, int, int> ImpliedBoundsProcessor::PostprocessWithImpliedBound(
     // will always increase the violation. So we could potentially do it
     // before our divisor selection heuristic. But the norm of the final cut
     // will increase too.
-    if (DecomposeWithImpliedUpperBound(term, factor_t, ub_bool_term,
-                                       ub_slack_term)) {
+    if (DecomposeWithImpliedUpperBound(term, ub_bool_term, ub_slack_term) &&
+        IntTypeAbs(ub_bool_term.coeff) <= max_safe_coeff) {
       const double score =
           AsDouble(f(ub_bool_term.coeff)) * ub_bool_term.lp_value +
           AsDouble(f(ub_slack_term.coeff)) * ub_slack_term.lp_value;
@@ -2568,18 +3688,18 @@ std::tuple<int, int, int> ImpliedBoundsProcessor::PostprocessWithImpliedBound(
     }
   }
 
-  const int num_merges = cut_builder_.AddOrMergeBooleanTerms(
-      absl::MakeSpan(tmp_terms_), factor_t, cut);
+  const int num_merges =
+      cut_builder_.AddOrMergeBooleanTerms(absl::MakeSpan(tmp_terms_), cut);
 
   return {num_applied_lb, num_applied_ub, num_merges};
 }
 
 bool ImpliedBoundsProcessor::TryToExpandWithLowerImpliedbound(
-    IntegerValue factor_t, bool complement, CutTerm* term, absl::int128* rhs,
+    bool complement, CutTerm* term, absl::int128* rhs,
     std::vector<CutTerm>* new_bool_terms) {
   CutTerm bool_term;
   CutTerm slack_term;
-  if (!DecomposeWithImpliedLowerBound(*term, factor_t, bool_term, slack_term)) {
+  if (!DecomposeWithImpliedLowerBound(*term, bool_term, slack_term)) {
     return false;
   }
 
@@ -2600,6 +3720,36 @@ bool ImpliedBoundsProcessor::TryToExpandWithLowerImpliedbound(
   *term = slack_term;
   new_bool_terms->push_back(bool_term);
   return true;
+}
+
+bool ImpliedBoundsProcessor::TryToExpandWithImpliedBound(
+    bool try_tight_upper_ib, bool complement, CutTerm* term, absl::int128* rhs,
+    std::vector<CutTerm>* new_bool_terms) {
+  CutTerm ub_bool_term;
+  CutTerm ub_slack_term;
+  if (try_tight_upper_ib && term->coeff > 0 && term->HasRelevantLpValue() &&
+      DecomposeWithImpliedUpperBound(*term, ub_bool_term, ub_slack_term)) {
+    CutTerm lb_bool_term;
+    CutTerm lb_slack_term;
+    const bool has_lb =
+        DecomposeWithImpliedLowerBound(*term, lb_bool_term, lb_slack_term);
+    if (!ub_slack_term.HasRelevantLpValue() &&
+        (!has_lb || ub_slack_term.lp_value + 1e-4 < lb_slack_term.lp_value)) {
+      if (complement && ub_bool_term.lp_value > 0.5) {
+        ub_bool_term.Complement(rhs);
+      }
+      *term = ub_slack_term;
+      new_bool_terms->push_back(ub_bool_term);
+      return true;
+    }
+    if (has_lb && ub_slack_term.lp_value + 1e-2 < lb_slack_term.lp_value) {
+      // Keep term simple so PostprocessWithImpliedBound() can compare upper vs
+      // lower implied bounds once f() is known.
+      return false;
+    }
+  }
+  return TryToExpandWithLowerImpliedbound(complement, term, rhs,
+                                          new_bool_terms);
 }
 
 bool ImpliedBoundsProcessor::CacheDataForCut(IntegerVariable first_slack,
@@ -2631,6 +3781,37 @@ bool ImpliedBoundsProcessor::CacheDataForCut(IntegerVariable first_slack,
   }
 
   return !cached_data_.empty();
+}
+
+IntegerValue ImpliedBoundsProcessor::ImpliedRoundedUpValue(
+    const CutTerm& term) const {
+  double rounded = std::ceil(term.lp_value - 1e-6);
+  if (term.IsSimple()) {
+    if (term.cached_implied_lb >= 0) {
+      const BestImpliedBoundInfo& lb_info =
+          cached_data_[term.cached_implied_lb];
+      const IntegerValue d_lb =
+          CapAddI(lb_info.implied_bound, term.expr_offset);
+      if (d_lb > 0 && lb_info.bool_lp_value > 1e-6) {
+        rounded = std::max(
+            rounded,
+            std::ceil(term.lp_value +
+                      ToDouble(d_lb) * (1.0 - lb_info.bool_lp_value) - 1e-6));
+      }
+    }
+    if (term.cached_implied_ub >= 0) {
+      const BestImpliedBoundInfo& ub_info =
+          cached_data_[term.cached_implied_ub];
+      const IntegerValue d_ub = CapSubI(
+          ub_info.implied_bound, CapSubI(term.expr_offset, term.bound_diff));
+      if (d_ub > 0 && ub_info.bool_lp_value < 1.0 - 1e-6) {
+        rounded = std::max(
+            rounded, std::ceil(term.lp_value +
+                               ToDouble(d_ub) * ub_info.bool_lp_value - 1e-6));
+      }
+    }
+  }
+  return ClampRoundedDoubleToBound(rounded, term.bound_diff);
 }
 
 void SumOfAllDiffLowerBounder::Clear() {
@@ -2667,10 +3848,13 @@ IntegerValue SumOfAllDiffLowerBounder::SumOfMinDomainValues() {
   int count = 0;
   IntegerValue sum = 0;
   for (const IntegerValue value : min_values_) {
-    sum = CapAddI(sum, value);
-    if (++count >= expr_mins_.size()) return sum;
+    // Returns no bound on overflow.
+    if (AddIntoOverflow(value.value(), sum.mutable_value())) {
+      return kMinIntegerValue;
+    }
+    if (++count >= expr_mins_.size()) break;
   }
-  return sum;
+  return std::max(sum, kMinIntegerValue);
 }
 
 IntegerValue SumOfAllDiffLowerBounder::SumOfDifferentMins() {
@@ -2680,9 +3864,12 @@ IntegerValue SumOfAllDiffLowerBounder::SumOfDifferentMins() {
   for (const IntegerValue value : expr_mins_) {
     // Make sure values are different.
     tmp_value = std::max(tmp_value + 1, value);
-    result += tmp_value;
+    // Returns no bound on overflow.
+    if (AddIntoOverflow(tmp_value.value(), result.mutable_value())) {
+      return kMinIntegerValue;
+    }
   }
-  return result;
+  return std::max(result, kMinIntegerValue);
 }
 
 IntegerValue SumOfAllDiffLowerBounder::GetBestLowerBound(std::string& suffix) {
@@ -2745,9 +3932,12 @@ void TryToGenerateAllDiffCut(
       for (AffineExpression expr : current_set_exprs) {
         cut.AddTerm(expr, IntegerValue(1));
       }
-      top_n_cuts.AddCut(cut.Build(),
-                        absl::StrCat("AllDiff_", min_suffix, max_suffix),
-                        lp_values);
+      LinearConstraint ct;
+      if (cut.BuildIntoConstraintAndCheckOverflow(&ct)) {
+        top_n_cuts.AddCut(std::move(ct),
+                          absl::StrCat("AllDiff_", min_suffix, max_suffix),
+                          lp_values);
+      }
 
       // NOTE: We can extend the current set but it is more helpful to generate
       // the cut on a different set of variables so we reset the counters.
@@ -2791,12 +3981,13 @@ CutGenerator CreateAllDifferentCutGenerator(
           sorted_exprs.push_back(std::make_pair(expr.LpValue(lp_values), expr));
         }
 
-        TopNCuts top_n_cuts(5);
         std::sort(sorted_exprs.begin(), sorted_exprs.end(),
                   [](std::pair<double, AffineExpression>& a,
                      const std::pair<double, AffineExpression>& b) {
                     return a.first < b.first;
                   });
+
+        TopNCuts top_n_cuts(5);
         TryToGenerateAllDiffCut(sorted_exprs, *integer_trail, lp_values,
                                 top_n_cuts, model);
         // Other direction.
@@ -2827,7 +4018,9 @@ IntegerValue MaxCornerDifference(const IntegerVariable var,
 //                     = max corner difference for variable i,
 //                       target expr I(i), max expr k.
 // The coefficient of zk is Sum(i=1..n)(MPlusCoefficient_ki) + bk
-IntegerValue MPlusCoefficient(
+//
+// Returns nullopt if the computation overflows.
+std::optional<IntegerValue> MPlusCoefficient(
     absl::Span<const IntegerVariable> x_vars,
     absl::Span<const LinearExpression> exprs,
     const util_intops::StrongVector<IntegerVariable, int>& variable_partition,
@@ -2838,9 +4031,12 @@ IntegerValue MPlusCoefficient(
   for (const IntegerVariable var : x_vars) {
     const int target_index = variable_partition[var];
     if (max_index != target_index) {
-      coeff += MaxCornerDifference(
+      const IntegerValue corner_diff = MaxCornerDifference(
           var, GetCoefficientOfPositiveVar(var, exprs[target_index]),
           GetCoefficientOfPositiveVar(var, exprs[max_index]), integer_trail);
+      if (!AddTo(corner_diff, &coeff)) {
+        return std::nullopt;
+      }
     }
   }
   return coeff;
@@ -2879,7 +4075,8 @@ CutGenerator CreateLinMaxCutGenerator(const IntegerVariable target,
                                       Model* model) {
   CutGenerator result;
   std::vector<IntegerVariable> x_vars;
-  result.vars = {target};
+  result.vars.reserve(1 + exprs.size());
+  result.vars.push_back(PositiveVariable(target));
   const int num_exprs = exprs.size();
   for (int i = 0; i < num_exprs; ++i) {
     result.vars.push_back(z_vars[i]);
@@ -2933,15 +4130,19 @@ CutGenerator CreateLinMaxCutGenerator(const IntegerVariable target,
         }
         for (int expr_index = 0; expr_index < num_exprs; ++expr_index) {
           const IntegerVariable z_var = z_vars[expr_index];
-          const IntegerValue z_coeff = MPlusCoefficient(
+          const std::optional<IntegerValue> z_coeff = MPlusCoefficient(
               x_vars, exprs, variable_partition, expr_index, *integer_trail);
-          if (z_coeff != IntegerValue(0)) {
-            cut.AddTerm(z_var, z_coeff);
+          if (!z_coeff.has_value()) return true;
+          if (*z_coeff != IntegerValue(0)) {
+            cut.AddTerm(z_var, *z_coeff);
           }
-          violation -= ToDouble(z_coeff) * lp_values[z_var];
+          violation -= ToDouble(*z_coeff) * lp_values[z_var];
         }
         if (violation > 1e-2) {
-          manager->AddCut(cut.Build(), "LinMax");
+          LinearConstraint ct;
+          if (cut.BuildIntoConstraintAndCheckOverflow(&ct)) {
+            manager->AddCut(std::move(ct), "LinMax");
+          }
         }
         return true;
       };
@@ -2981,35 +4182,39 @@ bool BuildMaxAffineUpConstraint(
   // -delta_y * var + delta_x * target <= delta_x * y_at_min - delta_y * x_min
   //
   // Checks the rhs for overflows.
-  if (ProdOverflow(delta_x, y_at_min) || ProdOverflow(delta_x, y_at_max) ||
-      ProdOverflow(delta_y, x_min) || ProdOverflow(delta_y, x_max)) {
+  if (ProdOverflow(delta_x, y_at_max) || ProdOverflow(delta_y, x_max)) {
+    return false;
+  }
+  IntegerValue rhs = 0;
+  if (!AddProductTo(delta_x, y_at_min, &rhs) ||
+      !AddProductTo(delta_y, -x_min, &rhs)) {
     return false;
   }
 
   // Checks target * delta_x for overflow.
-  int64_t abs_magnitude = std::abs(target.offset.value());
+  IntegerValue abs_magnitude = IntTypeAbs(target.offset);
   for (int i = 0; i < target.vars.size(); ++i) {
     const IntegerVariable var = target.vars[i];
     const IntegerValue var_min = integer_trail->LevelZeroLowerBound(var);
     const IntegerValue var_max = integer_trail->LevelZeroUpperBound(var);
-    abs_magnitude = CapAdd(
-        CapProd(std::max(std::abs(var_min.value()), std::abs(var_max.value())),
-                std::abs(target.coeffs[i].value())),
-        abs_magnitude);
+    if (!AddProductTo(std::max(IntTypeAbs(var_min), IntTypeAbs(var_max)),
+                      IntTypeAbs(target.coeffs[i]), &abs_magnitude)) {
+      return false;
+    }
   }
-  if (AtMinOrMaxInt64(abs_magnitude) ||
-      AtMinOrMaxInt64(CapProd(abs_magnitude, delta_x.value()))) {
+  if (ProdOverflow(abs_magnitude, delta_x)) {
     return false;
   }
 
-  builder->ResetBounds(kMinIntegerValue, delta_x * y_at_min - delta_y * x_min);
+  builder->ResetBounds(kMinIntegerValue, rhs);
   builder->AddLinearExpression(target, delta_x);
   builder->AddTerm(var, -delta_y);
 
   // Prevent creating constraints that can overflow.
-  if (!ValidateLinearConstraintForOverflow(builder->Build(), *integer_trail)) {
-    VLOG(2) << "Linear constraint can cause overflow: " << builder->Build();
-
+  LinearConstraint ct;
+  if (!builder->BuildIntoConstraintAndCheckOverflow(&ct)) return false;
+  if (!ValidateLinearConstraintForOverflow(ct, *integer_trail)) {
+    VLOG(2) << "Linear constraint can cause overflow: " << ct;
     return false;
   }
 
@@ -3050,17 +4255,24 @@ CutGenerator CreateCliqueCutGenerator(
   absl::flat_hash_map<LiteralIndex, IntegerVariable> negative_map;
   auto* integer_trail = model->GetOrCreate<IntegerTrail>();
   auto* encoder = model->GetOrCreate<IntegerEncoder>();
-  for (const IntegerVariable var : base_variables) {
-    if (integer_trail->LowerBound(var) != IntegerValue(0)) continue;
-    if (integer_trail->UpperBound(var) != IntegerValue(1)) continue;
-    const LiteralIndex literal_index = encoder->GetAssociatedLiteral(
-        IntegerLiteral::GreaterOrEqual(var, IntegerValue(1)));
-    if (literal_index != kNoLiteralIndex) {
-      variables.push_back(var);
-      literals.push_back(Literal(literal_index));
-      positive_map[literal_index] = var;
-      negative_map[Literal(literal_index).NegatedIndex()] = var;
+  TimeLimit* time_limit = model->GetOrCreate<TimeLimit>();
+  {
+    DeterministicTimer<{.scale = 3.7e-07}> timer(time_limit);
+    uint64_t work_done = 0;
+    for (const IntegerVariable var : base_variables) {
+      if (integer_trail->LowerBound(var) != IntegerValue(0)) continue;
+      if (integer_trail->UpperBound(var) != IntegerValue(1)) continue;
+      ++work_done;
+      const LiteralIndex literal_index = encoder->GetAssociatedLiteral(
+          IntegerLiteral::GreaterOrEqual(var, IntegerValue(1)));
+      if (literal_index != kNoLiteralIndex) {
+        variables.push_back(var);
+        literals.push_back(Literal(literal_index));
+        positive_map[literal_index] = var;
+        negative_map[Literal(literal_index).NegatedIndex()] = var;
+      }
     }
+    timer.Advance(work_done);
   }
   CutGenerator result;
   result.vars = variables;

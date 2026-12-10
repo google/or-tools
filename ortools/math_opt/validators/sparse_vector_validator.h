@@ -13,7 +13,8 @@
 
 #ifndef ORTOOLS_MATH_OPT_VALIDATORS_SPARSE_VECTOR_VALIDATOR_H_
 #define ORTOOLS_MATH_OPT_VALIDATORS_SPARSE_VECTOR_VALIDATOR_H_
-#include <type_traits>
+
+#include <concepts>
 
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
@@ -37,16 +38,16 @@ absl::Status CheckIdsAndValuesSize(const SparseVectorView<T>& vector_view,
   return absl::OkStatus();
 }
 
-template <typename T,
-          typename = std::enable_if_t<!std::is_floating_point<T>::value>>
+template <typename T>
+  requires(!std::floating_point<T>)
 absl::Status CheckValues(const SparseVectorView<T>& vector_view,
                          absl::string_view value_name = "values") {
   ABSL_RETURN_IF_ERROR(CheckIdsAndValuesSize(vector_view, value_name));
   return absl::OkStatus();
 }
 
-template <typename T,
-          typename = std::enable_if_t<!std::is_floating_point<T>::value>>
+template <typename T>
+  requires(!std::floating_point<T>)
 absl::Status CheckIdsAndValues(const SparseVectorView<T>& vector_view,
                                absl::string_view value_name = "values") {
   ABSL_RETURN_IF_ERROR(CheckIdsRangeAndStrictlyIncreasing(vector_view.ids()));
@@ -54,8 +55,8 @@ absl::Status CheckIdsAndValues(const SparseVectorView<T>& vector_view,
   return absl::OkStatus();
 }
 
-template <typename T,
-          typename = std::enable_if_t<std::is_floating_point<T>::value>>
+template <typename T>
+  requires(std::floating_point<T>)
 absl::Status CheckValues(const SparseVectorView<T>& vector_view,
                          const DoubleOptions& options,
                          absl::string_view value_name = "values") {
@@ -68,8 +69,8 @@ absl::Status CheckValues(const SparseVectorView<T>& vector_view,
   return absl::OkStatus();
 }
 
-template <typename T,
-          typename = std::enable_if_t<std::is_floating_point<T>::value>>
+template <typename T>
+  requires(std::floating_point<T>)
 absl::Status CheckIdsAndValues(const SparseVectorView<T>& vector_view,
                                const DoubleOptions& options,
                                absl::string_view value_name = "values") {

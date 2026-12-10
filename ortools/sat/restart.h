@@ -14,6 +14,8 @@
 #ifndef ORTOOLS_SAT_RESTART_H_
 #define ORTOOLS_SAT_RESTART_H_
 
+#include <bit>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -21,7 +23,6 @@
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_decision.h"
 #include "ortools/sat/sat_parameters.pb.h"
-#include "ortools/util/bitset.h"
 #include "ortools/util/running_stat.h"
 
 namespace operations_research {
@@ -90,15 +91,11 @@ class RestartPolicy {
 //   {1, 1, 2, 1, 1, 2, 4, 1, 1, 2, 1, 1, 2, 4, 8, ...}
 inline int SUniv(int i) {
   DCHECK_GT(i, 0);
-  while (i > 2) {
-    const int most_significant_bit_position =
-        MostSignificantBitPosition64(i + 1);
-    if ((1 << most_significant_bit_position) == i + 1) {
-      return 1 << (most_significant_bit_position - 1);
-    }
-    i -= (1 << most_significant_bit_position) - 1;
+  uint32_t n = static_cast<uint32_t>(i);
+  while (!std::has_single_bit(n + 1)) {
+    n -= std::bit_floor(n + 1) - 1;
   }
-  return 1;
+  return static_cast<int>((n + 1) / 2);
 }
 
 }  // namespace sat

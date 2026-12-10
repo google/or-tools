@@ -23,7 +23,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
@@ -101,16 +100,16 @@ struct LinearConstraint {
   // re-allocate if the size is different to always be tight in memory.
   void resize(int size) {
     if (size == num_terms) return;
-    IntegerVariable* tmp_vars = new IntegerVariable[size];
-    IntegerValue* tmp_coeffs = new IntegerValue[size];
+    auto tmp_vars = std::make_unique_for_overwrite<IntegerVariable[]>(size);
+    auto tmp_coeffs = std::make_unique_for_overwrite<IntegerValue[]>(size);
     const int to_copy = std::min(size, num_terms);
     if (to_copy > 0) {
-      memcpy(tmp_vars, vars.get(), sizeof(IntegerVariable) * to_copy);
-      memcpy(tmp_coeffs, coeffs.get(), sizeof(IntegerValue) * to_copy);
+      memcpy(tmp_vars.get(), vars.get(), sizeof(IntegerVariable) * to_copy);
+      memcpy(tmp_coeffs.get(), coeffs.get(), sizeof(IntegerValue) * to_copy);
     }
     num_terms = size;
-    vars.reset(tmp_vars);
-    coeffs.reset(tmp_coeffs);
+    vars = std::move(tmp_vars);
+    coeffs = std::move(tmp_coeffs);
   }
 
   std::string DebugString() const {
@@ -274,13 +273,13 @@ class LinearConstraintBuilder {
   // exactly_one relation.
   // It returns false if one literal does not have an integer view, as it
   // actually calls AddLiteralTerm().
-  ABSL_MUST_USE_RESULT bool AddDecomposedProduct(
+  [[nodiscard]] bool AddDecomposedProduct(
       absl::Span<const LiteralValueValue> product);
 
   // Add literal * coeff to the constraint. Returns false and does nothing if
   // the given literal didn't have an integer view.
-  ABSL_MUST_USE_RESULT bool AddLiteralTerm(
-      Literal lit, IntegerValue coeff = IntegerValue(1));
+  [[nodiscard]] bool AddLiteralTerm(Literal lit,
+                                    IntegerValue coeff = IntegerValue(1));
 
   // Add an under linearization of the product of two affine expressions.
   // If at least one of them is fixed, then we add the exact product (which is
@@ -301,6 +300,7 @@ class LinearConstraintBuilder {
   // Clears all added terms and constants. Keeps the original bounds.
   void Clear() {
     offset_ = IntegerValue(0);
+    is_overflowing_ = false;
     terms_.clear();
   }
 
@@ -309,6 +309,8 @@ class LinearConstraintBuilder {
     lb_ = lb;
     ub_ = ub;
   }
+
+  bool IsOverflowing() const { return is_overflowing_; }
 
   // Builds and returns the corresponding constraint in a canonical form.
   // All the IntegerVariable will be positive and appear in increasing index
@@ -322,14 +324,17 @@ class LinearConstraintBuilder {
   LinearConstraint Build();
   LinearConstraint BuildConstraint(IntegerValue lb, IntegerValue ub);
 
-  // Similar to BuildConstraint() but make sure we don't overflow while we merge
+  // Similar to Build() / BuildConstraint() but makes sure no arithmetic
+  // overflow occurred while adding terms, shifting bounds by offset, or merging
   // terms referring to the same variables.
+  bool BuildIntoConstraintAndCheckOverflow(LinearConstraint* ct);
   bool BuildIntoConstraintAndCheckOverflow(IntegerValue lb, IntegerValue ub,
                                            LinearConstraint* ct);
 
   // Returns the linear expression part of the constraint only, without the
   // bounds.
   LinearExpression BuildExpression();
+  bool BuildIntoExpressionAndCheckOverflow(LinearExpression* expr);
 
   int NumTerms() const { return terms_.size(); }
 
@@ -339,6 +344,7 @@ class LinearConstraintBuilder {
   IntegerValue ub_;
 
   IntegerValue offset_ = IntegerValue(0);
+  bool is_overflowing_ = false;
 
   // Initially we push all AddTerm() here, and during Build() we merge terms
   // on the same variable.

@@ -191,13 +191,20 @@ bool EquivalenceSatSweeping::DoOneRound(
     return true;
   }
   clauses_.clear();
+  // Keep extracted binary clauses alive as long as `clauses_` holds spans
+  // referencing them, and clear `clauses_` on exit before they go out of scope.
+  std::deque<std::array<Literal, 2>> extracted_binary_clauses;
+  const absl::Cleanup clear_clauses = [this]() { clauses_.clear(); };
 
   struct ExtractedClausesHelper {
-    explicit ExtractedClausesHelper(
+    ExtractedClausesHelper(
         util_intops::StrongVector<ClauseIndex, absl::Span<const Literal>>&
             clauses_vec,
+        std::deque<std::array<Literal, 2>>& binary_clauses_vec,
         int clause_size_limit_var)
-        : clause_size_limit(clause_size_limit_var), clauses(clauses_vec) {}
+        : clause_size_limit(clause_size_limit_var),
+          binary_clauses(binary_clauses_vec),
+          clauses(clauses_vec) {}
     void AddBinaryClause(Literal a, Literal b) {
       binary_clauses.push_back({a, b});
       clauses.push_back(absl::MakeConstSpan(binary_clauses.back()));
@@ -210,7 +217,7 @@ bool EquivalenceSatSweeping::DoOneRound(
 
     int clause_size_limit;
     // Use a deque for pointer stability.
-    std::deque<std::array<Literal, 2>> binary_clauses;
+    std::deque<std::array<Literal, 2>>& binary_clauses;
     util_intops::StrongVector<ClauseIndex, absl::Span<const Literal>>& clauses;
   };
 
@@ -219,7 +226,8 @@ bool EquivalenceSatSweeping::DoOneRound(
   {
     DeterministicTimer<{.scale = 1.0e-7}> timer(global_time_limit_,
                                                 clause_manager_->num_clauses());
-    ExtractedClausesHelper helper(clauses_, max_num_boolean_variables_);
+    ExtractedClausesHelper helper(clauses_, extracted_binary_clauses,
+                                  max_num_boolean_variables_);
     if (!sat_solver_->ExtractClauses(&helper)) return false;
 
     if (clauses_.empty()) {
@@ -235,7 +243,7 @@ bool EquivalenceSatSweeping::DoOneRound(
   }
 
   TimeLimit sweep_time_limit;
-  sweep_time_limit.ChangeDeterministicLimit(1.0);
+  sweep_time_limit.ChangeDeterministicLimit(3.0);
   sweep_time_limit.MergeWithGlobalTimeLimit(global_time_limit_);
   std::vector<std::pair<Literal, Literal>> binary_clauses;
   std::vector<Literal> unary_clauses;

@@ -15,6 +15,8 @@
 #define ORTOOLS_SAT_CP_MODEL_CHECKER_H_
 
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,19 +28,32 @@
 namespace operations_research {
 namespace sat {
 
+// Selects which invariants ValidateCpModel() enforces.
+enum class CpModelValidationMode {
+  // User-supplied input model before presolve.
+  kInputModel,
+  // Presolved working model (tighter linear RHS bounds, intervals defined
+  // before constraints referencing them, etc.).
+  kPresolvedModel,
+  // Postsolve mapping model produced by presolve. Same as kPresolvedModel
+  // except that the sum-of-all-variable-domains check (needed only for int128
+  // LP/cut computation) is skipped.
+  kMappingModel,
+};
+
 // Verifies that the given model satisfies all the properties described in the
 // proto comments. Returns an empty string if it is the case, otherwise fails at
 // the first error and returns a human-readable description of the issue.
 //
-// The extra parameter is internal and mainly for debugging. After the problem
-// has been presolved, we have a stricter set of properties we want to enforce.
+// The mode parameter is internal and mainly for debugging.
 //
 // TODO(user): Add any needed overflow validation because we are far from
 // exhaustive. We could also run a small presolve that tightens variable bounds
 // before the overflow check to facilitate the lives of our users, but it is
 // some work to put in place.
-std::string ValidateCpModel(const CpModelProto& model,
-                            bool after_presolve = false);
+std::string ValidateCpModel(
+    const CpModelProto& model,
+    CpModelValidationMode mode = CpModelValidationMode::kInputModel);
 
 // Some validation (in particular the floating point objective) requires reading
 // parameters.
@@ -56,17 +71,40 @@ struct LinearOverflowChecker {
   // linear equation does not satisfy our overflow preconditions.
   bool AddTerm(int64_t coeff, int64_t min_domain, int64_t max_domain);
 
+  // Returns true if adding `offset` to the accumulated term sums stays in
+  // [-limit, limit].
+  bool CheckOffset(int64_t offset) const;
+
+  // Returns the contributions of coeff * X for X in [min_domain, max_domain]
+  // to sum_min and sum_max, or std::nullopt if the term alone does not satisfy
+  // our overflow preconditions. The contributions are respectively
+  // non-positive and non-negative.
+  static std::optional<std::pair<int64_t, int64_t>> TermContributions(
+      int64_t coeff, int64_t min_domain, int64_t max_domain);
+
+  // Returns true if `sum_min` and `sum_max` satisfy our overflow preconditions
+  // for `limit`. Note that this is monotonic: if it holds for some sums, it
+  // also holds for any smaller sum_max and any larger sum_min.
+  bool SumsAreValid() const;
+
   int64_t sum_min = 0;
   int64_t sum_max = 0;
+  int64_t limit = std::numeric_limits<int64_t>::max() / 2;
 };
 
 // Checks if a given linear expression can create overflow. If it doesn't, sets
 // `implied_domain` to a superset of the implied domain of the expression.
 // This is exposed to test new constraints created during the presolve.
+//
+// The terms, without the offset, must pass the LinearOverflowChecker with the
+// given `limit`, and the sum of the offset and of any subset of the terms
+// (possibly empty, in any order) must be in [-limit, limit]. In particular,
+// the offset and all the values of the expression are in this range.
 bool PossibleIntegerOverflow(
     const CpModelProto& model, absl::Span<const int> vars,
     absl::Span<const int64_t> coeffs, int64_t offset = 0,
-    std::pair<int64_t, int64_t>* implied_domain = nullptr);
+    std::pair<int64_t, int64_t>* implied_domain = nullptr,
+    int64_t limit = std::numeric_limits<int64_t>::max() / 2);
 
 // Verifies that the given variable assignment is a feasible solution of the
 // given model. The values vector should be in one-to-one correspondence with

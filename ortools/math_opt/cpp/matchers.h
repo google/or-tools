@@ -94,7 +94,6 @@
 #include <optional>
 #include <ostream>
 #include <string>
-#include <type_traits>
 #include <vector>
 
 #include "absl/container/flat_hash_map.h"
@@ -217,8 +216,6 @@ testing::Matcher<DualSolution> IsNear(
     DualSolution expected, double tolerance = kMatcherDefaultTolerance,
     bool allow_undetermined = false);
 
-testing::Matcher<Basis> BasisIs(const Basis& expected);
-
 ////////////////////////////////////////////////////////////////////////////////
 // Matchers for a Rays
 ////////////////////////////////////////////////////////////////////////////////
@@ -281,8 +278,6 @@ testing::Matcher<Termination> TerminationIsIgnoreDetail(
 testing::Matcher<ObjectiveBounds> ObjectiveBoundsNear(
     const ObjectiveBounds& expected,
     double tolerance = kMatcherDefaultTolerance);
-
-testing::Matcher<ProblemStatus> ProblemStatusIs(const ProblemStatus& expected);
 
 ////////////////////////////////////////////////////////////////////////////////
 // Matchers for a SolveResult
@@ -461,7 +456,8 @@ struct SolveResultMatcherOptions {
 //       - Not checked if options.check_rays=false
 //       - If options.first_solution_only is false, check the entire list of
 //         solutions matches in the same order.
-//   * The basis is not checked by default. If enabled, checked with BasisIs().
+//   * The basis is not checked by default. If enabled, checked for exact
+//     equality.
 //       - Enable with options.check_basis
 //
 // This function is symmetric in that:
@@ -502,7 +498,7 @@ testing::Matcher<ComputeInfeasibleSubsystemResult> IsUndetermined();
 // Checks that ComputeInfeasibleSubsystemResult.feasibility is kInfeasible and
 // that .infeasible_subsystem is not empty. If expected_is_minimal is set, test
 // that .is_minimal has the same value. If expected_infeasible_subsystem is set,
-// test that the resulting ModelSubset::Proto() are EqualsProto().
+// test that .infeasible_subsystem equals it.
 testing::Matcher<ComputeInfeasibleSubsystemResult> IsInfeasible(
     std::optional<bool> expected_is_minimal = std::nullopt,
     std::optional<ModelSubset> expected_infeasible_subsystem = std::nullopt);
@@ -522,13 +518,13 @@ void PrintTo(const PrimalSolution& primal_solution, std::ostream* os);
 void PrintTo(const DualSolution& dual_solution, std::ostream* os);
 void PrintTo(const PrimalRay& primal_ray, std::ostream* os);
 void PrintTo(const DualRay& dual_ray, std::ostream* os);
-void PrintTo(const Basis& basis, std::ostream* os);
 void PrintTo(const Solution& solution, std::ostream* os);
 void PrintTo(const SolveResult& result, std::ostream* os);
 
 // We do not want to rely on ::testing::internal::ContainerPrinter because we
 // want to sort the keys.
-template <typename K, typename V, typename = std::enable_if_t<is_key_type_v<K>>>
+template <typename K, typename V>
+  requires is_key_type_v<K>
 void PrintTo(const absl::flat_hash_map<K, V>& id_map, std::ostream* const os) {
   constexpr int kMaxPrint = 10;
   int num_added = 0;

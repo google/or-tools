@@ -124,6 +124,12 @@ void LinearPropagator::SetLevel(int level) {
     }
     unenforced_constraints_.resize(rev_unenforced_size_);
   } else if (level > previous_level_) {
+    if (previous_level_ == 0 &&
+        (!propagation_queue_.empty() ||
+         !modified_vars_.PositionsSetAtLeastOnce().empty() ||
+         !order_.IsEmpty())) {
+      level_zero_propagation_aborted_ = true;
+    }
     rev_unenforced_size_ = unenforced_constraints_.size();
     rev_int_repository_->SaveState(&rev_unenforced_size_);
   }
@@ -133,7 +139,8 @@ void LinearPropagator::SetLevel(int level) {
   // one of the watched variable changed. With this, it is guaranteed to call
   // it again if it wasn't in the queue already.
   if (!propagation_queue_.empty() ||
-      !modified_vars_.PositionsSetAtLeastOnce().empty() || !order_.IsEmpty()) {
+      !modified_vars_.PositionsSetAtLeastOnce().empty() || !order_.IsEmpty() ||
+      (level == 0 && level_zero_propagation_aborted_)) {
     watcher_->CallOnNextPropagate(watcher_id_);
   }
 
@@ -190,7 +197,8 @@ void LinearPropagator::OnVariableChange(IntegerVariable var, IntegerValue lb,
 void LinearPropagator::AddVarConstraintsToQueue(IntegerVariable var) {
   const int size = var_to_constraint_ids_[var].size();
   if (size == 0) return;
-  DeterministicTimer<{.scale = 1e-9}> timer(time_limit_, size);
+  DeterministicTimer<{.scale = 5.9e-09, .offset = 2.5e-08}> timer(time_limit_,
+                                                                  size);
   Bitset64<int>::View in_queue = in_queue_.view();
   for (const int id : var_to_constraint_ids_[var]) {
     if (in_queue[id]) continue;
@@ -200,6 +208,8 @@ void LinearPropagator::AddVarConstraintsToQueue(IntegerVariable var) {
 }
 
 void LinearPropagator::PushPendingLin2Bounds() {
+  DeterministicTimer<{.scale = 1.5e-07, .offset = 2.6e-08}> timer(
+      time_limit_, lin3_ids_.PositionsSetAtLeastOnce().size());
   for (const int id : lin3_ids_.PositionsSetAtLeastOnce()) {
     // "Activates" the 3 potential affine bounds.
     CHECK_LT(id, id_to_lin2_cache_.size());
@@ -217,13 +227,20 @@ bool LinearPropagator::Propagate() {
   //
   // We will clear modified_vars_ on exit since everything we propagate here
   // is handled by PropagateOneConstraint().
-  for (const IntegerVariable var : modified_vars_.PositionsSetAtLeastOnce()) {
-    if (var >= var_to_constraint_ids_.size()) continue;
-    OnVariableChange(var, integer_trail_->LowerBound(var), -1);
+  {
+    DeterministicTimer<{.scale = 3.9e-08, .offset = 5.9e-08}> timer(
+        time_limit_);
+    uint64_t work_done = 0;
+    for (const IntegerVariable var : modified_vars_.PositionsSetAtLeastOnce()) {
+      if (var >= var_to_constraint_ids_.size()) continue;
+      ++work_done;
+      OnVariableChange(var, integer_trail_->LowerBound(var), -1);
+    }
+    timer.Advance(work_done);
   }
 
   // Cleanup.
-  DeterministicTimer<{.scale = 1e-9}> timer(time_limit_);
+  DeterministicTimer<{.scale = 1.1e-08, .offset = 6.1e-08}> timer(time_limit_);
   num_terms_for_dtime_update_ = 0;
   const auto cleanup = ::absl::MakeCleanup([&timer, this]() {
     timer.Advance(num_terms_for_dtime_update_);
@@ -232,6 +249,14 @@ bool LinearPropagator::Propagate() {
 
   // Reset the set of linear3 that might activate lin2 affine bounds
   lin3_ids_.ResetAllToFalse();
+
+  if (trail_->CurrentDecisionLevel() == 0 && level_zero_propagation_aborted_ &&
+      !time_limit_->LimitReached()) {
+    level_zero_propagation_aborted_ = false;
+    for (int i = 0; i < infos_.size(); ++i) {
+      AddToQueueIfNeeded(i);
+    }
+  }
 
   // We abort this propagator as soon as a Boolean is propagated, so that we
   // always finish the Boolean propagation first. This can happen when we push a
@@ -259,6 +284,18 @@ bool LinearPropagator::Propagate() {
   //  - 2 * Y + Z + T <= 11   ==>   Y <= 5, Z <= 11, T <= 11  (1)
   //  - Z + Y >= 6            ==>   Z >= 1
   //  - (1) again to push T <= 10  and reach the propagation fixed point.
+  const auto handle_bool_abort = [this]() {
+    ++num_bool_aborts_;
+    PushPendingLin2Bounds();
+    if (!propagation_queue_.empty() || !order_.IsEmpty()) {
+      // Ensure we resume propagating remaining constraints after SAT
+      // propagation finishes, whether called via GenericLiteralWatcher or
+      // directly from PropagateAll().
+      watcher_->CallAgainDuringThisPropagation();
+      watcher_->CallOnNextPropagate(watcher_id_);
+    }
+    return true;
+  };
   Bitset64<int>::View in_queue = in_queue_.view();
   const bool push_affine_ub = push_affine_ub_for_binary_relations_ ||
                               trail_->CurrentDecisionLevel() == 0;
@@ -284,9 +321,7 @@ bool LinearPropagator::Propagate() {
         // TODO(user): Maybe we should "update" explanation if we have a shorter
         // one to be less reliant on the propagation order.
         if (trail_->Index() > saved_index) {
-          ++num_bool_aborts_;
-          PushPendingLin2Bounds();
-          return true;
+          return handle_bool_abort();
         }
       } else if (num_to_push > 0) {
         // Note that the last constraint added in to_propagate_ should never
@@ -330,29 +365,42 @@ bool LinearPropagator::Propagate() {
     // that when the constraint propagates, and the context might have changed
     // since we computed it above.
     if (!PropagateOneConstraint(next_id)) return false;
+    if (num_terms_for_dtime_update_ > 100000) {
+      timer.Advance(num_terms_for_dtime_update_);
+      num_terms_for_dtime_update_ = 0;
+    }
 
     // TODO(user): This does not seem always good, especially since we pushed
     // Boolean with a really small explanation, maybe we want to push more of
     // these rather than go back to pure-binary propagation.
     if (trail_->Index() > saved_index) {
-      ++num_bool_aborts_;
-      PushPendingLin2Bounds();
-      return true;
+      return handle_bool_abort();
+    }
+  }
+  if (!propagation_queue_.empty() || !order_.IsEmpty()) {
+    // We exited the loop early due to time_limit_check.LimitReached().
+    integer_trail_->NotifyThatPropagationWasAborted();
+    watcher_->CallAgainDuringThisPropagation();
+    watcher_->CallOnNextPropagate(watcher_id_);
+    if (trail_->CurrentDecisionLevel() == 0) {
+      level_zero_propagation_aborted_ = true;
     }
   }
   PushPendingLin2Bounds();
   return true;
 }
 
-bool LinearPropagator::PropagateAll() {
+void LinearPropagator::EnableFullPropagation() {
   if (!only_propagate_unit_linear_) {
-    return true;
+    return;
   }
   only_propagate_unit_linear_ = false;
   for (int i = 0; i < infos_.size(); ++i) {
     AddToQueueIfNeeded(i);
   }
-  return Propagate();
+  if (!propagation_queue_.empty()) {
+    watcher_->CallOnNextPropagate(watcher_id_);
+  }
 }
 
 // Adds a new constraint to the propagator.
@@ -686,11 +734,15 @@ bool LinearPropagator::PropagateInfeasibleConstraint(int id,
   // Fill integer reason.
   integer_reason_.clear();
   reason_coeffs_.clear();
-  for (int i = 0; i < info.initial_size; ++i) {
-    const IntegerVariable var = vars[i];
-    if (!integer_trail_->VariableLowerBoundIsFromLevelZero(var)) {
-      integer_reason_.push_back(integer_trail_->LowerBoundAsLiteral(var));
-      reason_coeffs_.push_back(coeffs[i]);
+  {
+    DeterministicTimer<{.scale = 1.9e-08, .offset = 4.5e-08}> timer(
+        time_limit_, info.initial_size);
+    for (int i = 0; i < info.initial_size; ++i) {
+      const IntegerVariable var = vars[i];
+      if (!integer_trail_->VariableLowerBoundIsFromLevelZero(var)) {
+        integer_reason_.push_back(integer_trail_->LowerBoundAsLiteral(var));
+        reason_coeffs_.push_back(coeffs[i]);
+      }
     }
   }
 
@@ -735,7 +787,8 @@ bool LinearPropagator::PropagateOneConstraint(int id) {
   }
 
   // The lower bound of all the variables except one can be used to update the
-  // upper bound of the last one.
+  // upper bound of the last one. All these pushes share the same linear reason.
+  const int trail_index_at_start = integer_trail_->Index();
   int num_pushed = 0;
   for (int i = 0; i < num_to_push; ++i) {
     if (!order_.VarShouldBePushedById(NegationOf(vars[i]), id)) {
@@ -753,7 +806,7 @@ bool LinearPropagator::PropagateOneConstraint(int id) {
     const IntegerValue propagation_slack = (div + 1) * coeff - slack - 1;
     if (!integer_trail_->EnqueueWithLazyReason(
             IntegerLiteral::LowerOrEqual(var, new_ub), id, propagation_slack,
-            this)) {
+            this, trail_index_at_start)) {
       return false;
     }
 
@@ -836,20 +889,23 @@ bool LinearPropagator::ReportConflictingCycle() {
     // We shouldn't have overflow since each component does not overflow an
     // int64_t and we sum a small amount of them.
     absl::int128 implied_lb = 0;
-    for (const auto [var, coeff] : map_sum) {
-      if (coeff > 0) {
-        if (!integer_trail_->VariableLowerBoundIsFromLevelZero(var)) {
-          integer_reason_.push_back(integer_trail_->LowerBoundAsLiteral(var));
+    {
+      DeterministicTimer<{.scale = 3.2e-08}> timer(time_limit_, map_sum.size());
+      for (const auto [var, coeff] : map_sum) {
+        if (coeff > 0) {
+          if (!integer_trail_->VariableLowerBoundIsFromLevelZero(var)) {
+            integer_reason_.push_back(integer_trail_->LowerBoundAsLiteral(var));
+          }
+          implied_lb +=
+              coeff * absl::int128{integer_trail_->LowerBound(var).value()};
+        } else if (coeff < 0) {
+          if (!integer_trail_->VariableLowerBoundIsFromLevelZero(
+                  NegationOf(var))) {
+            integer_reason_.push_back(integer_trail_->UpperBoundAsLiteral(var));
+          }
+          implied_lb +=
+              coeff * absl::int128{integer_trail_->UpperBound(var).value()};
         }
-        implied_lb +=
-            coeff * absl::int128{integer_trail_->LowerBound(var).value()};
-      } else if (coeff < 0) {
-        if (!integer_trail_->VariableLowerBoundIsFromLevelZero(
-                NegationOf(var))) {
-          integer_reason_.push_back(integer_trail_->UpperBoundAsLiteral(var));
-        }
-        implied_lb +=
-            coeff * absl::int128{integer_trail_->UpperBound(var).value()};
       }
     }
     if (implied_lb > rhs_sum) {
@@ -902,8 +958,8 @@ bool LinearPropagator::ReportConflictingCycle() {
     enforcement_propagator_->AddEnforcementReason(info.enf_id,
                                                   &literal_reason_);
     for (const IntegerVariable var : GetVariables(infos_[id])) {
-      // The lower bound of this variable is implied by the previous constraint,
-      // so we do not need to include it.
+      // The lower bound of this variable is implied by the previous
+      // constraint, so we do not need to include it.
       if (var == previous_var) continue;
 
       // We do not need the lower bound of var to propagate its upper bound.
@@ -959,6 +1015,8 @@ bool LinearPropagator::DisassembleSubtree(int root_id, int num_tight) {
   {
     const ConstraintInfo& info = infos_[root_id];
     const auto vars = GetVariables(info);
+    DeterministicTimer<{.scale = 1.2e-08, .offset = 9.8e-09}> timer(time_limit_,
+                                                                    num_tight);
     for (int i = 0; i < num_tight; ++i) {
       disassemble_queue_.push_back({root_id, NegationOf(vars[i]), 1});
     }
@@ -979,7 +1037,7 @@ bool LinearPropagator::DisassembleSubtree(int root_id, int num_tight) {
 
     disassemble_branch_.push_back({prev_id, var, increase});
 
-    DeterministicTimer<{.scale = 1e-9}> timer(
+    DeterministicTimer<{.scale = 4.0e-09, .offset = 3.5e-08}> timer(
         time_limit_, var_to_constraint_ids_[var].size());
     for (const int id : var_to_constraint_ids_[var]) {
       if (id == root_id) {
@@ -1023,7 +1081,8 @@ bool LinearPropagator::DisassembleSubtree(int root_id, int num_tight) {
       disassemble_candidates_.clear();
       ++num_explored_in_disassemble_;
       {
-        DeterministicTimer<{.scale = 1e-9}> timer(time_limit_, info.rev_size);
+        DeterministicTimer<{.scale = 5.0e-09, .offset = 3.2e-08}> timer(
+            time_limit_, info.rev_size);
         for (int i = 0; i < info.rev_size; ++i) {
           if (vars[i] == var) {
             var_coeff = coeffs[i];
@@ -1040,22 +1099,26 @@ bool LinearPropagator::DisassembleSubtree(int root_id, int num_tight) {
         }
       }
 
-      for (const auto [next_var, next_var_coeff] : disassemble_candidates_) {
-        // If var was pushed by increase, next_var is pushed by
-        // (var_coeff * increase) / next_var_coeff.
-        //
-        // Note that it is okay to underevaluate the increase in case of
-        // overflow.
-        const IntegerValue next_increase =
-            FloorRatio(CapProdI(var_coeff, increase), next_var_coeff);
-        if (next_increase > 0) {
-          disassemble_queue_.push_back({id, next_var, next_increase});
+      {
+        DeterministicTimer<{.scale = 2.4e-08, .offset = 1.3e-08}> timer(
+            time_limit_, disassemble_candidates_.size());
+        for (const auto [next_var, next_var_coeff] : disassemble_candidates_) {
+          // If var was pushed by increase, next_var is pushed by
+          // (var_coeff * increase) / next_var_coeff.
+          //
+          // Note that it is okay to underevaluate the increase in case of
+          // overflow.
+          const IntegerValue next_increase =
+              FloorRatio(CapProdI(var_coeff, increase), next_var_coeff);
+          if (next_increase > 0) {
+            disassemble_queue_.push_back({id, next_var, next_increase});
 
-          // We know this will push later, so we register it with a sentinel
-          // value so that it does not block any earlier propagation. Hopefully,
-          // adding this "dependency" should help find a better propagation
-          // order.
-          order_.Register(id, next_var, kMinIntegerValue);
+            // We know this will push later, so we register it with a sentinel
+            // value so that it does not block any earlier propagation.
+            // Hopefully, adding this "dependency" should help find a better
+            // propagation order.
+            order_.Register(id, next_var, kMinIntegerValue);
+          }
         }
       }
     }
@@ -1076,11 +1139,14 @@ void LinearPropagator::AddToQueueIfNeeded(int id) {
 void LinearPropagator::ClearPropagatedBy() {
   // To be sparse, we use the fact that each node with a parent must be in
   // modified_vars_.
-  for (const IntegerVariable var :
-       propagated_by_was_set_.PositionsSetAtLeastOnce()) {
-    int& id = propagated_by_[var];
-    if (id != -1) --id_to_propagation_count_[id];
-    propagated_by_[var] = -1;
+  const auto positions = propagated_by_was_set_.PositionsSetAtLeastOnce();
+  {
+    DeterministicTimer<{.scale = 1.8e-08}> timer(time_limit_, positions.size());
+    for (const IntegerVariable var : positions) {
+      int& id = propagated_by_[var];
+      if (id != -1) --id_to_propagation_count_[id];
+      propagated_by_[var] = -1;
+    }
   }
   propagated_by_was_set_.ClearAndResize(propagated_by_was_set_.size());
   DCHECK(std::all_of(propagated_by_.begin(), propagated_by_.end(),

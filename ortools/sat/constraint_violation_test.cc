@@ -407,6 +407,12 @@ TEST(ConstraintViolationTest, BasicIntModExample) {
   // Across 0.
   EXPECT_EQ(22, ct.ComputeViolation({18, -4, 6}));
   EXPECT_EQ(22, ct.ComputeViolation({-18, 4, 6}));
+
+  // Target equals modulo when expr % modulo == 0.
+  EXPECT_EQ(1, ct.ComputeViolation({1, 1, 1}));
+  EXPECT_EQ(2, ct.ComputeViolation({6, 6, 6}));
+  EXPECT_EQ(1, ct.ComputeViolation({-1, -1, -1}));
+  EXPECT_EQ(2, ct.ComputeViolation({2, 1, 1}));
 }
 
 TEST(ConstraintViolationTest, BasicAllDiffExample) {
@@ -418,7 +424,8 @@ TEST(ConstraintViolationTest, BasicAllDiffExample) {
       exprs { vars: 3 coeffs: 1 }
     }
   )pb");
-  CompiledAllDiffConstraint ct(ct_proto);
+  TimeLimit time_limit;
+  CompiledAllDiffConstraint ct(ct_proto, &time_limit);
   EXPECT_EQ(3, ct.ComputeViolation({2, 1, 2, 2}));
   EXPECT_EQ(6, ct.ComputeViolation({2, 2, 2, 2}));
   EXPECT_EQ(1, ct.ComputeViolation({1, 2, 3, 1}));
@@ -574,6 +581,51 @@ TEST(ConstraintViolationTest, BasicCumulativeExample) {
   EXPECT_EQ(2, ls.SumOfViolations());
 
   ls.ComputeAllViolations({1, 2, 3, 0, 1, 4});
+  EXPECT_EQ(0, ls.SumOfViolations());
+}
+
+TEST(ConstraintViolationTest, EnforcedCumulativeTransition) {
+  const CpModelProto model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 2 ] }
+    constraints {
+      interval {
+        start { vars: 2 coeffs: 1 }
+        end { vars: 2 coeffs: 1 offset: 1 }
+        size { offset: 1 }
+      }
+    }
+    constraints {
+      enforcement_literal: 0
+      cumulative {
+        capacity { vars: 1 coeffs: 1 }
+        intervals: 0
+        demands { offset: 1 }
+      }
+    }
+  )pb");
+
+  SatParameters params;
+  TimeLimit time_limit;
+  LsEvaluator ls(model, params, &time_limit);
+  std::vector<int64_t> solution = {0, 0, 0};
+  const std::vector<double> weights(ls.NumEvaluatorConstraints(), 1.0);
+  ls.ComputeAllViolations(solution);
+  EXPECT_EQ(0, ls.SumOfViolations());
+
+  // Flipping enforcement literal from 0 to 1 must increase violation to 1.
+  EXPECT_EQ(1.0, ls.WeightedViolationDelta(/*linear_only=*/false, weights, 0, 1,
+                                           absl::MakeSpan(solution)));
+  solution[0] = 1;
+  ls.UpdateNonLinearViolations(0, /*old_value=*/0, solution);
+  EXPECT_EQ(1, ls.SumOfViolations());
+
+  // Flipping enforcement literal back to 0 must reduce violation to 0.
+  EXPECT_EQ(-1.0, ls.WeightedViolationDelta(/*linear_only=*/false, weights, 0,
+                                            -1, absl::MakeSpan(solution)));
+  solution[0] = 0;
+  ls.UpdateNonLinearViolations(0, /*old_value=*/1, solution);
   EXPECT_EQ(0, ls.SumOfViolations());
 }
 
@@ -1124,6 +1176,89 @@ TEST(ConstraintViolationTest, ScalarProductConstraint) {
   EXPECT_EQ(ct.ViolationDelta(0, 3, {1, 1, 3, 1}), 2);
   ct.PerformMove(0, 3, {1, 1, 3, 1});
   EXPECT_EQ(ct.violation(), 2);
+}
+
+TEST(LinearEvaluatorTest, ReduceBoundsDoesNotLeaveEmptyDomain) {
+  LinearIncrementalEvaluator evaluator;
+  const int c = evaluator.NewConstraint(Domain::FromValues({0, 10}));
+  evaluator.AddTerm(c, 0, 1);
+  evaluator.PrecomputeCompactView({10});
+  evaluator.ComputeInitialActivities({0});
+
+  bool reduced = false;
+  EXPECT_FALSE(evaluator.ReduceBounds(c, 2, 8, reduced));
+  EXPECT_FALSE(reduced);
+  EXPECT_FALSE(evaluator.ReduceBounds(c, 9, 3, reduced));
+  EXPECT_FALSE(reduced);
+
+  // Domain must still be {0, 10}, so methods calling Min()/Max() stay valid.
+  EXPECT_EQ(evaluator.Violation(c), 0);
+  std::vector<double> scores(1, 0.0);
+  evaluator.UpdateScoreOnWeightUpdate(c, {10}, absl::MakeSpan(scores));
+  EXPECT_EQ(scores[0], 0.0);
+  EXPECT_THAT(evaluator.SlopeBreakpoints(0, 0, Domain(0, 10)),
+              ElementsAre(0, 10));
+}
+
+TEST(ConstraintViolationTest,
+     InfeasibleLinMaxAndEmptyLinearDoNotCreateEmptyDomains) {
+  const CpModelProto model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 5, 10 ] }
+    constraints {
+      lin_max {
+        target {
+          vars: [ 1 ]
+          coeffs: [ 1 ]
+        }
+        exprs {
+          vars: [ 2 ]
+          coeffs: [ 1 ]
+        }
+      }
+    }
+    constraints {
+      enforcement_literal: [ 0 ]
+      linear {
+        vars: [ 1 ]
+        coeffs: [ 1 ]
+        domain: []
+      }
+    }
+  )pb");
+  SatParameters params;
+  TimeLimit time_limit;
+  LsEvaluator ls(model, params, &time_limit);
+  ls.ComputeAllViolations({0, 3, 5});
+  EXPECT_EQ(ls.SumOfViolations(), 2);
+  ls.ComputeAllViolations({1, 3, 5});
+  EXPECT_EQ(ls.SumOfViolations(), 3);
+}
+
+TEST(ConstraintViolationTest, LinMaxOverflowSkipsPrecedence) {
+  const CpModelProto model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 5000000000000000000 ] }
+    variables { domain: [ -5000000000000000000, -5000000000000000000 ] }
+    constraints {
+      lin_max {
+        target {
+          vars: [ 0 ]
+          coeffs: [ 1 ]
+        }
+        exprs {
+          vars: [ 1 ]
+          coeffs: [ 1 ]
+        }
+      }
+    }
+  )pb");
+  SatParameters params;
+  TimeLimit time_limit;
+  LsEvaluator ls(model, params, &time_limit);
+  EXPECT_EQ(ls.NumLinearConstraints(), 0);
+  ls.ComputeAllViolations({0, -5000000000000000000});
+  EXPECT_EQ(ls.SumOfViolations(), 5000000000000000000);
 }
 
 }  // namespace

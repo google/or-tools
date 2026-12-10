@@ -1,11 +1,13 @@
+"""Project scheduling problem."""
+
 from ortools.sat.python import cp_model
 
 # project name, duration, starts earliest, ends latest, demand role A, demand role S, demand role J
 projects = [
-    ["P1", 3, 0, 9, 1, 0, 1],
-    ["P2", 8, 0, 9, 1, 1, 0],
-    ["P3", 3, 0, 9, 1, 0, 2],
-    ["P4", 4, 0, 9, 1, 0, 1],
+    ("P1", 3, 0, 9, 1, 0, 1),
+    ("P2", 8, 0, 9, 1, 1, 0),
+    ("P3", 3, 0, 9, 1, 0, 2),
+    ("P4", 4, 0, 9, 1, 0, 1),
 ]
 
 num_projects = len(projects)

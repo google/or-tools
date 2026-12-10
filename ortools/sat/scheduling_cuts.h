@@ -216,9 +216,16 @@ void AbslStringify(Sink& sink, const CompletionTimeExplorationStatus& status) {
 CompletionTimeExplorationStatus ComputeMinSumOfWeightedEndMins(
     absl::Span<CompletionTimeEvent*> events, IntegerValue capacity_max,
     double unweighted_threshold, double weighted_threshold,
-    CtExhaustiveHelper& helper, double& min_sum_of_ends,
-    double& min_sum_of_weighted_ends, bool& cut_use_precedences,
+    CtExhaustiveHelper& helper, IntegerValue& min_sum_of_ends,
+    IntegerValue& min_sum_of_weighted_ends, bool& cut_use_precedences,
     int& exploration_credit);
+
+// Returns a copy of the event with the start time increased to time.
+// Energy (min and decomposed) are updated accordingly.
+void CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
+    const CompletionTimeEvent* old_event, IntegerValue time,
+    const VariablesAssignment& assignment,
+    std::vector<CompletionTimeEvent>& events);
 
 // Splits the list of events into connected components. Two intervals are
 // connected if they overlap. It expects the events to have the start_min and

@@ -670,18 +670,20 @@ void SolutionCrush::SetReservoirCircuitVars(
     int64_t level_change;
   };
   const int num_events = reservoir.time_exprs_size();
+  const bool has_active_literals = !reservoir.active_literals().empty();
   std::vector<ReservoirEventValues> active_event_values;
   for (int i = 0; i < num_events; ++i) {
-    if (!HasValue(PositiveRef(reservoir.active_literals(i)))) return;
-    if (GetLiteralValue(reservoir.active_literals(i))) {
-      const std::optional<int64_t> time_value =
-          GetExpressionValue(reservoir.time_exprs(i));
-      const std::optional<int64_t> change_value =
-          GetExpressionValue(reservoir.level_changes(i));
-      if (!time_value.has_value() || !change_value.has_value()) return;
-      active_event_values.push_back(
-          {i, time_value.value(), change_value.value()});
+    if (has_active_literals) {
+      if (!HasValue(PositiveRef(reservoir.active_literals(i)))) return;
+      if (!GetLiteralValue(reservoir.active_literals(i))) continue;
     }
+    const std::optional<int64_t> time_value =
+        GetExpressionValue(reservoir.time_exprs(i));
+    const std::optional<int64_t> change_value =
+        GetExpressionValue(reservoir.level_changes(i));
+    if (!time_value.has_value() || !change_value.has_value()) return;
+    active_event_values.push_back(
+        {i, time_value.value(), change_value.value()});
   }
 
   // Update the `level_vars` values by computing the level at each active event.
@@ -747,7 +749,7 @@ void SolutionCrush::SetReservoirCircuitVars(
       // Arc between two different event nodes.
       const int tail_index = active_event_value_index[tail];
       const int head_index = active_event_value_index[head];
-      SetLiteralValue(literal, tail_index != -1 && tail_index != -1 &&
+      SetLiteralValue(literal, tail_index != -1 && head_index != -1 &&
                                    head_index == tail_index + 1);
     }
   }
@@ -766,14 +768,14 @@ void SolutionCrush::SetVarToReifiedPrecedenceLiteral(
     step->set_active_j(active_j);
   }
   if (!solution_is_loaded_) return;
-  std::optional<int64_t> time_i_value = GetExpressionValue(time_i);
-  std::optional<int64_t> time_j_value = GetExpressionValue(time_j);
-  std::optional<int64_t> active_i_value = GetRefValue(active_i);
-  std::optional<int64_t> active_j_value = GetRefValue(active_j);
-  if (time_i_value.has_value() && time_j_value.has_value() &&
-      active_i_value.has_value() && active_j_value.has_value()) {
-    const bool reified_value = (active_i_value.value() != 0) &&
-                               (active_j_value.value() != 0) &&
+  if (!HasValue(PositiveRef(active_i)) || !HasValue(PositiveRef(active_j))) {
+    return;
+  }
+  const std::optional<int64_t> time_i_value = GetExpressionValue(time_i);
+  const std::optional<int64_t> time_j_value = GetExpressionValue(time_j);
+  if (time_i_value.has_value() && time_j_value.has_value()) {
+    const bool reified_value = GetLiteralValue(active_i) &&
+                               GetLiteralValue(active_j) &&
                                (time_i_value.value() <= time_j_value.value());
     SetVarValue(var, reified_value);
   }
@@ -909,7 +911,19 @@ void SolutionCrush::SetAutomatonExpandedVars(
     label_values.push_back(label_value.value());
 
     const auto it = transitions.find({current_state, label_value.value()});
-    if (it == transitions.end()) return;
+    if (it == transitions.end()) {
+      // When an enforced automaton is inactive, the hinted expression values
+      // need not match a valid transition. Populate expanded variables with 0
+      // so the crushed hint remains complete.
+      for (const auto& [var, time, state] : state_vars) {
+        SetVarValue(var, 0);
+      }
+      for (const auto& [var, time, transition_tail, transition_label] :
+           transition_vars) {
+        SetVarValue(var, 0);
+      }
+      return;
+    }
     current_state = it->second;
     state_values.push_back(current_state);
   }
@@ -933,6 +947,7 @@ void SolutionCrush::SetTableExpandedVars(
     step->mutable_existing_row_lits()->Add(existing_row_lits.begin(),
                                            existing_row_lits.end());
     for (const auto& row_lit : new_row_lits) {
+      DCHECK_EQ(row_lit.var_values.size(), column_vars.size());
       auto* new_row_lit = step->add_new_row_lits();
       new_row_lit->set_lit(row_lit.lit);
       for (int i = 0; i < row_lit.var_values.size(); ++i) {
@@ -951,6 +966,7 @@ void SolutionCrush::SetTableExpandedVars(
   }
   const int num_vars = column_vars.size();
   for (const auto& [lit, var_values] : new_row_lits) {
+    DCHECK_EQ(var_values.size(), num_vars);
     if (row_lit_values_sum >= 1) {
       SetLiteralValue(lit, false);
       continue;
@@ -1034,10 +1050,30 @@ void SolutionCrush::AssignVariableToPackingArea(
   };
   std::vector<Rectangle> rectangles_for_intersections;
   std::vector<RectangleTypeAndIndex> rectangles_index;
+  std::vector<bool> box_can_be_hinted(x_intervals.size(), true);
 
   for (int i = 0; i < x_intervals.size(); ++i) {
     const ConstraintProto& x_ct = model.constraints(x_intervals[i]);
     const ConstraintProto& y_ct = model.constraints(y_intervals[i]);
+
+    // An absent rectangle need not have valid geometry and must not be
+    // assigned to any real packing area.
+    bool present = true;
+    bool has_unknown_presence = false;
+    for (const ConstraintProto* ct : {&x_ct, &y_ct}) {
+      for (const int lit : ct->enforcement_literal()) {
+        if (!HasValue(PositiveRef(lit))) {
+          has_unknown_presence = true;
+        } else if (!GetLiteralValue(lit)) {
+          present = false;
+        }
+      }
+    }
+    if (!present) continue;
+    if (has_unknown_presence) {
+      box_can_be_hinted[i] = false;
+      continue;
+    }
 
     const std::optional<int64_t> x_min =
         GetExpressionValue(x_ct.interval().start());
@@ -1094,6 +1130,7 @@ void SolutionCrush::AssignVariableToPackingArea(
   }
 
   for (const auto& [box_index, area_index, literal] : box_in_area_lits) {
+    if (!box_can_be_hinted[box_index]) continue;
     SetLiteralValue(literal,
                     box_to_area_pairs.contains({box_index, area_index}));
   }

@@ -26,6 +26,7 @@
 #include "ortools/routing/enums.pb.h"
 #include "ortools/routing/index_manager.h"
 #include "ortools/routing/parameters.h"
+#include "ortools/routing/parameters.pb.h"
 #include "ortools/routing/routing.h"
 #include "ortools/routing/types.h"
 // [END import]

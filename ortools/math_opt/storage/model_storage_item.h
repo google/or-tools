@@ -93,17 +93,9 @@ class ModelStorageElement : public ModelStorageItem {
   }
 
   template <ModelStorageElementEquality equality = generate_equality>
-  friend std::enable_if_t<
-      equality == ModelStorageElementEquality::kWithEquality, bool>
-  operator==(const Derived& lhs, const Derived& rhs) {
+    requires(equality == ModelStorageElementEquality::kWithEquality)
+  friend bool operator==(const Derived& lhs, const Derived& rhs) {
     return lhs.id_ == rhs.id_ && lhs.storage() == rhs.storage();
-  }
-
-  template <ModelStorageElementEquality equality = generate_equality>
-  friend std::enable_if_t<
-      equality == ModelStorageElementEquality::kWithEquality, bool>
-  operator!=(const Derived& lhs, const Derived& rhs) {
-    return !(lhs == rhs);
   }
 
   // Note: for unnamed elements, we print the element type and id, but we don't

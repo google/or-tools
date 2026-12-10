@@ -19,10 +19,16 @@ load("//bazel:or_cc_rules.bzl", "or_cc_library", "or_cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
+_USE_PDLP = select({
+    "//ortools/linear_solver:use_pdlp": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
 or_cc_library(
     name = "scheduler",
     srcs = ["scheduler.cc"],
     hdrs = ["scheduler.h"],
+    target_compatible_with = _USE_PDLP,
     deps = [
         ":solvers_cc_proto",
         "//ortools/base:threadpool",
@@ -190,6 +196,7 @@ or_cc_library(
     name = "quadratic_program",
     srcs = ["quadratic_program.cc"],
     hdrs = ["quadratic_program.h"],
+    target_compatible_with = _USE_PDLP,
     deps = [
         "//ortools/linear_solver:linear_solver_cc_proto",
         "@abseil-cpp//absl/log:check",
@@ -346,6 +353,7 @@ or_cc_library(
     name = "solvers_proto_validation",
     srcs = ["solvers_proto_validation.cc"],
     hdrs = ["solvers_proto_validation.h"],
+    target_compatible_with = _USE_PDLP,
     deps = [
         ":solvers_cc_proto",
         "@abseil-cpp//absl/status",
@@ -371,6 +379,7 @@ or_cc_library(
     name = "termination",
     srcs = ["termination.cc"],
     hdrs = ["termination.h"],
+    target_compatible_with = _USE_PDLP,
     deps = [
         ":solve_log_cc_proto",
         ":solvers_cc_proto",
@@ -394,7 +403,7 @@ or_cc_test(
 
 or_cc_library(
     name = "test_util",
-    testonly = 1,
+    testonly = True,
     srcs = ["test_util.cc"],
     hdrs = ["test_util.h"],
     deps = [

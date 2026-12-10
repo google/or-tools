@@ -23,6 +23,7 @@ or_cc_library(
         "//ortools/base:status_builder",
         "//ortools/base:types",
         "//ortools/math_opt/core:model_summary",
+        "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/strings",
@@ -39,6 +40,7 @@ or_cc_test(
         "//ortools/base:gmock_main",
         "//ortools/base:types",
         "//ortools/math_opt/core:model_summary",
+        "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",
     ],
@@ -98,8 +100,40 @@ or_cc_test(
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/strings",
-        "@abseil-cpp//absl/types:span",
         "@protobuf",
+    ],
+)
+
+# Validation of the proto-free LpModelView (core/lp_model.h), reusing the same
+# primitives as model_validator.
+or_cc_library(
+    name = "lp_model_validator",
+    srcs = ["lp_model_validator.cc"],
+    hdrs = ["lp_model_validator.h"],
+    deps = [
+        ":ids_validator",
+        ":scalar_validator",
+        ":sparse_matrix_validator",
+        ":sparse_vector_validator",
+        "//ortools/math_opt/core:lp_model",
+        "//ortools/math_opt/core:sparse_vector_view",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "lp_model_validator_test",
+    srcs = ["lp_model_validator_test.cc"],
+    deps = [
+        ":lp_model_validator",
+        "//ortools/base:gmock_main",
+        "//ortools/math_opt/core:lp_model",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/strings:string_view",
     ],
 )
 
@@ -207,7 +241,7 @@ or_cc_test(
 
 or_cc_library(
     name = "enum_sets",
-    testonly = 1,
+    testonly = True,
     srcs = ["enum_sets.cc"],
     hdrs = ["enum_sets.h"],
     deps = [

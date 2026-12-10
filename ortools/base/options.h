@@ -20,6 +20,7 @@ namespace file {
 using Options = int;
 
 inline Options Defaults() { return 0xBABA; }
+inline Options PartialRead() { return 0xBABB; }
 
 }  // namespace file
 

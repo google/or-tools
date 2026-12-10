@@ -26,6 +26,7 @@
 
 #include "absl/algorithm/container.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/container/inlined_vector.h"
 #include "absl/log/check.h"
 #include "absl/types/span.h"
 #include "ortools/base/base_export.h"
@@ -37,38 +38,6 @@
 #include "ortools/util/bitset.h"
 
 namespace operations_research {
-
-// ----- LocalSearchOperator -----
-
-/// The base class for all local search operators.
-///
-/// A local search operator is an object that generates neighbors of the current
-/// solution.
-///
-/// It has a Start() method which synchronizes the operator with the
-/// current assignment (solution). Then one can iterate over the neighbors using
-/// the MakeNextNeighbor method. This method returns an assignment which
-/// represents the incremental changes to the current solution. It also returns
-/// a second assignment representing the changes to the last solution defined by
-/// the neighborhood operator; this assignment is empty if the neighborhood
-/// operator cannot track this information.
-///
-// TODO(user): rename Start to Synchronize ?
-// TODO(user): decouple the iterating from the defining of a neighbor.
-class LocalSearchOperator : public BaseObject {
- public:
-  LocalSearchOperator() {}
-  ~LocalSearchOperator() override {}
-  virtual bool MakeNextNeighbor(Assignment* delta, Assignment* deltadelta) = 0;
-  virtual void EnterSearch() {}
-  virtual void Start(const Assignment* assignment) = 0;
-  virtual void Reset() {}
-#ifndef SWIG
-  virtual const LocalSearchOperator* Self() const { return this; }
-#endif  // SWIG
-  virtual bool HasFragments() const { return false; }
-  virtual bool HoldsDelta() const { return false; }
-};
 
 class LocalSearchOperatorState {
  public:
@@ -641,6 +610,7 @@ class PathOperator : public IntVarLocalSearchOperator {
             std::make_unique<int[]>(iteration_parameters.number_of_base_nodes)),
         node_path_starts_(number_of_nexts_, -1),
         node_path_ends_(number_of_nexts_, -1),
+        inactives_(number_of_nexts_, 0),
         just_started_(false),
         first_start_(true),
         next_base_to_increment_(iteration_parameters.number_of_base_nodes),
@@ -1024,7 +994,7 @@ class PathOperator : public IntVarLocalSearchOperator {
 
   /// Returns true if node is inactive.
   bool IsInactive(int64_t node) const {
-    return !IsPathEnd(node) && inactives_[node];
+    return !IsPathEnd(node) && inactives_[node] != 0;
   }
 
   /// Returns true if the operator needs to restart its initial position at each
@@ -1038,13 +1008,14 @@ class PathOperator : public IntVarLocalSearchOperator {
   /// Handling node alternatives.
   /// Adds a set of node alternatives to the neighborhood. No node can be in
   /// two alternatives.
-  int AddAlternativeSet(const std::vector<int64_t>& alternative_set) {
+  int AddAlternativeSet(absl::Span<const int64_t> alternative_set) {
     const int alternative = alternative_sets_.size();
     for (int64_t node : alternative_set) {
       DCHECK_EQ(-1, alternative_index_[node]);
       alternative_index_[node] = alternative;
     }
-    alternative_sets_.push_back(alternative_set);
+    alternative_sets_.emplace_back(alternative_set.begin(),
+                                   alternative_set.end());
     sibling_alternative_.push_back(-1);
     return alternative;
   }
@@ -1418,10 +1389,11 @@ class PathOperator : public IntVarLocalSearchOperator {
     }
   }
   void InitializeInactives() {
-    inactives_.clear();
-    for (int i = 0; i < number_of_nexts_; ++i) {
-      inactives_.push_back(OldNext(i) == i);
-    }
+    DCHECK_EQ(inactives_.size(), number_of_nexts_);
+    absl::c_generate(inactives_, [this, i = 0]() mutable {
+      const int node = i++;
+      return OldNext(node) == node;
+    });
   }
   void InitializeBaseNodes() {
     // Inactive nodes must be detected before determining new path starts.
@@ -1499,14 +1471,15 @@ class PathOperator : public IntVarLocalSearchOperator {
     }
     void ActivatePath(int start) {
       if (to_reset_) Reset();
-      const int p1 = start_to_path_[start];
-      const int p1_block = num_paths_ * p1;
-      for (int p2 = 0; p2 < num_paths_; ++p2) {
-        is_path_pair_active_[p1_block + p2] = true;
-      }
-      for (int p2_block = 0; p2_block < is_path_pair_active_.size();
-           p2_block += num_paths_) {
-        is_path_pair_active_[p2_block + p1] = true;
+      const int64_t p1 = start_to_path_[start];
+      const int64_t num_paths = num_paths_;
+      DCHECK_GE(p1, 0);
+      DCHECK_LT(p1, num_paths);
+      DCHECK_EQ(is_path_pair_active_.size(), num_paths * num_paths);
+      const auto active = is_path_pair_active_.begin();
+      std::fill_n(active + num_paths * p1, num_paths, true);
+      for (int64_t p2 = 0; p2 < num_paths; ++p2) {
+        active[p2 * num_paths + p1] = true;
       }
     }
     bool IsPathPairActive(int start1, int start2) const {
@@ -1523,7 +1496,7 @@ class PathOperator : public IntVarLocalSearchOperator {
     }
 
     bool to_reset_ = true;
-    int num_paths_ = 0;
+    int64_t num_paths_ = 0;
     std::vector<int64_t> start_to_path_;
     std::vector<bool> is_path_pair_active_;
   };
@@ -1539,7 +1512,7 @@ class PathOperator : public IntVarLocalSearchOperator {
 #endif  // SWIG
   std::vector<int64_t> path_starts_;
   std::vector<int64_t> path_ends_;
-  std::vector<bool> inactives_;
+  std::vector<uint8_t> inactives_;
   bool just_started_;
   bool first_start_;
   int next_base_to_increment_;
@@ -1549,7 +1522,7 @@ class PathOperator : public IntVarLocalSearchOperator {
   ActivePaths active_paths_;
   /// Node alternative data.
 #ifndef SWIG
-  std::vector<std::vector<int64_t>> alternative_sets_;
+  std::vector<absl::InlinedVector<int64_t, 2>> alternative_sets_;
 #endif  // SWIG
   std::vector<int> alternative_index_;
   std::vector<int64_t> active_in_alternative_set_;
@@ -2209,63 +2182,6 @@ class LocalSearchState::Variable {
 };
 #endif  // !defined(SWIG)
 
-/// Local Search Filters are used for fast neighbor pruning.
-/// Filtering a move is done in several phases:
-/// - in the Relax phase, filters determine which parts of their internals
-///   will be changed by the candidate, and modify intermediary State
-/// - in the Accept phase, filters check that the candidate is feasible,
-/// - if the Accept phase succeeds, the solver may decide to trigger a
-///   Synchronize phase that makes filters change their internal representation
-///   to the last candidate,
-/// - otherwise (Accept fails or the solver does not want to synchronize),
-///   a Revert phase makes filters erase any intermediary State generated by the
-///   Relax and Accept phases.
-/// A given filter has phases called with the following pattern:
-/// (Relax.Accept.Synchronize | Relax.Accept.Revert | Relax.Revert)*.
-/// Filters's Revert() is always called in the reverse order their Accept() was
-/// called, to allow late filters to use state done/undone by early filters'
-/// Accept()/Revert().
-class LocalSearchFilter : public BaseObject {
- public:
-  /// Lets the filter know what delta and deltadelta will be passed in the next
-  /// Accept().
-  virtual void Relax(const Assignment*, const Assignment*) {}
-  /// Dual of Relax(), lets the filter know that the delta was accepted.
-  virtual void Commit(const Assignment*, const Assignment*) {}
-
-  /// Accepts a "delta" given the assignment with which the filter has been
-  /// synchronized; the delta holds the variables which have been modified and
-  /// their new value.
-  /// If the filter represents a part of the global objective, its contribution
-  /// must be between objective_min and objective_max.
-  /// Sample: supposing one wants to maintain a[0,1] + b[0,1] <= 1,
-  /// for the assignment (a,1), (b,0), the delta (b,1) will be rejected
-  /// but the delta (a,0) will be accepted.
-  /// TODO(user): Remove arguments when there are no more need for those.
-  virtual bool Accept(const Assignment* delta, const Assignment* deltadelta,
-                      int64_t objective_min, int64_t objective_max) = 0;
-  virtual bool IsIncremental() const { return false; }
-
-  /// Synchronizes the filter with the current solution, delta being the
-  /// difference with the solution passed to the previous call to Synchronize()
-  /// or IncrementalSynchronize(). 'delta' can be used to incrementally
-  /// synchronizing the filter with the new solution by only considering the
-  /// changes in delta.
-  virtual void Synchronize(const Assignment* assignment,
-                           const Assignment* delta) = 0;
-  /// Cancels the changes made by the last Relax()/Accept() calls.
-  virtual void Revert() {}
-
-  /// Sets the filter to empty solution.
-  virtual void Reset() {}
-
-  /// Objective value from last time Synchronize() was called.
-  virtual int64_t GetSynchronizedObjectiveValue() const { return 0LL; }
-  /// Objective value from the last time Accept() was called and returned true.
-  // If the last Accept() call returned false, returns an undefined value.
-  virtual int64_t GetAcceptedObjectiveValue() const { return 0LL; }
-};
-
 /// Filter manager: when a move is made, filters are executed to decide whether
 /// the solution is feasible and compute parts of the new cost. This class
 /// schedules filter execution and composes costs as a sum.
@@ -2359,54 +2275,6 @@ class OR_ROUTING_DLL IntVarLocalSearchFilter : public LocalSearchFilter {
   std::vector<int> var_index_to_index_;
   static const int kUnassigned;
 };
-
-class LocalSearchMonitor : public SearchMonitor {
-  // TODO(user): Add monitoring of local search filters.
- public:
-  explicit LocalSearchMonitor(Solver* solver);
-  ~LocalSearchMonitor() override;
-  std::string DebugString() const override { return "LocalSearchMonitor"; }
-
-  /// Local search operator events.
-  virtual void BeginOperatorStart() = 0;
-  virtual void EndOperatorStart() = 0;
-  virtual void BeginMakeNextNeighbor(const LocalSearchOperator* op) = 0;
-  virtual void EndMakeNextNeighbor(const LocalSearchOperator* op,
-                                   bool neighbor_found, const Assignment* delta,
-                                   const Assignment* deltadelta) = 0;
-  virtual void BeginFilterNeighbor(const LocalSearchOperator* op) = 0;
-  virtual void EndFilterNeighbor(const LocalSearchOperator* op,
-                                 bool neighbor_found) = 0;
-  virtual void BeginAcceptNeighbor(const LocalSearchOperator* op) = 0;
-  virtual void EndAcceptNeighbor(const LocalSearchOperator* op,
-                                 bool neighbor_found) = 0;
-  virtual void BeginFiltering(const LocalSearchFilter* filter) = 0;
-  virtual void EndFiltering(const LocalSearchFilter* filter, bool reject) = 0;
-
-  virtual bool IsActive() const = 0;
-
-  /// Install itself on the solver.
-  void Install() override;
-};
-
-#ifndef SWIG
-namespace internal {
-void InstallLocalSearchProfiler(LocalSearchProfiler* monitor);
-LocalSearchProfiler* BuildLocalSearchProfiler(Solver* solver);
-void DeleteLocalSearchProfiler(LocalSearchProfiler* monitor);
-
-// Utility methods to ensure the communication between local search and the
-// search.
-// Returns true if the search must continue after reaching the local optimum.
-bool ContinueAtLocalOptimum(Search* search);
-// Returns true if the search accepts the delta (actually checking this by
-// calling AcceptDelta on the monitors of the search).
-bool AcceptDelta(Search* search, Assignment* delta, Assignment* deltadelta);
-// Notifies the search that a neighbor has been accepted by local search.
-void AcceptNeighbor(Search* search);
-void AcceptUncheckedNeighbor(Search* search);
-}  // namespace internal
-#endif  // SWIG
 
 class LocalSearchPhaseParameters : public BaseObject {
  public:

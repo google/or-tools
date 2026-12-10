@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "absl/log/check.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
 #include "ortools/constraint_solver/constraint_solver.h"
@@ -74,7 +75,7 @@ bool ValueAllDifferent::AllMoves() {
       return false;
     }
   }
-  std::unique_ptr<int64_t[]> values(new int64_t[size()]);
+  auto values = std::make_unique_for_overwrite<int64_t[]>(size());
   for (int i = 0; i < size(); ++i) {
     values[i] = vars_[i]->Value();
   }
@@ -104,13 +105,13 @@ void ValueAllDifferent::Accept(ModelVisitor* visitor) const {
 RangeBipartiteMatching::RangeBipartiteMatching(Solver* solver, int size)
     : solver_(solver),
       size_(size),
-      intervals_(new Interval[size + 1]),
-      min_sorted_(new Interval*[size]),
-      max_sorted_(new Interval*[size]),
-      bounds_(new int64_t[2 * size + 2]),
-      tree_(new int[2 * size + 2]),
-      diff_(new int64_t[2 * size + 2]),
-      hall_(new int[2 * size + 2]),
+      intervals_(std::make_unique_for_overwrite<Interval[]>(size + 1)),
+      min_sorted_(std::make_unique_for_overwrite<Interval*[]>(size)),
+      max_sorted_(std::make_unique_for_overwrite<Interval*[]>(size)),
+      bounds_(std::make_unique_for_overwrite<int64_t[]>(2 * size + 2)),
+      tree_(std::make_unique_for_overwrite<int[]>(2 * size + 2)),
+      diff_(std::make_unique_for_overwrite<int64_t[]>(2 * size + 2)),
+      hall_(std::make_unique_for_overwrite<int[]>(2 * size + 2)),
       active_size_(0) {
   for (int i = 0; i < size; ++i) {
     max_sorted_[i] = &intervals_[i];
@@ -529,6 +530,73 @@ void NullIntersectArrayExcept::Accept(ModelVisitor* visitor) const {
                                              second_vars_);
   visitor->VisitIntegerArgument(ModelVisitor::kValueArgument, escape_value_);
   visitor->EndVisitConstraint(ModelVisitor::kNullIntersect, this);
+}
+
+Constraint* Solver::MakeAllDifferent(const std::vector<IntVar*>& vars) {
+  return MakeAllDifferent(vars, true);
+}
+
+Constraint* Solver::MakeAllDifferent(const std::vector<IntVar*>& vars,
+                                     bool stronger_propagation) {
+  const int size = vars.size();
+  for (int i = 0; i < size; ++i) {
+    CHECK_EQ(this, vars[i]->solver());
+  }
+  if (size < 2) {
+    return MakeTrueConstraint();
+  } else if (size == 2) {
+    return MakeNonEquality(vars[0], vars[1]);
+  } else {
+    if (stronger_propagation) {
+      return RevAlloc(new BoundsAllDifferent(this, vars));
+    } else {
+      return RevAlloc(new ValueAllDifferent(this, vars));
+    }
+  }
+}
+
+Constraint* Solver::MakeSortingConstraint(const std::vector<IntVar*>& vars,
+                                          const std::vector<IntVar*>& sorted) {
+  CHECK_EQ(vars.size(), sorted.size());
+  return RevAlloc(new SortConstraint(this, vars, sorted));
+}
+
+Constraint* Solver::MakeAllDifferentExcept(const std::vector<IntVar*>& vars,
+                                           int64_t escape_value) {
+  int escape_candidates = 0;
+  for (int i = 0; i < vars.size(); ++i) {
+    escape_candidates += (vars[i]->Contains(escape_value));
+  }
+  if (escape_candidates <= 1) {
+    return MakeAllDifferent(vars);
+  } else {
+    return RevAlloc(new AllDifferentExcept(this, vars, escape_value));
+  }
+}
+
+Constraint* Solver::MakeNullIntersect(const std::vector<IntVar*>& first_vars,
+                                      const std::vector<IntVar*>& second_vars) {
+  return RevAlloc(new NullIntersectArrayExcept(this, first_vars, second_vars));
+}
+
+Constraint* Solver::MakeNullIntersectExcept(
+    const std::vector<IntVar*>& first_vars,
+    const std::vector<IntVar*>& second_vars, int64_t escape_value) {
+  int first_escape_candidates = 0;
+  for (int i = 0; i < first_vars.size(); ++i) {
+    first_escape_candidates += (first_vars[i]->Contains(escape_value));
+  }
+  int second_escape_candidates = 0;
+  for (int i = 0; i < second_vars.size(); ++i) {
+    second_escape_candidates += (second_vars[i]->Contains(escape_value));
+  }
+  if (first_escape_candidates == 0 || second_escape_candidates == 0) {
+    return RevAlloc(
+        new NullIntersectArrayExcept(this, first_vars, second_vars));
+  } else {
+    return RevAlloc(new NullIntersectArrayExcept(this, first_vars, second_vars,
+                                                 escape_value));
+  }
 }
 
 }  // namespace operations_research

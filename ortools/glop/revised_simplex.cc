@@ -39,6 +39,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "ortools/base/log_severity.h"
 #include "ortools/base/strong_vector.h"
 #include "ortools/glop/basis_representation.h"
@@ -174,6 +175,49 @@ void RevisedSimplex::SetStartingVariableValuesForNextSolve(
   variable_starting_values_ = values;
 }
 
+void RevisedSimplex::SetOldRowIndicesForNextSolve(
+    absl::Span<const RowIndex> old_row_of_new_row) {
+  old_row_of_new_row_.assign(old_row_of_new_row.begin(),
+                             old_row_of_new_row.end());
+}
+
+// Computes the dual edge squared norms of the new basis from the ones of the
+// previous basis. See SetOldRowIndicesForNextSolve(). The returned vector is
+// indexed by the new column indices, and a value of zero means unknown. It is
+// empty if the transfer is not possible.
+DenseRow RevisedSimplex::ComputeOldDualEdgeSquaredNormsByCol() const {
+  DenseRow result;
+  if (old_row_of_new_row_.empty()) return result;
+  if (old_row_of_new_row_.size() != num_rows_) return result;
+  if (!dual_edge_norms_.AreValid()) return result;
+
+  // Note that basis_ is still the basis of the previous problem here, and that
+  // because the structural columns are unchanged, the previous slack columns
+  // start at first_slack_col_ too.
+  const RowIndex old_num_rows = basis_.size();
+  const DenseColumn::ConstView old_norms = dual_edge_norms_.EdgeSquaredNorms();
+  if (old_norms.size() != old_num_rows) return result;
+  const ColIndex old_num_cols = first_slack_col_ + RowToColIndex(old_num_rows);
+  DenseRow old_norm_by_col(old_num_cols, 0.0);
+  for (RowIndex row(0); row < old_num_rows; ++row) {
+    const ColIndex col = basis_[row];
+    if (col.value() < 0 || col >= old_num_cols) return DenseRow();
+    old_norm_by_col[col] = old_norms[row];
+  }
+
+  result.assign(num_cols_, 0.0);
+  for (ColIndex col(0); col < first_slack_col_; ++col) {
+    result[col] = old_norm_by_col[col];
+  }
+  for (RowIndex row(0); row < num_rows_; ++row) {
+    const RowIndex old_row = old_row_of_new_row_[row.value()];
+    if (old_row.value() < 0 || old_row >= old_num_rows) continue;
+    result[first_slack_col_ + RowToColIndex(row)] =
+        old_norm_by_col[first_slack_col_ + RowToColIndex(old_row)];
+  }
+  return result;
+}
+
 SolveStatus RevisedSimplex::MinimizeFromTransposedMatrixWithSlack(
     const DenseRow& objective, Fractional objective_scaling_factor,
     Fractional objective_offset, TimeLimit& time_limit) {
@@ -253,6 +297,9 @@ SolveStatus RevisedSimplex::SolveInternalImpl(
   SCOPED_TIME_STAT(&function_stats_);
   Cleanup update_deterministic_time_on_return(
       [this, &time_limit]() { AdvanceDeterministicTime(time_limit); });
+
+  // This is only meaningful for the initialization of this solve.
+  old_row_of_new_row_.clear();
 
   SOLVER_LOG(logger_, "");
   primal_edge_norms_.SetTimeLimit(&time_limit);
@@ -594,6 +641,104 @@ SolveStatus RevisedSimplex::SolveInternalImpl(
     }
   }
 
+  if (solve_status.Is<SolveStatus::PrimalUnbounded>() ||
+      solve_status.Is<SolveStatus::DualInfeasible>()) {
+    // Validate the primal ray that proves dual infeasibility.
+    //
+    // Using the same notations as in Achim Koberstein, "The dual simplex
+    // method, techniques for a fast and stable implementation", PhD,
+    // Paderborn, Univ., 2005. (https://d-nb.info/978580478/34) (using b=0
+    // though):
+    //
+    // Primal and dual are:
+    //
+    //   min  c^T⋅x        max  l^T⋅v + u^T⋅w
+    //   s.t. A⋅x = 0      s.t. A^T⋅y + v + w = c
+    //        l ≤ x ≤ u         v ≥ 0
+    //                          w ≤ 0
+    //
+    // A primal ray is r such that:
+    //
+    //   A⋅r = 0                  (1)
+    //   c^T⋅r < 0                (2)
+    //   ∀ j / l_j > -∞, r_j ≥ 0  (3.a)
+    //   ∀ j / u_j < +∞, r_j ≤ 0  (3.b)
+    //   (note that x_j is boxed both (3.a) & (3.b) apply: r_j = 0)
+    //
+    // If we multiply the dual problem constraint by r we get:
+    //
+    //   y^T⋅A⋅r + (v + w)^T⋅r = c^T⋅r
+    //   y^T⋅0   + (v + w)^T⋅r = c^T⋅r < 0 (from (1) and (2))
+    //             (v + w)^T⋅r < 0
+    //
+    // This proves that the dual is infeasible as, if we assume (y, v, w) is
+    // feasible then:
+    //
+    // ∀ j:
+    //   * if l_j > -∞ ∧ u_j < +∞ (x_j is boxed):
+    //     r_j = 0 (from (3.a) & (3.b))
+    //     thus (v_j + w_j)⋅r_j = 0
+    //   * if l_j > -∞ ∧ u_j = +∞ (x_j is lower-bounded):
+    //     v_j + w_j ≥ 0 ∧ r_j ≥ 0 (from (3.a))
+    //     thus (v_j + w_j)⋅r_j ≥ 0
+    //   * if l_j = -∞ ∧ u_j < +∞ (x_j is upper-bounded):
+    //     v_j + w_j ≤ 0 ∧ r_j ≤ 0 (from (3.a))
+    //     thus (v_j + w_j)⋅r_j ≥ 0
+    //   * if l_j = -∞ ∧ u_j = +∞ (x_j is free):
+    //     v_j + w_j = 0
+    //     thus (v_j + w_j)⋅r_j = 0
+    //
+    // ⇒ ∀ j, v_j⋅r_j + w_j⋅r_j ≥ 0 ⇒ (v + w)^T⋅r ≥ 0
+    //
+    // So we have both:
+    //
+    //   (v + w)^T⋅r ≥ 0
+    //   (v + w)^T⋅r < 0
+    //
+    // This is impossible, hence the dual can't be feasible if we have a primal
+    // ray.
+    //
+    // The proof rely on (2), the contribution to the objective of the ray:
+    //
+    //   c^T⋅r < 0
+    //
+    // We evaluate the quality of the ray by computing this value and the
+    // maximum deviation to 0 for values with incorrect sign. Note that
+    // objective_ is negated when solving a maximization problem, thus we check
+    // the same sign as well.
+    const DenseRow& lower_bounds = variables_info_.GetVariableLowerBounds();
+    const DenseRow& upper_bounds = variables_info_.GetVariableUpperBounds();
+    Fractional objective_contribution = 0.0;
+    Fractional max_error = 0.0;
+    for (ColIndex col(0); col < num_cols_; ++col) {
+      const Fractional coeff = solution_primal_ray_[col];  // r_j
+      if (coeff > 0.0) {
+        if (upper_bounds[col] == kInfinity) {
+          objective_contribution += coeff * objective_[col];
+        } else {
+          max_error = std::max(max_error, coeff);
+        }
+      } else if (coeff < 0.0) {
+        if (lower_bounds[col] == -kInfinity) {
+          objective_contribution += coeff * objective_[col];
+        } else {
+          max_error = std::max(max_error, -coeff);
+        }
+      }
+    }
+    SOLVER_LOG(logger_, "Primal ray max error=", max_error,
+               " objective contribution=", objective_contribution);
+    const Fractional tolerance = parameters_.solution_feasibility_tolerance();
+    if (objective_contribution > -tolerance || max_error > tolerance) {
+      SOLVER_LOG(logger_, GetSolveStatusString(solve_status),
+                 " was reported, but the primal ray does not have a "
+                 "significant contribution to the objective");
+      if (parameters_.change_status_to_imprecise()) {
+        solve_status = ImpreciseSolveStatus();
+      }
+    }
+  }
+
   if (solve_status.Is<SolveStatus::DualUnbounded>()) {
     const Fractional tolerance = parameters_.solution_feasibility_tolerance();
     if (reduced_costs_.ComputeMaximumDualResidual() > tolerance ||
@@ -638,9 +783,9 @@ SolveStatus RevisedSimplex::SolveInternalImpl(
                " infeasibility=", implied_lb);
     const Fractional tolerance = parameters_.solution_feasibility_tolerance();
     if (implied_lb < tolerance || error > tolerance) {
-      SOLVER_LOG(logger_,
-                 "DUAL_UNBOUNDED was reported, but the dual ray is not "
-                 "proving infeasibility with high enough tolerance");
+      SOLVER_LOG(logger_, GetSolveStatusString(solve_status),
+                 " was reported, but the dual ray is not proving infeasibility "
+                 "with high enough tolerance");
       if (parameters_.change_status_to_imprecise()) {
         solve_status = ImpreciseSolveStatus();
       }
@@ -865,7 +1010,9 @@ ConstraintStatus RevisedSimplex::GetConstraintStatus(RowIndex row) const {
 
 const DenseRow& RevisedSimplex::GetPrimalRay() const {
   DCHECK(solve_status_.has_value());
-  DCHECK(solve_status_->Is<SolveStatus::PrimalUnbounded>()) << *solve_status_;
+  DCHECK(solve_status_->Is<SolveStatus::PrimalUnbounded>() ||
+         solve_status_->Is<SolveStatus::DualInfeasible>())
+      << *solve_status_;
   return solution_primal_ray_;
 }
 const DenseColumn& RevisedSimplex::GetDualRay() const {
@@ -1673,6 +1820,15 @@ AbnormalityStatus RevisedSimplex::Initialize(const LinearProgram& lp) {
 
 AbnormalityStatus RevisedSimplex::FinishInitialization(
     bool solve_from_scratch) {
+  // If requested, try to transfer the dual edge norms of the previous solve.
+  // This must be computed before we clear anything below.
+  DenseRow old_dual_norm_by_col;
+  if (solve_from_scratch && !solution_state_.IsEmpty() &&
+      !old_row_of_new_row_.empty()) {
+    old_dual_norm_by_col = ComputeOldDualEdgeSquaredNormsByCol();
+  }
+  old_row_of_new_row_.clear();
+
   // If we couldn't perform a "quick" warm start above, we can at least try to
   // reuse the variable statuses.
   if (solve_from_scratch && !solution_state_.IsEmpty()) {
@@ -1739,6 +1895,19 @@ AbnormalityStatus RevisedSimplex::FinishInitialization(
                    "RevisedSimplex is not using the warm start "
                    "basis because it is not factorizable.");
       }
+    }
+
+    // Transfer the old dual edge norms to the new basis. Note that basis_ was
+    // permuted by InitializeFirstBasis(), so we use the final basis here. The
+    // norms of the new basic variables (zero entries) will be computed exactly.
+    if (!solve_from_scratch && !old_dual_norm_by_col.empty() &&
+        parameters_.use_dual_simplex()) {
+      DCHECK_EQ(old_dual_norm_by_col.size(), num_cols_);
+      DenseColumn norms(num_rows_, 0.0);
+      for (RowIndex row(0); row < num_rows_; ++row) {
+        norms[row] = old_dual_norm_by_col[basis_[row]];
+      }
+      dual_edge_norms_.SetEdgeSquaredNorms(std::move(norms));
     }
   }
 
@@ -1913,16 +2082,6 @@ void RevisedSimplex::ComputeDirection(ColIndex col) {
       num_rows_ == 0 ? 0.0
                      : static_cast<double>(direction_.non_zeros.size()) /
                            static_cast<double>(num_rows_.value())));
-}
-
-Fractional RevisedSimplex::ComputeDirectionError(ColIndex col) {
-  SCOPED_TIME_STAT(&function_stats_);
-  compact_matrix_.ColumnCopyToDenseColumn(col, &error_);
-  for (const auto e : direction_) {
-    compact_matrix_.ColumnAddMultipleToDenseColumn(col, -e.coefficient(),
-                                                   &error_);
-  }
-  return InfinityNorm(error_);
 }
 
 template <bool is_entering_reduced_cost_positive>
@@ -3239,7 +3398,7 @@ RevisedSimplex::PendingStatus RevisedSimplex::PrimalMinimize(
         if (phase_ == Phase::FEASIBILITY) {
           const Fractional primal_infeasibility =
               variable_values_.ComputeMaximumPrimalInfeasibility();
-          if (primal_infeasibility <
+          if (primal_infeasibility <=
               parameters_.primal_feasibility_tolerance()) {
             return FeasibilityStatus::kPrimal;
           }
@@ -3753,6 +3912,114 @@ RevisedSimplex::PendingStatus RevisedSimplex::DualMinimize(
         }
         VLOG(1) << "DUAL infeasible in dual phase I.";
         IF_STATS_ENABLED(timer.AlsoUpdate(&iteration_stats_.normal));
+
+        // Using the same notations as in Achim Koberstein, "The dual simplex
+        // method, techniques for a fast and stable implementation", PhD,
+        // Paderborn, Univ., 2005. (https://d-nb.info/978580478/34) (using b=0
+        // though):
+        //
+        // Primal and dual are:
+        //
+        //   min  c^T⋅x        max  l^T⋅v + u^T⋅w
+        //   s.t. A⋅x = 0      s.t. A^T⋅y + v + w = c
+        //        l ≤ x ≤ u         v ≥ 0
+        //                          w ≤ 0
+        //
+        //   * y: the dual values of the A⋅x = 0 constraints
+        //   * v: the dual values of the l ≤ x constraints
+        //   * w: the dual values of the x ≤ u constraints
+        //
+        // As explained in §4.2, "Minimizing the sum of dual infeasibilities",
+        // the dual simplex phase I minimizes the dual infeasibilities. Glop
+        // implements the §4.2.2 "Algorithmic approach".
+        //
+        // Given a dual infeasible basis we define two sets of dual infeasible
+        // non-basic columns:
+        //
+        //   d := c - A^T⋅y (the reduced costs)
+        //   P := {j / l_j = -∞ ∧ d_j > 0 }
+        //   M := {j / u_j = +∞ ∧ d_j < 0 }
+        //
+        // We consider the objective that we try to mazimize:
+        //
+        //   Z0 := sum_{j ∈ M} d_j - sum_{j ∈ P} d_j
+        //
+        // To find a column leaving the basis, we need to find one that would
+        // improve this objective. Defining:
+        //
+        //    B := the basic columns of A
+        //    N := the non-basic columns of A
+        //         ⎧  1 if j ∈ M
+        //    u := ⎨ -1 if j ∈ P
+        //         ⎩  0 else (d_j = 0)
+        //    f := B^-1⋅N⋅u
+        //
+        // we need to find a column k such that (dual simplex step):
+        //
+        //   * Z0 - t⋅f_k > Z0
+        //   * if f_k > 0, t < 0 ∧ l_k ≠ -∞
+        //   * if f_k < 0, t > 0 ∧ u_k ≠ -∞
+        //
+        // If we can't find a leaving column k, this means:
+        //
+        //   ∀ k, f_k > 0 ⇒ l_k = -∞
+        //        f_k < 0 ⇒ u_k = -∞
+        //        (f_k = 0 in some cases)
+        //
+        // As a consequence we can build a primal ray r:
+        //
+        //   r_n := u    (the non-basic values)
+        //   r_b := -f   (the basic values)
+        //
+        // This is a valid primal ray as:
+        //
+        // * c^T⋅r =  c^T_b⋅r_b      + c^T_n⋅r_n
+        //         = -c^T_b⋅f        + c^T_n⋅u
+        //         = -c^T_b⋅B^-1⋅N⋅u + c^T_n⋅u
+        //         = (c^T_n - c^T_b⋅B^-1⋅N)⋅u
+        //         = d_n^T⋅u
+        //   by definion of u:
+        //   * d_n_k < 0 ⇒ u_k =  1
+        //   * d_n_k > 0 ⇒ u_k = -1
+        //   thus:
+        //
+        //   ∀ k / d_n_k ≠ 0, d_n_k⋅u_k < 0
+        //
+        //   since we have dual infeasibilities, we know that at least one
+        //   product is non-zero, hence:
+        //
+        //   c^T⋅r = d_n^T⋅u < 0
+        //
+        // * A⋅r =  B⋅r_b      + N⋅r_n
+        //       = -B⋅f        + N⋅u
+        //       = -B⋅B^-1⋅N⋅u + N⋅u
+        //
+        //   thus:
+        //
+        //   A⋅r = 0
+        //
+        // * for non-basic columns:
+        //   r_j = u ⇒ r_j ⇒ r_j ≥ 0 when u_j = +∞
+        //                   r_j ≤ 0 when u_j = -∞
+        //   for basic columns:
+        //   r_j = -f ⇒ r_j ≥ 0 when u_j = +∞
+        //                  ≤ 0 when l_j = -∞
+        //   thus for any column:
+        //
+        //   ∀ j / u_j = +∞, r_j ≥ 0
+        //   ∀ j / l_j = -∞, r_j ≤ 0
+        //
+        // In Glop:
+        // * u is dual_infeasibility_improvement_direction_
+        // * f is dual_pricing_vector_
+        //
+        // Note about the sign: the objective function is the opposite in case
+        // of maximization, thus the signs are correct!
+        solution_primal_ray_ = dual_infeasibility_improvement_direction_;
+        for (RowIndex r = {}; r < num_rows_; ++r) {
+          solution_primal_ray_[basis_[r]] = -dual_pricing_vector_[r];
+        }
+
         return DualInfeasibleSolveStatus();
       }
       IF_STATS_ENABLED(timer.AlsoUpdate(&iteration_stats_.normal));

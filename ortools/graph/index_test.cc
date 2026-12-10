@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -24,6 +25,7 @@
 #include "absl/hash/hash.h"
 #include "absl/random/distributions.h"
 #include "absl/random/random.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
@@ -439,6 +441,99 @@ TEST(IndexTest, HeterogeneousTryEmplaceNonHashable) {
   ASSERT_EQ(CopyCounterKey::num_constructs, 0);
   ASSERT_EQ(CopyCounterKey::num_copies, 0);
   ASSERT_EQ(CopyCounterKey::num_moves, 0);
+}
+
+TEST(IndexDeathTest, AddOrDieAndLookupOrDieSuccesses) {
+  Index<std::string> map;
+  EXPECT_EQ(map.AddOrDie("apple"), 0);
+  EXPECT_EQ(map.AddOrDie("banana"), 1);
+  EXPECT_EQ(map.AddOrDie("orange"), 2);
+  EXPECT_EQ(map.LookupOrDie("apple"), 0);
+  EXPECT_EQ(map.LookupOrDie("orange"), 2);
+  EXPECT_EQ(map.LookupOrDie("banana"), 1);
+}
+
+struct Stringifiable {
+  int x;
+  bool operator<(const Stringifiable& other) const { return x < other.x; }
+  template <typename Sink>
+  friend void AbslStringify(Sink& sink, const Stringifiable& s) {
+    sink.Append("Stringifiable=");
+    sink.Append(std::to_string(s.x));
+  }
+};
+
+struct Streamable {
+  int x;
+  bool operator<(const Streamable& other) const { return x < other.x; }
+  friend std::ostream& operator<<(std::ostream& os, const Streamable& s) {
+    return os << "Streamable=" << s.x;
+  }
+};
+
+struct Unprintable {
+  int x;
+  bool operator<(const Unprintable& other) const { return x < other.x; }
+};
+
+TEST(IndexDeathTest, AddOrDieAndLookupOrDieStringifiable) {
+  Index<Stringifiable> map;
+  EXPECT_EQ(map.AddOrDie(Stringifiable{42}), 0);
+  EXPECT_EQ(map.LookupOrDie(Stringifiable{42}), 0);
+  EXPECT_DEATH(map.AddOrDie(Stringifiable{42}),
+               "Already exists: Stringifiable=42");
+  EXPECT_DEATH(map.LookupOrDie(Stringifiable{99}),
+               "Not found: Stringifiable=99");
+}
+
+TEST(IndexDeathTest, AddOrDieAndLookupOrDieStreamable) {
+  Index<Streamable> map;
+  EXPECT_EQ(map.AddOrDie(Streamable{42}), 0);
+  EXPECT_EQ(map.LookupOrDie(Streamable{42}), 0);
+  EXPECT_DEATH(map.AddOrDie(Streamable{42}), "Already exists: Streamable=42");
+  EXPECT_DEATH(map.LookupOrDie(Streamable{99}), "Not found: Streamable=99");
+}
+
+TEST(IndexDeathTest, AddOrDieAndLookupOrDieUnprintable) {
+  Index<Unprintable> map;
+  Unprintable u42{42};
+  Unprintable u99{99};
+  EXPECT_EQ(map.AddOrDie(u42), 0);
+  EXPECT_EQ(map.LookupOrDie(u42), 0);
+
+  constexpr absl::string_view kAddressRegExp =
+      "<4 bytes object at 0x[0-9A-Fa-f]+>";
+  const std::string kAlreadyExistsRegExp =
+      absl::StrCat("Already exists: ", kAddressRegExp);
+  const std::string kNotFoundRegExp =
+      absl::StrCat("Not found: ", kAddressRegExp);
+
+  // Lvalue.
+  EXPECT_DEATH(map.AddOrDie(u42), kAlreadyExistsRegExp);
+  EXPECT_DEATH(map.LookupOrDie(u99), kNotFoundRegExp);
+
+  // Const lvalue.
+  const Unprintable const_u42{42};
+  const Unprintable const_u99{99};
+  EXPECT_EQ(map.LookupOrDie(const_u42), 0);
+  EXPECT_DEATH(map.AddOrDie(const_u42), kAlreadyExistsRegExp);
+  EXPECT_DEATH(map.LookupOrDie(const_u99), kNotFoundRegExp);
+
+  // Non-const rvalue.
+  EXPECT_EQ(map.LookupOrDie(Unprintable{42}), 0);
+  EXPECT_DEATH(map.AddOrDie(Unprintable{42}), kAlreadyExistsRegExp);
+  EXPECT_DEATH(map.LookupOrDie(Unprintable{99}), kNotFoundRegExp);
+
+  // Const rvalue. We differentiate const from non-const because std::addressof
+  // doesn't accept const rvalues, so some potential re-implementations of
+  // PrintForCheck() may fail to compile for const rvalues, which is a very rare
+  // occurrence in user code; and we'd want to catch it here.
+  auto make_const = [](int x) -> const Unprintable {  // NOLINT
+    return Unprintable{x};
+  };
+  EXPECT_EQ(map.LookupOrDie(make_const(42)), 0);
+  EXPECT_DEATH(map.AddOrDie(make_const(42)), kAlreadyExistsRegExp);
+  EXPECT_DEATH(map.LookupOrDie(make_const(99)), kNotFoundRegExp);
 }
 
 }  // namespace

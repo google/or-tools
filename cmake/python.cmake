@@ -19,7 +19,7 @@ endif()
 if(RELEASE)
   set(PYTHON_RELEASE "")
 else()
-  set(PYTHON_RELEASE "rc1")
+  set(PYTHON_RELEASE "rc${RC_VERSION}")
 endif()
 
 # Use latest Python3 module (3.18)
@@ -125,41 +125,10 @@ search_python_module(
   NAME mypy_protobuf
   PACKAGE mypy-protobuf
   NO_VERSION)
+include(generated/protos)
 set(PROTO_PYS)
 set(PROTO_MYPYS)
-set(OR_TOOLS_PROTO_PY_FILES)
-file(GLOB_RECURSE OR_TOOLS_PROTO_PY_FILES RELATIVE ${PROJECT_SOURCE_DIR}
-  "ortools/algorithms/*.proto"
-  "ortools/bop/*.proto"
-  "ortools/constraint_solver/*.proto"
-  "ortools/glop/*.proto"
-  "ortools/graph/*.proto"
-  "ortools/linear_solver/*.proto"
-  "ortools/packing/*.proto"
-  "ortools/routing/*.proto"
-  "ortools/sat/*.proto"
-  "ortools/scheduling/*.proto"
-  "ortools/set_cover/*.proto"
-  "ortools/util/*.proto"
-  )
-
-if(BUILD_MATH_OPT)
-  file(GLOB_RECURSE MATH_OPT_PROTO_PY_FILES RELATIVE ${PROJECT_SOURCE_DIR}
-    "ortools/math_opt/*.proto"
-    "ortools/math_opt/solver/*.proto")
-  list(APPEND OR_TOOLS_PROTO_PY_FILES ${MATH_OPT_PROTO_PY_FILES})
-
-  file(GLOB_RECURSE SERVICE_PROTO_PY_FILES RELATIVE ${PROJECT_SOURCE_DIR}
-    "ortools/service/v1/*.proto")
-  list(APPEND OR_TOOLS_PROTO_PY_FILES ${SERVICE_PROTO_PY_FILES})
-endif()
-
-if(USE_PDLP OR BUILD_MATH_OPT)
-  file(GLOB_RECURSE PDLP_PROTO_PY_FILES RELATIVE ${PROJECT_SOURCE_DIR} "ortools/pdlp/*.proto")
-  list(APPEND OR_TOOLS_PROTO_PY_FILES ${PDLP_PROTO_PY_FILES})
-endif()
-
-foreach(PROTO_FILE IN LISTS OR_TOOLS_PROTO_PY_FILES)
+foreach(PROTO_FILE IN LISTS ORTOOLS_PYTHON_PROTOS)
   #message(STATUS "protoc proto(py): ${PROTO_FILE}")
   get_filename_component(PROTO_DIR ${PROTO_FILE} DIRECTORY)
   get_filename_component(PROTO_NAME ${PROTO_FILE} NAME_WE)
@@ -175,7 +144,7 @@ foreach(PROTO_FILE IN LISTS OR_TOOLS_PROTO_PY_FILES)
     "--python_out=${PROJECT_BINARY_DIR}/python"
     "--mypy_out=${PROJECT_BINARY_DIR}/python"
     ${PROTO_FILE}
-    DEPENDS ${PROTO_FILE} ${PROTOC_PRG}
+    DEPENDS ${PROJECT_SOURCE_DIR}/${PROTO_FILE} ${PROTOC_PRG}
     COMMENT "Generate Python 3 protocol buffer for ${PROTO_FILE}"
     VERBATIM)
   list(APPEND PROTO_PYS ${PROTO_PY})
@@ -630,6 +599,8 @@ add_custom_command(
 
   COMMAND ${CMAKE_COMMAND} -E
     $<IF:${is_ortools_shared},copy,true>
+    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_proto>>
+    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_proto>>
     $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_core>>
     $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_core>>
     $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_math_opt>>
@@ -755,6 +726,7 @@ add_custom_command(
   COMMAND ${CMAKE_COMMAND} -E remove -f stub_timestamp
   COMMAND ${stubgen_EXECUTABLE} -p ortools.init.python.init --output .
   COMMAND ${stubgen_EXECUTABLE} -p ortools.algorithms.python.knapsack_solver --output .
+  COMMAND ${stubgen_EXECUTABLE} -p ortools.graph.python.dag_shortest_path --output .
   COMMAND ${stubgen_EXECUTABLE} -p ortools.graph.python.linear_sum_assignment --output .
   COMMAND ${stubgen_EXECUTABLE} -p ortools.graph.python.max_flow --output .
   COMMAND ${stubgen_EXECUTABLE} -p ortools.graph.python.min_cost_flow --output .

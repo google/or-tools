@@ -301,13 +301,9 @@ double RemoveCriticalStepsAboveThreshold(
           problem.NormWeight(index);
     }
   }
-  auto result =
-      std::remove_if(undecided_components.begin(), undecided_components.end(),
-                     [&](const int64_t index) {
-                       return internal::CriticalStepSize(problem, index) >=
-                              step_size_threshold;
-                     });
-  undecided_components.erase(result, undecided_components.end());
+  std::erase_if(undecided_components, [&](const int64_t index) {
+    return internal::CriticalStepSize(problem, index) >= step_size_threshold;
+  });
   return variable_radius_coefficient;
 }
 
@@ -327,13 +323,9 @@ double RemoveCriticalStepsBelowThreshold(
                        internal::DistanceAtCriticalStepSize(problem, index));
     }
   }
-  auto result =
-      std::remove_if(undecided_components.begin(), undecided_components.end(),
-                     [&](const int64_t index) {
-                       return internal::CriticalStepSize(problem, index) <=
-                              step_size_threshold;
-                     });
-  undecided_components.erase(result, undecided_components.end());
+  std::erase_if(undecided_components, [&](const int64_t index) {
+    return internal::CriticalStepSize(problem, index) <= step_size_threshold;
+  });
   return radius_sq;
 }
 
