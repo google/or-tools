@@ -24,7 +24,7 @@
 #include "absl/algorithm/container.h"
 #include "absl/base/nullability.h"
 #include "absl/container/flat_hash_set.h"
-#include "absl/functional/any_invocable.h"
+#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/types/span.h"
 #include "ortools/base/strong_vector.h"
@@ -876,19 +876,21 @@ void GlobalVehicleBreaksConstraint::PropagateVehicle(int vehicle) {
     solver()->Fail();
   }
   // Extract pre/post visit data.
-  auto any_invocable = [this](int evaluator_index)
-      -> std::optional<absl::AnyInvocable<int64_t(int64_t, int64_t) const>> {
+  // Reference the stored callback instead of copying it: a copy would also
+  // copy what it captures, e.g. the matrix of RegisterTransitMatrix() or the
+  // model's callback cache.
+  auto evaluator_ref = [this](int evaluator_index)
+      -> std::optional<absl::FunctionRef<int64_t(int64_t, int64_t) const>> {
+    if (evaluator_index == -1) return std::nullopt;
     const auto& evaluator =
-        evaluator_index == -1
-            ? nullptr
-            : dimension_->model()->TransitCallback(evaluator_index);
+        dimension_->model()->TransitCallback(evaluator_index);
     if (evaluator == nullptr) return std::nullopt;
-    return evaluator;
+    return absl::FunctionRef<int64_t(int64_t, int64_t) const>(evaluator);
   };
   FillPrePostVisitValues(
       vehicle, dimension_values_,
-      any_invocable(dimension_->GetPreTravelEvaluatorOfVehicle(vehicle)),
-      any_invocable(dimension_->GetPostTravelEvaluatorOfVehicle(vehicle)),
+      evaluator_ref(dimension_->GetPreTravelEvaluatorOfVehicle(vehicle)),
+      evaluator_ref(dimension_->GetPostTravelEvaluatorOfVehicle(vehicle)),
       visits_);
   // Copy break data into dimension_values_.
   using VehicleBreak = DimensionValues::VehicleBreak;

@@ -22,7 +22,7 @@
 #include <vector>
 
 #include "absl/base/nullability.h"
-#include "absl/functional/any_invocable.h"
+#include "absl/functional/function_ref.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "ortools/base/types.h"
@@ -51,14 +51,14 @@ bool FillDimensionValuesFromDimension(
     int64_t span_upper_bound, absl::Span<const int> path_class,
     absl::Span<const DimensionValues::Interval> cumul_of_node,
     absl::Span<const DimensionValues::Interval> slack_of_node,
-    absl::AnyInvocable<int64_t(int64_t, int64_t) const> evaluator,
+    absl::FunctionRef<int64_t(int64_t, int64_t) const> evaluator,
     DimensionValues& dimension_values);
 
 void FillPrePostVisitValues(
     int path, const DimensionValues& dimension_values,
-    std::optional<absl::AnyInvocable<int64_t(int64_t, int64_t) const>>
+    std::optional<absl::FunctionRef<int64_t(int64_t, int64_t) const>>
         pre_travel_evaluator,
-    std::optional<absl::AnyInvocable<int64_t(int64_t, int64_t) const>>
+    std::optional<absl::FunctionRef<int64_t(int64_t, int64_t) const>>
         post_travel_evaluator,
     PrePostVisitValues& visit_values);
 
