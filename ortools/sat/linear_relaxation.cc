@@ -1581,10 +1581,22 @@ void AddCumulativeRelaxation(const AffineExpression& capacity,
 }
 
 namespace {
+using AffineExprKey = std::tuple<int, int64_t, int64_t>;
+using SizePairKey = std::pair<AffineExprKey, AffineExprKey>;
+
+SizePairKey CanonicalSizePairKey(const AffineExpression& a,
+                                 const AffineExpression& b) {
+  const AffineExprKey ka(a.var.value(), a.coeff.value(), a.constant.value());
+  const AffineExprKey kb(b.var.value(), b.coeff.value(), b.constant.value());
+  return std::minmax(ka, kb);
+}
+
 void AppendNoOverlap2dRelaxationForComponent(
     absl::Span<const int> component, Model* model,
     NoOverlap2DConstraintHelper* no_overlap_helper,
-    LinearConstraintManager* manager, ProductDecomposer* product_decomposer) {
+    LinearConstraintManager* manager,
+    const absl::flat_hash_map<SizePairKey, std::vector<LiteralValueValue>>&
+        energies) {
   std::optional<Rectangle> bounding_box;
   auto* integer_trail = model->GetOrCreate<IntegerTrail>();
   for (const int b : component) {
@@ -1618,10 +1630,10 @@ void AppendNoOverlap2dRelaxationForComponent(
           no_overlap_helper->x_helper().Sizes()[b];
       const AffineExpression& y_size_affine =
           no_overlap_helper->y_helper().Sizes()[b];
-      const std::vector<LiteralValueValue> energy =
-          product_decomposer->TryToDecompose(x_size_affine, y_size_affine);
-      if (!energy.empty()) {
-        if (!lc.AddDecomposedProduct(energy)) return;
+      const auto it =
+          energies.find(CanonicalSizePairKey(x_size_affine, y_size_affine));
+      if (it != energies.end()) {
+        if (!lc.AddDecomposedProduct(it->second)) return;
       } else {
         lc.AddQuadraticLowerBound(x_size_affine, y_size_affine, integer_trail);
       }
@@ -1667,6 +1679,36 @@ void AppendNoOverlap2dRelaxation(const ConstraintProto& ct, Model* model,
       intervals_repository->GetOrCreate2DHelper(/*enforcement_literals=*/{},
                                                 x_intervals, y_intervals);
   auto* product_decomposer = model->GetOrCreate<ProductDecomposer>();
+  auto* integer_encoder = model->GetOrCreate<IntegerEncoder>();
+
+  absl::flat_hash_map<SizePairKey, std::vector<LiteralValueValue>> energies;
+  std::vector<IntegerVariable> energy_vars;
+  for (int b = 0; b < no_overlap_helper->NumBoxes(); ++b) {
+    if (!no_overlap_helper->IsPresent(b)) continue;
+    const AffineExpression& x_size_affine =
+        no_overlap_helper->x_helper().Sizes()[b];
+    const AffineExpression& y_size_affine =
+        no_overlap_helper->y_helper().Sizes()[b];
+    const SizePairKey key = CanonicalSizePairKey(x_size_affine, y_size_affine);
+    if (energies.contains(key)) continue;
+    std::vector<LiteralValueValue> decomposed =
+        product_decomposer->TryToDecompose(x_size_affine, y_size_affine);
+    if (decomposed.empty()) continue;
+    bool all_have_views = true;
+    std::vector<IntegerVariable> box_vars;
+    box_vars.reserve(decomposed.size());
+    for (const LiteralValueValue& term : decomposed) {
+      IntegerVariable view = kNoIntegerVariable;
+      if (!integer_encoder->LiteralOrNegationHasView(term.literal, &view)) {
+        all_have_views = false;
+        break;
+      }
+      box_vars.push_back(PositiveVariable(view));
+    }
+    if (!all_have_views) continue;
+    energy_vars.insert(energy_vars.end(), box_vars.begin(), box_vars.end());
+    energies.emplace(key, std::move(decomposed));
+  }
 
   CutGenerator& result = relaxation->cut_generators.emplace_back();
   result.only_run_at_level_zero = true;
@@ -1677,7 +1719,10 @@ void AppendNoOverlap2dRelaxation(const ConstraintProto& ct, Model* model,
   AddIntegerVariableFromIntervals(
       &no_overlap_helper->y_helper(), model, &result.vars,
       IntegerVariablesToAddMask::kSize | IntegerVariablesToAddMask::kPresence);
-  result.generate_cuts = [no_overlap_helper, model, product_decomposer,
+  result.vars.insert(result.vars.end(), energy_vars.begin(), energy_vars.end());
+  gtl::STLSortAndRemoveDuplicates(&result.vars);
+  result.generate_cuts = [no_overlap_helper, model,
+                          energies = std::move(energies),
                           last_level_zero_bound_change_idx = int64_t{-1}](
                              LinearConstraintManager* manager) mutable {
     if (last_level_zero_bound_change_idx ==
@@ -1688,7 +1733,7 @@ void AppendNoOverlap2dRelaxation(const ConstraintProto& ct, Model* model,
         no_overlap_helper->LastLevelZeroChangeIdx();
     for (const auto& component : no_overlap_helper->connected_components()) {
       AppendNoOverlap2dRelaxationForComponent(
-          component, model, no_overlap_helper, manager, product_decomposer);
+          component, model, no_overlap_helper, manager, energies);
     }
     return true;
   };
