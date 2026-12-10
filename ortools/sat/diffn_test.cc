@@ -280,6 +280,88 @@ TEST(NonOverlappingRectanglesTest, EnergyCutGeneratorEmitsCuts) {
       << response.solve_log();
 }
 
+TEST(NonOverlappingRectanglesTest,
+     NoOverlap2dRelaxationWithCrossComponentDecomposedProduct) {
+  CpModelBuilder cp_model;
+  // Component 0: b0, b1 in an ExactlyOne and a linear constraint with z, so
+  // b0 and b1 belong to LP component 0.
+  const BoolVar b0 = cp_model.NewBoolVar();
+  const BoolVar b1 = cp_model.NewBoolVar();
+  const IntVar z = cp_model.NewIntVar({0, 10});
+  cp_model.AddExactlyOne({b0, b1});
+  cp_model.AddLessOrEqual(b0 + 2 * b1 + z, 5);
+
+  // x_size and y_size are linked to b0, b1 only via enforced equality
+  // constraints, so with presolve off they are not in LP component 0, even
+  // though ProductDecomposer decomposes x_size * y_size into {b0, b1}.
+  const IntVar x_size = cp_model.NewIntVar({2, 3});
+  const IntVar y_size = cp_model.NewIntVar({4, 5});
+  cp_model.AddEquality(x_size, 2).OnlyEnforceIf(b0);
+  cp_model.AddEquality(y_size, 4).OnlyEnforceIf(b0);
+  cp_model.AddEquality(x_size, 3).OnlyEnforceIf(b1);
+  cp_model.AddEquality(y_size, 5).OnlyEnforceIf(b1);
+
+  // Component 1: NoOverlap2D with a variable-sized box (x_size, y_size) and an
+  // optional box, plus a linear constraint on x_start, y_start so component 1
+  // has its own LP.
+  const IntVar x1 = cp_model.NewIntVar({0, 8});
+  const IntVar y1 = cp_model.NewIntVar({0, 8});
+  const IntVar x1_end = cp_model.NewIntVar({2, 10});
+  const IntVar y1_end = cp_model.NewIntVar({4, 10});
+  cp_model.AddLessOrEqual(x1 + x_size, x1_end);
+  cp_model.AddLessOrEqual(y1 + y_size, y1_end);
+
+  const BoolVar p2 = cp_model.NewBoolVar();
+  const IntVar x2 = cp_model.NewIntVar({0, 2});
+  const IntVar y2 = cp_model.NewIntVar({0, 2});
+
+  NoOverlap2DConstraint diffn = cp_model.AddNoOverlap2D();
+  diffn.AddRectangle(cp_model.NewIntervalVar(x1, x_size, x1_end),
+                     cp_model.NewIntervalVar(y1, y_size, y1_end));
+  diffn.AddRectangle(cp_model.NewOptionalFixedSizeIntervalVar(x2, 8, p2),
+                     cp_model.NewOptionalFixedSizeIntervalVar(y2, 8, p2));
+
+  cp_model.Maximize(x_size + 10 * p2 + z);
+
+  Model model;
+  SatParameters* params = model.GetOrCreate<SatParameters>();
+  params->set_num_workers(1);
+  params->set_cp_model_presolve(false);
+  const CpSolverResponse response = SolveCpModel(cp_model.Build(), &model);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 16);
+}
+
+TEST(NonOverlappingRectanglesTest,
+     NoOverlap2dRelaxationUsesQuadraticLowerBoundWhenNotDecomposed) {
+  CpModelBuilder cp_model;
+  const IntVar x_size = cp_model.NewIntVar({2, 5});
+  const IntVar y_size = cp_model.NewIntVar({2, 5});
+  const IntVar x1 = cp_model.NewIntVar({0, 3});
+  const IntVar y1 = cp_model.NewIntVar({0, 3});
+  const IntVar x1_end = cp_model.NewIntVar({2, 5});
+  const IntVar y1_end = cp_model.NewIntVar({2, 5});
+  cp_model.AddLessOrEqual(x1 + x_size, x1_end);
+  cp_model.AddLessOrEqual(y1 + y_size, y1_end);
+  cp_model.AddGreaterOrEqual(x_size + y_size, 7);
+
+  const IntVar x2 = cp_model.NewIntVar({0, 1});
+  const IntVar y2 = cp_model.NewIntVar({0, 1});
+  NoOverlap2DConstraint diffn = cp_model.AddNoOverlap2D();
+  diffn.AddRectangle(cp_model.NewIntervalVar(x1, x_size, x1_end),
+                     cp_model.NewIntervalVar(y1, y_size, y1_end));
+  diffn.AddRectangle(cp_model.NewFixedSizeIntervalVar(x2, 4),
+                     cp_model.NewFixedSizeIntervalVar(y2, 4));
+
+  Model model;
+  SatParameters* params = model.GetOrCreate<SatParameters>();
+  params->set_num_workers(1);
+  params->set_cp_model_presolve(false);
+  params->set_linearization_level(1);
+  const CpSolverResponse response = SolveCpModel(cp_model.Build(), &model);
+  EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
+  EXPECT_EQ(response.num_branches(), 0);
+}
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
