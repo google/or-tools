@@ -7,7 +7,7 @@
 absl-py==2.3.1 \
     --hash=sha256:a97820526f7fbfd2ec1bce83f3f25e3a14840dac0d8e02a0b71cd75db3f77fc9 \
     --hash=sha256:eeecf07f0c2a93ace0772c92e596ace6d3d3996c042b2128459aaae2a76de11d
-    # via -r ortools_requirements.in
+    # via -r bazel/ortools_requirements.in
 anyio==4.14.2 \
     --hash=sha256:9f505dda5ac9f0c8309b5e8bd445a8c2bf7246f3ce950121e45ea15bc41d1494 \
     --hash=sha256:cfa139f3ed1a23ee8f88a145ddb5ac7605b8bbfd8592baacd7ce3d8bb4313c7f
@@ -69,9 +69,9 @@ asttokens==3.0.2 \
     --hash=sha256:3ecdbd8f2cc195f53ccada3a613538bb5f9ef6f6869129f13e03c30a677b8fe2 \
     --hash=sha256:9da13157f5b28becde0bd374fc677dcd3c290614264eff096f167c469cd9f933
     # via stack-data
-async-lru==2.4.0 \
-    --hash=sha256:1b46a96419ef91fe11431d58db98d792c9b4250001427191a40faf1031934212 \
-    --hash=sha256:b0b0077d9b7596615b3c12d0aad4f6aeccaaa0ac75ceae472608ede89e764c08
+async-lru==2.5.0 \
+    --hash=sha256:2d14abccef499234ac89b36c2ef6e330c55ea0b923137c3d8181dd354116a9dc \
+    --hash=sha256:5b56919feb734a54b9d7bd1b574628030e0ff3115b168d77b5a53580e486f45a
     # via jupyterlab
 attrs==26.1.0 \
     --hash=sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309 \
@@ -86,10 +86,6 @@ babel==2.19.0 \
 beautifulsoup4==4.15.0 \
     --hash=sha256:288e3ca7d54b06f2ac191970bc275c1939cb46d450b255bf6718b04aa37ab4f7 \
     --hash=sha256:d6f88de62e1d4e38ecb1077eb9724cd0eff29d2a08ca16a401e9b9e93f117cf9
-    # via nbconvert
-bleach[css]==6.4.0 \
-    --hash=sha256:4202482733d85cedd04e59fcb2f89f4e4c7c385a78d3c3c23c30446843a37452 \
-    --hash=sha256:4b6b6a54fff2e69a3dde9d21cc6301220bee3c3cb792187d11403fd795031081
     # via nbconvert
 certifi==2026.11.20 \
     --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f \
@@ -414,9 +410,9 @@ defusedxml==0.7.1 \
     --hash=sha256:1bb3032db185915b62d7c6209c5a8792be6a32ab2fedacc84e01b52c51aa3e69 \
     --hash=sha256:a352e7e428770286cc899e2542b6cdaedb2b4953ff269a210103ec58f6198a61
     # via nbconvert
-distlib==0.4.4 \
-    --hash=sha256:ca4175b4ac7f71223cc30ed7248c45d2b38c2439d8ee6e498ab67ed63cf3508d \
-    --hash=sha256:cf09d55b1e85a89576b036aeb71550bfd68320f3f21761ca329eadadad918638
+distlib==0.4.5 \
+    --hash=sha256:0e40821787eb8831fad1a5a240bc1492f4b206dac47b2f6307576109a6539020 \
+    --hash=sha256:5ecb9de421959c555a9c322614685c4584c5875030047663ae54042ffca80a61
     # via virtualenv
 executing==2.3.0 \
     --hash=sha256:15919cb5d667e5cb4e099511971d00d659573fff2dd5c4e6cd8b71636c7858d2 \
@@ -426,9 +422,9 @@ fastjsonschema==2.22.3 \
     --hash=sha256:8330c91b027dcf941efcb7b1f0998515ff95d177ea15bbabdfe8671965620901 \
     --hash=sha256:f670b443830b75aca3f00b75949efa20f4b2a80302ec7a21505c28dd54cffd43
     # via nbformat
-filelock==4.3.2 \
-    --hash=sha256:02a8801bc6b2a80921bf3d7895c63084d53bae2a3c86783adce5ae2b89a1825b \
-    --hash=sha256:4f0a21c70447782453c06bb20a9863ee385ead1abaef22049af79289496851b3
+filelock==4.5.0 \
+    --hash=sha256:1b2ac1aef79147ee7493314a3e2699cf5d84987f18880b3fd6454fbd16c65a7b \
+    --hash=sha256:a8ddb01559ffd4c9c946fca85ab44e6f02510d6274b95a6a6c465644b953fa36
     # via
     #   python-discovery
     #   virtualenv
@@ -448,9 +444,9 @@ httpx==0.29.0 \
     --hash=sha256:6734dcf742ced6e8018e45d3f9f7728975b6b3e1085a24f3e2c056069d858bd1 \
     --hash=sha256:700928ee6c1f4213795e67c47eba8f8553639069fea89199f71d654e38edc593
     # via jupyterlab
-idna==3.20 \
-    --hash=sha256:a7db850025b95ded1eae8a46181a1a6c56c92c96f0e2b005d9ff8dc0210cab44 \
-    --hash=sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c
+idna==3.22 \
+    --hash=sha256:136575f565152762663bf6bd8c7f11b78fc2e31c9b7bc2305c5a7bc61b7788ed \
+    --hash=sha256:31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4
     # via
     #   anyio
     #   httpx
@@ -459,7 +455,7 @@ idna==3.20 \
 immutabledict==4.2.2 \
     --hash=sha256:97c31d098a2c850e93a958badeef765e4736ed7942ec73e439facd764a3a7217 \
     --hash=sha256:cb6ed3090df593148f94cb407d218ca526fd2639694afdb553dc4f50ce6feeca
-    # via -r ortools_requirements.in
+    # via -r bazel/ortools_requirements.in
 ipykernel==7.4.0 \
     --hash=sha256:4330114d22b9b33575b2c7c68753fc8faabbbcfbc60b0cdff9f14dd4ce63742f \
     --hash=sha256:a6757f790ddc5a6006b813d82da1a9dbb65b3a00f2b6607df776418c6566ec1c
@@ -468,23 +464,23 @@ ipython==9.19.1 \
     --hash=sha256:06158707d8bb83f0bb0f03cc358de185dcf2fe99187bbce03e9971c22616a7c5 \
     --hash=sha256:8d717edbe293adcb1b9fdeaad7ccfb1573f62d91bc10f0ae62604dbf31e6acac
     # via ipykernel
-ipython-pygments-lexers==1.1.1 \
-    --hash=sha256:09c0138009e56b6854f9535736f4171d855c8c08a563a0dcd8022f78355c7e81 \
-    --hash=sha256:a9462224a505ade19a605f71f8fa63c2048833ce50abc86768a0d81d876dc81c
+ipython-pygments-lexers==1.2.0 \
+    --hash=sha256:6e3bff09c54a4f39050fcf99b4da5e07442831ba14cd1d1537728adf5222ad1f \
+    --hash=sha256:d610f5400a7a0d81db15fb96b0a066d422b574b1f1af7c93910435b5f4a34d68
     # via ipython
 isoduration==20.11.0 \
     --hash=sha256:ac2f9015137935279eac671f94f89eb00584f940f5dc49462a0c4ee692ba1bd9 \
     --hash=sha256:b2904c2a4228c3d44f409c8ae8e2370eb21a26f7ac2ec5446df141dde3452042
     # via jsonschema
-jedi==0.20.1 \
-    --hash=sha256:0fb16d86c4a4c73c37ba518c77419975e30fcc620658a8d14fbb5720cdd34142 \
-    --hash=sha256:2f71208c3f9c1bca057c0e90d3f272aba44ace88fc4067d7587e9e069331b7e5
+jedi==0.20.2 \
+    --hash=sha256:51e9459f2384f89b4e5cf3da17f542bfaf83ff33291ff06ef675afdcbf2a8301 \
+    --hash=sha256:cd9f187fc3e25f7ebe0f512b436369db1f9d8b7c242a0b23159a7c0fd012fb1b
     # via ipython
 jinja2==3.1.6 \
     --hash=sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d \
     --hash=sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
     # via
-    #   -r notebook_requirements.in
+    #   -r bazel/notebook_requirements.in
     #   jupyter-server
     #   jupyterlab
     #   jupyterlab-server
@@ -497,11 +493,11 @@ jsonpointer==3.12 \
     --hash=sha256:7a3dcc11b64053eaa9c549e85e413f8d40a075215f793a331bed9182a14251ae \
     --hash=sha256:89f391335ee2719ae72149e1bf30a4d4c7c5d92f15a3f53faa8d20cc7c6c7f19
     # via jsonschema
-jsonschema[format-nongpl]==4.23.0 \
-    --hash=sha256:d71497fef26351a33265337fa77ffeb82423f3ea21283cd9467bb03999266bc4 \
-    --hash=sha256:fbadb6f8b144a8f8cf9f0b89ba94501d143e50411a1278633f56a7acf7fd5566
+jsonschema[format-nongpl]==4.26.0 \
+    --hash=sha256:0c26707e2efad8aa1bfc5b7ce170f3fccc2e4918ff85989ba9ffa9facb2be326 \
+    --hash=sha256:d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce
     # via
-    #   -r notebook_requirements.in
+    #   -r bazel/notebook_requirements.in
     #   jupyter-events
     #   jupyterlab-server
     #   nbformat
@@ -509,6 +505,12 @@ jsonschema-specifications==2025.9.1 \
     --hash=sha256:98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe \
     --hash=sha256:b540987f239e745613c7a9176f3edb72b832a4ac465cf02712288397832b5e8d
     # via jsonschema
+jupyter-builder==1.3.1 \
+    --hash=sha256:710eb748e5c95d0436ee6854f5e3817db56b6e9976a4c6a1fd155908c7d093f3 \
+    --hash=sha256:88379a0cf27caa674e360ac2478ff19c6238535f0fe8c66187da419e5de41c82
+    # via
+    #   jupyterlab
+    #   notebook
 jupyter-client==8.10.0 \
     --hash=sha256:5f73f24f22fa25192cfff6b23c051932a2473a797b05734aff495b392103e14e \
     --hash=sha256:9f7116294dca55f1785be880057d44544db9b1567718d92cb33c58886afb9497
@@ -521,6 +523,7 @@ jupyter-core==5.9.1 \
     --hash=sha256:ebf87fdc6073d142e114c72c9e29a9d7ca03fad818c5d300ce2adc1fb0743407
     # via
     #   ipykernel
+    #   jupyter-builder
     #   jupyter-client
     #   jupyter-server
     #   jupyterlab
@@ -535,11 +538,11 @@ jupyter-lsp==2.3.1 \
     --hash=sha256:71b954d834e85ff3096400554f2eefaf7fe37053036f9a782b0f7c5e42dadb81 \
     --hash=sha256:fdf8a4aa7d85813976d6e29e95e6a2c8f752701f926f2715305249a3829805a6
     # via jupyterlab
-jupyter-server==2.20.0 \
-    --hash=sha256:b5778ba337d8015a3dc2b80803ecdd5ac18d3797fddf61a50ea5fb472b4ebe14 \
-    --hash=sha256:c3b67c93c471e947c18b5026f04f21614218adb706df8f48227d3ee8e0a7cdcc
+jupyter-server==2.21.2 \
+    --hash=sha256:233951885b2dc78dc7fc7bb1be9729ba7008d8209f8e0fd131b212c46746ed15 \
+    --hash=sha256:25af94cf53acee1f3c604aae4a5156f1402243d19655cab197de42f6c4c71a25
     # via
-    #   -r notebook_requirements.in
+    #   -r bazel/notebook_requirements.in
     #   jupyter-lsp
     #   jupyterlab
     #   jupyterlab-server
@@ -549,22 +552,26 @@ jupyter-server-terminals==0.5.4 \
     --hash=sha256:55be353fc74a80bc7f3b20e6be50a55a61cd525626f578dcb66a5708e2007d14 \
     --hash=sha256:bbda128ed41d0be9020349f9f1f2a4ab9952a73ed5f5ac9f1419794761fb87f5
     # via jupyter-server
-jupyterlab==4.4.8 \
-    --hash=sha256:81b56f33f35be15150e7ccd43440963a93d2b115ffa614a06d38b91e4d650f92 \
-    --hash=sha256:a89e5a2e9f9295ae039356fc5247e5bfac64936126ab805e3ff8e47f385b0c7e
+jupyterlab==4.6.7 \
+    --hash=sha256:59fb3e05fbb1b3ec17f0c87c7bc6123777074b9d1447b60fa094ec67e0e0072f \
+    --hash=sha256:82e0cf5e5b6e84783712a72248439089f8405f3d78ccae02f3a4e38d63584af3
     # via
-    #   -r notebook_requirements.in
+    #   -r bazel/notebook_requirements.in
     #   notebook
 jupyterlab-pygments==0.3.0 \
     --hash=sha256:721aca4d9029252b11cfa9d185e5b5af4d54772bb8072f9b7036f4170054d35d \
     --hash=sha256:841a89020971da1d8693f1a99997aefc5dc424bb1b251fd6322462a1b8842780
     # via nbconvert
-jupyterlab-server==2.28.1 \
-    --hash=sha256:0c3c2418d51021ce280916e63dfe4cba8386b4e2787be5c25433c98f560ddb31 \
-    --hash=sha256:4bd36c7c11d872e15cefa4951e12380a47e6901687165332dd50a007cb367ad9
+jupyterlab-server==2.29.0 \
+    --hash=sha256:6253ab24fda184633dfbf12239a742e24a1f795eadf221f97032e1db0ce19b77 \
+    --hash=sha256:d2d164e8bc14340afc1dfcc6bddfb31165800af41d94cbf6cae29d1ad96eb993
     # via
     #   jupyterlab
     #   notebook
+lark==1.3.1 \
+    --hash=sha256:b426a7a6d6d53189d318f2b6236ab5d6429eaf09259f1ca33eb716eed10d2905 \
+    --hash=sha256:c629b661023a014c37da873b4ff58a817398d12635d3bbb2c5a03be7fe5d1e12
+    # via rfc3987-syntax
 markupsafe==3.0.4 \
     --hash=sha256:007e1ffd9bf65bb6ee96df7b258fc632a4868dd5566037986c64781f35a36e98 \
     --hash=sha256:02fa4acbc6a3fc5c693c34d4dd8c1130b7fe99cc915181b0ddd6f72aeb296002 \
@@ -758,7 +765,7 @@ mypy==1.6.1 \
     --hash=sha256:d8fbb68711905f8912e5af474ca8b78d077447d8f3918997fecbf26943ff3cbb \
     --hash=sha256:e5012e5cc2ac628177eaac0e83d622b2dd499e28253d4107a08ecc59ede3fc2c \
     --hash=sha256:eb4f18589d196a4cbe5290b435d135dee96567e07c2b2d43b5c4621b6501531a
-    # via -r ortools_requirements.in
+    # via -r bazel/ortools_requirements.in
 mypy-extensions==1.2.0 \
     --hash=sha256:993e7a20aa5671eb41a7132cf555af30062da99729601601b9a8382b11cae768 \
     --hash=sha256:c6e275a07f1c2fc096b62940452d0eaa3f3af7de45d704787866240a7c6d5a51
@@ -766,14 +773,14 @@ mypy-extensions==1.2.0 \
 mypy-protobuf==3.5.0 \
     --hash=sha256:0d0548c6b9a6faf14ce1a9ce2831c403a5c1f2a9363e85b1e2c51d5d57aa8393 \
     --hash=sha256:21f270da0a9792a9dac76b0df463c027e561664ab6973c59be4e4d064dfe67dc
-    # via -r ortools_requirements.in
+    # via -r bazel/ortools_requirements.in
 nbclient==0.11.0 \
     --hash=sha256:04a134a5b087f2c5887f228aca155db50169b8cd9334dee6942c8e927e56081a \
     --hash=sha256:ef7fa0d59d6e1d41103933d8a445a18d5de860ca6b613b87b8574accdb3c2895
     # via nbconvert
-nbconvert==7.17.2 \
-    --hash=sha256:344a218e8595117ce37396ed025d994f146d076226ebac59255a2fa085ab24d8 \
-    --hash=sha256:6a143c11c00bf831604da4b1be4347d36ea52367057eb920135d69bc2862fed2
+nbconvert==7.18.0 \
+    --hash=sha256:c4162cfa558ac93d9db35accbb5cf0519ec535e68815330a0953223fea8ed46d \
+    --hash=sha256:f747dcacabe96a73c5ed119517bb393f66bc505574c8cd10d7bbe03db1a0cf4e
     # via jupyter-server
 nbformat==5.11.1 \
     --hash=sha256:32d4521c68c6e7d5b29c76defaeed9f42ea733142b9b19f88277ce10390b9c4d \
@@ -786,10 +793,10 @@ nest-asyncio2==1.7.4 \
     --hash=sha256:86e77b52c3d1496b294af3c944b44213b9b82a12a5ee590c0acc4ca4692ef6c7 \
     --hash=sha256:995b1409d926ec55e0876ea39a69bffdd8852cf1db3652c177e8c8ffdbcaf3cc
     # via ipykernel
-notebook==7.4.2 \
-    --hash=sha256:9ccef602721aaa5530852e3064710b8ae5415c4e2ce26f8896d0433222755259 \
-    --hash=sha256:e739defd28c3f615a6bfb0a2564bd75018a9cc6613aa00bbd9c15e68eed2de1b
-    # via -r notebook_requirements.in
+notebook==7.6.6 \
+    --hash=sha256:24af37c424a6591741f2859ce2f0a7a3bbbdde17dc9ec6f4a73cf5c26fcaa1e7 \
+    --hash=sha256:283dbbc719200315f2bba01f616a6eb0ee12438cde3a5689eaca8652be2fb6b0
+    # via -r bazel/notebook_requirements.in
 notebook-shim==0.2.4 \
     --hash=sha256:411a5be4e9dc882a074ccbcae671eda64cceb068767e9a3419096986560e1cef \
     --hash=sha256:b4b2cfa1b65d98307ca24361f5b30fe785b53c3fd07b7a47e89acb5e6ac638cb
@@ -872,7 +879,7 @@ numpy==2.3.5 \
     --hash=sha256:ffe22d2b05504f786c867c8395de703937f934272eb67586817b46188b4ded6d \
     --hash=sha256:fffe29a1ef00883599d1dc2c51aa2e5d80afe49523c261a74933df395c15c520
     # via
-    #   -r ortools_requirements.in
+    #   -r bazel/ortools_requirements.in
     #   pandas
     #   scipy
 packaging==26.4 \
@@ -943,29 +950,29 @@ pandas==2.3.3 \
     --hash=sha256:ee67acbbf05014ea6c763beb097e03cd629961c8a632075eeb34247120abcb4b \
     --hash=sha256:f086f6fe114e19d92014a1966f43a3e62285109afe874f067f5abbdcbb10e59c \
     --hash=sha256:f8bfc0e12dc78f777f323f55c58649591b2cd0c43534e8355c51d3fede5f4dee
-    # via -r ortools_requirements.in
+    # via -r bazel/ortools_requirements.in
 pandocfilters==1.5.1 \
     --hash=sha256:002b4a555ee4ebc03f8b66307e287fa492e4a77b4ea14d3f934328297bb4939e \
     --hash=sha256:93be382804a9cdb0a7267585f157e5d1731bbe5545a85b268d6f5fe6232de2bc
     # via nbconvert
-parso==0.8.7 \
-    --hash=sha256:a8926eb2a1b915486941fdbd31e86a4baf88fe8c210f25f2f35ecec5b574ca1c \
-    --hash=sha256:eaaac4c9fdd5e9e8852dc778d2d7405897ec510f2a298071453e5e3a07914bb1
+parso==0.8.8 \
+    --hash=sha256:240c5454e1bd2bcde472260640c1bd2ca64ca208f9e774296275fe9ee231b98c \
+    --hash=sha256:8cc31cc3fce25a75343bfa1bbb4037700fb9f695a6c4c3032b3cc4a53d1b996c
     # via jedi
 pexpect==4.9.0 \
     --hash=sha256:7236d1e080e4936be2dc3e326cec0af72acf9212a7e1d060210e70a47e253523 \
     --hash=sha256:ee7d41123f3c9911050ea2c2dac107568dc43b2d3b0c7557a33212c398ead30f
     # via ipython
-platformdirs==4.14.9 \
-    --hash=sha256:c6b188e03ffd4dfe1bf8c4bcb47cd94711af244a9852dbff60297bd753684d5d \
-    --hash=sha256:d0d3a23e7ff282cfa94b77f5a22b81030dcb68ba0430f90c74f4bd8d090782ea
+platformdirs==4.14.10 \
+    --hash=sha256:07e98f10d92bf06a67da3ed7c0ddaf972b44d2325294e42e63bf7ac56eb98207 \
+    --hash=sha256:4c3da89ceb5c706064290a7c1e38bda618f8efeeecb10b738312a35ed6d9e2f0
     # via
     #   jupyter-core
     #   virtualenv
 plotly==5.15.0 \
     --hash=sha256:3508876bbd6aefb8a692c21a7128ca87ce42498dd041efa5c933ee44b55aab24 \
     --hash=sha256:822eabe53997d5ebf23c77e1d1fcbf3bb6aa745eb05d532afd4b6f9a2e2ab02f
-    # via -r notebook_requirements.in
+    # via -r bazel/notebook_requirements.in
 prometheus-client==0.26.0 \
     --hash=sha256:04a91bcf94e2cf74a44a1a874d651a2e853ed354b6e822f3b7487751465d5c2b \
     --hash=sha256:fa93d06737aa02bacd05794768508bb97d2fbee28cb3bca04eaae92f0ca953d6
@@ -984,7 +991,7 @@ protobuf==7.35.1 \
     --hash=sha256:b73f9489a4b8b1c9cb1f8ed951c736392592edb24b9d6819f36d2e10b171d5b4 \
     --hash=sha256:ce115a26fe0c39a2c29973d914d327e516a6455464489fe3cd1e51a1b354f81a
     # via
-    #   -r ortools_requirements.in
+    #   -r bazel/ortools_requirements.in
     #   mypy-protobuf
 psutil==7.2.2 \
     --hash=sha256:0746f5f8d406af344fd547f1c8daa5f5c33dbc293bb8d6a16d80b4bb88f59372 \
@@ -1023,11 +1030,11 @@ pycparser==3.12 \
     --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e \
     --hash=sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6
     # via cffi
-pygments==2.20.0 \
-    --hash=sha256:6757cd03768053ff99f3039c1a36d6c0aa0b263438fcab17520b30a303a82b5f \
-    --hash=sha256:81a9e26dd42fd28a23a2d169d86d7ac03b46e2f8b59ed4698fb4785f946d0176
+pygments==2.21.0 \
+    --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9 \
+    --hash=sha256:610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c
     # via
-    #   -r notebook_requirements.in
+    #   -r bazel/notebook_requirements.in
     #   ipython
     #   ipython-pygments-lexers
     #   nbconvert
@@ -1038,9 +1045,9 @@ python-dateutil==4.0.0 \
     #   arrow
     #   jupyter-client
     #   pandas
-python-discovery==1.9.9 \
-    --hash=sha256:6dfa5a9d3bb478eaf4f4e6afe55dc8367ec4bcca61715c7f5542d3c5b2df51e8 \
-    --hash=sha256:a69460fe821973cbe7586c6ddb6ccf2261debf2c05691b82c5c31a847615c309
+python-discovery==1.9.11 \
+    --hash=sha256:08c3b3f48ddd712f537bd7b85998529fadcc258102aaa859f2f9fcc8ee3d479e \
+    --hash=sha256:d6807cc4100f1479bf06e0758bccd07e51781da9562cae90ab24252516f0fc66
     # via virtualenv
 python-json-logger==4.2.0 \
     --hash=sha256:158a52126fcd6869e09574d2b66272666f3dc8f468c62637ef9a1fa883719cb9 \
@@ -1235,7 +1242,7 @@ requests==2.33.0 \
     --hash=sha256:3324635456fa185245e24865e810cecec7b4caf933d7eb133dcde67d48cee69b \
     --hash=sha256:c7ebc5e8b0f21837386ad0e1c8fe8b829fa5f544d8df3b2253bff14ef29d7652
     # via
-    #   -r ortools_requirements.in
+    #   -r bazel/ortools_requirements.in
     #   jupyterlab-server
 rfc3339-validator==0.1.4 \
     --hash=sha256:138a2abdf93304ad60530167e51d2dfb9549521a836871b88d7f4695d0022f6b \
@@ -1249,6 +1256,10 @@ rfc3986-validator==0.1.1 \
     # via
     #   jsonschema
     #   jupyter-events
+rfc3987-syntax==1.1.0 \
+    --hash=sha256:6c3d97604e4c5ce9f714898e05401a0445a641cfa276432b0a648c80856f6a3f \
+    --hash=sha256:717a62cbf33cffdd16dfa3a497d81ce48a660ea691b1ddd7be710c22f00b4a0d
+    # via jsonschema
 rpds-py==2026.9.1 \
     --hash=sha256:00ba2d8c7dd4ee537978ddf4b3fbd712bef2d8751603f7f3146b3f4287768e25 \
     --hash=sha256:01445c8d194aa032a08e944f16567672da1c62dbdbefd8b6d0693032e290cf68 \
@@ -1443,7 +1454,7 @@ scipy==1.16.3 \
     --hash=sha256:f667a4542cc8917af1db06366d3f78a5c8e83badd56409f94d1eac8d8d9133fa \
     --hash=sha256:fb4b29f4cf8cc5a8d628bc8d8e26d12d7278cd1f219f22698a378c3d67db5e4b \
     --hash=sha256:ffa6eea95283b2b8079b821dc11f50a17d0571c92b43e2b5b12764dc5f9b285d
-    # via -r ortools_requirements.in
+    # via -r bazel/ortools_requirements.in
 send2trash==2.2.0 \
     --hash=sha256:7f540296d59744fbf2f88b0d6f3a484af78c94d3c20e0875a4d5eed61aef037c \
     --hash=sha256:e0ac412073f7984288908d9d8b8d13c82be69a615bb513d948fa2f053447970a
@@ -1463,67 +1474,63 @@ stack-data==0.6.3 \
 svgwrite==1.4.3 \
     --hash=sha256:a8fbdfd4443302a6619a7f76bc937fc683daf2628d9b737c891ec08b8ce524c3 \
     --hash=sha256:bb6b2b5450f1edbfa597d924f9ac2dd099e625562e492021d7dd614f65f8a22d
-    # via -r ortools_requirements.in
+    # via -r bazel/ortools_requirements.in
 tenacity==9.2.1 \
     --hash=sha256:9e56f17539296baab7beabb08b92f6ee3d7be92d8be72d763360677c2ad6580e \
     --hash=sha256:a606b5c808d0cded4a359d5b9932d867ff2a6a6b64d37350260fd01bbdf83839
     # via plotly
-terminado==0.18.1 \
-    --hash=sha256:a4468e1b37bb318f8a86514f65814e1afc977cf29b3992a4500d9dd305dcceb0 \
-    --hash=sha256:de09f2c4b85de4765f7714688fff57d3e75bad1f909b589fde880460c753fd2e
+terminado==0.19.0 \
+    --hash=sha256:735bfd8122589505f79e3a4f4145b980bbcc2217fe8355afb07f157507e549a4 \
+    --hash=sha256:ffaf84487b91737eb0a5e761786b6fdfba1d8f24f7b659c9a1d56bd31050882a
     # via
     #   jupyter-server
     #   jupyter-server-terminals
-tinycss2==1.5.1 \
-    --hash=sha256:3415ba0f5839c062696996998176c4a3751d18b7edaaeeb658c9ce21ec150661 \
-    --hash=sha256:d339d2b616ba90ccce58da8495a78f46e55d4d25f9fd71dfd526f07e7d53f957
-    # via bleach
-tornado==6.6.1 \
-    --hash=sha256:01dc73e3697eb94d78c42e03931ab621da97d12fdfb6339e64ff5a934b220fcf \
-    --hash=sha256:0223e827cedf4e35ebb035e57a0d9974563cd043e3a53f8bb72a859b6f53777e \
-    --hash=sha256:065bc741478b168df9baf754956a3010c04d1330bb45a84833d807c29e11b257 \
-    --hash=sha256:08b808e8d3312c268f9fe1ffebfcfaaf342e7fe4ac40d219a7e1b58bac547d6f \
-    --hash=sha256:0f0f596a0dab6826aa21d103c7bc242e3fb7cfc99c5c3d44a35ba8c83abbdca4 \
-    --hash=sha256:15443805d6b7aa11610cc6c5be7e71b4a93369aeb2ca5a13c2def53a3af5ba45 \
-    --hash=sha256:1b6ff57cc69b339f8feb9e7b567b0e0eacb16bfaf234159496623ef7a67ba640 \
-    --hash=sha256:25b2619274bca77d0eb7b4d96dcf2d1142bb9bf172ad6a7491a1e1f82e6e48fa \
-    --hash=sha256:28e6311402af59c8b02e3fa0f5e7d8eb465b25081381803b127d97e6a4395d5a \
-    --hash=sha256:29bce3190c2973fcd2171c95eeab8bf06d2f7a7eb107455ce3e4662c704aecdb \
-    --hash=sha256:2fbfd2510b6163b189773155a8246c025cb260ccc7cd12ad18c36c54f5617bb9 \
-    --hash=sha256:3298fce72c35f836eab4c4db8b960104ff1ea718033a6b5e236f04efe3a1b6e1 \
-    --hash=sha256:3c35091add5863feb9cf651851bb1b23592f1f9551b5dfed72837c83ea4e5b85 \
-    --hash=sha256:4bc6c60faf86162df25ba2ff5611d27b6ef8226de9d61c07a0fab53c169630a5 \
-    --hash=sha256:510c7261ed986ecd6f74edc1a13412759e7abc2e8be3a6c85e15f6c53e1f3c84 \
-    --hash=sha256:533185c89be3ffb01656c9425da4ff42587a3af784b37d39fe762e8fce3b2dbe \
-    --hash=sha256:54c80f9bed0bf1533ecf5a90dc59651645622d62b0bcffa2692d108a1f794917 \
-    --hash=sha256:58d2f47e7b54fded3407dbbbe4e59d29ca627f85bf6c0f21f0b151c6c7fc9c53 \
-    --hash=sha256:5cb82ca38596e1350fceaf994f287847f82f7b8436380d36ba0937a03107d0ee \
-    --hash=sha256:60aad449dbcebaa8d69bff50c6ba39858fab8d256e779a99bb30ebf6724b9b48 \
-    --hash=sha256:6596f3e939962f13099ce8d1a96b83226e908ca369b193370a6efa84585a1601 \
-    --hash=sha256:71c16b382b22d3234913a3f74a1ea84bede197d11eb03871df17bb123088dfa5 \
-    --hash=sha256:77dd6e0c659fdc45824e0746988ac5c060c2a9fee9b8cbbcdb999b3f29d3cd10 \
-    --hash=sha256:872249311539281c1e8a5d8d6f27f478bf705a9bd931bf374b6b31b05177dfda \
-    --hash=sha256:8cae3d8f2585be01670da9fd5010c61724c51b61ecd4c06820e95874739daf7c \
-    --hash=sha256:8cd28b2cacbe63d53e28a38546a3492b488417eeb3f7ecf10954476fc2508882 \
-    --hash=sha256:8d475f4053c693b5c1483eb4845824129b0b51c65712e736b3c2ea1c8f6080cd \
-    --hash=sha256:95bd4751357bef52aa655e236b9667ff054885de4b118e4ce9ba5c06e12ef5d0 \
-    --hash=sha256:a72f70b1aa630fa2106d39a025e2be75c272b7ec8233da94e2f407ea754cc32d \
-    --hash=sha256:a8d3e6acde5a80d13b13b5e4c7c226ca682f31d0a62b6c33cea038714bc2de1b \
-    --hash=sha256:b62fded687e55acaf9e36c1230b006066a35b3f6df093ba1fd3b2ff592070e1d \
-    --hash=sha256:b777fbe0bdb2c4dc764aadf5f70e9b23b2e536c339d61c799d3ea1b575a7c285 \
-    --hash=sha256:b77ab23d1520c807d11e703e79b020d3bc3676a0f5ebc8531f46d3fac8aecb2f \
-    --hash=sha256:b9ce0d6548bd73b1329075b247d3fdc61538922f558ee42059e08f5df53fc197 \
-    --hash=sha256:ca95e762df1ca761f330e3f2a034c15ac144569844b52527a5a9eca9f524c0f1 \
-    --hash=sha256:ce5a18654f5d56d11400ab5d87103660e14deceab41818a06a42acc8dbbe427d \
-    --hash=sha256:d83bac141bd9360d8e995ec512097be19ead2e9213c3e7088510a036f3192b8d \
-    --hash=sha256:da6ce2da215810d56539fa6cac77d9e27f4d8139c6868c53436b2fe933f43c79 \
-    --hash=sha256:e923e75c9d641cdb8bbac60070a2dccdb684fc555af2bff48b0eaded0f88c2dc \
-    --hash=sha256:eb67ba2cbf598e842f14684eab029a5a4ba7ab587e8c4e40940a77ed0596b31e \
-    --hash=sha256:ecef88054d8a77878f61061ff67dfc5e1c17d1f7334890ab508b310e8e68ee46 \
-    --hash=sha256:ed0bc5a1a9f6346e7bdadc106fa2d4c6e79d71d8b2df4366260ab3baf36a8399 \
-    --hash=sha256:fbaa022a49a27b65668592cf43b898ff3978cbe4e6926fdfe24dbef59053bd26
+tornado==6.6.2 \
+    --hash=sha256:0360ac2c2f563f66f01d2e065518e80849a3af7ceb81710883b509ef9683e71f \
+    --hash=sha256:0595f2ee0ba829904e1cbd190268acfcd7da5e5c23ecc7eccdfc14db60a595c0 \
+    --hash=sha256:08275ad29a8f10126fbe94bcb718c3c7cd3358828a5d946fd7bd531e9f8e9ff5 \
+    --hash=sha256:09da6d088a8ace14ea16c68ec71341206023f86f136702a4bcf7c8a65487f7d8 \
+    --hash=sha256:0ec44d894b53eff86eeee73f66b21b73333716457f659e3b13a37bd898d275d7 \
+    --hash=sha256:124a0aefb2bdead68484b6098ccf77f6841c2feae5c6f170a3067f60f2d3c41c \
+    --hash=sha256:1adae250cf04a7cbd462dc639bbd5f3b106f9cbf4c852287241f73e33e5e4eed \
+    --hash=sha256:1aeb21483b6f52fd9f289fcd3f14140bb7a49a263b17b60007ebce401f2c642e \
+    --hash=sha256:1bf460d4e639a06fbcb22c888eb1b6a7fa4b36f8e436a04cf6c2d2f5df9cc8d8 \
+    --hash=sha256:1e33a35c0c4add27f741305ba03a8730db5d15d2198c7bb85101843822bd1595 \
+    --hash=sha256:291deea796987c61f18a620b58b830d113d668ab3a6946cdddd87a231abf7877 \
+    --hash=sha256:3318cfc35e26485cf438f9d0f05fa8a90d312a5434a4d4c5780e757f7e7d1482 \
+    --hash=sha256:3df74f221bbd1273b0150dd5425655def9de4f463041a4e3cc1eeb1b1b9b668f \
+    --hash=sha256:4abe6d2fc1f82dfd3df931e107f85a5e17602537d8d118fccd407354318d7025 \
+    --hash=sha256:5fa3f777a5679422e6147a730cc6fec4eb08affc2683716e6e3a297e18b2c4eb \
+    --hash=sha256:6672488ee1eb239cc11f75d62327e1da81bcd9aa4d932db131d80d8c58ee1d51 \
+    --hash=sha256:66dee6089ebe0d38504cd18883539e8d97d86c11b004de976d29da8d5e57af72 \
+    --hash=sha256:6f2276c99b391103c8e28799523160b9684b55f68b1e4e87520a10f193a4fcef \
+    --hash=sha256:71cf065c89e062a6a9ec54fc86d6ab1a2a3e78027488d7f59ba77db0c179af9e \
+    --hash=sha256:75a92a55ef2c0bb5add8d3ed71d41dd11866f8b7c1cf446fc0816190be236a11 \
+    --hash=sha256:81d0adbbeaa7eaa64ebca5b7bfe44ca34a0a65ea84ef4d5a90cb45d85753d9d9 \
+    --hash=sha256:8481f6d416242bf77cc7a5e3c584a4dedf304a313a85535467a4b936ff36d139 \
+    --hash=sha256:8617bca7d0fa1afd8afcb60196835f6b0849557d6a13245e5579dda8b49f7198 \
+    --hash=sha256:87ae85c9862665f111bbaace50c228d8d6d7e02bc42e26a5c363aefbc3c66a18 \
+    --hash=sha256:8a68d73d1026ecd7a7bccb6064211b7bb882a143a5750783ebcd62ac2f6dbd57 \
+    --hash=sha256:98efc7b7a01a940e0089493212e22a8315baad89680956eb09a8c0017d1a4f13 \
+    --hash=sha256:9fcc0090644034f42c101c2c88d0a10c03d98dcfcc69cce79d219a40f9368db0 \
+    --hash=sha256:a45c671e60d7332b5ee722f49b6ae30d343ffb371902b8b56f544676bf2fcaf5 \
+    --hash=sha256:b448816ae3c5c420305a4fcfd9a8607123fa110e938f92d43cdb523166d54708 \
+    --hash=sha256:bc14f0d5dbd6a9ff82227fd453030b88a9845c04e80374609d7a20f93e226519 \
+    --hash=sha256:bc8dc4242867f03fd9bbe7e195903fb3692c62d62dc80f147f3c347668513fb9 \
+    --hash=sha256:be3d8ed2f637466a600f02f0028b81a8ce1311aee6857f7fc04877fe8b58629d \
+    --hash=sha256:c1df9d6fec69771228f74a597e1d06b54828f6270ab67226c3ccbd27b5d6b86f \
+    --hash=sha256:c451c89244ec06b4e5981802383944e628e7d5ed0fbe6299e03fc62faea5b1af \
+    --hash=sha256:cb606c1a5707d776c493381543948fd11bcbb6c862b615cb03900b9ab623ea65 \
+    --hash=sha256:d291f876ef9d74706bcb0256498cdbbec68f3086b376a0e8c7b742dc659170a1 \
+    --hash=sha256:e043010edb64224bac234473eeb4ec912eb2187b56d9c6d1cd8e3e75ee209cae \
+    --hash=sha256:e4c53fad78ae90e690d86b1db9aaf69413112e9bf7d7959284403c9e4817e41f \
+    --hash=sha256:e8b69793d35ed2a4fae44062ef97a48639c48a58a73bc4d2e5f862ca74345a8f \
+    --hash=sha256:eb2b0a62ce05d3aded1d225cdbe5bca754708c0580ac9e7feecda7625bc33507 \
+    --hash=sha256:ee6ed702330fefd09d5b375eaea77a37da9f517c88aade35afacfa8799aa4dd4 \
+    --hash=sha256:f0b42d816d789f022a7fddacac5e9c44cc8b6d454044fc49bf486ac0c19fb796 \
+    --hash=sha256:fb0a1657fecad94aefc7084e0cd870f9495c8dccbc548d463acc20ddc2319cfb
     # via
-    #   -r notebook_requirements.in
+    #   -r bazel/notebook_requirements.in
     #   ipykernel
     #   jupyter-client
     #   jupyter-server
@@ -1536,6 +1543,7 @@ traitlets==5.16.1 \
     # via
     #   ipykernel
     #   ipython
+    #   jupyter-builder
     #   jupyter-client
     #   jupyter-core
     #   jupyter-events
@@ -1545,6 +1553,59 @@ traitlets==5.16.1 \
     #   nbclient
     #   nbconvert
     #   nbformat
+turbohtml==1.16.5 \
+    --hash=sha256:04c1d840a007fd76873d71f9ef2296dc5d2aa6ea3ce535d52414fbee4dae423c \
+    --hash=sha256:12e0e3b53ba3704955a76b62ddc394438f08fa7af40533d5be1c85598d8311df \
+    --hash=sha256:14f2fa89ca67f03d74462632a0da29f37112bc5d82e387807d91a679f1729453 \
+    --hash=sha256:17cb8875b858fa256cfe383a92fe3c9a00e8a8a75d26e31246bd5318d4795ac0 \
+    --hash=sha256:1c1eea5c7426b34c0b8496bd4d3b91e5f994d55d31a32f7b24d4aefc6211e305 \
+    --hash=sha256:21a13b559e99696ad534ff044d1757d627a0d8463caa44fb0b2dc9cd637905f4 \
+    --hash=sha256:2795b35f9ccbba7f86c2e497eed6689e6dcd0acbe1b4b2e2a7d1952db324438d \
+    --hash=sha256:295968da8afe54b9fd0b9ff44b98a3a3e65f3b4ad1e4f0ef41946ac6532a5d2f \
+    --hash=sha256:2a552ac9be53bf94016ecbcc9f9e6c99aaa0e69f650b7c7c84ba3f765efd801b \
+    --hash=sha256:2ace6e47bf274091c1e0a13d4743156c89c7bb1223bbc461687dce363a0cf294 \
+    --hash=sha256:2d098eb40fceaa7db0e1b32bdf816d08b693d20c75cea2a0eb97adc0179148b0 \
+    --hash=sha256:2e6d454f43019fc7f4d57d953fd4e16f51e887f2046851ae2a03d9a1acc22295 \
+    --hash=sha256:393b343b460753c491146b07f98166279e578085816bfb2ff8e5087802dd3381 \
+    --hash=sha256:3be1d254d159c3db738cd91c15e5d1594abf63ab151688fc7c77a899e1e6d17e \
+    --hash=sha256:3d0cf6880170d8bc71801ee67229064453f8b79d705e96d8248704e0cbb4aef3 \
+    --hash=sha256:4597c1fcaf0892bf160bca9e4b12b59500affd43aff28bdc879a5081117d98ff \
+    --hash=sha256:472affe022eca2c71c89f27c85371f1fe63ffe9562ed928abc4121ec73938991 \
+    --hash=sha256:4736455a256c956cb0f341ce3841cccd1d1a0379bfc352abdd5ac014fd3b18be \
+    --hash=sha256:4e51b2763419d7cd412a84c31ce99e7e198b69e2308fd78cc642149ba107296f \
+    --hash=sha256:508db4c717808aa528d882b1ba5516e8e24d6cf88e5bba7ccc64e5598e07574f \
+    --hash=sha256:5169dcf1fcd9954b3151d4ee853381b2b373522588d7a1769955d179f8772369 \
+    --hash=sha256:56445d731d71c415bea57f53fe5aa5c23658ebffef3f1bb6505a32748c02f75c \
+    --hash=sha256:58b37c9b187c8c2a291fd6f021d89002d0a4a45d6648051b23913b27493ae575 \
+    --hash=sha256:60098f5143ee333920c03318275414e101a95d48b1b3dffc444f9c4ffbec614a \
+    --hash=sha256:6066dd3f884afed74bbe6b0f4cf0263f68b9c66033da4033e3fcf154a67757ff \
+    --hash=sha256:6f617d6bb5b505e7bb566f22d542796685b2ac5065fc47a4f988249d32336708 \
+    --hash=sha256:794fa980b6cbc4c1316c712b19549d028bc37843e47704e3beb411e7df28d85d \
+    --hash=sha256:7e7157a7ec3de33254273c95a5dc3a2ca325457372fb8db0e8ba979863dda69a \
+    --hash=sha256:81cca7352d60c7507b449a5558f52327c94604f8b3a58c5d2644630b613b6f61 \
+    --hash=sha256:83b5768bdcc71327b1e038feb8d43fb69868452f00d20dda7f8f7dc5a64ceae9 \
+    --hash=sha256:87657c8cffc944d770bdeeebda49455c4ef3097e422be4bca351417bfd59fc11 \
+    --hash=sha256:8946cbf5ed2deefe3cc7fd86808f47dc06b09c32d7012ec8655044f4adf89dd7 \
+    --hash=sha256:8d630e2c5798c706fbb07ef12e023454a5c4cd436f88f4415228d789f266f41d \
+    --hash=sha256:8ded72e4ff46182aa4278a685f07bc610e115a01c95085d150566ebdd6ce7f5e \
+    --hash=sha256:9ca5bb4cbd3e8fadc3bb13cce2ec2dfeac54493907bf007dadd36d66887b9fa2 \
+    --hash=sha256:aad97562c56d6f14730588da3ad6c5d3746379e5fc3d66efc3f38a16e14c4726 \
+    --hash=sha256:acbfa8f6645533464d6e633bc41e8e685ac8195c2eb9d6983d296f15ce19bb6b \
+    --hash=sha256:b1d1a1dd986466762e2ccc94e9802616197c5056d8c4355a4f59c519c01ef554 \
+    --hash=sha256:b22187339d10e9473ee46cb594aa21555ecdc299c614ad1d09128aaefb073781 \
+    --hash=sha256:c4b015ddf05a701928095731e9ce181b82c6a50578aa7e1b38643c94710bdb88 \
+    --hash=sha256:c70c51cbd8b269afd747c1c7a3c90b602a62feec0bf973e47e6357c44053e370 \
+    --hash=sha256:c9951578e66857bab6bac00578f5031ba3775f39f08f659057aaf9f032348cb9 \
+    --hash=sha256:c9fe16d06714388da9cbbe4fcc6d96ffa7491f9925adb09f3e17564574895dc3 \
+    --hash=sha256:cf4ebd2d90802e1c134708de457dc828b82a3f67363dffc6259dccd44d68ac01 \
+    --hash=sha256:df13312b96cb5c3719f03067fb6d2dc412fb85f287c5f751149370daa3683697 \
+    --hash=sha256:dffd1cb9597d12692c205eb72846e8edb0cde8a3b2dcef41ff0e5559be9b63b1 \
+    --hash=sha256:e01b121a57c2acfce8d1fc1853cdb29cd16139f2323f47b6c391782295fc4789 \
+    --hash=sha256:e16ecd78d959343fc2cc767b2ffba97ea0e76600ea750a9fc841c30199359041 \
+    --hash=sha256:e5adc09d3bfb099056dcf7e0a1fc0924b8c983e17e13444e15ff9370ae469df6 \
+    --hash=sha256:f751d362367081d470bd342d86d422c1a1c8744cbcfaad3858c2b41256d89fc6 \
+    --hash=sha256:fc20579a0b50e216cad8364fb4b87ea60ec58bd168ec97717e88c16e75c8e333
+    # via nbconvert
 types-protobuf==7.35.1.20261122 \
     --hash=sha256:705644f0c8618252eacf878047dc649b875eb8f4b7518df336513173334a1976 \
     --hash=sha256:b4e002599d9d7e8e377dd0faa5e70d133081148a0e370ba920f93c402526ed90
@@ -1553,7 +1614,7 @@ typing-extensions==4.15.0 \
     --hash=sha256:0cea48d173cc12fa28ecabc3b837ea3cf6f38c6d1136f85cbaaf598984861466 \
     --hash=sha256:f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548
     # via
-    #   -r ortools_requirements.in
+    #   -r bazel/ortools_requirements.in
     #   anyio
     #   beautifulsoup4
     #   jupyter-client
@@ -1577,55 +1638,43 @@ urllib3==2.8.0 \
 virtualenv==21.14.13 \
     --hash=sha256:5fbb04138a4861580b78ba9110d529a26bc48fcc93c8ec36bc0202eeed96a788 \
     --hash=sha256:de5307ba4b9a0001d9c8ea02832d38f63ca432880f416c1bface61c4323fd905
-    # via -r ortools_requirements.in
-wcwidth==0.9.5 \
-    --hash=sha256:020031ef4b8d11c8f3247103b9fb9ea5adea7474ed2bb0a3beeb1633c6ab00e6 \
-    --hash=sha256:0e83dbb5d10874d3ace494358b6aa3b21b552359b1a553f3a37fef25705876f3 \
-    --hash=sha256:1c28f4a21e8cb13fd31e9961a78e78c34c24ea5fe62309f8976cf592bb51946f \
-    --hash=sha256:210316fc465bda32d558206c0e72da5541aea9b648593176a03dfd6195db80df \
-    --hash=sha256:34964815cfb6e11bc1600d0c7e1ae483c8377b88717c2e7f86f243033e10e2ee \
-    --hash=sha256:435694fb059a1335d883388f2321e315be465d3e0f1849e50ad5548465ff46fd \
-    --hash=sha256:507aca0875120b669fdc4e901a7645e62fd7646a6eecfaa56f0c0ca9b899f100 \
-    --hash=sha256:61ffb194ccf2224ff552b46912aa44f1bc841f8ef751b193335b317a286b7c03 \
-    --hash=sha256:6ac35755bb1748b2e36f9ea758e90da251824d530b5fe46fb7a68b9d1ba2d985 \
-    --hash=sha256:713534e2ecb16e0fc39f19e0a5dda997da76d010953e9e8f803e7971f8accd80 \
-    --hash=sha256:76523d4013b1373b74654b19f4c68ce2af2deb00bacdd7ef497403eeeaff2ec6 \
-    --hash=sha256:775076a8da66a9cea8e135331800ee2aa579d6898c23745ab7f19d1d637388e6 \
-    --hash=sha256:83392b339571c9f1161a360079229c65099c96801433fb71757ab183ce9742b0 \
-    --hash=sha256:89e3aa2e2b79fd13867db468f0c15a6ca135eb4b9e6b8268d0442235dbb6c04a \
-    --hash=sha256:9e658e25eb69291bcb25a0b90b5ea1472e6d5e025fb4862a02a47233714f7bdf \
-    --hash=sha256:a631629c8a131f7fa58c99bc0630f7011bcdc385146b1ebac9d74becba2b6a90 \
-    --hash=sha256:a7e0ccc62c7171a8f6b47f7127559e8d9fbfa36d36dfffefb409655dd669717d \
-    --hash=sha256:a83a10f25bda6cf6ecb471adc7026a69e2ef7aafc90e9fb3d05231800d5772f3 \
-    --hash=sha256:b452f39d40e9955f03701444d6c177529576ea6338922fcd88f438dc08b2bb31 \
-    --hash=sha256:be39e31075b4dbead45501db182472e0489a2d4173f7d7f81ca0a3849a4dfdcc \
-    --hash=sha256:c2aa6317c42bfacb15874284cdc83885627b4f1fadfdab8c24b95e28103ea638 \
-    --hash=sha256:d265e7f5b53e1bb4e6ac70318e4efdc21000a7fd6e6f1598889e59fd7a1ecedd \
-    --hash=sha256:e44a4315c60a3707e4cabce9e73bdd50184be5cf829d3c334a8f35bf66a79b44 \
-    --hash=sha256:e977155cd5d53d15aa7e70acaa72c28a00bd63a1bb5d25143961964908fafc8d \
-    --hash=sha256:ef205150ff317032d633de2d8ca26d03dc8d5ba6a00294f6acfd1d0cfe1365d6 \
-    --hash=sha256:f026612a7932e6405b8c9d45c1c64bcbc2a5036ca8fc4983fda923e2863382b1 \
-    --hash=sha256:f94b1c6d1252013826756c395279738d75386a7a06b3262900ac7c2719fafed4 \
-    --hash=sha256:ff7b3f3d69c38a45840349ad8d33e61d7ebaf0f2cd74b659f8baf5660d807f39 \
-    --hash=sha256:ff9601ca3d5c3de3748c029c0e1c9c66e72115d0b31922b6707b024be61bd947
+    # via -r bazel/ortools_requirements.in
+wcwidth==0.9.6 \
+    --hash=sha256:0b5a38cef327b072e608a27f2bbe6a5110c3ebe5e9afc353122dc8129d788b93 \
+    --hash=sha256:12b8f1ff92432e94c5089c3a612eaaa1d1637be20409935b1ca19903cccab998 \
+    --hash=sha256:170328b904118978fcd41503e8d6336db448b23af31805a5d4e9d4c34cb91951 \
+    --hash=sha256:17ed780897b9dcc95eb71324425b2bc0500a6f4d4f2461db6ac4fd212daa3f3c \
+    --hash=sha256:184a2d155a4d4a3a751a4313f238fbcade384f8dac318ed3a10ddd8cef65e1de \
+    --hash=sha256:282021de86c9a0df4e256368e23fb3051e125a796e3e1c23a127a0f7facfe08c \
+    --hash=sha256:31c16847c5eac31d5d3a50236b01a34a4844173cc32d135733306ec8c832c431 \
+    --hash=sha256:588d1eca0332b5032ac36d659a429f6a0ed37e30a9160101d08352568d9f7349 \
+    --hash=sha256:651cfec43b0d5ac47a27df78223a669769339e50c2c65611c0372ead38d683d7 \
+    --hash=sha256:6f7d5697e8bf788c3f1a319ba702d2ed4d954c8c070a5249086e7d54399b4a21 \
+    --hash=sha256:75c7699f57541e954bf497fbaa81207c733e0c765f5b66c98b304b11ecc5bcd0 \
+    --hash=sha256:8250f11f3f4bf48fe4bacb076ebea90ccf68bd01e95fc93bf2899e28536f9d56 \
+    --hash=sha256:8851572a108e44d248e2b5c20d071c450056e66170398fac7b129284b30cb13a \
+    --hash=sha256:953708dc8962586891e3215843b153d2dd48d7ff661a6c87c3d0a937a9d4793e \
+    --hash=sha256:989db87979f31b8939a22e7cc97a2a6c022e1fd337edaf434503e0418459e37f \
+    --hash=sha256:a1e564ff7fc57c735e8d798048c2be7ccad6f6e8caa5e2e44979ec56b98aa85c \
+    --hash=sha256:a848982eaa43024f13ca2a44f63cf9d56df272ebdebd4b70ac1214a7bcd47434 \
+    --hash=sha256:ace2d1ec80464ae5bd0e4413da13e2abc8ed170dbc0fc1c08455bfc6be12d6e4 \
+    --hash=sha256:b5ed974aa361ba250d70d00aa03d6d5ba3badfb3c966c9243cc10c3ef7e0621d \
+    --hash=sha256:c5e4449bd63103afe44692665091b286ad9527a49d29d0cf83804c44135de22f \
+    --hash=sha256:d4493dd567eb04b8475cd61c8ec0bbc1594de859250d5f1a5aae5bb4f19d0d89 \
+    --hash=sha256:d71521ccee1bf117a6cc7d1fed8c8d926e908e5b8cda9bc6f84fef386be7233b \
+    --hash=sha256:e673703e345d569ba3eca824db26387ce8d5ffeabc86fb702cbf1f508cb79242 \
+    --hash=sha256:e9dd836195f96d88671ca00e6ae1df2023c86017210bf6357daebd3ce7f2ebdc \
+    --hash=sha256:eab8b5b9a702918a4ecfc9461005020a6fc358df583c4be25fb198455624bd65 \
+    --hash=sha256:eb5cc04dfb8aaa825148fbad9c1641bc0ab839a9bd451c7c7c4c680a58f68915 \
+    --hash=sha256:ecc548b03f4746bc1d9a58e2f2905a8a2f466a1de3750dac49038edf8a5387cd \
+    --hash=sha256:f5abf60c3663c16585af59769d54413db6325e74e5bce43708c99cf61e4c85fc \
+    --hash=sha256:fa1f2b5e307ddaa6ca2aa2d8ecc035a1770cc7ce50589a27f7eba007748498e2
     # via prompt-toolkit
 webcolors==25.10.0 \
     --hash=sha256:032c727334856fc0b968f63daa252a1ac93d33db2f5267756623c210e57a4f1d \
     --hash=sha256:62abae86504f66d0f6364c2a8520de4a0c47b80c03fc3a5f1815fedbef7c19bf
     # via jsonschema
-webencodings==0.6.1 \
-    --hash=sha256:565f9ad031c702dae404e27a099e3e09186a3ab1b9520f06d215502b651fd910 \
-    --hash=sha256:7fab6269c8bf237c657876b52058ccb182e861518d1c695c1a9aaa8c1c105d5b
-    # via
-    #   bleach
-    #   tinycss2
 websocket-client==1.9.2 \
     --hash=sha256:0fcb57545848be86992e128218fd96dd87a6769ffdb1a968dff79632b85604d0 \
     --hash=sha256:e1a673830a9c7bfa47b1cd3d5e4178f4c9651d80a4eab02c9c23a1c3ec6250ce
     # via jupyter-server
-
-# The following packages are considered to be unsafe in a requirements file:
-setuptools==84.2.1 \
-    --hash=sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc \
-    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
-    # via jupyterlab
