@@ -14,45 +14,42 @@
 #include "ortools/packing/binpacking_2d_parser.h"
 
 #include <cstdint>
-#include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
+#include "absl/status/status.h"
+#include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "ortools/packing/multiple_dimensions_bin_packing.pb.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 
 namespace operations_research {
 namespace packing {
 
-BinPacking2dParser::BinPacking2dParser()
-    : num_dimensions_(-1),
-      load_status_(NOT_STARTED),
-      num_items_(0),
-      instances_seen_(0) {}
-
-bool BinPacking2dParser::Load2BPFile(absl::string_view file_name,
-                                     int instance) {
-  if (load_status_ != NOT_STARTED) {
-    return false;
+absl::StatusOr<MultipleDimensionsBinPackingProblem>
+BinPacking2dParser::Load2BPFile(absl::string_view file_name, int instance) {
+  BinPacking2dParser parser;
+  ABSL_RETURN_IF_ERROR(ForEachLine(file_name, [&](absl::string_view line) {
+    parser.ProcessNew2BpLine(line, instance);
+    return parser.load_status_ == PARSING_FINISHED ? LineReader::kStop
+                                                   : LineReader::kContinue;
+  }));
+  if (parser.num_items_ != parser.problem_.items_size() ||
+      parser.num_items_ <= 0) {
+    return absl::InvalidArgumentError(absl::StrCat(
+        "Failed to parse instance ", instance, " from '", file_name, "'"));
   }
-
-  num_dimensions_ = 2;
-
-  for (const std::string& line : FileLines(file_name)) {
-    ProcessNew2BpLine(line, instance);
-    if (load_status_ == PARSING_FINISHED) {
-      break;
-    }
-  }
-  return num_items_ == problem_.items_size() && num_items_ > 0;
+  return std::move(parser.problem_);
 }
 
-void BinPacking2dParser::ProcessNew2BpLine(const std::string& line,
+void BinPacking2dParser::ProcessNew2BpLine(absl::string_view line,
                                            int instance) {
-  const std::vector<std::string> words =
+  const std::vector<absl::string_view> words =
       absl::StrSplit(line, absl::ByAnyChar(" :\t\r"), absl::SkipEmpty());
   if (words.size() == 3 && words[1] == "PROBLEM" && words[2] == "CLASS") {
     // New instance starting.

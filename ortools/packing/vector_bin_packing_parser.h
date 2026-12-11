@@ -21,9 +21,8 @@
 #define ORTOOLS_PACKING_VECTOR_BIN_PACKING_PARSER_H_
 
 #include <cstdint>
-#include <string>
-#include <vector>
 
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "ortools/packing/vector_bin_packing.pb.h"
 
@@ -33,14 +32,9 @@ namespace vbp {
 
 class VbpParser {
  public:
-  // Return true iff there were no error, in which case problem() can be
-  // called to retrieve the parsed problem.
-  bool ParseFile(absl::string_view data_filename);
-
-  // We keep the fully qualified name for SWIG.
-  ::operations_research::packing::vbp::VectorBinPackingProblem problem() const {
-    return vbp_;
-  }
+  // Parses a vector bin packing problem from `data_filename`.
+  static absl::StatusOr<VectorBinPackingProblem> ParseFile(
+      absl::string_view data_filename);
 
  private:
   enum LoadStatus {
@@ -52,8 +46,10 @@ class VbpParser {
     ERROR_FOUND
   };
 
-  void ProcessLine(const std::string& line);
-  void ReportError(const std::string& line);
+  VbpParser() = default;
+
+  void ProcessLine(absl::string_view line);
+  void ReportError(absl::string_view line);
   int strtoint32(absl::string_view word);
   int64_t strtoint64(absl::string_view word);
 
