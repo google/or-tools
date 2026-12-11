@@ -16,6 +16,8 @@
 %include "ortools/routing/csharp/types.i"
 
 %{
+#include <stdexcept>
+
 #include "ortools/routing/index_manager.h"
 %}
 
@@ -38,12 +40,18 @@ namespace operations_research::routing {
 %rename (GetNumberOfVehicles) IndexManager::num_vehicles;
 %rename (GetNumberOfIndices) IndexManager::num_indices;
 %rename (GetNumberOfUniqueDepots) IndexManager::num_unique_depots;
+%unignore IndexManager::GetIndexToNodeMap;
 %unignore IndexManager::IndexToNode;
 %unignore IndexManager::NodeToIndex;
 %unignore IndexManager::IndicesToNodes(const std::vector<int64_t>&);
 %extend IndexManager {
   std::vector<NodeIndex> IndicesToNodes(
     const std::vector<int64_t>& indices) {
+      for (const int64_t index : indices) {
+        if (index < 0 || index >= $self->num_indices()) {
+          throw std::out_of_range("index out of range");
+        }
+      }
       return $self->IndicesToNodes(absl::Span<const int64_t>(indices));
   }
 }

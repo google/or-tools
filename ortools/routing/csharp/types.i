@@ -39,8 +39,9 @@
 %typemap(out) IndexT {
   $result = $1.value();
 }
-%typemap(csout) IndexT {
-  return $imcall;
+%typemap(csout, excode=SWIGEXCODE) IndexT {
+  int ret = $imcall;$excode
+  return ret;
 }
 %typemap(csvarin) IndexT
 %{
@@ -49,7 +50,8 @@
 %typemap(csvarout, excode=SWIGEXCODE)  IndexT
 %{
   get {
-        return $imcall;
+        int ret = $imcall;$excode
+        return ret;
   }
 %}
 
