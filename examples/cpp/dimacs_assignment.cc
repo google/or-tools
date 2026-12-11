@@ -122,10 +122,10 @@ int SolveDimacsAssignment(int argc, char* argv[]) {
   // Handle on the graph we will need to delete because the
   // LinearSumAssignment object does not take ownership of it.
   GraphType* graph = nullptr;
-  DimacsAssignmentParser<GraphType> parser(
-      argv[1], absl::GetFlag(FLAGS_assignment_maximize_cost));
   LinearSumAssignment<GraphType>* assignment =
-      parser.Parse(&error_message, &graph);
+      DimacsAssignmentParser<GraphType>::Parse(
+          argv[1], absl::GetFlag(FLAGS_assignment_maximize_cost),
+          &error_message, &graph);
   if (assignment == nullptr) {
     LOG(FATAL) << error_message;
   }

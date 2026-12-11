@@ -184,7 +184,7 @@ The Julia wrapper requires a few symbols to be available in the binary package.
 To check their presence manually, run this command (relative to Google3):
 
 ```sh
-juliaortools/julia/ORTools.jl/test/cli_c_tests.jl /path/to/libortools.so.dll
+juliaortools/julia/ORTools.jl/test/cli_c_tests.jl /path/to/libortools_core.so /path/to/libortools_math_opt.so
 ```
 
 This script attempts loading the dynamic library and checks whether the expected

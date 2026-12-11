@@ -22,12 +22,6 @@
 #define OR_DLL __declspec(dllimport)
 #endif  // defined(OR_EXPORT)
 
-#if defined(OR_INIT_EXPORT)
-#define OR_INIT_DLL __declspec(dllexport)
-#else
-#define OR_INIT_DLL __declspec(dllimport)
-#endif  // defined(OR_INIT_EXPORT)
-
 #if defined(OR_ROUTING_EXPORT)
 #define OR_ROUTING_DLL __declspec(dllexport)
 #else
@@ -37,9 +31,6 @@
 
 #ifndef OR_DLL
 #define OR_DLL
-#endif
-#ifndef OR_INIT_DLL
-#define OR_INIT_DLL
 #endif
 #ifndef OR_ROUTING_DLL
 #define OR_ROUTING_DLL

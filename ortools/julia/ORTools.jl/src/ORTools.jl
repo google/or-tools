@@ -2,19 +2,21 @@ module ORTools
 
 import MathOptInterface as MOI
 
-# Path to the OR-Tools shared library.
+# Paths to the OR-Tools shared libraries.
 # `ccall` accepts a global variable as the library name, but not an
-# arbitrary expression such as `libortools[]`; Julia v1.13 enforces this.
-global libortools::String = ""
+# arbitrary expression such as `libortools_core[]`; Julia v1.13 enforces this.
+global libortools_core::String = ""
+global libortools_math_opt::String = ""
 
-# Set the library path to be used by the C wrapper. This function is mostly
+# Set the library paths to be used by the C wrappers. This function is mostly
 # intended for use by the extension packages.
 #
-# If you want to use a custom library, call this function with the path to the
-# library before using any other function in this package (technically, any
+# If you want to use custom libraries, call this function with the paths to the
+# libraries before using any other function in this package (technically, any
 # function that uses the C APIs like `solve`).
-function set_library(path::String)
-  global libortools = path
+function set_library(core_path::String, math_opt_path::String = core_path)
+  global libortools_core = core_path
+  global libortools_math_opt = math_opt_path
   return
 end
 

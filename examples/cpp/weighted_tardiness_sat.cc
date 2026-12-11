@@ -25,6 +25,7 @@
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "ortools/base/init_google.h"
 #include "ortools/base/log_severity.h"
@@ -33,7 +34,7 @@
 #include "ortools/sat/cp_model_solver.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_parameters.pb.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 #include "ortools/util/sorted_interval_list.h"
 
 ABSL_FLAG(std::string, input, "examples/cpp/wt40.txt", "wt data file name.");
@@ -218,14 +219,12 @@ void Solve(absl::Span<const int64_t> durations,
 
 void ParseAndSolve() {
   std::vector<int> numbers;
-  std::vector<std::string> entries;
-  for (const std::string& line : FileLines(absl::GetFlag(FLAGS_input))) {
-    entries = absl::StrSplit(line, ' ', absl::SkipEmpty());
-    for (const std::string& entry : entries) {
-      numbers.push_back(0);
-      CHECK(absl::SimpleAtoi(entry, &numbers.back()));
+  CHECK_OK(ForEachLine(absl::GetFlag(FLAGS_input), [&](absl::string_view line) {
+    for (const absl::string_view entry :
+         absl::StrSplit(line, ' ', absl::SkipEmpty())) {
+      CHECK(absl::SimpleAtoi(entry, &numbers.emplace_back()));
     }
-  }
+  }));
 
   const int instance_size = absl::GetFlag(FLAGS_size) * 3;
   LOG(INFO) << numbers.size() << " numbers in '" << absl::GetFlag(FLAGS_input)

@@ -39,7 +39,7 @@ include(UseSWIG)
 if(UNIX AND NOT APPLE)
   list(APPEND CMAKE_SWIG_FLAGS "-DSWIGWORDSIZE64")
 endif()
-list(APPEND CMAKE_SWIG_FLAGS "-DOR_DLL=" "-DOR_INIT_DLL=" "-DOR_ROUTING_DLL=")
+list(APPEND CMAKE_SWIG_FLAGS "-DOR_DLL=" "-DOR_ROUTING_DLL=")
 
 # Find dotnet cli
 find_program(DOTNET_EXECUTABLE NAMES dotnet)
@@ -161,8 +161,7 @@ foreach(PROTO_FILE IN LISTS ORTOOLS_DOTNET_PROTOS)
 endforeach()
 add_custom_target(Dotnet${PROJECT_NAME}_proto
   DEPENDS
-    ${PROTO_DOTNETS}
-    ${PROJECT_NAMESPACE}::ortools)
+    ${PROTO_DOTNETS})
 
 # Create the native library
 add_library(google-ortools-native SHARED "")
@@ -400,7 +399,7 @@ set(need_windows_highs_lib "$<AND:${is_windows},$<BOOL:${BUILD_HIGHS}>>")
 set(need_unix_scip_lib "$<AND:${is_not_windows},$<BOOL:${BUILD_SCIP}>>")
 set(need_windows_scip_lib "$<AND:${is_windows},$<BOOL:${BUILD_SCIP}>>")
 
-set(is_ortools_shared "$<STREQUAL:$<TARGET_PROPERTY:ortools,TYPE>,SHARED_LIBRARY>")
+set(is_ortools_shared "$<STREQUAL:$<TARGET_PROPERTY:ortools_core,TYPE>,SHARED_LIBRARY>")
 set(need_unix_ortools_lib "$<AND:${is_not_windows},${is_ortools_shared}>")
 set(need_windows_ortools_lib "$<AND:${is_windows},${is_ortools_shared}>")
 
@@ -432,6 +431,12 @@ add_custom_command(
     ${PROJECT_BINARY_DIR}/dotnet/or-tools.snk
     Dotnet${PROJECT_NAME}_proto
     google-ortools-native
+    ${PROJECT_NAMESPACE}::ortools_proto
+    ${PROJECT_NAMESPACE}::ortools_core
+    ${PROJECT_NAMESPACE}::ortools_math_opt
+    ${PROJECT_NAMESPACE}::ortools_packing
+    ${PROJECT_NAMESPACE}::ortools_routing
+    ${PROJECT_NAMESPACE}::ortools_scheduling
   BYPRODUCTS
     ${DOTNET_NATIVE_PROJECT_DIR}/bin
     ${DOTNET_NATIVE_PROJECT_DIR}/obj

@@ -24,6 +24,7 @@
 #include "absl/log/check.h"
 #include "absl/log/globals.h"
 #include "absl/log/log.h"
+#include "absl/status/statusor.h"
 #include "absl/types/span.h"
 #include "google/protobuf/text_format.h"
 #include "ortools/base/init_google.h"
@@ -113,12 +114,12 @@ void CheckAndPrint2DSolution(
 // Load a 2d bin-packing problem and solve it as a 2d knapsack problem.
 // That is fit the max number of object in one box.
 void LoadAndSolve(const std::string& file_name, int instance) {
-  packing::BinPacking2dParser parser;
-  if (!parser.Load2BPFile(file_name, instance)) {
-    LOG(FATAL) << "Cannot read instance " << instance << " from file "
-               << file_name;
-  }
-  packing::MultipleDimensionsBinPackingProblem problem = parser.problem();
+  const absl::StatusOr<packing::MultipleDimensionsBinPackingProblem>
+      loaded_problem =
+          packing::BinPacking2dParser::Load2BPFile(file_name, instance);
+  QCHECK_OK(loaded_problem)
+      << "Cannot read instance " << instance << " from file " << file_name;
+  const packing::MultipleDimensionsBinPackingProblem& problem = *loaded_problem;
   LOG(INFO) << "Successfully loaded instance " << instance << " from file "
             << file_name;
   LOG(INFO) << "Instance has " << problem.items_size() << " items";
