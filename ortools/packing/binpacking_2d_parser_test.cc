@@ -15,7 +15,10 @@
 
 #include <string>
 
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "gtest/gtest.h"
+#include "ortools/base/gmock.h"
 #include "ortools/packing/multiple_dimensions_bin_packing.pb.h"
 #include "ortools/util/data_path_resolver.h"
 
@@ -23,12 +26,13 @@ namespace operations_research {
 namespace packing {
 namespace {
 
+using ::absl_testing::StatusIs;
+
 TEST(BpParserText, LoadSecondDataSet) {
   const std::string full_path = ortools::GetDataDependencyFilepath(
       "ortools/packing/testdata/Class_01.2bp");
-  BinPacking2dParser parser;
-  ASSERT_TRUE(parser.Load2BPFile(full_path, 2));
-  const MultipleDimensionsBinPackingProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const MultipleDimensionsBinPackingProblem problem,
+                       BinPacking2dParser::Load2BPFile(full_path, 2));
   EXPECT_EQ(20, problem.items_size());
   EXPECT_EQ(2, problem.box_shape().dimensions_size());
   EXPECT_EQ(10, problem.box_shape().dimensions(0));
@@ -38,15 +42,15 @@ TEST(BpParserText, LoadSecondDataSet) {
 TEST(BpParserText, LoadWrongDataSet) {
   const std::string full_path = ortools::GetDataDependencyFilepath(
       "ortools/packing/testdata/Class_01.2bp");
-  BinPacking2dParser parser;
-  ASSERT_FALSE(parser.Load2BPFile(full_path, 4));
+  EXPECT_THAT(BinPacking2dParser::Load2BPFile(full_path, 4),
+              StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
 TEST(BpParserText, LoadWrongPath) {
   const std::string full_path = ortools::GetDataDependencyFilepath(
       "ortools/packing/testdata/Class_01.2bp_wrong");
-  BinPacking2dParser parser;
-  ASSERT_FALSE(parser.Load2BPFile(full_path, 2));
+  EXPECT_THAT(BinPacking2dParser::Load2BPFile(full_path, 2),
+              StatusIs(absl::StatusCode::kNotFound));
 }
 
 }  // namespace

@@ -14,11 +14,13 @@
 #include <cstddef>
 #include <cstdlib>
 #include <string>
+#include <utility>
 
 #include "absl/flags/flag.h"
 #include "absl/log/check.h"
 #include "absl/log/globals.h"
 #include "absl/log/log.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/match.h"
 #include "absl/strings/string_view.h"
 #include "ortools/base/helpers.h"
@@ -56,11 +58,10 @@ void ParseAndSolve(const std::string& filename, absl::string_view solver,
 
   packing::vbp::VectorBinPackingProblem data;
 
-  packing::vbp::VbpParser parser;
-  if (!parser.ParseFile(filename)) {
-    LOG(FATAL) << "Cannot read " << filename;
-  }
-  data = parser.problem();
+  absl::StatusOr<packing::vbp::VectorBinPackingProblem> parsed =
+      packing::vbp::VbpParser::ParseFile(filename);
+  QCHECK_OK(parsed) << "Cannot read " << filename;
+  data = *std::move(parsed);
   data.set_name(problem_name);
 
   if (data.max_bins() != 0) {

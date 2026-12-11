@@ -15,8 +15,10 @@
 
 #include <string>
 
-#include "absl/strings/str_cat.h"
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "gtest/gtest.h"
+#include "ortools/base/gmock.h"
 #include "ortools/packing/vector_bin_packing.pb.h"
 #include "ortools/util/data_path_resolver.h"
 
@@ -25,13 +27,14 @@ namespace packing {
 namespace vbp {
 namespace {
 
+using ::absl_testing::StatusIs;
+
 TEST(VbpParserTest, Queen5_5) {
   const std::string full_path = ortools::GetDataDependencyFilepath(
       "ortools/packing/testdata/queen5_5.vbp");
 
-  VbpParser parser;
-  ASSERT_TRUE(parser.ParseFile(full_path)) << absl::StrCat(parser.problem());
-  const VectorBinPackingProblem& problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const VectorBinPackingProblem problem,
+                       VbpParser::ParseFile(full_path));
   EXPECT_EQ(25, problem.resource_capacity_size());
   EXPECT_EQ(25, problem.item_size());
   for (const Item& item : problem.item()) {
@@ -44,14 +47,18 @@ TEST(VbpParserTest, BPPC_5_0_10) {
   const std::string full_path = ortools::GetDataDependencyFilepath(
       "ortools/packing/testdata/BPPC_5_0_10.vbp");
 
-  VbpParser parser;
-  ASSERT_TRUE(parser.ParseFile(full_path)) << absl::StrCat(parser.problem());
-  const VectorBinPackingProblem& problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const VectorBinPackingProblem problem,
+                       VbpParser::ParseFile(full_path));
   EXPECT_EQ(61, problem.resource_capacity_size());
   EXPECT_EQ(60, problem.item_size());
   for (const Item& item : problem.item()) {
     EXPECT_EQ(61, item.resource_usage_size());
   }
+}
+
+TEST(VbpParserTest, NonExistentFile) {
+  EXPECT_THAT(VbpParser::ParseFile("nonexistent_vbp_file.vbp"),
+              StatusIs(absl::StatusCode::kNotFound));
 }
 
 }  // namespace

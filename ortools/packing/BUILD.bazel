@@ -104,9 +104,12 @@ or_cc_library(
     hdrs = ["vector_bin_packing_parser.h"],
     deps = [
         ":vector_bin_packing_cc_proto",
-        "//ortools/util:filelineiter",
+        "//ortools/util:line_reader",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
     ],
 )
@@ -124,7 +127,8 @@ or_cc_test(
         ":vector_bin_packing_parser",
         "//ortools/base:gmock_main",
         "//ortools/util:data_path_resolver",
-        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
     ],
 )
 
@@ -143,6 +147,7 @@ or_cc_binary(
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/log:globals",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
     ],
 )
@@ -176,8 +181,11 @@ or_cc_library(
     hdrs = ["binpacking_2d_parser.h"],
     deps = [
         ":multiple_dimensions_bin_packing_cc_proto",
-        "//ortools/util:filelineiter",
+        "//ortools/util:line_reader",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
     ],
 )
@@ -192,5 +200,7 @@ or_cc_test(
         ":multiple_dimensions_bin_packing_cc_proto",
         "//ortools/base:gmock_main",
         "//ortools/util:data_path_resolver",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
     ],
 )
