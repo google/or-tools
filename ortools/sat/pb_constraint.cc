@@ -648,9 +648,13 @@ void UpperBoundedLinearConstraint::FillReason(
   const bool add_extra_literal_reason =
       enforcement_propagation || propagated_variable == kNoBooleanVariable;
 
-  // Optimization for an "at most one" constraint. Note that the
-  // source_trail_index set by InitializeRhs() is ok in this case.
-  if (rhs_ == 1 && !add_extra_literal_reason) {
+  // Optimization for an unenforced "at most one" constraint. Note that the
+  // source_trail_index set by InitializeRhs() is ok in this case, whereas for
+  // an enforced constraint Propagate() may be triggered via
+  // enforcement_status_changed_ with source_trail_index ==
+  // propagation_trail_index_ (an unrelated trail entry or trail.Index()).
+  if (rhs_ == 1 && enforcement_literals.empty()) {
+    DCHECK(!add_extra_literal_reason);
     reason->push_back(trail[source_trail_index].Negated());
     return;
   }

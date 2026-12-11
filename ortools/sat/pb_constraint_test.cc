@@ -368,6 +368,87 @@ TEST(UpperBoundedLinearConstraintTest,
   EXPECT_THAT(helper.conflict, LiteralsAre(-2, -1));
 }
 
+TEST(UpperBoundedLinearConstraintTest,
+     EnforcedAtMostOneReasonAfterEnforcementStatusChange) {
+  Coefficient threshold;
+  Trail trail;
+  trail.Resize(10);
+  PbConstraintsEnqueueHelper helper;
+  helper.reasons.resize(10);
+
+  // Enforced at-most-one constraint: (+9) => (+1 + +2 + +3 <= 1).
+  const std::vector<Literal> enforcement_literals = {Literal(+9)};
+  UpperBoundedLinearConstraint cst(enforcement_literals,
+                                   MakePb({{+1, 1}, {+2, 1}, {+3, 1}}));
+  cst.InitializeRhs(EnforcementStatus::CAN_PROPAGATE_ENFORCEMENT,
+                    enforcement_literals, Coefficient(1), 0, &threshold, &trail,
+                    &helper);
+  EXPECT_EQ(threshold, 0);
+
+  // +1 is assigned first, then an unrelated literal +5, then enforcement +9.
+  trail.EnqueueSearchDecision(Literal(+1));
+  trail.EnqueueSearchDecision(Literal(+5));
+  trail.EnqueueSearchDecision(Literal(+9));
+
+  // Simulate PbConstraints::Propagate() calling PropagateConstraint() after
+  // enforcement status change with source_trail_index ==
+  // propagation_trail_index_ pointing to unrelated literal +5 (or past the end
+  // of the trail).
+  threshold = -1;
+  const int unrelated_trail_index =
+      trail.Info(Literal(+5).Variable()).trail_index;
+  EXPECT_TRUE(cst.Propagate(unrelated_trail_index, &threshold, &trail,
+                            EnforcementStatus::IS_ENFORCED,
+                            enforcement_literals, &helper));
+  EXPECT_EQ(trail.Index(), 5);
+  EXPECT_EQ(trail[3], Literal(-2));
+  EXPECT_EQ(trail[4], Literal(-3));
+
+  const PbConstraintsEnqueueHelper::ReasonInfo& reason = helper.reasons[3];
+  cst.FillReason(trail, reason.source_trail_index, enforcement_literals,
+                 Literal(-2).Variable(), &helper.temporary_tuples,
+                 &helper.conflict);
+  EXPECT_THAT(helper.conflict, LiteralsAre(-9, -1));
+}
+
+TEST(PbConstraintsTest, EnforcedAtMostOneReasonAfterEnforcementStatusChange) {
+  Model model;
+  PbConstraints& csts = *(model.GetOrCreate<PbConstraints>());
+  EnforcementPropagator& enforcement =
+      *(model.GetOrCreate<EnforcementPropagator>());
+  Trail& trail = *(model.GetOrCreate<Trail>());
+
+  trail.Resize(10);
+  csts.Resize(10);
+
+  // Enforced at-most-one constraint: (+8, +9) => (+1 + +2 + +3 <= 1).
+  // With two unassigned enforcement literals, status starts as CANNOT_PROPAGATE
+  // so assigning +1 leaves threshold == -1 without calling Propagate().
+  EXPECT_TRUE(csts.AddConstraint({Literal(+8), Literal(+9)},
+                                 MakePb({{+1, 1}, {+2, 1}, {+3, 1}}),
+                                 Coefficient(1), &trail));
+
+  // Assign +1 and propagate so threshold becomes -1 while still
+  // CANNOT_PROPAGATE.
+  trail.EnqueueSearchDecision(Literal(+1));
+  EXPECT_TRUE(enforcement.Propagate(&trail));
+  EXPECT_TRUE(csts.Propagate(&trail));
+  EXPECT_THAT(TrailToVector(trail), LiteralsAre(+1));
+
+  // Assign an unrelated literal +5 and the enforcement literals +8, +9 before
+  // PbConstraints runs again, so propagation_trail_index_ points to +5 when
+  // enforcement_status_changed_ triggers.
+  trail.EnqueueSearchDecision(Literal(+5));
+  trail.EnqueueSearchDecision(Literal(+8));
+  trail.EnqueueSearchDecision(Literal(+9));
+  EXPECT_TRUE(enforcement.Propagate(&trail));
+  EXPECT_TRUE(csts.Propagate(&trail));
+  EXPECT_THAT(TrailToVector(trail), LiteralsAre(+1, +5, +8, +9, -2, -3));
+
+  // The reason for -2 must be {-8, -9, -1}, not {-8, -9, -5}.
+  EXPECT_THAT(trail.Reason(Literal(-2).Variable()), LiteralsAre(-8, -9, -1));
+}
+
 TEST(PbConstraintsTest, Duplicates) {
   Model model;
   PbConstraints& csts = *(model.GetOrCreate<PbConstraints>());
