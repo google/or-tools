@@ -8840,308 +8840,332 @@ TEST_P(NodeDisjunctionFilterTestWithScenario, WithFilterCostOff) {
 
 INSTANTIATE_TEST_SUITE_P(
     SeveralDisjunctionsSoftMinHardMax, NodeDisjunctionFilterTestWithScenario,
-    ::testing::Values(NodeDisjunctionFilterScenario{
-        .num_nodes = 4,
-        .num_vehicles = 1,
-        .disjunctions = {
-            {.indices = {1, 2},
-             .soft_min_cardinality = 1,
-             .soft_min_penalty = 10,
-             .max_cardinality = 1},
-            {.indices = {1, 3},
-             .soft_min_cardinality = 1,
-             .soft_min_penalty = 10,
-             .max_cardinality = 1},
-            {.indices = {1, 2, 3},
-             .soft_min_cardinality = 2,
-             .soft_min_penalty = 10,
-             .max_cardinality = 2},
-            {.indices = {3},
-             .soft_min_cardinality = 1,
-             .soft_min_penalty = 10,
-             .max_cardinality = 1},
-        },
-        .initial_paths = {{0, 2, 3, 4}},
-        .initial_unperformed = {1},
-        .expected_synchronized_objective_value = 0,
-        .deltas = {
-            // Empty delta.
-            {.paths = {{0, 2, 3, 4}},
-             .unperformed = {1},
-             .feasible = true,
-             .expected_objective_value = 0},
-            // Feasible delta, 1 active, 2 and 3 inactive.
-            {.paths = {{0, 1, 4}},
-             .unperformed = {2, 3},
-             .feasible = true,
-             .expected_objective_value = 20},
-            // Unfeasible delta, 1 and 3 active.
-            {.paths = {{0, 1, 3, 4}}, .unperformed = {2}, .feasible = false},
-            // Unfeasible delta, 1, 2 and 3 active.
-            {.paths = {{0, 1, 2, 3, 4}}, .unperformed = {}, .feasible = false},
-            // One disjunction unperformed, accepted with a cost
-            // increase.
-            {.paths = {{0, 3, 4}},
-             .unperformed = {1, 2},
-             .feasible = true,
-             .expected_objective_value = 20},
-            // All disjunctions unperformed, accepted with a cost
-            // increase.
-            {.paths = {{0, 4}},
-             .unperformed = {1, 2, 3},
-             .feasible = true,
-             .expected_objective_value = 40},
-            // Make disjunction singleton inactive.
-            {.paths = {{0, 2, 4}},
-             .unperformed = {1, 3},
-             .feasible = true,
-             .expected_objective_value = 30},
-            // LNS case, relaxed next variable contains node (the node
-            // can possibly be non-active).
-            {.paths = {},
-             .unperformed = {},
-             .relaxed_node = 1,
-             .relaxed_min = 0,
-             .relaxed_max = 3,
-             .feasible = true,
-             .expected_objective_value = 0},
-            // LNS case, relaxed next variable does not contain node
-            // (the node cannot be non-active).
-            {.paths = {},
-             .unperformed = {},
-             .relaxed_node = 1,
-             .relaxed_min = 2,
-             .relaxed_max = 3,
-             .feasible = false},
-        },
-    }));
+    ::testing::Values(
+        NodeDisjunctionFilterScenario{
+            .num_nodes = 4,
+            .num_vehicles = 1,
+            .disjunctions =
+                {
+                    {.indices = {1, 2},
+                     .soft_min_cardinality = 1,
+                     .soft_min_penalty = 10,
+                     .max_cardinality = 1},
+                    {.indices = {1, 3},
+                     .soft_min_cardinality = 1,
+                     .soft_min_penalty = 10,
+                     .max_cardinality = 1},
+                    {.indices = {1, 2, 3},
+                     .soft_min_cardinality = 2,
+                     .soft_min_penalty = 10,
+                     .max_cardinality = 2},
+                    {.indices = {3},
+                     .soft_min_cardinality = 1,
+                     .soft_min_penalty = 10,
+                     .max_cardinality = 1},
+                },
+            .initial_paths = {{0, 2, 3, 4}},
+            .initial_unperformed = {1},
+            .expected_synchronized_objective_value = 0,
+            .deltas =
+                {
+                    // Empty delta.
+                    {.paths = {{0, 2, 3, 4}},
+                     .unperformed = {1},
+                     .feasible = true,
+                     .expected_objective_value = 0},
+                    // Feasible delta, 1 active, 2 and 3 inactive.
+                    {.paths = {{0, 1, 4}},
+                     .unperformed = {2, 3},
+                     .feasible = true,
+                     .expected_objective_value = 20},
+                    // Unfeasible delta, 1 and 3 active.
+                    {.paths = {{0, 1, 3, 4}},
+                     .unperformed = {2},
+                     .feasible = false},
+                    // Unfeasible delta, 1, 2 and 3 active.
+                    {.paths = {{0, 1, 2, 3, 4}},
+                     .unperformed = {},
+                     .feasible = false},
+                    // One disjunction unperformed, accepted with a cost
+                    // increase.
+                    {.paths = {{0, 3, 4}},
+                     .unperformed = {1, 2},
+                     .feasible = true,
+                     .expected_objective_value = 20},
+                    // All disjunctions unperformed, accepted with a cost
+                    // increase.
+                    {.paths = {{0, 4}},
+                     .unperformed = {1, 2, 3},
+                     .feasible = true,
+                     .expected_objective_value = 40},
+                    // Make disjunction singleton inactive.
+                    {.paths = {{0, 2, 4}},
+                     .unperformed = {1, 3},
+                     .feasible = true,
+                     .expected_objective_value = 30},
+                    // LNS case, relaxed next variable contains node (the node
+                    // can possibly be non-active).
+                    {.paths = {},
+                     .unperformed = {},
+                     .relaxed_node = 1,
+                     .relaxed_min = 0,
+                     .relaxed_max = 3,
+                     .feasible = true,
+                     .expected_objective_value = 0},
+                    // LNS case, relaxed next variable does not contain node
+                    // (the node cannot be non-active).
+                    {.paths = {},
+                     .unperformed = {},
+                     .relaxed_node = 1,
+                     .relaxed_min = 2,
+                     .relaxed_max = 3,
+                     .feasible = false},
+                },
+        }));
 
-INSTANTIATE_TEST_SUITE_P(OneDisjunctionSoftMinHardMaxPenalizeOnce,
-                         NodeDisjunctionFilterTestWithScenario,
-                         ::testing::Values(NodeDisjunctionFilterScenario{
-                             .num_nodes = 7,
-                             .num_vehicles = 1,
-                             .disjunctions = {
-                                 {.indices = {1, 2, 3, 4, 5, 6},
-                                  .soft_min_cardinality = 4,
-                                  .soft_min_penalty = 10,
-                                  .soft_min_penalty_type = Model::PENALIZE_ONCE,
-                                  .max_cardinality = 4},
-                             },
-                             .initial_paths = {{0, 1, 2, 7}},
-                             .initial_unperformed = {3, 4, 5, 6},
-                             .expected_synchronized_objective_value = 10,
-                             .deltas = {
-                                 // Empty delta.
-                                 {.paths = {{0, 1, 2, 7}},
-                                  .unperformed = {3, 4, 5, 6},
-                                  .feasible = true,
-                                  .expected_objective_value = 10},
-                                 // Unfeasible delta, 5 actives.
-                                 {.paths = {{0, 1, 2, 3, 4, 5, 7}},
-                                  .unperformed = {6},
-                                  .feasible = false},
-                                 // Degraded delta, 1 active.
-                                 {.paths = {{0, 1, 7}},
-                                  .unperformed = {2, 3, 4, 5, 6},
-                                  .feasible = true,
-                                  .expected_objective_value = 10},
-                                 // Improved delta, 3 actives.
-                                 {.paths = {{0, 1, 2, 3, 7}},
-                                  .unperformed = {4, 5, 6},
-                                  .feasible = true,
-                                  .expected_objective_value = 10},
-                                 // Optimal delta, 4 actives.
-                                 {.paths = {{0, 1, 2, 3, 4, 7}},
-                                  .unperformed = {5, 6},
-                                  .feasible = true,
-                                  .expected_objective_value = 0},
-                             },
-                         }));
+INSTANTIATE_TEST_SUITE_P(
+    OneDisjunctionSoftMinHardMaxPenalizeOnce,
+    NodeDisjunctionFilterTestWithScenario,
+    ::testing::Values(
+        NodeDisjunctionFilterScenario{
+            .num_nodes = 7,
+            .num_vehicles = 1,
+            .disjunctions =
+                {
+                    {.indices = {1, 2, 3, 4, 5, 6},
+                     .soft_min_cardinality = 4,
+                     .soft_min_penalty = 10,
+                     .soft_min_penalty_type = Model::PENALIZE_ONCE,
+                     .max_cardinality = 4},
+                },
+            .initial_paths = {{0, 1, 2, 7}},
+            .initial_unperformed = {3, 4, 5, 6},
+            .expected_synchronized_objective_value = 10,
+            .deltas =
+                {
+                    // Empty delta.
+                    {.paths = {{0, 1, 2, 7}},
+                     .unperformed = {3, 4, 5, 6},
+                     .feasible = true,
+                     .expected_objective_value = 10},
+                    // Unfeasible delta, 5 actives.
+                    {.paths = {{0, 1, 2, 3, 4, 5, 7}},
+                     .unperformed = {6},
+                     .feasible = false},
+                    // Degraded delta, 1 active.
+                    {.paths = {{0, 1, 7}},
+                     .unperformed = {2, 3, 4, 5, 6},
+                     .feasible = true,
+                     .expected_objective_value = 10},
+                    // Improved delta, 3 actives.
+                    {.paths = {{0, 1, 2, 3, 7}},
+                     .unperformed = {4, 5, 6},
+                     .feasible = true,
+                     .expected_objective_value = 10},
+                    // Optimal delta, 4 actives.
+                    {.paths = {{0, 1, 2, 3, 4, 7}},
+                     .unperformed = {5, 6},
+                     .feasible = true,
+                     .expected_objective_value = 0},
+                },
+        }));
 
 INSTANTIATE_TEST_SUITE_P(
     OneDisjunctionSoftMinHardMaxPenalizePerInactive,
     NodeDisjunctionFilterTestWithScenario,
-    ::testing::Values(NodeDisjunctionFilterScenario{
-        .num_nodes = 7,
-        .num_vehicles = 1,
-        .disjunctions = {
-            {.indices = {1, 2, 3, 4, 5, 6},
-             .soft_min_cardinality = 4,
-             .soft_min_penalty = 10,
-             .soft_min_penalty_type = Model::PENALIZE_PER_INACTIVE,
-             .max_cardinality = 4},
-        },
-        .initial_paths = {{0, 1, 2, 7}},
-        .initial_unperformed = {3, 4, 5, 6},
-        .expected_synchronized_objective_value = 20,
-        .deltas = {
-            // Empty delta.
-            {.paths = {{0, 1, 2, 7}},
-             .unperformed = {3, 4, 5, 6},
-             .feasible = true,
-             .expected_objective_value = 20},
-            // Unfeasible delta, 5 actives.
-            {.paths = {{0, 1, 2, 3, 4, 5, 7}},
-             .unperformed = {6},
-             .feasible = false},
-            // Degraded delta, 1 active.
-            {.paths = {{0, 1, 7}},
-             .unperformed = {2, 3, 4, 5, 6},
-             .feasible = true,
-             .expected_objective_value = 30},
-            // Improved delta, 3 actives.
-            {.paths = {{0, 1, 2, 3, 7}},
-             .unperformed = {4, 5, 6},
-             .feasible = true,
-             .expected_objective_value = 10},
-            // Optimal delta, 4 actives.
-            {.paths = {{0, 1, 2, 3, 4, 7}},
-             .unperformed = {5, 6},
-             .feasible = true,
-             .expected_objective_value = 0},
-        },
-    }));
+    ::testing::Values(
+        NodeDisjunctionFilterScenario{
+            .num_nodes = 7,
+            .num_vehicles = 1,
+            .disjunctions =
+                {
+                    {.indices = {1, 2, 3, 4, 5, 6},
+                     .soft_min_cardinality = 4,
+                     .soft_min_penalty = 10,
+                     .soft_min_penalty_type = Model::PENALIZE_PER_INACTIVE,
+                     .max_cardinality = 4},
+                },
+            .initial_paths = {{0, 1, 2, 7}},
+            .initial_unperformed = {3, 4, 5, 6},
+            .expected_synchronized_objective_value = 20,
+            .deltas =
+                {
+                    // Empty delta.
+                    {.paths = {{0, 1, 2, 7}},
+                     .unperformed = {3, 4, 5, 6},
+                     .feasible = true,
+                     .expected_objective_value = 20},
+                    // Unfeasible delta, 5 actives.
+                    {.paths = {{0, 1, 2, 3, 4, 5, 7}},
+                     .unperformed = {6},
+                     .feasible = false},
+                    // Degraded delta, 1 active.
+                    {.paths = {{0, 1, 7}},
+                     .unperformed = {2, 3, 4, 5, 6},
+                     .feasible = true,
+                     .expected_objective_value = 30},
+                    // Improved delta, 3 actives.
+                    {.paths = {{0, 1, 2, 3, 7}},
+                     .unperformed = {4, 5, 6},
+                     .feasible = true,
+                     .expected_objective_value = 10},
+                    // Optimal delta, 4 actives.
+                    {.paths = {{0, 1, 2, 3, 4, 7}},
+                     .unperformed = {5, 6},
+                     .feasible = true,
+                     .expected_objective_value = 0},
+                },
+        }));
 
 INSTANTIATE_TEST_SUITE_P(
     SeveralDisjunctionsSoftMinHardMaxUnsyncedNodes,
     NodeDisjunctionFilterTestWithScenario,
-    ::testing::Values(NodeDisjunctionFilterScenario{
-        .num_nodes = 4,
-        .num_vehicles = 1,
-        .disjunctions = {
-            {.indices = {1, 2},
-             .soft_min_cardinality = 1,
-             .soft_min_penalty = 10,
-             .max_cardinality = 1},
-            {.indices = {1, 3},
-             .soft_min_cardinality = 1,
-             .soft_min_penalty = 10,
-             .max_cardinality = 1},
-            {.indices = {1, 2, 3},
-             .soft_min_cardinality = 2,
-             .soft_min_penalty = 10,
-             .max_cardinality = 2},
-            {.indices = {3},
-             .soft_min_cardinality = 1,
-             .soft_min_penalty = 10,
-             .max_cardinality = 1},
-        },
-        .initial_paths = {{0, 2, 4}},
-        .initial_unperformed = {},
-        .expected_synchronized_objective_value = 0,
-        .deltas = {
-            // Empty delta.
-            {.paths = {{0, 2, 4}},
-             .unperformed = {},
-             .feasible = true,
-             .expected_objective_value = 0},
-            // Feasible delta, 1 active, 2 and 3 inactive.
-            {.paths = {{0, 1, 4}},
-             .unperformed = {2, 3},
-             .feasible = true,
-             .expected_objective_value = 20},
-            // Unfeasible delta, 1 and 3 active.
-            {.paths = {{0, 1, 3, 4}}, .unperformed = {2}, .feasible = false},
-            // Unfeasible delta, 0 and 1 active.
-            {.paths = {{0, 1, 2, 3, 4}}, .unperformed = {}, .feasible = false},
-            // One disjunction unperformed, accepted with a cost
-            // increase.
-            {.paths = {{0, 3, 4}},
-             .unperformed = {1, 2},
-             .feasible = true,
-             .expected_objective_value = 20},
-            // All disjunctions unperformed, accepted with a cost
-            // increase.
-            {.paths = {{0, 4}},
-             .unperformed = {1, 2, 3},
-             .feasible = true,
-             .expected_objective_value = 40},
-            // Make disjunction singleton inactive.
-            {.paths = {{0, 2, 4}},
-             .unperformed = {1, 3},
-             .feasible = true,
-             .expected_objective_value = 30},
-            // LNS case, relaxed next variable contains node (the node
-            // can possibly be non-active).
-            {.paths = {},
-             .unperformed = {},
-             .relaxed_node = 1,
-             .relaxed_min = 0,
-             .relaxed_max = 3,
-             .feasible = true,
-             .expected_objective_value = 0},
-            // LNS case, relaxed next variable does not contain node
-            // (the node cannot be non-active).
-            {.paths = {},
-             .unperformed = {},
-             .relaxed_node = 1,
-             .relaxed_min = 2,
-             .relaxed_max = 3,
-             .feasible = false},
-        },
-    }));
+    ::testing::Values(
+        NodeDisjunctionFilterScenario{
+            .num_nodes = 4,
+            .num_vehicles = 1,
+            .disjunctions =
+                {
+                    {.indices = {1, 2},
+                     .soft_min_cardinality = 1,
+                     .soft_min_penalty = 10,
+                     .max_cardinality = 1},
+                    {.indices = {1, 3},
+                     .soft_min_cardinality = 1,
+                     .soft_min_penalty = 10,
+                     .max_cardinality = 1},
+                    {.indices = {1, 2, 3},
+                     .soft_min_cardinality = 2,
+                     .soft_min_penalty = 10,
+                     .max_cardinality = 2},
+                    {.indices = {3},
+                     .soft_min_cardinality = 1,
+                     .soft_min_penalty = 10,
+                     .max_cardinality = 1},
+                },
+            .initial_paths = {{0, 2, 4}},
+            .initial_unperformed = {},
+            .expected_synchronized_objective_value = 0,
+            .deltas =
+                {
+                    // Empty delta.
+                    {.paths = {{0, 2, 4}},
+                     .unperformed = {},
+                     .feasible = true,
+                     .expected_objective_value = 0},
+                    // Feasible delta, 1 active, 2 and 3 inactive.
+                    {.paths = {{0, 1, 4}},
+                     .unperformed = {2, 3},
+                     .feasible = true,
+                     .expected_objective_value = 20},
+                    // Unfeasible delta, 1 and 3 active.
+                    {.paths = {{0, 1, 3, 4}},
+                     .unperformed = {2},
+                     .feasible = false},
+                    // Unfeasible delta, 0 and 1 active.
+                    {.paths = {{0, 1, 2, 3, 4}},
+                     .unperformed = {},
+                     .feasible = false},
+                    // One disjunction unperformed, accepted with a cost
+                    // increase.
+                    {.paths = {{0, 3, 4}},
+                     .unperformed = {1, 2},
+                     .feasible = true,
+                     .expected_objective_value = 20},
+                    // All disjunctions unperformed, accepted with a cost
+                    // increase.
+                    {.paths = {{0, 4}},
+                     .unperformed = {1, 2, 3},
+                     .feasible = true,
+                     .expected_objective_value = 40},
+                    // Make disjunction singleton inactive.
+                    {.paths = {{0, 2, 4}},
+                     .unperformed = {1, 3},
+                     .feasible = true,
+                     .expected_objective_value = 30},
+                    // LNS case, relaxed next variable contains node (the node
+                    // can possibly be non-active).
+                    {.paths = {},
+                     .unperformed = {},
+                     .relaxed_node = 1,
+                     .relaxed_min = 0,
+                     .relaxed_max = 3,
+                     .feasible = true,
+                     .expected_objective_value = 0},
+                    // LNS case, relaxed next variable does not contain node
+                    // (the node cannot be non-active).
+                    {.paths = {},
+                     .unperformed = {},
+                     .relaxed_node = 1,
+                     .relaxed_min = 2,
+                     .relaxed_max = 3,
+                     .feasible = false},
+                },
+        }));
 
 // Ensures all combinations of soft costs work correctly.
 INSTANTIATE_TEST_SUITE_P(
     SeveralDisjunctionsSoftMinSoftMax, NodeDisjunctionFilterTestWithScenario,
-    ::testing::Values(NodeDisjunctionFilterScenario{
-        .num_nodes = 5,
-        .num_vehicles = 1,
-        .disjunctions = {
-            {.indices = {1, 2, 4},
-             .soft_min_cardinality = 2,
-             .soft_min_penalty = 1,
-             .soft_min_penalty_type = Model::PENALIZE_ONCE},
-            {.indices = {1, 2, 4},
-             .soft_min_cardinality = 2,
-             .soft_min_penalty = 10,
-             .soft_min_penalty_type = Model::PENALIZE_PER_INACTIVE},
-            {.indices = {1, 3, 4},
-             .soft_max_cardinality = 1,
-             .soft_max_penalty = 100,
-             .soft_max_penalty_type = Model::PENALIZE_ONCE},
-            {.indices = {1, 3, 4},
-             .soft_max_cardinality = 1,
-             .soft_max_penalty = 1000,
-             .soft_max_penalty_type = Model::PENALIZE_PER_INACTIVE},
-        },
-        .initial_paths = {{0, 2, 3, 4, 5}},
-        .initial_unperformed = {1},
-        .expected_synchronized_objective_value = 0 + 0 + 100 + 1000,
-        .deltas = {
-            // Empty delta.
-            {.paths = {{0, 2, 3, 4, 5}},
-             .unperformed = {1},
-             .feasible = true,
-             .expected_objective_value = 0 + 0 + 100 + 1000},
-            // Penalties: soft min 2x, soft max 0x
-            {.paths = {{0, 3, 5}},
-             .unperformed = {1, 2, 4},
-             .feasible = true,
-             .expected_objective_value = 1 + 20 + 0 + 0},
-            // Penalties: soft min 1x, soft max 0x
-            {.paths = {{0, 2, 3, 5}},
-             .unperformed = {1, 4},
-             .feasible = true,
-             .expected_objective_value = 1 + 10 + 0 + 0},
-            // Penalties: soft min 0x, soft max 1x
-            {.paths = {{0, 1, 2, 3, 5}},
-             .unperformed = {4},
-             .feasible = true,
-             .expected_objective_value = 0 + 0 + 100 + 1000},
-            // Penalties: soft min 0x, soft max 2x
-            {.paths = {{0, 1, 3, 4, 5}},
-             .unperformed = {2},
-             .feasible = true,
-             .expected_objective_value = 0 + 0 + 100 + 2000},
-            // Penalties: soft min 1x, soft max 1x
-            {.paths = {{0, 3, 4, 5}},
-             .unperformed = {1, 2},
-             .feasible = true,
-             .expected_objective_value = 1 + 10 + 100 + 1000},
-        },
-    }));
+    ::testing::Values(
+        NodeDisjunctionFilterScenario{
+            .num_nodes = 5,
+            .num_vehicles = 1,
+            .disjunctions =
+                {
+                    {.indices = {1, 2, 4},
+                     .soft_min_cardinality = 2,
+                     .soft_min_penalty = 1,
+                     .soft_min_penalty_type = Model::PENALIZE_ONCE},
+                    {.indices = {1, 2, 4},
+                     .soft_min_cardinality = 2,
+                     .soft_min_penalty = 10,
+                     .soft_min_penalty_type = Model::PENALIZE_PER_INACTIVE},
+                    {.indices = {1, 3, 4},
+                     .soft_max_cardinality = 1,
+                     .soft_max_penalty = 100,
+                     .soft_max_penalty_type = Model::PENALIZE_ONCE},
+                    {.indices = {1, 3, 4},
+                     .soft_max_cardinality = 1,
+                     .soft_max_penalty = 1000,
+                     .soft_max_penalty_type = Model::PENALIZE_PER_INACTIVE},
+                },
+            .initial_paths = {{0, 2, 3, 4, 5}},
+            .initial_unperformed = {1},
+            .expected_synchronized_objective_value = 0 + 0 + 100 + 1000,
+            .deltas =
+                {
+                    // Empty delta.
+                    {.paths = {{0, 2, 3, 4, 5}},
+                     .unperformed = {1},
+                     .feasible = true,
+                     .expected_objective_value = 0 + 0 + 100 + 1000},
+                    // Penalties: soft min 2x, soft max 0x
+                    {.paths = {{0, 3, 5}},
+                     .unperformed = {1, 2, 4},
+                     .feasible = true,
+                     .expected_objective_value = 1 + 20 + 0 + 0},
+                    // Penalties: soft min 1x, soft max 0x
+                    {.paths = {{0, 2, 3, 5}},
+                     .unperformed = {1, 4},
+                     .feasible = true,
+                     .expected_objective_value = 1 + 10 + 0 + 0},
+                    // Penalties: soft min 0x, soft max 1x
+                    {.paths = {{0, 1, 2, 3, 5}},
+                     .unperformed = {4},
+                     .feasible = true,
+                     .expected_objective_value = 0 + 0 + 100 + 1000},
+                    // Penalties: soft min 0x, soft max 2x
+                    {.paths = {{0, 1, 3, 4, 5}},
+                     .unperformed = {2},
+                     .feasible = true,
+                     .expected_objective_value = 0 + 0 + 100 + 2000},
+                    // Penalties: soft min 1x, soft max 1x
+                    {.paths = {{0, 3, 4, 5}},
+                     .unperformed = {1, 2},
+                     .feasible = true,
+                     .expected_objective_value = 1 + 10 + 100 + 1000},
+                },
+        }));
 
 INSTANTIATE_TEST_SUITE_P(
     SeveralDisjunctionsHardMinUnsyncedNodes,
@@ -9149,29 +9173,31 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(NodeDisjunctionFilterScenario{
         .num_nodes = 5,
         .num_vehicles = 1,
-        .disjunctions = {
-            {.indices = {1, 2, 3, 4}, .min_cardinality = 2},
-        },
+        .disjunctions =
+            {
+                {.indices = {1, 2, 3, 4}, .min_cardinality = 2},
+            },
         .initial_paths = {{0, 2, 5}},  // initial num actives: [1, 3].
         .initial_unperformed = {3},
         .expected_synchronized_objective_value = 0,
-        .deltas = {
-            {.paths = {{0, 2, 5}},  // Empty delta.
-             .unperformed = {3},
-             .feasible = true},
-            {.paths = {{0, 2, 4, 5}},  // num actives: [2, 3].
-             .unperformed = {3},
-             .feasible = true},
-            {.paths = {{0, 1, 3, 4, 5}},  // num actives: [3, 3].
-             .unperformed = {2},
-             .feasible = true},
-            {.paths = {{0, 2, 5}},  // num actives: [1, 2].
-             .unperformed = {3, 1},
-             .feasible = true},
-            {.paths = {{0, 1, 5}},  // num actives: [1, 1].
-             .unperformed = {2, 3, 4},
-             .feasible = false},
-        },
+        .deltas =
+            {
+                {.paths = {{0, 2, 5}},  // Empty delta.
+                 .unperformed = {3},
+                 .feasible = true},
+                {.paths = {{0, 2, 4, 5}},  // num actives: [2, 3].
+                 .unperformed = {3},
+                 .feasible = true},
+                {.paths = {{0, 1, 3, 4, 5}},  // num actives: [3, 3].
+                 .unperformed = {2},
+                 .feasible = true},
+                {.paths = {{0, 2, 5}},  // num actives: [1, 2].
+                 .unperformed = {3, 1},
+                 .feasible = true},
+                {.paths = {{0, 1, 5}},  // num actives: [1, 1].
+                 .unperformed = {2, 3, 4},
+                 .feasible = false},
+            },
     }));
 
 class NodeDisjunctionFilterOnEmptyAssignmentDB : public DecisionBuilder {

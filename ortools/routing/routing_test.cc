@@ -1331,13 +1331,14 @@ TEST_F(DisjunctionTestWithScenario, HardMinHardMax) {
   DisjunctionTestScenario scenario = {
       .num_nodes = 8,
       .num_vehicles = 1,
-      .disjunctions = {
-          Disjunction{
-              .indices = {1, 2, 3, 4, 5, 6, 7},
-              .min_cardinality = 2,
-              .max_cardinality = 5,
+      .disjunctions =
+          {
+              Disjunction{
+                  .indices = {1, 2, 3, 4, 5, 6, 7},
+                  .min_cardinality = 2,
+                  .max_cardinality = 5,
+              },
           },
-      },
       .expected_objective_value = 200,  // 2 inactive nodes.
   };
   // Each node in [1, 7] may be inactive, with a penalty of 100.
@@ -1361,16 +1362,17 @@ TEST_F(DisjunctionTestWithScenario, SoftMinHardMax) {
   DisjunctionTestScenario scenario = {
       .num_nodes = 8,
       .num_vehicles = 1,
-      .disjunctions = {
-          Disjunction{
-              .indices = {1, 2, 3, 4, 5, 6, 7},
-              .soft_min_cardinality = 6,
-              .soft_min_penalty = 100,
-              .soft_min_penalty_type =
-                  PenaltyCostBehavior::PENALIZE_PER_INACTIVE,
-              .max_cardinality = 3,
+      .disjunctions =
+          {
+              Disjunction{
+                  .indices = {1, 2, 3, 4, 5, 6, 7},
+                  .soft_min_cardinality = 6,
+                  .soft_min_penalty = 100,
+                  .soft_min_penalty_type =
+                      PenaltyCostBehavior::PENALIZE_PER_INACTIVE,
+                  .max_cardinality = 3,
+              },
           },
-      },
       .expected_objective_value = 300,  // 4 inactive nodes, 3 penalized.
   };
   MakeModel(scenario);
@@ -1383,16 +1385,17 @@ TEST_F(DisjunctionTestWithScenario, HardMinSoftMax) {
   DisjunctionTestScenario scenario = {
       .num_nodes = 8,
       .num_vehicles = 1,
-      .disjunctions = {
-          Disjunction{
-              .indices = {1, 2, 3, 4, 5, 6, 7},
-              .min_cardinality = 5,
-              .soft_max_cardinality = 2,
-              .soft_max_penalty = 100,
-              .soft_max_penalty_type =
-                  PenaltyCostBehavior::PENALIZE_PER_INACTIVE,
+      .disjunctions =
+          {
+              Disjunction{
+                  .indices = {1, 2, 3, 4, 5, 6, 7},
+                  .min_cardinality = 5,
+                  .soft_max_cardinality = 2,
+                  .soft_max_penalty = 100,
+                  .soft_max_penalty_type =
+                      PenaltyCostBehavior::PENALIZE_PER_INACTIVE,
+              },
           },
-      },
       .expected_objective_value = 300,  // 5 active nodes, 3 penalized.
   };
   MakeModel(scenario);
@@ -11155,7 +11158,7 @@ const std::vector<std::vector<std::vector<int64_t>>>* const
                 {0, 9, 9, 9, 0, 0},  // 4->
                 {0, 0, 0, 0, 0, 0},  // 5->
             },
-};
+        };
 
 const std::vector<std::vector<std::vector<std::vector<int64_t>>>>* const
     NonHomogeneousTimeDependentTest::kDependentTransits =
@@ -11163,7 +11166,7 @@ const std::vector<std::vector<std::vector<std::vector<int64_t>>>>* const
             CreateTimeDepTransitsForVehicles02(),
             CreateEmptyTransitTable(),
             CreateTimeDepTransitsForVehicles02(),
-};
+        };
 
 const char NonHomogeneousTimeDependentTest::kTime[] = "Time";
 const char NonHomogeneousTimeDependentTest::kTransit[] = "Transit";

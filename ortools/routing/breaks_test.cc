@@ -320,8 +320,8 @@ TEST(BreakPropagatorTest, EdgeFinding) {
                            .end = {.min = 16, .max = 24},
                            .duration = {.min = 7, .max = 100},
                            .is_performed = {.min = 1, .max = 1}}},
-       .expected_cumuls = {
-           {0, 9}, {6, 8}, {12, 21}, {25, 27}, {24, 33}, {30, 39}},
+       .expected_cumuls =
+           {{0, 9}, {6, 8}, {12, 21}, {25, 27}, {24, 33}, {30, 39}},
        .expected_result = BreakPropagator::kChanged},
       // Break must be between visits 1 and 3.
       // The break duration is too large to fit.
@@ -336,8 +336,8 @@ TEST(BreakPropagatorTest, EdgeFinding) {
                            .end = {.min = 22, .max = 25},
                            .duration = {.min = 2, .max = 100},
                            .is_performed = {.min = 1, .max = 1}}},
-       .expected_cumuls = {
-           {0, 9}, {6, 15}, {12, 19}, {18, 27}, {26, 33}, {30, 39}},
+       .expected_cumuls =
+           {{0, 9}, {6, 15}, {12, 19}, {18, 27}, {26, 33}, {30, 39}},
        .expected_result = BreakPropagator::kChanged},
       // If we set both breaks above at once, the overall cumul window [1, 4]
       // must also be widened.
@@ -349,8 +349,8 @@ TEST(BreakPropagatorTest, EdgeFinding) {
                            .end = {.min = 22, .max = 25},
                            .duration = {.min = 2, .max = 100},
                            .is_performed = {.min = 1, .max = 1}}},
-       .expected_cumuls = {
-           {0, 9}, {6, 6}, {12, 19}, {25, 27}, {33, 33}, {30, 39}},
+       .expected_cumuls =
+           {{0, 9}, {6, 6}, {12, 19}, {25, 27}, {33, 33}, {30, 39}},
        .expected_result = BreakPropagator::kChanged},
       // If we set both breaks above at once, and the total amount of breaks is
       // too large, the overall cumul window [1, 4] is infeasible.
