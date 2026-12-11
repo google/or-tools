@@ -11,23 +11,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// A pybind11 wrapper for model_builder_helper.
+// A pybind11 wrapper for RcpspParser.
 
 #include "ortools/scheduling/rcpsp_parser.h"
 #include "pybind11/pybind11.h"
-#include "pybind11/pytypes.h"
+#include "pybind11_abseil/absl_casters.h"  // IWYU pragma: keep
+#include "pybind11_abseil/import_status_module.h"
+#include "pybind11_abseil/status_casters.h"  // IWYU pragma: keep
 #include "pybind11_protobuf/native_proto_caster.h"
 
 using ::operations_research::scheduling::rcpsp::RcpspParser;
 
 namespace py = pybind11;
-using ::py::arg;
 
 PYBIND11_MODULE(rcpsp, m) {
   pybind11_protobuf::ImportNativeProtoCasters();
+  pybind11::google::ImportStatusModule();
 
-  py::class_<RcpspParser>(m, "RcpspParser")
-      .def(py::init<>())
-      .def("problem", &RcpspParser::problem)
-      .def("parse_file", &RcpspParser::ParseFile, arg("file_name"));
+  m.def("parse_file", &RcpspParser::ParseFile, py::arg("file_name"));
 }

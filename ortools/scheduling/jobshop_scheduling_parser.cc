@@ -16,11 +16,15 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/flags/flag.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
@@ -29,7 +33,7 @@
 #include "google/protobuf/wrappers.pb.h"
 #include "ortools/base/path.h"
 #include "ortools/scheduling/jobshop_scheduling.pb.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 
 ABSL_FLAG(int64_t, jssp_scaling_up_factor, 100000L,
           "Scaling factor for floating point penalties.");
@@ -56,8 +60,9 @@ void JsspParser::SetMachines(int machine_count) {
   }
 }
 
-bool JsspParser::ParseFile(absl::string_view filename) {
-  problem_.Clear();
+absl::StatusOr<JsspInputProblem> JsspParser::ParseFile(
+    absl::string_view filename) {
+  JsspParser parser;
   // Try to detect the type of the data file.
   //  - fjs suffix -> Flexible Jobshop
   //  - txt suffix -> Taillard or time dependent scheduling.
@@ -65,52 +70,53 @@ bool JsspParser::ParseFile(absl::string_view filename) {
   if (absl::EndsWith(filename, "fjs") || absl::EndsWith(filename, "fjs.bz2") ||
       absl::EndsWith(filename, "fjs.gz") ||
       absl::EndsWith(filename, "fjs.xz")) {
-    problem_type_ = FLEXIBLE;
+    parser.problem_type_ = FLEXIBLE;
   } else if (absl::EndsWith(filename, ".txt") ||
              absl::EndsWith(filename, ".txt.bz2") ||
              absl::EndsWith(filename, ".txt.gz") ||
              absl::EndsWith(filename, ".txt.xz")) {
-    problem_type_ = TAILLARD;
+    parser.problem_type_ = TAILLARD;
   } else {
-    problem_type_ = JSSP;
+    parser.problem_type_ = JSSP;
   }
 
   // We use a temporary string as open source protobufs do not accept
   // set(string_view).
   const std::string problem_name(file::Stem(filename));
-  problem_.set_name(problem_name);
+  parser.problem_.set_name(problem_name);
 
-  for (const std::string& line : FileLines(filename)) {
+  ABSL_RETURN_IF_ERROR(ForEachLine(filename, [&](absl::string_view line) {
     if (line.empty()) {
-      continue;
+      return;
     }
-    switch (problem_type_) {
+    const std::string line_str(line);
+    switch (parser.problem_type_) {
       case JSSP: {
-        ProcessJsspLine(line);
+        parser.ProcessJsspLine(line_str);
         break;
       }
       case TAILLARD: {
-        ProcessTaillardLine(line);
+        parser.ProcessTaillardLine(line_str);
         break;
       }
       case FLEXIBLE: {
-        ProcessFlexibleLine(line);
+        parser.ProcessFlexibleLine(line_str);
         break;
       }
       case SDST: {
-        ProcessSdstLine(line);
+        parser.ProcessSdstLine(line_str);
         break;
       }
       case TARDINESS: {
-        ProcessTardinessLine(line);
+        parser.ProcessTardinessLine(line_str);
         break;
       }
       case PSS: {
-        ProcessPssLine(line);
+        parser.ProcessPssLine(line_str);
         break;
       }
       case EARLY_TARDY: {
-        ProcessEarlyTardyLine(line);
+        parser.ProcessEarlyTardyLine(line_str);
         break;
       }
       default: {
@@ -118,8 +124,12 @@ bool JsspParser::ParseFile(absl::string_view filename) {
         break;
       }
     }
+  }));
+  if (parser.parser_state_ == PARSING_ERROR) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("Error parsing '", filename, "'"));
   }
-  return parser_state_ != PARSING_ERROR;
+  return std::move(parser.problem_);
 }
 
 void JsspParser::ProcessJsspLine(const std::string& line) {

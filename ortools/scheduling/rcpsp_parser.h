@@ -18,9 +18,10 @@
 #define ORTOOLS_SCHEDULING_RCPSP_PARSER_H_
 
 #include <cstdint>
-#include <string>
 #include <vector>
 
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "ortools/scheduling/rcpsp.pb.h"
 
@@ -33,19 +34,11 @@ namespace rcpsp {
 // See description of the problem in ./rcpsp.proto
 class RcpspParser {
  public:
-  RcpspParser();
-
-  // We keep the fully qualified name for swig.
-  ::operations_research::scheduling::rcpsp::RcpspProblem problem() const {
-    return rcpsp_;
-  }
-
-  // Returns false if an error occurred.
-  bool ParseFile(const std::string& file_name);
+  // Parses a RCPSP problem from `file_name`.
+  static absl::StatusOr<RcpspProblem> ParseFile(absl::string_view file_name);
 
  private:
   enum LoadStatus {
-    NOT_STARTED,
     HEADER_SECTION,
     PROJECT_SECTION,
     INFO_SECTION,
@@ -53,22 +46,21 @@ class RcpspParser {
     REQUEST_SECTION,
     RESOURCE_SECTION,
     RESOURCE_MIN_SECTION,
-    PARSING_FINISHED,
-    ERROR_FOUND
+    PARSING_FINISHED
   };
 
-  void ProcessRcpspLine(const std::string& line);
-  void ProcessPattersonLine(const std::string& line);
-  void ProcessRcpspMaxLine(const std::string& line);
-  void ReportError(const std::string& line);
+  RcpspParser();
+
+  absl::Status ProcessRcpspLine(absl::string_view line);
+  absl::Status ProcessPattersonLine(absl::string_view line);
+  absl::Status ProcessRcpspMaxLine(absl::string_view line);
+  absl::Status ReportError(absl::string_view line) const;
   // Sets the number of declared tasks, and initialize data structures
   // accordingly.
   void SetNumDeclaredTasks(int t);
   int strtoint32(absl::string_view word);
   int64_t strtoint64(absl::string_view word);
 
-  std::string basedata_;
-  int64_t seed_;
   LoadStatus load_status_;
   int num_declared_tasks_;
   int current_task_;
