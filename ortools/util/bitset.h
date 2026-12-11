@@ -350,11 +350,9 @@ class Bitset64 {
   void resize(int size) { Resize(IndexType(size)); }
   void Resize(IndexType size) {
     buckets_.resize(GetNumBuckets(size));
-    if (const uint32_t bit_pos = BitPos64(Value(size));
-        size < size_ && bit_pos != 0) {
-      buckets_.back() &= OneBit64(bit_pos) - 1;
-    }
+    const bool shrunk = size < size_;
     size_ = size;
+    if (shrunk) ClearTrailingBits();
   }
 
   // Resizes the bitset to `size` bits and clears all the bits.
@@ -398,6 +396,7 @@ class Bitset64 {
   // Copies the bucket containing bit `index` from `other` to `*this`.
   void CopyBucket(const Bitset64<IndexType>& other, IndexType index) {
     view().GetBucket(index) = other.const_view().GetBucket(index);
+    if (other.size_ > size_) ClearTrailingBits();
   }
 
   // Replaces `*this` with the bitwise intersection of `*this` and `other`. The
@@ -425,6 +424,7 @@ class Bitset64 {
   void Union(const Bitset64& other) {
     absl::c_transform(buckets_, other.buckets_, buckets_.begin(),
                       std::bit_or<>{});
+    if (other.size_ > size_) ClearTrailingBits();
   }
 
   // Returns true if all bits are 0.
@@ -511,6 +511,12 @@ class Bitset64 {
       return index;
     } else {
       return index.value();
+    }
+  }
+
+  void ClearTrailingBits() {
+    if (const uint32_t bit_pos = BitPos64(Value(size_)); bit_pos != 0) {
+      buckets_.back() &= OneBit64(bit_pos) - 1;
     }
   }
 

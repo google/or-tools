@@ -61,6 +61,25 @@ or_cc_library(
 )
 
 or_cc_library(
+    name = "line_reader",
+    srcs = ["line_reader.cc"],
+    hdrs = ["line_reader.h"],
+    deps = [
+        "//ortools/base:bzip2file",
+        "//ortools/base:file",
+        "//ortools/base:gzipfile",
+        "@abseil-cpp//absl/base:core_headers",
+        "@abseil-cpp//absl/base:nullability",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+    ],
+)
+
+or_cc_library(
     name = "bitset",
     srcs = ["bitset.cc"],
     hdrs = ["bitset.h"],
@@ -182,7 +201,6 @@ or_cc_library(
     deps = [
         ":running_stat",
         "//ortools/base:base_export",
-        "//ortools/base:log_severity",
         "//ortools/base:threadpool",
         "//ortools/base:timer",
         "//ortools/base:types",
@@ -343,7 +361,7 @@ or_cc_library(
     srcs = ["qap_reader.cc"],
     hdrs = ["qap_reader.h"],
     deps = [
-        ":filelineiter",
+        ":line_reader",
         "//ortools/base:types",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings",
@@ -1080,6 +1098,26 @@ or_cc_test(
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",
+    ],
+)
+
+or_cc_test(
+    name = "line_reader_test",
+    size = "small",
+    srcs = ["line_reader_test.cc"],
+    deps = [
+        ":line_reader",
+        "//ortools/base:file",
+        "//ortools/base:gmock_main",
+        "//ortools/base:gzipstring",
+        "//ortools/base:temp_file",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
     ],
 )
 

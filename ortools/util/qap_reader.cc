@@ -14,7 +14,6 @@
 #include "ortools/util/qap_reader.h"
 
 #include <cstdint>
-#include <string>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -22,7 +21,7 @@
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "ortools/base/types.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 
 namespace operations_research {
 
@@ -33,11 +32,10 @@ QapProblem ReadQapProblemOrDie(absl::string_view filepath) {
 
   int n = 0;
   int k = 0;
-  for (const std::string& line :
-       FileLines(filepath, FileLineIterator::REMOVE_LINEFEED)) {
-    const std::vector<std::string> tokens =
+  CHECK_OK(ForEachLine(filepath, [&](absl::string_view line) {
+    const std::vector<absl::string_view> tokens =
         absl::StrSplit(line, ' ', absl::SkipEmpty());
-    if (tokens.empty()) continue;
+    if (tokens.empty()) return;
     if (k == 0) {
       CHECK_GE(tokens.size(), 1);
       CHECK_LE(tokens.size(), 2);
@@ -53,19 +51,19 @@ QapProblem ReadQapProblemOrDie(absl::string_view filepath) {
       }
       ++k;
     } else if (k <= n * n) {
-      for (const std::string& token : tokens) {
+      for (const absl::string_view token : tokens) {
         const int i = (k - 1) / n;
         const int j = (k - 1) % n;
-        int64_t v = 0.0;
+        int64_t v = 0;
         CHECK(absl::SimpleAtoi(token, &v)) << "'" << token << "'";
         qap_problem.weights[i][j] = v;
         ++k;
       }
     } else if (k <= 2 * n * n) {
-      for (const std::string& token : tokens) {
+      for (const absl::string_view token : tokens) {
         const int i = (k - n * n - 1) / n;
         const int j = (k - n * n - 1) % n;
-        int64_t v = 0.0;
+        int64_t v = 0;
         CHECK(absl::SimpleAtoi(token, &v));
         qap_problem.distances[i][j] = v;
         ++k;
@@ -73,7 +71,7 @@ QapProblem ReadQapProblemOrDie(absl::string_view filepath) {
     } else {
       CHECK(false) << "File contains more than 1 + 2 * N^2 entries.";
     }
-  }
+  }));
   return qap_problem;
 }
 

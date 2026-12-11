@@ -221,6 +221,14 @@ class TightSum {
 
   double TightUpperBound() const { return TightBounds().second; }
 
+  // Returns the exact finite double value of the sum, or std::nullopt if it is
+  // infinite or not representable as a double.
+  std::optional<double> ExactValue() const {
+    const auto [lb, ub] = TightBounds();
+    if (lb == ub && std::isfinite(lb)) return lb;
+    return std::nullopt;
+  }
+
   // Returns {floor(sum), ceil(sum)}.
   // * If sum > std::numeric_limits<int64_t>::max(), returns
   //   {std::numeric_limits<int64_t>::max(), nullopt}.

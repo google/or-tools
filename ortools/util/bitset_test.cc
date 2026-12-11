@@ -39,6 +39,7 @@ namespace operations_research {
 namespace {
 
 using ::testing::ElementsAre;
+using ::testing::IsEmpty;
 
 ////////////////////////////////////////////////////////////////////////////////
 // Least / Most Significant Bit Position
@@ -442,6 +443,15 @@ TEST(SparseBitsetTest, CopyFrom) {
   }
 }
 
+template <typename IndexType>
+std::vector<IndexType> SetBits(const Bitset64<IndexType>& bitset) {
+  std::vector<IndexType> bits;
+  for (const IndexType index : bitset) {
+    bits.push_back(index);
+  }
+  return bits;
+}
+
 TEST(Bitset64Test, BasicFunctions) {
   const TestIndex kSize(100);
   Bitset64<TestIndex> bitset(kSize);
@@ -596,6 +606,17 @@ TEST(Bitset64Test, CopyBucket) {
   for (TestIndex i(64); i < 100; ++i) {
     EXPECT_EQ(bitset[i], (i % 7) == 0);
   }
+
+  // Copying from a larger bitset into a smaller one must not leak trailing
+  // bits past `size()`.
+  Bitset64<TestIndex> small(TestIndex(10));
+  Bitset64<TestIndex> large(TestIndex(50));
+  large.Set(TestIndex(3));
+  large.Set(TestIndex(40));
+  small.CopyBucket(large, TestIndex(0));
+  EXPECT_THAT(SetBits(small), ElementsAre(TestIndex(3)));
+  small.Resize(TestIndex(64));
+  EXPECT_THAT(SetBits(small), ElementsAre(TestIndex(3)));
 }
 
 TEST(Bitset64Test, Intersection) {
@@ -651,6 +672,27 @@ TEST(Bitset64Test, UnionSmaller) {
       EXPECT_FALSE(bitset.IsSet(i));
     }
   }
+  // Trailing bits from `bitset2` (100, 102) in the shared last bucket must be
+  // masked out so iteration, IsAllFalse, and future Resize stay consistent.
+  EXPECT_THAT(SetBits(bitset),
+              ElementsAre(TestIndex(17), TestIndex(30), TestIndex(99)));
+  bitset.Resize(TestIndex(128));
+  EXPECT_THAT(SetBits(bitset),
+              ElementsAre(TestIndex(17), TestIndex(30), TestIndex(99)));
+
+  // Union with a larger bitset that only has bits set past `size()`.
+  Bitset64<TestIndex> small(TestIndex(10));
+  Bitset64<TestIndex> large(TestIndex(50));
+  large.Set(TestIndex(40));
+  small.Union(large);
+  EXPECT_TRUE(small.IsAllFalse());
+  EXPECT_THAT(SetBits(small), IsEmpty());
+
+  // Empty bitset unioned with a larger bitset stays empty.
+  Bitset64<TestIndex> empty;
+  empty.Union(large);
+  EXPECT_TRUE(empty.IsAllFalse());
+  EXPECT_THAT(SetBits(empty), IsEmpty());
 }
 
 TEST(Bitset64Test, UnionLarger) {
