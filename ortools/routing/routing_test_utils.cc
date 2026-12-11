@@ -14,6 +14,8 @@
 #include "ortools/routing/routing_test_utils.h"
 
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
@@ -21,7 +23,9 @@
 #include "ortools/base/types.h"
 #include "ortools/constraint_solver/assignment.h"
 #include "ortools/constraint_solver/constraint_solver.h"
+#include "ortools/routing/filters.h"
 #include "ortools/routing/index_manager.h"
+#include "ortools/routing/path_state.h"
 #include "ortools/routing/routing.h"
 
 namespace operations_research::routing {
@@ -75,6 +79,24 @@ void SetConsiderEmptyRouteCostsForAllVehicles(Model* model,
   for (int v = 0; v < model->vehicles(); ++v) {
     model->SetVehicleUsedWhenEmpty(consider_vehicle_costs, v);
   }
+}
+
+std::pair<const PathState*, LocalSearchFilter*> MakeTestPathStateAndFilter(
+    const Model& model) {
+  const int num_vehicles = model.vehicles();
+  std::vector<int> start_nodes(num_vehicles);
+  std::vector<int> end_nodes(num_vehicles);
+  for (int v = 0; v < num_vehicles; ++v) {
+    start_nodes[v] = model.Start(v);
+    end_nodes[v] = model.End(v);
+  }
+  auto path_state =
+      std::make_unique<PathState>(model.Size() + num_vehicles,
+                                  std::move(start_nodes), std::move(end_nodes));
+  const PathState* const path_state_ptr = path_state.get();
+  LocalSearchFilter* const path_state_filter =
+      MakePathStateFilter(model.solver(), std::move(path_state), model.Nexts());
+  return {path_state_ptr, path_state_filter};
 }
 
 }  // namespace operations_research::routing

@@ -15,12 +15,14 @@
 #define ORTOOLS_ROUTING_ROUTING_TEST_UTILS_H_
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "absl/types/span.h"
 #include "ortools/constraint_solver/assignment.h"
 #include "ortools/constraint_solver/constraint_solver.h"
 #include "ortools/routing/index_manager.h"
+#include "ortools/routing/path_state.h"
 #include "ortools/routing/routing.h"
 
 namespace operations_research::routing {
@@ -47,6 +49,10 @@ std::vector<int64_t> GetVehicleCapacities(int num_vehicles, int big_vehicle);
 
 void SetConsiderEmptyRouteCostsForAllVehicles(Model* model,
                                               bool consider_vehicle_costs);
+
+// Creates a PathState and its owning PathStateFilter for the given model.
+std::pair<const PathState*, LocalSearchFilter*> MakeTestPathStateAndFilter(
+    const Model& model);
 
 }  // namespace operations_research::routing
 

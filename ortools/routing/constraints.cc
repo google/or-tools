@@ -75,29 +75,6 @@ Constraint* MakeDifferentFromValues(Solver* absl_nonnull solver,
 }
 
 namespace {
-// For each vehicle, computes information on the partially fixed start/end
-// chains (based on bound NextVar values):
-// - For every 'end_node', the last node of a start chain of a vehicle,
-//   vehicle_index_of_start_chain_end[end_node] contains the corresponding
-//   vehicle index. Contains -1 for other nodes.
-// - For every vehicle 'v', end_chain_starts[v] contains the first node of the
-//   end chain of that vehicle.
-void ComputeVehicleChainStartEndInfo(
-    const Model& model, std::vector<int64_t>* end_chain_starts,
-    std::vector<int>* vehicle_index_of_start_chain_end) {
-  vehicle_index_of_start_chain_end->resize(model.Size() + model.vehicles(), -1);
-
-  for (int vehicle = 0; vehicle < model.vehicles(); ++vehicle) {
-    int64_t node = model.Start(vehicle);
-    while (!model.IsEnd(node) && model.NextVar(node)->Bound()) {
-      node = model.NextVar(node)->Value();
-    }
-    vehicle_index_of_start_chain_end->at(node) = vehicle;
-  }
-
-  *end_chain_starts = ComputeVehicleEndChainStarts(model);
-}
-
 class ResourceAssignmentConstraint : public Constraint {
  public:
   ResourceAssignmentConstraint(
@@ -142,27 +119,12 @@ class ResourceAssignmentConstraint : public Constraint {
   bool AllResourceAssignmentsFeasible() {
     DCHECK(!model_.GetResourceGroups().empty());
 
-    std::vector<int64_t> end_chain_starts;
-    std::vector<int> vehicle_index_of_start_chain_end;
-    ComputeVehicleChainStartEndInfo(model_, &end_chain_starts,
-                                    &vehicle_index_of_start_chain_end);
-    const auto next = [&model = model_, &end_chain_starts,
-                       &vehicle_index_of_start_chain_end](int64_t node) {
-      if (model.NextVar(node)->Bound()) return model.NextVar(node)->Value();
-      const int vehicle = vehicle_index_of_start_chain_end[node];
-      if (vehicle < 0) {
-        // The node isn't the last node of a route start chain and is considered
-        // as unperformed and ignored when evaluating the feasibility of the
-        // resource assignment.
-        return node;
-      }
-      return end_chain_starts[vehicle];
-    };
-
+    const std::vector<int64_t> end_chain_starts =
+        ComputeVehicleEndChainStarts(model_);
     const std::vector<Dimension*>& dimensions = model_.GetDimensions();
     for (DimensionIndex d : resource_group_.GetAffectedDimensionIndices()) {
       if (!ResourceAssignmentFeasibleForDimension(*dimensions[d.value()],
-                                                  next)) {
+                                                  end_chain_starts)) {
         return false;
       }
     }
@@ -170,7 +132,7 @@ class ResourceAssignmentConstraint : public Constraint {
   }
 
   bool ResourceAssignmentFeasibleForDimension(
-      const Dimension& dimension, const std::function<int64_t(int64_t)>& next) {
+      const Dimension& dimension, absl::Span<const int64_t> end_chain_starts) {
     LocalDimensionCumulOptimizer* const optimizer =
         model_.GetMutableLocalCumulLPOptimizer(dimension);
 
@@ -194,9 +156,15 @@ class ResourceAssignmentConstraint : public Constraint {
     std::vector<std::vector<int64_t>> assignment_costs(model_.vehicles());
     // TODO(user): Adjust the 'solve_duration_ratio' parameter.
     for (int v : resource_group_.GetVehiclesRequiringAResource()) {
+      const int64_t end_chain_start = end_chain_starts[v];
+      const NextAccessorNodeRange route_nodes(
+          model_, v, [&model = model_, end_chain_start](int64_t node) {
+            return model.NextVar(node)->Bound() ? model.NextVar(node)->Value()
+                                                : end_chain_start;
+          });
       if (!ComputeVehicleToResourceClassAssignmentCosts(
               v, /*solve_duration_ratio=*/1.0, resource_group_,
-              ignored_resources_per_class, next, transit,
+              ignored_resources_per_class, route_nodes, transit,
               /*optimize_vehicle_costs*/ false,
               model_.GetMutableLocalCumulLPOptimizer(dimension),
               model_.GetMutableLocalCumulMPOptimizer(dimension),
@@ -876,21 +844,18 @@ void GlobalVehicleBreaksConstraint::PropagateVehicle(int vehicle) {
     solver()->Fail();
   }
   // Extract pre/post visit data.
-  // Reference the stored callback instead of copying it: a copy would also
-  // copy what it captures, e.g. the matrix of RegisterTransitMatrix() or the
-  // model's callback cache.
-  auto evaluator_ref = [this](int evaluator_index)
+  auto get_evaluator = [this](int evaluator_index)
       -> std::optional<absl::FunctionRef<int64_t(int64_t, int64_t) const>> {
     if (evaluator_index == -1) return std::nullopt;
     const auto& evaluator =
         dimension_->model()->TransitCallback(evaluator_index);
     if (evaluator == nullptr) return std::nullopt;
-    return absl::FunctionRef<int64_t(int64_t, int64_t) const>(evaluator);
+    return evaluator;
   };
   FillPrePostVisitValues(
       vehicle, dimension_values_,
-      evaluator_ref(dimension_->GetPreTravelEvaluatorOfVehicle(vehicle)),
-      evaluator_ref(dimension_->GetPostTravelEvaluatorOfVehicle(vehicle)),
+      get_evaluator(dimension_->GetPreTravelEvaluatorOfVehicle(vehicle)),
+      get_evaluator(dimension_->GetPostTravelEvaluatorOfVehicle(vehicle)),
       visits_);
   // Copy break data into dimension_values_.
   using VehicleBreak = DimensionValues::VehicleBreak;

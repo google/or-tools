@@ -1789,8 +1789,6 @@ class PathCumulFilter : public LocalSearchFilter {
 
   LocalDimensionCumulOptimizer* lp_optimizer_;
   LocalDimensionCumulOptimizer* mp_optimizer_;
-  std::vector<int> next_of_node_;
-  const std::function<int64_t(int64_t)> path_accessor_;
   const bool filter_objective_cost_;
   // True iff this object may use an LP or MP optimizer to solve sub-problems.
   const bool may_use_optimizers_;
@@ -1976,8 +1974,6 @@ PathCumulFilter::PathCumulFilter(const Model& routing_model,
       name_(dimension.name()),
       lp_optimizer_(routing_model.GetMutableLocalCumulLPOptimizer(dimension)),
       mp_optimizer_(routing_model.GetMutableLocalCumulMPOptimizer(dimension)),
-      next_of_node_(path_state_->NumNodes(), -1),
-      path_accessor_([this](int64_t node) { return next_of_node_[node]; }),
       filter_objective_cost_(filter_objective_cost),
       may_use_optimizers_(may_use_optimizers),
       propagate_own_objective_value_(propagate_own_objective_value),
@@ -2212,21 +2208,18 @@ bool PathCumulFilter::CheckPath(int path) {
     }
     // Fill pre/post travel data.
     visits_.Revert();
-    // Reference the stored callback instead of copying it: a copy would also
-    // copy what it captures, e.g. the matrix of RegisterTransitMatrix() or the
-    // model's callback cache.
-    auto evaluator_ref = [this](int evaluator_index)
+    auto get_evaluator = [this](int evaluator_index)
         -> std::optional<absl::FunctionRef<int64_t(int64_t, int64_t) const>> {
       if (evaluator_index == -1) return std::nullopt;
       const auto& evaluator =
           dimension_.model()->TransitCallback(evaluator_index);
       if (evaluator == nullptr) return std::nullopt;
-      return absl::FunctionRef<int64_t(int64_t, int64_t) const>(evaluator);
+      return evaluator;
     };
     FillPrePostVisitValues(
         path, dimension_values_,
-        evaluator_ref(dimension_.GetPreTravelEvaluatorOfVehicle(path)),
-        evaluator_ref(dimension_.GetPostTravelEvaluatorOfVehicle(path)),
+        get_evaluator(dimension_.GetPreTravelEvaluatorOfVehicle(path)),
+        get_evaluator(dimension_.GetPostTravelEvaluatorOfVehicle(path)),
         visits_);
     // Loop until there are no changes, capped at a small number of iterations.
     BreakPropagator::PropagationResult result = kChanged;
@@ -2615,17 +2608,11 @@ bool PathCumulFilter::CheckSchedulingCost(int64_t objective_max) {
            !routing_model_.IsVehicleUsedWhenEmpty(vehicle))) {
         continue;
       }
-      const absl::Span<const int> nodes = dimension_values_.Nodes(vehicle);
-      int prev_node = nodes[0];
-      for (int node : nodes.subspan(1)) {
-        next_of_node_[prev_node] = node;
-        prev_node = node;
-      }
       int64_t path_cost_with_lp = 0;
       const DimensionSchedulingStatus status =
           lp_optimizer_->ComputeRouteCumulCostWithoutFixedTransits(
               vehicle, /*solve_duration_ratio=*/1.0 / solve_duration_shares,
-              path_accessor_, /*resource=*/nullptr,
+              path_state_->Nodes(vehicle), /*resource=*/nullptr,
               filter_objective_cost_ ? &path_cost_with_lp : nullptr);
       solve_duration_shares--;
       if (status == DimensionSchedulingStatus::INFEASIBLE) return false;
@@ -2661,7 +2648,7 @@ bool PathCumulFilter::CheckSchedulingCost(int64_t objective_max) {
       const DimensionSchedulingStatus status =
           mp_optimizer_->ComputeRouteCumulCostWithoutFixedTransits(
               vehicle, /*solve_duration_ratio=*/1.0 / solve_duration_shares,
-              path_accessor_, /*resource=*/nullptr,
+              path_state_->Nodes(vehicle), /*resource=*/nullptr,
               filter_objective_cost_ ? &path_cost_with_mp : nullptr);
       solve_duration_shares--;
       if (status == DimensionSchedulingStatus::INFEASIBLE) return false;
@@ -2963,12 +2950,13 @@ void AppendDimensionCumulFilters(
     }
 
     if (filter_resource_assignment) {
-      filters->push_back({MakeResourceAssignmentFilter(
-                              model.GetMutableLocalCumulLPOptimizer(dimension),
-                              model.GetMutableLocalCumulMPOptimizer(dimension),
-                              /*propagate_own_objective_value*/ !use_global_lp,
-                              filter_objective_cost),
-                          kAccept, /*priority*/ 3});
+      filters->push_back(
+          {MakeResourceAssignmentFilter(
+               model.GetMutableLocalCumulLPOptimizer(dimension),
+               model.GetMutableLocalCumulMPOptimizer(dimension), path_state,
+               /*propagate_own_objective_value*/ !use_global_lp,
+               filter_objective_cost),
+           kAccept, /*priority*/ 3});
     }
 
     if (use_global_lp) {
@@ -3492,23 +3480,20 @@ namespace {
 
 using ResourceGroup = Model::ResourceGroup;
 
-class ResourceGroupAssignmentFilter : public BasePathFilter {
+class ResourceGroupAssignmentFilter : public LocalSearchFilter {
  public:
-  ResourceGroupAssignmentFilter(const std::vector<IntVar*>& nexts,
+  ResourceGroupAssignmentFilter(const PathState* path_state,
                                 const ResourceGroup* resource_group,
                                 LocalDimensionCumulOptimizer* lp_optimizer,
                                 LocalDimensionCumulOptimizer* mp_optimizer,
                                 bool filter_objective_cost);
-  bool InitializeAcceptPath() override;
-  bool AcceptPath(int64_t path_start, int64_t, int64_t) override;
-  bool FinalizeAcceptPath(int64_t objective_min,
-                          int64_t objective_max) override;
-  void OnBeforeSynchronizePaths(bool synchronizing_all_paths) override;
-  void OnSynchronizePathFromStart(int64_t start) override;
-  void OnAfterSynchronizePaths() override;
+  bool Accept(const Assignment* delta, const Assignment* deltadelta,
+              int64_t objective_min, int64_t objective_max) override;
+  void Synchronize(const Assignment* assignment,
+                   const Assignment* delta) override;
 
   int64_t GetAcceptedObjectiveValue() const override {
-    return lns_detected() ? 0 : delta_cost_without_transit_;
+    return path_state_->IsInvalid() ? 0 : delta_cost_without_transit_;
   }
   int64_t GetSynchronizedObjectiveValue() const override {
     return synchronized_cost_without_transit_;
@@ -3520,12 +3505,17 @@ class ResourceGroupAssignmentFilter : public BasePathFilter {
  private:
   using RCIndex = ResourceClassIndex;
 
-  bool VehicleRequiresResourceAssignment(
-      int vehicle, const std::function<int64_t(int64_t)>& next_accessor,
-      bool* is_infeasible);
-  int64_t ComputeRouteCumulCostWithoutResourceAssignment(
-      int vehicle, const std::function<int64_t(int64_t)>& next_accessor) const;
+  bool IsPathEmpty(int path) const {
+    auto it = path_state_->Nodes(path).begin();
+    DCHECK_EQ(*it, path_state_->Start(path));
+    ++it;
+    return *it == path_state_->End(path);
+  }
+  void SynchronizePath(int vehicle);
+  bool VehicleRequiresResourceAssignment(int vehicle, bool* is_infeasible);
+  int64_t ComputeRouteCumulCostWithoutResourceAssignment(int vehicle) const;
 
+  const PathState* const path_state_;
   const Model& model_;
   const Dimension& dimension_;
   const ResourceGroup& resource_group_;
@@ -3535,6 +3525,7 @@ class ResourceGroupAssignmentFilter : public BasePathFilter {
   bool current_synch_failed_;
   int64_t synchronized_cost_without_transit_;
   int64_t delta_cost_without_transit_;
+  SparseBitset<int> path_is_changed_;
   std::vector<std::vector<int64_t>> vehicle_to_resource_class_assignment_costs_;
   std::vector<int> vehicles_requiring_resource_assignment_;
   std::vector<bool> vehicle_requires_resource_assignment_;
@@ -3549,11 +3540,10 @@ class ResourceGroupAssignmentFilter : public BasePathFilter {
 };
 
 ResourceGroupAssignmentFilter::ResourceGroupAssignmentFilter(
-    const std::vector<IntVar*>& nexts, const ResourceGroup* resource_group,
+    const PathState* path_state, const ResourceGroup* resource_group,
     LocalDimensionCumulOptimizer* lp_optimizer,
     LocalDimensionCumulOptimizer* mp_optimizer, bool filter_objective_cost)
-    : BasePathFilter(nexts, lp_optimizer->dimension()->cumuls().size(),
-                     lp_optimizer->dimension()->model()->GetPathsMetadata()),
+    : path_state_(path_state),
       model_(*lp_optimizer->dimension()->model()),
       dimension_(*lp_optimizer->dimension()),
       resource_group_(*resource_group),
@@ -3561,25 +3551,32 @@ ResourceGroupAssignmentFilter::ResourceGroupAssignmentFilter(
       mp_optimizer_(mp_optimizer),
       filter_objective_cost_(filter_objective_cost),
       current_synch_failed_(false),
-      synchronized_cost_without_transit_(-1),
-      delta_cost_without_transit_(-1) {
-  vehicle_to_resource_class_assignment_costs_.resize(model_.vehicles());
-  delta_vehicle_to_resource_class_assignment_costs_.resize(model_.vehicles());
-}
+      synchronized_cost_without_transit_(0),
+      delta_cost_without_transit_(0),
+      path_is_changed_(model_.vehicles()),
+      vehicle_to_resource_class_assignment_costs_(model_.vehicles()),
+      vehicle_requires_resource_assignment_(model_.vehicles(), false),
+      delta_vehicle_to_resource_class_assignment_costs_(model_.vehicles()),
+      bound_resource_index_of_vehicle_(model_.vehicles(), -1),
+      ignored_resources_per_class_(resource_group_.GetResourceClassesCount()) {}
 
-bool ResourceGroupAssignmentFilter::InitializeAcceptPath() {
-  delta_vehicle_to_resource_class_assignment_costs_.assign(model_.vehicles(),
-                                                           {});
+bool ResourceGroupAssignmentFilter::Accept(const Assignment* /*delta*/,
+                                           const Assignment* /*deltadelta*/,
+                                           int64_t /*objective_min*/,
+                                           int64_t objective_max) {
+  if (path_state_->IsInvalid()) {
+    return true;
+  }
+  delta_cost_without_transit_ = 0;
   if (current_synch_failed_) {
     return true;
   }
   // TODO(user): Keep track of num_used_vehicles internally and compute its
-  // new value here by only going through the touched_paths_.
+  // new value here by only going through path_state_->ChangedPaths().
   int num_used_vehicles = 0;
   const int num_resources = resource_group_.Size();
-  for (int v : resource_group_.GetVehiclesRequiringAResource()) {
-    if (GetNext(model_.Start(v)) != model_.End(v) ||
-        model_.IsVehicleUsedWhenEmpty(v)) {
+  for (const int v : resource_group_.GetVehiclesRequiringAResource()) {
+    if (!IsPathEmpty(v) || model_.IsVehicleUsedWhenEmpty(v)) {
       if (++num_used_vehicles > num_resources) {
         return false;
       }
@@ -3587,29 +3584,17 @@ bool ResourceGroupAssignmentFilter::InitializeAcceptPath() {
   }
   delta_vehicle_requires_resource_assignment_ =
       vehicle_requires_resource_assignment_;
-  return true;
-}
-
-bool ResourceGroupAssignmentFilter::AcceptPath(int64_t path_start, int64_t,
-                                               int64_t) {
-  if (current_synch_failed_) {
-    return true;
+  path_is_changed_.ResetAllToFalse();
+  for (const int vehicle : path_state_->ChangedPaths()) {
+    path_is_changed_.Set(vehicle);
+    bool is_infeasible = false;
+    delta_vehicle_requires_resource_assignment_[vehicle] =
+        VehicleRequiresResourceAssignment(vehicle, &is_infeasible);
+    if (is_infeasible) {
+      return false;
+    }
   }
-  const int vehicle = model_.VehicleIndex(path_start);
-  bool is_infeasible = false;
-  delta_vehicle_requires_resource_assignment_[vehicle] =
-      VehicleRequiresResourceAssignment(
-          vehicle, [this](int64_t n) { return GetNext(n); }, &is_infeasible);
-  return !is_infeasible;
-}
 
-bool ResourceGroupAssignmentFilter::FinalizeAcceptPath(
-    int64_t /*objective_min*/, int64_t objective_max) {
-  delta_cost_without_transit_ = 0;
-  if (current_synch_failed_) {
-    return true;
-  }
-  const auto& next_accessor = [this](int64_t index) { return GetNext(index); };
   delta_vehicles_requiring_resource_assignment_.clear();
   // First sum the costs of the routes not requiring resource assignment
   // (cheaper computations).
@@ -3619,14 +3604,12 @@ bool ResourceGroupAssignmentFilter::FinalizeAcceptPath(
       continue;
     }
     int64_t route_cost = 0;
-    int64_t start = model_.Start(v);
-    if (PathStartTouched(start)) {
-      route_cost =
-          ComputeRouteCumulCostWithoutResourceAssignment(v, next_accessor);
+    if (path_is_changed_[v]) {
+      route_cost = ComputeRouteCumulCostWithoutResourceAssignment(v);
       if (route_cost < 0) {
         return false;
       }
-    } else if (IsVarSynced(start)) {
+    } else if (!vehicle_to_resource_class_assignment_costs_[v].empty()) {
       DCHECK_EQ(vehicle_to_resource_class_assignment_costs_[v].size(), 1);
       route_cost = vehicle_to_resource_class_assignment_costs_[v][0];
     }
@@ -3635,17 +3618,16 @@ bool ResourceGroupAssignmentFilter::FinalizeAcceptPath(
       return false;
     }
   }
-  // Recompute the assignment costs to resources for touched paths requiring
+  // Recompute the assignment costs to resources for changed paths requiring
   // resource assignment.
-  for (int64_t start : GetTouchedPathStarts()) {
-    const int vehicle = model_.VehicleIndex(start);
+  for (const int vehicle : path_state_->ChangedPaths()) {
     if (!delta_vehicle_requires_resource_assignment_[vehicle]) {
       // Already handled above.
       continue;
     }
     if (!ComputeVehicleToResourceClassAssignmentCosts(
             vehicle, /*solve_duration_ratio=*/1.0, resource_group_,
-            ignored_resources_per_class_, next_accessor,
+            ignored_resources_per_class_, path_state_->Nodes(vehicle),
             dimension_.transit_evaluator(vehicle), filter_objective_cost_,
             lp_optimizer_, mp_optimizer_,
             &delta_vehicle_to_resource_class_assignment_costs_[vehicle],
@@ -3653,13 +3635,16 @@ bool ResourceGroupAssignmentFilter::FinalizeAcceptPath(
       return false;
     }
   }
+  if (delta_vehicles_requiring_resource_assignment_.empty()) {
+    return delta_cost_without_transit_ <= objective_max;
+  }
   const int64_t assignment_cost = ComputeBestVehicleToResourceAssignment(
       delta_vehicles_requiring_resource_assignment_,
       resource_group_.GetResourceIndicesPerClass(),
       ignored_resources_per_class_,
       /*vehicle_to_resource_class_assignment_costs=*/
       [this](int v) {
-        return PathStartTouched(model_.Start(v))
+        return path_is_changed_[v]
                    ? &delta_vehicle_to_resource_class_assignment_costs_[v]
                    : &vehicle_to_resource_class_assignment_costs_[v];
       },
@@ -3668,24 +3653,20 @@ bool ResourceGroupAssignmentFilter::FinalizeAcceptPath(
   return assignment_cost >= 0 && delta_cost_without_transit_ <= objective_max;
 }
 
-void ResourceGroupAssignmentFilter::OnBeforeSynchronizePaths(
-    bool synchronizing_all_paths) {
-  // 1. Capture and reset the failed state from the previous sync.
-  bool was_synch_failed = current_synch_failed_;
-  current_synch_failed_ = false;
-
-  // 2. Capture old state if we're doing an incremental sync from a valid state.
+void ResourceGroupAssignmentFilter::Synchronize(
+    const Assignment* /*assignment*/, const Assignment* /*delta*/) {
+  // 1. Clear caches if recovering from a failed sync; otherwise capture the
+  // previous resource state for incremental updates.
   std::vector<bool> old_requires_assignment;
   std::vector<int> old_bound_resource;
-  if (!synchronizing_all_paths && !was_synch_failed) {
+  if (current_synch_failed_) {
+    vehicle_to_resource_class_assignment_costs_.assign(model_.vehicles(), {});
+    current_synch_failed_ = false;
+  } else {
     old_requires_assignment = vehicle_requires_resource_assignment_;
     old_bound_resource = bound_resource_index_of_vehicle_;
   }
 
-  // 3. Clear caches if doing a full sync OR recovering from a failed sync.
-  if (!HasAnySyncedPath() || was_synch_failed) {
-    vehicle_to_resource_class_assignment_costs_.assign(model_.vehicles(), {});
-  }
   bound_resource_index_of_vehicle_.assign(model_.vehicles(), -1);
   vehicles_requiring_resource_assignment_.clear();
   vehicles_requiring_resource_assignment_.reserve(
@@ -3694,89 +3675,53 @@ void ResourceGroupAssignmentFilter::OnBeforeSynchronizePaths(
   ignored_resources_per_class_.assign(resource_group_.GetResourceClassesCount(),
                                       absl::flat_hash_set<int>());
 
-  for (int v : resource_group_.GetVehiclesRequiringAResource()) {
-    const int64_t start = model_.Start(v);
-    if (!IsVarSynced(start)) {
-      continue;
-    }
-    // This implicitly overwrites &current_synch_failed_, which is why we had to
-    // save `was_synch_failed` above.
+  path_is_changed_.ResetAllToFalse();
+  for (const int vehicle : path_state_->ChangedPaths()) {
+    path_is_changed_.Set(vehicle);
+  }
+
+  for (const int v : resource_group_.GetVehiclesRequiringAResource()) {
     vehicle_requires_resource_assignment_[v] =
-        VehicleRequiresResourceAssignment(
-            v, [this](int64_t n) { return Value(n); }, &current_synch_failed_);
+        VehicleRequiresResourceAssignment(v, &current_synch_failed_);
     if (vehicle_requires_resource_assignment_[v]) {
       vehicles_requiring_resource_assignment_.push_back(v);
     }
     if (current_synch_failed_) {
+      synchronized_cost_without_transit_ = 0;
       return;
     }
   }
 
-  // 4. Force synchronization for paths whose resource state mutated
-  // independently of their `Nexts` variables.
-  // ALWAYS force if the previous sync failed, as caches are incomplete.
-  if (!synchronizing_all_paths) {
-    for (int v = 0; v < model_.vehicles(); ++v) {
-      const int64_t start = model_.Start(v);
-      if (!IsVarSynced(start) || PathStartTouched(start)) continue;
-
-      if (was_synch_failed ||
-          old_requires_assignment[v] !=
-              vehicle_requires_resource_assignment_[v] ||
-          old_bound_resource[v] != bound_resource_index_of_vehicle_[v]) {
-        OnSynchronizePathFromStart(start);
-        // OnSynchronizePathFromStart(..) can modify current_synch_failed_.
-        if (current_synch_failed_) return;
+  // 2. Synchronize changed paths, paths with empty caches, and paths whose
+  // resource state mutated independently of their `Nexts` variables.
+  for (int v = 0; v < model_.vehicles(); ++v) {
+    if (path_is_changed_[v] ||
+        vehicle_to_resource_class_assignment_costs_[v].empty() ||
+        old_requires_assignment[v] !=
+            vehicle_requires_resource_assignment_[v] ||
+        old_bound_resource[v] != bound_resource_index_of_vehicle_[v]) {
+      SynchronizePath(v);
+      // SynchronizePath(..) can modify current_synch_failed_.
+      if (current_synch_failed_) {
+        synchronized_cost_without_transit_ = 0;
+        return;
       }
     }
   }
 
   synchronized_cost_without_transit_ = 0;
-}
-
-void ResourceGroupAssignmentFilter::OnSynchronizePathFromStart(int64_t start) {
-  if (current_synch_failed_) return;
-  DCHECK(IsVarSynced(start));
-  const int v = model_.VehicleIndex(start);
-  const auto& next_accessor = [this](int64_t index) {
-    return IsVarSynced(index) ? Value(index) : -1;
-  };
-  if (!vehicle_requires_resource_assignment_[v]) {
-    const int64_t route_cost =
-        ComputeRouteCumulCostWithoutResourceAssignment(v, next_accessor);
-    if (route_cost < 0) {
-      current_synch_failed_ = true;
-      return;
-    }
-    CapAddTo(route_cost, &synchronized_cost_without_transit_);
-    vehicle_to_resource_class_assignment_costs_[v] = {route_cost};
-    return;
-  }
-  // NOTE(user): Even if filter_objective_cost_ is false, we
-  // still need to call ComputeVehicleToResourceClassAssignmentCosts() for every
-  // vehicle requiring resource assignment to keep track of whether or not a
-  // given vehicle-to-resource-class assignment is possible by storing 0 or -1
-  // in vehicle_to_resource_class_assignment_costs_.
-  // TODO(user): Adjust the 'solve_duration_ratio' below.
-  if (!ComputeVehicleToResourceClassAssignmentCosts(
-          v, /*solve_duration_ratio=*/1.0, resource_group_,
-          ignored_resources_per_class_, next_accessor,
-          dimension_.transit_evaluator(v), filter_objective_cost_,
-          lp_optimizer_, mp_optimizer_,
-          &vehicle_to_resource_class_assignment_costs_[v], nullptr, nullptr)) {
-    vehicle_to_resource_class_assignment_costs_[v].assign(
-        resource_group_.GetResourceClassesCount(), -1);
-    current_synch_failed_ = true;
-  }
-}
-
-void ResourceGroupAssignmentFilter::OnAfterSynchronizePaths() {
-  if (current_synch_failed_) {
-    synchronized_cost_without_transit_ = 0;
-    return;
-  }
   if (!filter_objective_cost_) {
-    DCHECK_EQ(synchronized_cost_without_transit_, 0);
+    return;
+  }
+  for (int v = 0; v < model_.vehicles(); ++v) {
+    if (vehicle_requires_resource_assignment_[v]) {
+      continue;
+    }
+    DCHECK_EQ(vehicle_to_resource_class_assignment_costs_[v].size(), 1);
+    CapAddTo(vehicle_to_resource_class_assignment_costs_[v][0],
+             &synchronized_cost_without_transit_);
+  }
+  if (vehicles_requiring_resource_assignment_.empty()) {
     return;
   }
   const int64_t assignment_cost = ComputeBestVehicleToResourceAssignment(
@@ -3794,14 +3739,43 @@ void ResourceGroupAssignmentFilter::OnAfterSynchronizePaths() {
   }
 }
 
+void ResourceGroupAssignmentFilter::SynchronizePath(int vehicle) {
+  if (current_synch_failed_) return;
+  if (!vehicle_requires_resource_assignment_[vehicle]) {
+    const int64_t route_cost =
+        ComputeRouteCumulCostWithoutResourceAssignment(vehicle);
+    if (route_cost < 0) {
+      current_synch_failed_ = true;
+      return;
+    }
+    vehicle_to_resource_class_assignment_costs_[vehicle] = {route_cost};
+    return;
+  }
+  // NOTE(user): Even if filter_objective_cost_ is false, we
+  // still need to call ComputeVehicleToResourceClassAssignmentCosts() for every
+  // vehicle requiring resource assignment to keep track of whether or not a
+  // given vehicle-to-resource-class assignment is possible by storing 0 or -1
+  // in vehicle_to_resource_class_assignment_costs_.
+  // TODO(user): Adjust the 'solve_duration_ratio' below.
+  if (!ComputeVehicleToResourceClassAssignmentCosts(
+          vehicle, /*solve_duration_ratio=*/1.0, resource_group_,
+          ignored_resources_per_class_, path_state_->Nodes(vehicle),
+          dimension_.transit_evaluator(vehicle), filter_objective_cost_,
+          lp_optimizer_, mp_optimizer_,
+          &vehicle_to_resource_class_assignment_costs_[vehicle], nullptr,
+          nullptr)) {
+    vehicle_to_resource_class_assignment_costs_[vehicle].assign(
+        resource_group_.GetResourceClassesCount(), -1);
+    current_synch_failed_ = true;
+  }
+}
+
 bool ResourceGroupAssignmentFilter::VehicleRequiresResourceAssignment(
-    int vehicle, const std::function<int64_t(int64_t)>& next_accessor,
-    bool* is_infeasible) {
+    int vehicle, bool* is_infeasible) {
   *is_infeasible = false;
   if (!resource_group_.VehicleRequiresAResource(vehicle)) return false;
   const IntVar* res_var = model_.ResourceVar(vehicle, resource_group_.Index());
-  if (!model_.IsVehicleUsedWhenEmpty(vehicle) &&
-      next_accessor(model_.Start(vehicle)) == model_.End(vehicle)) {
+  if (!model_.IsVehicleUsedWhenEmpty(vehicle) && IsPathEmpty(vehicle)) {
     if (res_var->Bound() && res_var->Value() >= 0) {
       // Vehicle with a resource (force-)assigned to it cannot be unused.
       *is_infeasible = true;
@@ -3828,9 +3802,8 @@ bool ResourceGroupAssignmentFilter::VehicleRequiresResourceAssignment(
 
 int64_t
 ResourceGroupAssignmentFilter::ComputeRouteCumulCostWithoutResourceAssignment(
-    int vehicle, const std::function<int64_t(int64_t)>& next_accessor) const {
-  if (next_accessor(model_.Start(vehicle)) == model_.End(vehicle) &&
-      !model_.IsVehicleUsedWhenEmpty(vehicle)) {
+    int vehicle) const {
+  if (IsPathEmpty(vehicle) && !model_.IsVehicleUsedWhenEmpty(vehicle)) {
     return 0;
   }
   using Resource = Model::ResourceGroup::Resource;
@@ -3840,17 +3813,18 @@ ResourceGroupAssignmentFilter::ComputeRouteCumulCostWithoutResourceAssignment(
     resource =
         &resource_group_.GetResource(bound_resource_index_of_vehicle_[vehicle]);
   }
+  const PathState::NodeRange route_nodes = path_state_->Nodes(vehicle);
   int64_t route_cost = 0;
   const DimensionSchedulingStatus status =
       lp_optimizer_->ComputeRouteCumulCostWithoutFixedTransits(
-          vehicle, /*solve_duration_ratio=*/1.0, next_accessor, resource,
+          vehicle, /*solve_duration_ratio=*/1.0, route_nodes, resource,
           filter_objective_cost_ ? &route_cost : nullptr);
   switch (status) {
     case DimensionSchedulingStatus::INFEASIBLE:
       return -1;
     case DimensionSchedulingStatus::RELAXED_OPTIMAL_ONLY:
       if (mp_optimizer_->ComputeRouteCumulCostWithoutFixedTransits(
-              vehicle, /*solve_duration_ratio=*/1.0, next_accessor, resource,
+              vehicle, /*solve_duration_ratio=*/1.0, route_nodes, resource,
               filter_objective_cost_ ? &route_cost : nullptr) ==
           DimensionSchedulingStatus::INFEASIBLE) {
         return -1;
@@ -3866,8 +3840,8 @@ ResourceGroupAssignmentFilter::ComputeRouteCumulCostWithoutResourceAssignment(
 // ResourceAssignmentFilter
 class ResourceAssignmentFilter : public LocalSearchFilter {
  public:
-  ResourceAssignmentFilter(const std::vector<IntVar*>& nexts,
-                           LocalDimensionCumulOptimizer* optimizer,
+  ResourceAssignmentFilter(const PathState* path_state,
+                           LocalDimensionCumulOptimizer* lp_optimizer,
                            LocalDimensionCumulOptimizer* mp_optimizer,
                            bool propagate_own_objective_value,
                            bool filter_objective_cost);
@@ -3887,7 +3861,7 @@ class ResourceAssignmentFilter : public LocalSearchFilter {
   }
 
  private:
-  std::vector<IntVarLocalSearchFilter*> resource_group_assignment_filters_;
+  std::vector<LocalSearchFilter*> resource_group_assignment_filters_;
   int64_t synchronized_cost_;
   int64_t delta_cost_;
   const bool propagate_own_objective_value_;
@@ -3895,17 +3869,18 @@ class ResourceAssignmentFilter : public LocalSearchFilter {
 };
 
 ResourceAssignmentFilter::ResourceAssignmentFilter(
-    const std::vector<IntVar*>& nexts,
-    LocalDimensionCumulOptimizer* lp_optimizer,
+    const PathState* path_state, LocalDimensionCumulOptimizer* lp_optimizer,
     LocalDimensionCumulOptimizer* mp_optimizer,
     bool propagate_own_objective_value, bool filter_objective_cost)
-    : propagate_own_objective_value_(propagate_own_objective_value),
+    : synchronized_cost_(0),
+      delta_cost_(0),
+      propagate_own_objective_value_(propagate_own_objective_value),
       dimension_name_(lp_optimizer->dimension()->name()) {
   const Model& model = *lp_optimizer->dimension()->model();
   for (const auto& resource_group : model.GetResourceGroups()) {
     resource_group_assignment_filters_.push_back(
         model.solver()->RevAlloc(new ResourceGroupAssignmentFilter(
-            nexts, resource_group.get(), lp_optimizer, mp_optimizer,
+            path_state, resource_group.get(), lp_optimizer, mp_optimizer,
             filter_objective_cost)));
   }
 }
@@ -3944,10 +3919,11 @@ void ResourceAssignmentFilter::Synchronize(const Assignment* assignment,
 LocalSearchFilter* MakeResourceAssignmentFilter(
     LocalDimensionCumulOptimizer* absl_nonnull lp_optimizer,
     LocalDimensionCumulOptimizer* absl_nonnull mp_optimizer,
+    const PathState* absl_nonnull path_state,
     bool propagate_own_objective_value, bool filter_objective_cost) {
   const Model& model = *lp_optimizer->dimension()->model();
   return model.solver()->RevAlloc(new ResourceAssignmentFilter(
-      model.Nexts(), lp_optimizer, mp_optimizer, propagate_own_objective_value,
+      path_state, lp_optimizer, mp_optimizer, propagate_own_objective_value,
       filter_objective_cost));
 }
 

@@ -1331,14 +1331,13 @@ TEST_F(DisjunctionTestWithScenario, HardMinHardMax) {
   DisjunctionTestScenario scenario = {
       .num_nodes = 8,
       .num_vehicles = 1,
-      .disjunctions =
-          {
-              Disjunction{
-                  .indices = {1, 2, 3, 4, 5, 6, 7},
-                  .min_cardinality = 2,
-                  .max_cardinality = 5,
-              },
+      .disjunctions = {
+          Disjunction{
+              .indices = {1, 2, 3, 4, 5, 6, 7},
+              .min_cardinality = 2,
+              .max_cardinality = 5,
           },
+      },
       .expected_objective_value = 200,  // 2 inactive nodes.
   };
   // Each node in [1, 7] may be inactive, with a penalty of 100.
@@ -1362,17 +1361,16 @@ TEST_F(DisjunctionTestWithScenario, SoftMinHardMax) {
   DisjunctionTestScenario scenario = {
       .num_nodes = 8,
       .num_vehicles = 1,
-      .disjunctions =
-          {
-              Disjunction{
-                  .indices = {1, 2, 3, 4, 5, 6, 7},
-                  .soft_min_cardinality = 6,
-                  .soft_min_penalty = 100,
-                  .soft_min_penalty_type =
-                      PenaltyCostBehavior::PENALIZE_PER_INACTIVE,
-                  .max_cardinality = 3,
-              },
+      .disjunctions = {
+          Disjunction{
+              .indices = {1, 2, 3, 4, 5, 6, 7},
+              .soft_min_cardinality = 6,
+              .soft_min_penalty = 100,
+              .soft_min_penalty_type =
+                  PenaltyCostBehavior::PENALIZE_PER_INACTIVE,
+              .max_cardinality = 3,
           },
+      },
       .expected_objective_value = 300,  // 4 inactive nodes, 3 penalized.
   };
   MakeModel(scenario);
@@ -1385,17 +1383,16 @@ TEST_F(DisjunctionTestWithScenario, HardMinSoftMax) {
   DisjunctionTestScenario scenario = {
       .num_nodes = 8,
       .num_vehicles = 1,
-      .disjunctions =
-          {
-              Disjunction{
-                  .indices = {1, 2, 3, 4, 5, 6, 7},
-                  .min_cardinality = 5,
-                  .soft_max_cardinality = 2,
-                  .soft_max_penalty = 100,
-                  .soft_max_penalty_type =
-                      PenaltyCostBehavior::PENALIZE_PER_INACTIVE,
-              },
+      .disjunctions = {
+          Disjunction{
+              .indices = {1, 2, 3, 4, 5, 6, 7},
+              .min_cardinality = 5,
+              .soft_max_cardinality = 2,
+              .soft_max_penalty = 100,
+              .soft_max_penalty_type =
+                  PenaltyCostBehavior::PENALIZE_PER_INACTIVE,
           },
+      },
       .expected_objective_value = 300,  // 5 active nodes, 3 penalized.
   };
   MakeModel(scenario);
@@ -6149,9 +6146,19 @@ TEST_P(RoutingTest, AddSearchMonitor) {
 TEST_P(RoutingTest, AddAtSolutionCallback) {
   SetUpModel();
   bool called = false;
-  model_->AddAtSolutionCallback([&called]() { called = true; });
-  Solve();
+  int64_t last_cost = -1;
+  model_->AddAtSolutionCallback(
+      [this, &called, &last_cost]() {
+        called = true;
+        last_cost = model_->GetCurrentSolutionCost();
+        EXPECT_EQ(model_->GetSearchContext(),
+                  model_->solver()->SearchContext());
+      },
+      /*track_unchecked_neighbors=*/true);
+  const Assignment* const solution = Solve();
+  ASSERT_NE(solution, nullptr);
   EXPECT_TRUE(called);
+  EXPECT_EQ(last_cost, solution->ObjectiveValue());
 }
 
 TEST_P(RoutingTest, EnterSearchCallback) {
@@ -6162,6 +6169,44 @@ TEST_P(RoutingTest, EnterSearchCallback) {
   EXPECT_EQ(calls, 1);
 }
 
+TEST_P(RoutingTest, AddCustomLimit) {
+  SetUpModel();
+  EXPECT_EQ(model_->objective_upper_bound(), kint64max);
+  int64_t observed_upper_bound = kint64max;
+  bool limit_hit = false;
+  model_->AddCustomLimit([this, &observed_upper_bound, &limit_hit]() {
+    observed_upper_bound = model_->objective_upper_bound();
+    limit_hit = true;
+    return true;
+  });
+  Solve();
+  EXPECT_TRUE(limit_hit);
+  EXPECT_LT(observed_upper_bound, kint64max);
+}
+
+TEST_P(RoutingTest, GetSearchStatistics) {
+  SetUpModel();
+  Solve();
+  const SearchStatistics stats = model_->GetSearchStatistics();
+  ASSERT_EQ(stats.local_search_statistics_size(), 1);
+  ASSERT_EQ(stats.constraint_solver_statistics_size(), 1);
+  ASSERT_EQ(stats.sub_solver_statistics_size(), 1);
+  EXPECT_THAT(
+      stats.local_search_statistics(0),
+      ::testing::EqualsProto(model_->solver()->GetLocalSearchStatistics()));
+  const ConstraintSolverStatistics expected_cp_stats =
+      model_->solver()->GetConstraintSolverStatistics();
+  EXPECT_EQ(stats.constraint_solver_statistics(0).num_branches(),
+            expected_cp_stats.num_branches());
+  EXPECT_EQ(stats.constraint_solver_statistics(0).num_failures(),
+            expected_cp_stats.num_failures());
+  EXPECT_EQ(stats.constraint_solver_statistics(0).num_solutions(),
+            expected_cp_stats.num_solutions());
+  EXPECT_GT(stats.constraint_solver_statistics(0).bytes_used(), 0);
+  EXPECT_GE(stats.constraint_solver_statistics(0).duration_seconds(), 0.0);
+  EXPECT_THAT(stats.sub_solver_statistics(0),
+              ::testing::EqualsProto(model_->GetSubSolverStatistics()));
+}
 class RoutingMultiRunTest
     : public BaseRoutingTest,
       public ::testing::WithParamInterface<::testing::tuple<bool, bool, bool>> {
@@ -11110,7 +11155,7 @@ const std::vector<std::vector<std::vector<int64_t>>>* const
                 {0, 9, 9, 9, 0, 0},  // 4->
                 {0, 0, 0, 0, 0, 0},  // 5->
             },
-        };
+};
 
 const std::vector<std::vector<std::vector<std::vector<int64_t>>>>* const
     NonHomogeneousTimeDependentTest::kDependentTransits =
@@ -11118,7 +11163,7 @@ const std::vector<std::vector<std::vector<std::vector<int64_t>>>>* const
             CreateTimeDepTransitsForVehicles02(),
             CreateEmptyTransitTable(),
             CreateTimeDepTransitsForVehicles02(),
-        };
+};
 
 const char NonHomogeneousTimeDependentTest::kTime[] = "Time";
 const char NonHomogeneousTimeDependentTest::kTransit[] = "Transit";

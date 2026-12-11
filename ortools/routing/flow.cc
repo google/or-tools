@@ -14,6 +14,7 @@
 #include <math.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <utility>
@@ -289,17 +290,14 @@ bool Model::SolveMatchingModel(Assignment* assignment,
                 CapAdd(GetArcCostForVehicle(start, pickup, vehicle),
                        CapAdd(GetArcCostForVehicle(pickup, delivery, vehicle),
                               GetArcCostForVehicle(delivery, end, vehicle)));
-            const absl::flat_hash_map<int64_t, int64_t> nexts = {
-                {start, pickup}, {pickup, delivery}, {delivery, end}};
+            const std::array<int64_t, 4> route = {start, pickup, delivery, end};
             for (LocalDimensionCumulOptimizer& optimizer : optimizers) {
               int64_t cumul_cost_value = 0;
               // TODO(user): if the result is RELAXED_OPTIMAL_ONLY, do a
               // second pass with an MP solver.
               if (optimizer.ComputeRouteCumulCostWithoutFixedTransits(
                       vehicle, /*solve_duration_ratio=*/1.0,
-                      [&nexts](int64_t node) {
-                        return nexts.find(node)->second;
-                      },
+                      absl::MakeConstSpan(route),
                       /*resource=*/nullptr, &cumul_cost_value) !=
                   DimensionSchedulingStatus::INFEASIBLE) {
                 cost = CapAdd(cost, cumul_cost_value);
@@ -314,17 +312,14 @@ bool Model::SolveMatchingModel(Assignment* assignment,
             add_arc = true;
             cost = CapAdd(GetArcCostForVehicle(start, node, vehicle),
                           GetArcCostForVehicle(node, end, vehicle));
-            const absl::flat_hash_map<int64_t, int64_t> nexts = {{start, node},
-                                                                 {node, end}};
+            const std::array<int64_t, 3> route = {start, node, end};
             for (LocalDimensionCumulOptimizer& optimizer : optimizers) {
               int64_t cumul_cost_value = 0;
               // TODO(user): if the result is RELAXED_OPTIMAL_ONLY, do a
               // second pass with an MP solver.
               if (optimizer.ComputeRouteCumulCostWithoutFixedTransits(
                       vehicle, /*solve_duration_ratio=*/1.0,
-                      [&nexts](int64_t node) {
-                        return nexts.find(node)->second;
-                      },
+                      absl::MakeConstSpan(route),
                       /*resource=*/nullptr, &cumul_cost_value) !=
                   DimensionSchedulingStatus::INFEASIBLE) {
                 cost = CapAdd(cost, cumul_cost_value);

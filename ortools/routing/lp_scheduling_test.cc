@@ -47,6 +47,7 @@
 #include "ortools/routing/lp_scheduling_test_utils.h"
 #include "ortools/routing/parameters.h"
 #include "ortools/routing/parameters.pb.h"
+#include "ortools/routing/path_state.h"
 #include "ortools/routing/routing.h"
 #include "ortools/routing/types.h"
 #include "ortools/util/piecewise_linear_function.h"
@@ -504,8 +505,7 @@ TEST(QuadraticCostTest, SimpleModel) {
   CPSatWrapper solver(&stats);
 
   // Routes: Start(v0) -> 1 -> End(v0).
-  const std::vector<int> kNexts = {1, 2};
-  const auto next_accessor = [&kNexts](int index) { return kNexts[index]; };
+  const std::vector<int64_t> route = {0, 1, 2};
 
   std::vector<int64_t> cumul_values;
   std::vector<int64_t> break_values;
@@ -513,7 +513,8 @@ TEST(QuadraticCostTest, SimpleModel) {
   int64_t transit_cost = -1;
   const DimensionSchedulingStatus status =
       optimizer.OptimizeSingleRouteWithResource(
-          /*vehicle*/ 0, /*solve_duration_ratio=*/1.0, next_accessor, {},
+          /*vehicle*/ 0, /*solve_duration_ratio=*/1.0,
+          absl::MakeConstSpan(route), {},
           /*resource=*/nullptr, /*optimize_vehicle_costs=*/true, &solver,
           &cumul_values, &break_values, &cost, &transit_cost);
   EXPECT_EQ(DimensionSchedulingStatus::OPTIMAL, status);
@@ -559,8 +560,7 @@ TEST(BreakDistanceDurationTest, BreaksWithDistanceBreakDurationOutsideRoute) {
   CPSatWrapper solver(&stats);
 
   // Routes: Start(v0) -> End(v0).
-  const std::vector<int> kNexts = {1};
-  const auto next_accessor = [&kNexts](int index) { return kNexts[index]; };
+  const std::vector<int64_t> route = {0, 1};
 
   std::vector<int64_t> cumul_values;
   std::vector<int64_t> break_values;
@@ -568,7 +568,8 @@ TEST(BreakDistanceDurationTest, BreaksWithDistanceBreakDurationOutsideRoute) {
   int64_t transit_cost = -1;
   const DimensionSchedulingStatus status =
       optimizer.OptimizeSingleRouteWithResource(
-          /*vehicle*/ 0, /*solve_duration_ratio=*/1.0, next_accessor, {},
+          /*vehicle*/ 0, /*solve_duration_ratio=*/1.0,
+          absl::MakeConstSpan(route), {},
           /*resource=*/nullptr, /*optimize_vehicle_costs=*/true, &solver,
           &cumul_values, &break_values, &cost, &transit_cost);
   EXPECT_EQ(DimensionSchedulingStatus::OPTIMAL, status);
@@ -618,8 +619,7 @@ TEST(ResourceDimensionCumulOptimizerTest, InfeasibleResourcesTest) {
   CPSatWrapper solver(&stats);
 
   // Routes: Start(v0) -> 1 -> End(v0).
-  const std::vector<int> kNexts = {1, 2};
-  const auto next_accessor = [&kNexts](int index) { return kNexts[index]; };
+  const std::vector<int64_t> route = {0, 1, 2};
 
   int64_t cost = 0;
   int64_t transit_cost;
@@ -627,7 +627,8 @@ TEST(ResourceDimensionCumulOptimizerTest, InfeasibleResourcesTest) {
   std::vector<int64_t> break_values;
   const DimensionSchedulingStatus status =
       optimizer.OptimizeSingleRouteWithResource(
-          /*vehicle=*/0, /*solve_duration_ratio=*/1.0, next_accessor, {},
+          /*vehicle=*/0, /*solve_duration_ratio=*/1.0,
+          absl::MakeConstSpan(route), {},
           &resource_group.GetResources()[resource],
           /*optimize_vehicle_costs=*/true, &solver, &cumul_values,
           &break_values, &cost, &transit_cost);
@@ -676,8 +677,7 @@ TEST(ResourceDimensionCumulOptimizerTest, InfeasibleDueToSpanUBResourcesTest) {
     CPSatWrapper solver(&stats);
 
     // Routes: Start(v0) -> 1 -> End(v0).
-    const std::vector<int> kNexts = {1, 2};
-    const auto next_accessor = [&kNexts](int index) { return kNexts[index]; };
+    const std::vector<int64_t> route = {0, 1, 2};
 
     int64_t cost = 0;
     int64_t transit_cost;
@@ -685,7 +685,8 @@ TEST(ResourceDimensionCumulOptimizerTest, InfeasibleDueToSpanUBResourcesTest) {
     std::vector<int64_t> break_values;
     const DimensionSchedulingStatus status =
         optimizer.OptimizeSingleRouteWithResource(
-            /*vehicle=*/0, /*solve_duration_ratio=*/1.0, next_accessor, {},
+            /*vehicle=*/0, /*solve_duration_ratio=*/1.0,
+            absl::MakeConstSpan(route), {},
             &resource_group.GetResources()[resource],
             /*optimize_vehicle_costs=*/true, &solver, &cumul_values,
             &break_values, &cost, &transit_cost);
@@ -1609,15 +1610,15 @@ TEST(GlopWrapperTest, LinearProgramIsCleanWithBreaks) {
   parameters.set_use_dual_simplex(true);
   SearchStats stats;
   GlopWrapper solver(false, parameters, &stats);
-  std::vector<int64_t> nexts = {1, 2};
+  const std::vector<int64_t> route = {0, 1, 2};
   Model::RouteDimensionTravelInfo dimension_travel_info;
   std::vector<int64_t> cumul_values;
   std::vector<int64_t> break_values;
   int64_t cost = -1;
   int64_t transit_cost = -1;
   DimensionSchedulingStatus status = optimizer.OptimizeSingleRouteWithResource(
-      /*vehicle=*/0, /*solve_duration_ratio=*/1.0,
-      [&nexts](int64_t i) { return nexts[i]; }, &dimension_travel_info,
+      /*vehicle=*/0, /*solve_duration_ratio=*/1.0, absl::MakeConstSpan(route),
+      &dimension_travel_info,
       /*resource=*/nullptr, /*optimize_vehicle_costs=*/true, &solver,
       &cumul_values, &break_values, &cost, &transit_cost);
   EXPECT_EQ(status, DimensionSchedulingStatus::OPTIMAL);
@@ -1648,15 +1649,17 @@ class ScheduleRouteWithTransitTargets
                                      std::vector<int64_t>* transits) {
     DCHECK_NE(dim_, nullptr);
     DCHECK_NE(transits, nullptr);
+    std::vector<int64_t> route(dim_->model()->End(0) + 1);
+    std::iota(route.begin(), route.end(), 0);
     const DimensionSchedulingStatus status =
         use_optimizer_core_
-            ? OptimizeWithOptimizerCore(transit_target_threshold_ratio, cumuls,
-                                        transits)
+            ? OptimizeWithOptimizerCore(route, transit_target_threshold_ratio,
+                                        cumuls, transits)
             : OptimizeWithLocalDimensionCumulOptimizer(
-                  transit_target_threshold_ratio, cumuls, transits);
+                  route, transit_target_threshold_ratio, cumuls, transits);
     const auto transit_evaluator = dim_->transit_evaluator(0);
     for (int i = 0; i < transits->size(); ++i) {
-      transits->at(i) += transit_evaluator(i, next_accessor_(i));
+      transits->at(i) += transit_evaluator(route[i], route[i + 1]);
     }
     return status;
   }
@@ -1670,8 +1673,8 @@ class ScheduleRouteWithTransitTargets
   static constexpr int64_t kTransitSoftCostBelowThreshold = 20;
 
   DimensionSchedulingStatus OptimizeWithOptimizerCore(
-      double transit_target_threshold_ratio, std::vector<int64_t>* cumuls,
-      std::vector<int64_t>* variable_transits) {
+      absl::Span<const int64_t> route, double transit_target_threshold_ratio,
+      std::vector<int64_t>* cumuls, std::vector<int64_t>* variable_transits) {
     DimensionCumulOptimizerCore optimizer(dim_, false);
     LinearSolverWrapper* solver;
     if (use_lp_) {
@@ -1680,7 +1683,7 @@ class ScheduleRouteWithTransitTargets
       solver = mp_solver_.get();
     }
     return optimizer.OptimizeSingleRouteWithTransitTargets(
-        0, /*solve_duration_ratio=*/1.0, next_accessor_,
+        0, /*solve_duration_ratio=*/1.0, route,
         {transit_targets_,
          {transit_target_threshold_ratio, kTransitSoftCostBelowThreshold,
           kTransitSoftCostAboveThreshold}},
@@ -1688,15 +1691,15 @@ class ScheduleRouteWithTransitTargets
   }
 
   DimensionSchedulingStatus OptimizeWithLocalDimensionCumulOptimizer(
-      double transit_target_threshold_ratio, std::vector<int64_t>* cumuls,
-      std::vector<int64_t>* variable_transits) {
+      absl::Span<const int64_t> route, double transit_target_threshold_ratio,
+      std::vector<int64_t>* cumuls, std::vector<int64_t>* variable_transits) {
     LocalDimensionCumulOptimizer optimizer(
         dim_,
         use_lp_ ? RoutingSearchParameters::SCHEDULING_GLOP
                 : RoutingSearchParameters::SCHEDULING_CP_SAT,
         nullptr);
     return optimizer.ComputeRouteCumulsWithTransitTargets(
-        0, /*solve_duration_ratio=*/1.0, next_accessor_,
+        0, /*solve_duration_ratio=*/1.0, route,
         {transit_targets_,
          {transit_target_threshold_ratio, kTransitSoftCostBelowThreshold,
           kTransitSoftCostAboveThreshold}},
@@ -1706,9 +1709,6 @@ class ScheduleRouteWithTransitTargets
   bool use_lp_;
   bool use_optimizer_core_;
 
-  const std::function<int64_t(int64_t)> next_accessor_ = [](int64_t i) {
-    return i + 1;
-  };
   std::unique_ptr<GlopWrapper> lp_solver_;
   std::unique_ptr<CPSatWrapper> mp_solver_;
 };
@@ -1849,15 +1849,15 @@ DimensionSchedulingStatus ComputeRouteCumuls(
     std::vector<int64_t>* optimal_cumuls,
     std::vector<int64_t>* optimal_breaks = nullptr,
     int64_t* optimal_cost_without_fixed_transits = nullptr) {
-  // Builds the next_accessor such as i -> i+1
+  // Builds the route 0 -> 1 -> ... -> kNodes.
   const int kNodes = travel_info.transition_info.size();
-  std::vector<int64_t> nexts;
-  for (int node = 0; node < kNodes; ++node) nexts.push_back(1 + node);
-  const auto next_accessor = [&nexts](int index) { return nexts[index]; };
+  std::vector<int64_t> route(kNodes + 1);
+  std::iota(route.begin(), route.end(), 0);
 
   return optimizer->ComputeRouteCumulsAndCostWithoutFixedTransits(
-      /*vehicle=*/0, /*solve_duration_ratio=*/1.0, next_accessor, &travel_info,
-      optimal_cumuls, optimal_breaks, optimal_cost_without_fixed_transits);
+      /*vehicle=*/0, /*solve_duration_ratio=*/1.0, absl::MakeConstSpan(route),
+      &travel_info, optimal_cumuls, optimal_breaks,
+      optimal_cost_without_fixed_transits);
 }
 
 DimensionSchedulingStatus ComputeSolutionCost(
@@ -1865,15 +1865,15 @@ DimensionSchedulingStatus ComputeSolutionCost(
     Model::RouteDimensionTravelInfo& travel_info,
     absl::Span<const int64_t> solution_cumul_values,
     absl::Span<const int64_t> solution_break_values, int64_t* solution_cost) {
-  // Builds the next_accessor such that i -> i+1.
+  // Builds the route 0 -> 1 -> ... -> kNodes.
   const int kNodes = travel_info.transition_info.size();
-  std::vector<int64_t> nexts;
-  for (int node = 0; node < kNodes; ++node) nexts.push_back(1 + node);
-  const auto next_accessor = [&nexts](int index) { return nexts[index]; };
+  std::vector<int64_t> route(kNodes + 1);
+  std::iota(route.begin(), route.end(), 0);
 
   return optimizer->ComputeRouteSolutionCostWithoutFixedTransits(
-      /*vehicle=*/0, /*solve_duration_ratio=*/1.0, next_accessor, &travel_info,
-      solution_cumul_values, solution_break_values, solution_cost);
+      /*vehicle=*/0, /*solve_duration_ratio=*/1.0, absl::MakeConstSpan(route),
+      &travel_info, solution_cumul_values, solution_break_values,
+      solution_cost);
 }
 
 std::vector<int64_t> FillRandomTrafficInfo(
@@ -2124,9 +2124,8 @@ TEST(SetRouteTravelInfoConstraints, CompressionStressTestTwoTransits) {
   // - Time window to come back to the depot
   random_engine_t random;
   const int kNodes = 2;
-  std::vector<int64_t> nexts;
-  for (int node = 0; node < kNodes; ++node) nexts.push_back(1 + node);
-  const auto next_accessor = [&nexts](int index) { return nexts[index]; };
+  std::vector<int64_t> route(kNodes + 1);
+  std::iota(route.begin(), route.end(), 0);
   constexpr int kNumTests = DEBUG_MODE ? 10 : 20;
 
   for (int i = 0; i < kNumTests; ++i) {
@@ -2162,8 +2161,9 @@ TEST(SetRouteTravelInfoConstraints, CompressionStressTestTwoTransits) {
       int64_t cost;
       DimensionSchedulingStatus status =
           optimizer->ComputeRouteSolutionCostWithoutFixedTransits(
-              /*vehicle=*/0, /*solve_duration_ratio=*/1.0, next_accessor,
-              &travel_info, cumuls, breaks, &cost, &cost_offset,
+              /*vehicle=*/0, /*solve_duration_ratio=*/1.0,
+              absl::MakeConstSpan(route), &travel_info, cumuls, breaks, &cost,
+              &cost_offset,
               /*reuse_previous_model_if_possible=*/true, /*clear_lp=*/false,
               &solve_duration);
       if (status == DimensionSchedulingStatus::OPTIMAL) {
@@ -2349,6 +2349,197 @@ TEST(SetRouteTravelInfoConstraints, CompressionStressTestManyTransits) {
   const int64_t max_num_non_optimal =
       HACK_CodeCoverageIsEnabled() || kAnyXsanEnabled ? 1 : 0;
   EXPECT_LE(num_non_optimal, max_num_non_optimal);
+}
+
+TEST(NodeRangeTest, NextVarNodeRangeIncludesEndAndHandlesUnbound) {
+  const IndexManager manager(3, 1, NodeIndex(0));
+  Model model(manager);
+  model.CloseModel();
+
+  auto collect = [](const NextVarNodeRange& range) {
+    std::vector<int64_t> nodes;
+    for (int64_t node : range) {
+      nodes.push_back(node);
+    }
+    return nodes;
+  };
+
+  // Start(0) = 0 is unbound -> jumps directly to End(0) = 3.
+  EXPECT_THAT(collect(NextVarNodeRange(model, 0)), ElementsAre(0, 3));
+
+  // Partial chain 0 -> 2 (2 unbound) -> jumps to End(0) = 3.
+  model.NextVar(0)->SetValue(2);
+  EXPECT_THAT(collect(NextVarNodeRange(model, 0)), ElementsAre(0, 2, 3));
+
+  // Complete route 0 -> 2 -> 1 -> 3.
+  model.NextVar(2)->SetValue(1);
+  model.NextVar(1)->SetValue(3);
+  EXPECT_THAT(collect(NextVarNodeRange(model, 0)), ElementsAre(0, 2, 1, 3));
+}
+
+TEST(NodeRangeTest, NextAccessorNodeRangeIncludesEndAndStopsAtNegativeOne) {
+  const IndexManager manager(3, 1, NodeIndex(0));
+  Model model(manager);
+  model.CloseModel();
+
+  auto collect = [](const NextAccessorNodeRange& range) {
+    std::vector<int64_t> nodes;
+    for (int64_t node : range) {
+      nodes.push_back(node);
+    }
+    return nodes;
+  };
+
+  EXPECT_THAT(collect(NextAccessorNodeRange(
+                  model, 0, [](int64_t) -> int64_t { return 3; })),
+              ElementsAre(0, 3));
+
+  const std::vector<int64_t> nexts = {2, 3, 1};
+  EXPECT_THAT(collect(NextAccessorNodeRange(
+                  model, 0, [&nexts](int64_t n) { return nexts[n]; })),
+              ElementsAre(0, 2, 1, 3));
+
+  EXPECT_THAT(collect(NextAccessorNodeRange(
+                  model, 0, [](int64_t n) { return n == 0 ? 1 : -1; })),
+              ElementsAre(0, 1));
+}
+
+TEST(NodeRangeTest, LocalOptimizerWorksWithAllNodeRanges) {
+  const IndexManager manager(3, 1, NodeIndex(0));
+  Model model(manager);
+  model.AddConstantDimensionWithSlack(1, kint64max, kint64max, false, "time");
+  Dimension* const dimension = model.GetMutableDimension("time");
+  dimension->SetCumulVarRange(1, 4, 7);
+  dimension->SetCumulVarRange(2, 7, 7);
+  model.CloseModel();
+
+  // Bind route 0 -> 1 -> 2 -> 3 for NextVarNodeRange.
+  model.NextVar(0)->SetValue(1);
+  model.NextVar(1)->SetValue(2);
+  model.NextVar(2)->SetValue(3);
+
+  // Build identical route 0 -> 1 -> 2 -> 3 in PathState.
+  PathState path_state(4, {0}, {3});
+  path_state.ChangePath(
+      0, {{path_state.CommittedIndex(0), path_state.CommittedIndex(0) + 1},
+          {path_state.CommittedIndex(1), path_state.CommittedIndex(1) + 1},
+          {path_state.CommittedIndex(2), path_state.CommittedIndex(2) + 1},
+          {path_state.CommittedIndex(3), path_state.CommittedIndex(3) + 1}});
+
+  LocalDimensionCumulOptimizer local_optimizer(
+      dimension, RoutingSearchParameters::SCHEDULING_GLOP, nullptr);
+  std::vector<int64_t> next_var_cumuls;
+  std::vector<int64_t> path_state_cumuls;
+  std::vector<int64_t> next_accessor_cumuls;
+  std::vector<int64_t> span_cumuls;
+  const std::vector<int64_t> route = {0, 1, 2, 3};
+  EXPECT_EQ(local_optimizer.ComputeRouteCumuls(
+                0, 1.0, NextVarNodeRange(model, 0), nullptr, nullptr,
+                &next_var_cumuls, nullptr),
+            DimensionSchedulingStatus::OPTIMAL);
+  EXPECT_EQ(
+      local_optimizer.ComputeRouteCumuls(0, 1.0, path_state.Nodes(0), nullptr,
+                                         nullptr, &path_state_cumuls, nullptr),
+      DimensionSchedulingStatus::OPTIMAL);
+  EXPECT_EQ(
+      local_optimizer.ComputeRouteCumuls(
+          0, 1.0,
+          NextAccessorNodeRange(model, 0, [](int64_t n) { return n + 1; }),
+          nullptr, nullptr, &next_accessor_cumuls, nullptr),
+      DimensionSchedulingStatus::OPTIMAL);
+  EXPECT_EQ(local_optimizer.ComputeRouteCumuls(
+                0, 1.0, absl::MakeConstSpan(route), nullptr, nullptr,
+                &span_cumuls, nullptr),
+            DimensionSchedulingStatus::OPTIMAL);
+  EXPECT_EQ(next_var_cumuls, path_state_cumuls);
+  EXPECT_EQ(next_var_cumuls, next_accessor_cumuls);
+  EXPECT_EQ(next_var_cumuls, span_cumuls);
+}
+
+TEST(NodeRangeTest, ResourceAssignmentCostsHandlesShortAndNegativeRoutes) {
+  const IndexManager manager(3, 1, NodeIndex(0));
+  Model model(manager);
+  model.AddConstantDimensionWithSlack(1, 100, 100, false, "time");
+  Dimension* const dimension = model.GetMutableDimension("time");
+  ResourceGroup& resource_group = *model.AddResourceGroup();
+  resource_group.AddResource(Attributes(Domain(0, 10), Domain(0, 10)),
+                             dimension);
+  resource_group.NotifyVehicleRequiresAResource(/*vehicle=*/0);
+  model.CloseModel();
+
+  LocalDimensionCumulOptimizer lp_optimizer(
+      dimension, RoutingSearchParameters::SCHEDULING_GLOP, nullptr);
+  LocalDimensionCumulOptimizer mp_optimizer(
+      dimension, RoutingSearchParameters::SCHEDULING_CP_SAT, nullptr);
+  const util_intops::StrongVector<RCIndex, absl::flat_hash_set<int>>
+      ignored_resources_per_class(resource_group.GetResourceClassesCount());
+  const auto& transit = dimension->transit_evaluator(0);
+  std::vector<int64_t> assignment_costs;
+
+  // Empty span.
+  EXPECT_TRUE(ComputeVehicleToResourceClassAssignmentCosts(
+      0, 1.0, resource_group, ignored_resources_per_class,
+      absl::Span<const int64_t>(), transit, /*optimize_vehicle_costs=*/false,
+      &lp_optimizer, &mp_optimizer, &assignment_costs, nullptr, nullptr));
+  EXPECT_THAT(assignment_costs, IsEmpty());
+
+  // Single-element span.
+  const std::vector<int64_t> single_node = {0};
+  EXPECT_TRUE(ComputeVehicleToResourceClassAssignmentCosts(
+      0, 1.0, resource_group, ignored_resources_per_class,
+      absl::MakeConstSpan(single_node), transit,
+      /*optimize_vehicle_costs=*/false, &lp_optimizer, &mp_optimizer,
+      &assignment_costs, nullptr, nullptr));
+  EXPECT_THAT(assignment_costs, IsEmpty());
+
+  // Negative and out-of-bounds second node in span.
+  const std::vector<int64_t> negative_next = {0, -1};
+  EXPECT_TRUE(ComputeVehicleToResourceClassAssignmentCosts(
+      0, 1.0, resource_group, ignored_resources_per_class,
+      absl::MakeConstSpan(negative_next), transit,
+      /*optimize_vehicle_costs=*/false, &lp_optimizer, &mp_optimizer,
+      &assignment_costs, nullptr, nullptr));
+  EXPECT_THAT(assignment_costs, IsEmpty());
+
+  const std::vector<int64_t> oob_next = {0, model.Size() + model.vehicles()};
+  EXPECT_TRUE(ComputeVehicleToResourceClassAssignmentCosts(
+      0, 1.0, resource_group, ignored_resources_per_class,
+      absl::MakeConstSpan(oob_next), transit, /*optimize_vehicle_costs=*/false,
+      &lp_optimizer, &mp_optimizer, &assignment_costs, nullptr, nullptr));
+  EXPECT_THAT(assignment_costs, IsEmpty());
+
+  // NextAccessorNodeRange returning -1 or another negative value.
+  EXPECT_TRUE(ComputeVehicleToResourceClassAssignmentCosts(
+      0, 1.0, resource_group, ignored_resources_per_class,
+      NextAccessorNodeRange(model, 0, [](int64_t) -> int64_t { return -1; }),
+      transit, /*optimize_vehicle_costs=*/false, &lp_optimizer, &mp_optimizer,
+      &assignment_costs, nullptr, nullptr));
+  EXPECT_THAT(assignment_costs, IsEmpty());
+
+  EXPECT_TRUE(ComputeVehicleToResourceClassAssignmentCosts(
+      0, 1.0, resource_group, ignored_resources_per_class,
+      NextAccessorNodeRange(model, 0, [](int64_t) -> int64_t { return -2; }),
+      transit, /*optimize_vehicle_costs=*/false, &lp_optimizer, &mp_optimizer,
+      &assignment_costs, nullptr, nullptr));
+  EXPECT_THAT(assignment_costs, IsEmpty());
+
+  // Valid empty route 0 -> 3.
+  const std::vector<int64_t> empty_route = {0, 3};
+  EXPECT_TRUE(ComputeVehicleToResourceClassAssignmentCosts(
+      0, 1.0, resource_group, ignored_resources_per_class,
+      absl::MakeConstSpan(empty_route), transit,
+      /*optimize_vehicle_costs=*/false, &lp_optimizer, &mp_optimizer,
+      &assignment_costs, nullptr, nullptr));
+  EXPECT_THAT(assignment_costs, IsEmpty());
+
+  // Valid non-empty route 0 -> 1 -> 3.
+  const std::vector<int64_t> non_empty_route = {0, 1, 3};
+  EXPECT_TRUE(ComputeVehicleToResourceClassAssignmentCosts(
+      0, 1.0, resource_group, ignored_resources_per_class,
+      absl::MakeConstSpan(non_empty_route), transit,
+      /*optimize_vehicle_costs=*/false, &lp_optimizer, &mp_optimizer,
+      &assignment_costs, nullptr, nullptr));
+  EXPECT_THAT(assignment_costs, ElementsAre(0));
 }
 
 }  // namespace

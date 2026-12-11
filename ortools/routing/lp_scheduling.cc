@@ -22,6 +22,7 @@
 #include <numeric>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -47,6 +48,7 @@
 #include "ortools/graph/min_cost_flow.h"
 #include "ortools/port/proto_utils.h"
 #include "ortools/routing/parameters.pb.h"
+#include "ortools/routing/path_state.h"
 #include "ortools/routing/routing.h"
 #include "ortools/routing/types.h"
 #include "ortools/routing/utils.h"
@@ -124,15 +126,32 @@ int64_t GetLastPossibleValueForCumulWithOffset(
       cumul_offset);
 }
 
+template <typename NodeRange>
+bool IsRouteEmpty(const Model& model, const NodeRange& route_nodes) {
+  const auto end = route_nodes.end();
+  auto it = route_nodes.begin();
+  if (it != end) {
+    ++it;
+    if (it != end) {
+      const int64_t next_node = *it;
+      if (next_node < 0 || next_node >= model.Size() + model.vehicles()) {
+        return true;
+      }
+      return model.IsEnd(next_node);
+    }
+  }
+  return true;
+}
+
 using PDPosition = Model::PickupDeliveryPosition;
 // Finds the pickup/delivery pairs of nodes on a given vehicle's route.
 // Returns the vector of visited pair indices, and stores the corresponding
 // pickup/delivery indices in visited_pickup_delivery_indices_for_pair_.
 // NOTE: Supposes that visited_pickup_delivery_indices_for_pair is correctly
 // sized and initialized to {-1, -1} for all pairs.
+template <typename NodeRange>
 void StoreVisitedPickupDeliveryPairsOnRoute(
-    const Dimension& dimension, int vehicle,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    const Dimension& dimension, const NodeRange& route_nodes,
     std::vector<int>* visited_pairs,
     std::vector<std::pair<int64_t, int64_t>>*
         visited_pickup_delivery_indices_for_pair) {
@@ -150,8 +169,8 @@ void StoreVisitedPickupDeliveryPairsOnRoute(
   }
   const Model& model = *dimension.model();
 
-  int64_t node_index = model.Start(vehicle);
-  while (!model.IsEnd(node_index)) {
+  for (const int64_t node_index : route_nodes) {
+    if (model.IsEnd(node_index)) break;
     if (model.IsPickup(node_index)) {
       // We store the node_index as visited pickup for this pair.
       const std::optional<PDPosition> pickup_position =
@@ -173,12 +192,10 @@ void StoreVisitedPickupDeliveryPairsOnRoute(
       if (pickup_delivery_index.first < 0) {
         // This case should not happen, as a delivery must have its pickup
         // on the route, but we ignore it here.
-        node_index = next_accessor(node_index);
         continue;
       }
       pickup_delivery_index.second = node_index;
     }
-    node_index = next_accessor(node_index);
   }
 }
 
@@ -217,16 +234,16 @@ LocalDimensionCumulOptimizer::LocalDimensionCumulOptimizer(
   }
 }
 
+template <typename NodeRange>
 DimensionSchedulingStatus LocalDimensionCumulOptimizer::ComputeRouteCumulCost(
-    int vehicle, double solve_duration_ratio,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
     int64_t* optimal_cost) {
   DCHECK_GT(solve_duration_ratio, 0);
   DCHECK_LE(solve_duration_ratio, 1);
   int64_t transit_cost = 0;
   const DimensionSchedulingStatus status =
       optimizer_core_.OptimizeSingleRouteWithResource(
-          vehicle, solve_duration_ratio, next_accessor,
+          vehicle, solve_duration_ratio, route_nodes,
           /*dimension_travel_info=*/nullptr,
           /*resource=*/nullptr,
           /*optimize_vehicle_costs=*/optimal_cost != nullptr,
@@ -240,26 +257,26 @@ DimensionSchedulingStatus LocalDimensionCumulOptimizer::ComputeRouteCumulCost(
   return status;
 }
 
+template <typename NodeRange>
 DimensionSchedulingStatus
 LocalDimensionCumulOptimizer::ComputeRouteCumulCostWithoutFixedTransits(
-    int vehicle, double solve_duration_ratio,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
     const Model::ResourceGroup::Resource* resource,
     int64_t* optimal_cost_without_transits) {
   DCHECK_GT(solve_duration_ratio, 0);
   DCHECK_LE(solve_duration_ratio, 1);
   return optimizer_core_.OptimizeSingleRouteWithResource(
-      vehicle, solve_duration_ratio, next_accessor,
+      vehicle, solve_duration_ratio, route_nodes,
       /*dimension_travel_info=*/nullptr, resource,
       /*optimize_vehicle_costs=*/optimal_cost_without_transits != nullptr,
       solver_[vehicle].get(), /*cumul_values=*/nullptr,
       /*break_values=*/nullptr, optimal_cost_without_transits, nullptr);
 }
 
+template <typename NodeRange>
 std::vector<DimensionSchedulingStatus> LocalDimensionCumulOptimizer::
     ComputeRouteCumulCostsForResourcesWithoutFixedTransits(
-        int vehicle, double solve_duration_ratio,
-        const std::function<int64_t(int64_t)>& next_accessor,
+        int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
         const std::function<int64_t(int64_t, int64_t)>& transit_accessor,
         absl::Span<const Model::ResourceGroup::Resource> resources,
         absl::Span<const int> resource_indices, bool optimize_vehicle_costs,
@@ -269,15 +286,15 @@ std::vector<DimensionSchedulingStatus> LocalDimensionCumulOptimizer::
   DCHECK_GT(solve_duration_ratio, 0);
   DCHECK_LE(solve_duration_ratio, 1);
   return optimizer_core_.OptimizeSingleRouteWithResources(
-      vehicle, solve_duration_ratio, next_accessor, transit_accessor, nullptr,
+      vehicle, solve_duration_ratio, route_nodes, transit_accessor, nullptr,
       resources, resource_indices, optimize_vehicle_costs,
       solver_[vehicle].get(), optimal_cumuls, optimal_breaks,
       optimal_costs_without_transits, nullptr);
 }
 
+template <typename NodeRange>
 DimensionSchedulingStatus LocalDimensionCumulOptimizer::ComputeRouteCumuls(
-    int vehicle, double solve_duration_ratio,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
     const Model::RouteDimensionTravelInfo* dimension_travel_info,
     const Model::ResourceGroup::Resource* resource,
     std::vector<int64_t>* optimal_cumuls,
@@ -285,31 +302,31 @@ DimensionSchedulingStatus LocalDimensionCumulOptimizer::ComputeRouteCumuls(
   DCHECK_GT(solve_duration_ratio, 0);
   DCHECK_LE(solve_duration_ratio, 1);
   return optimizer_core_.OptimizeSingleRouteWithResource(
-      vehicle, solve_duration_ratio, next_accessor, dimension_travel_info,
+      vehicle, solve_duration_ratio, route_nodes, dimension_travel_info,
       resource, /*optimize_vehicle_costs=*/true, solver_[vehicle].get(),
       optimal_cumuls, optimal_breaks, /*cost_without_transit=*/nullptr,
       /*transit_cost=*/nullptr);
 }
 
+template <typename NodeRange>
 DimensionSchedulingStatus
 LocalDimensionCumulOptimizer::ComputeRouteCumulsAndCostWithoutFixedTransits(
-    int vehicle, double solve_duration_ratio,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
     const Model::RouteDimensionTravelInfo* dimension_travel_info,
     std::vector<int64_t>* optimal_cumuls, std::vector<int64_t>* optimal_breaks,
     int64_t* optimal_cost_without_transits) {
   DCHECK_GT(solve_duration_ratio, 0);
   DCHECK_LE(solve_duration_ratio, 1);
   return optimizer_core_.OptimizeSingleRouteWithResource(
-      vehicle, solve_duration_ratio, next_accessor, dimension_travel_info,
+      vehicle, solve_duration_ratio, route_nodes, dimension_travel_info,
       nullptr, /*optimize_vehicle_costs=*/true, solver_[vehicle].get(),
       optimal_cumuls, optimal_breaks, optimal_cost_without_transits, nullptr);
 }
 
+template <typename NodeRange>
 DimensionSchedulingStatus
 LocalDimensionCumulOptimizer::ComputeRouteSolutionCostWithoutFixedTransits(
-    int vehicle, double solve_duration_ratio,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
     const Model::RouteDimensionTravelInfo* dimension_travel_info,
     absl::Span<const int64_t> solution_cumul_values,
     absl::Span<const int64_t> solution_break_values, int64_t* solution_cost,
@@ -319,30 +336,30 @@ LocalDimensionCumulOptimizer::ComputeRouteSolutionCostWithoutFixedTransits(
   DCHECK_LE(solve_duration_ratio, 1);
   LinearSolverWrapper* solver = solver_[vehicle].get();
   return optimizer_core_.ComputeSingleRouteSolutionCostWithoutFixedTransits(
-      vehicle, solve_duration_ratio, next_accessor, dimension_travel_info,
-      solver, solution_cumul_values, solution_break_values, solution_cost,
-      cost_offset, reuse_previous_model_if_possible, clear_lp,
+      vehicle, solve_duration_ratio, route_nodes, dimension_travel_info, solver,
+      solution_cumul_values, solution_break_values, solution_cost, cost_offset,
+      reuse_previous_model_if_possible, clear_lp,
       /*clear_solution_constraints=*/true, solve_duration);
 }
 
+template <typename NodeRange>
 DimensionSchedulingStatus
 LocalDimensionCumulOptimizer::ComputePackedRouteCumuls(
-    int vehicle, double solve_duration_ratio,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
     const Model::RouteDimensionTravelInfo* dimension_travel_info,
     const Model::ResourceGroup::Resource* resource,
     std::vector<int64_t>* packed_cumuls, std::vector<int64_t>* packed_breaks) {
   DCHECK_GT(solve_duration_ratio, 0);
   DCHECK_LE(solve_duration_ratio, 1);
   return optimizer_core_.OptimizeAndPackSingleRoute(
-      vehicle, solve_duration_ratio, next_accessor, dimension_travel_info,
+      vehicle, solve_duration_ratio, route_nodes, dimension_travel_info,
       resource, solver_[vehicle].get(), packed_cumuls, packed_breaks);
 }
 
+template <typename NodeRange>
 DimensionSchedulingStatus
 LocalDimensionCumulOptimizer::ComputeRouteCumulsWithTransitTargets(
-    int vehicle, double solve_duration_ratio,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
     const Model::TransitTargetInfo& transit_target_info,
     std::vector<int64_t>* optimal_variable_transits,
     std::vector<int64_t>* optimal_cumuls,
@@ -350,7 +367,7 @@ LocalDimensionCumulOptimizer::ComputeRouteCumulsWithTransitTargets(
   DCHECK_GT(solve_duration_ratio, 0);
   DCHECK_LE(solve_duration_ratio, 1);
   return optimizer_core_.OptimizeSingleRouteWithTransitTargets(
-      vehicle, solve_duration_ratio, next_accessor, transit_target_info,
+      vehicle, solve_duration_ratio, route_nodes, transit_target_info,
       solver_[vehicle].get(), optimal_variable_transits, optimal_cumuls,
       optimal_breaks);
 }
@@ -448,8 +465,8 @@ bool CumulBoundsPropagator::InitializeArcsAndBounds(
     // Set pickup/delivery limits on route.
     std::vector<int> visited_pairs;
     StoreVisitedPickupDeliveryPairsOnRoute(
-        dimension_, vehicle, next_accessor, &visited_pairs,
-        &visited_pickup_delivery_indices_for_pair_);
+        dimension_, NextAccessorNodeRange(*model, vehicle, next_accessor),
+        &visited_pairs, &visited_pickup_delivery_indices_for_pair_);
     for (int pair_index : visited_pairs) {
       const int64_t pickup_index =
           visited_pickup_delivery_indices_for_pair_[pair_index].first;
@@ -629,10 +646,10 @@ DimensionCumulOptimizerCore::DimensionCumulOptimizerCore(
   }
 }
 
+template <typename NodeRange>
 DimensionSchedulingStatus
 DimensionCumulOptimizerCore::ComputeSingleRouteSolutionCostWithoutFixedTransits(
-    int vehicle, double solve_duration_ratio,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
     const RouteDimensionTravelInfo* dimension_travel_info,
     LinearSolverWrapper* solver,
     absl::Span<const int64_t> solution_cumul_values,
@@ -649,11 +666,12 @@ DimensionCumulOptimizerCore::ComputeSingleRouteSolutionCostWithoutFixedTransits(
     DCHECK_EQ(propagator_.get(), nullptr);
 
     Model* const model = dimension_->model();
+    const absl::Span<const int64_t> route =
+        ExtractCurrentRouteNodes(vehicle, route_nodes);
     const bool optimize_vehicle_costs =
-        !model->IsEnd(next_accessor(model->Start(vehicle))) ||
-        model->IsVehicleUsedWhenEmpty(vehicle);
+        route.size() > 2 || model->IsVehicleUsedWhenEmpty(vehicle);
     if (!SetRouteCumulConstraints(
-            vehicle, next_accessor, dimension_->transit_evaluator(vehicle), {},
+            vehicle, route, dimension_->transit_evaluator(vehicle), {},
             dimension_travel_info,
             dimension_->GetLocalOptimizerOffsetForVehicle(vehicle),
             optimize_vehicle_costs, solver, nullptr, &cost_offset_value)) {
@@ -741,10 +759,10 @@ void ClearIfNonNull(std::vector<T>* v) {
 }
 }  // namespace
 
+template <typename NodeRange>
 DimensionSchedulingStatus
 DimensionCumulOptimizerCore::OptimizeSingleRouteWithResource(
-    int vehicle, double solve_duration_ratio,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
     const RouteDimensionTravelInfo* dimension_travel_info,
     const Model::ResourceGroup::Resource* resource, bool optimize_vehicle_costs,
     LinearSolverWrapper* solver, std::vector<int64_t>* cumul_values,
@@ -764,7 +782,7 @@ DimensionCumulOptimizerCore::OptimizeSingleRouteWithResource(
   std::vector<std::vector<int64_t>> break_values_vec;
   const std::vector<DimensionSchedulingStatus> statuses =
       DimensionCumulOptimizerCore::OptimizeSingleRouteWithResources(
-          vehicle, solve_duration_ratio, next_accessor,
+          vehicle, solve_duration_ratio, route_nodes,
           dimension_->transit_evaluator(vehicle), dimension_travel_info,
           resources, resource_indices, optimize_vehicle_costs, solver,
           cumul_values != nullptr ? &cumul_values_vec : nullptr,
@@ -884,10 +902,10 @@ bool TightenStartEndVariableBoundsWithAssignedResources(
 
 }  // namespace
 
+template <typename NodeRange>
 std::vector<DimensionSchedulingStatus>
 DimensionCumulOptimizerCore::OptimizeSingleRouteWithResources(
-    int vehicle, double solve_duration_ratio,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
     const std::function<int64_t(int64_t, int64_t)>& transit_accessor,
     const RouteDimensionTravelInfo* dimension_travel_info,
     absl::Span<const Model::ResourceGroup::Resource> resources,
@@ -907,8 +925,9 @@ DimensionCumulOptimizerCore::OptimizeSingleRouteWithResources(
   DCHECK_EQ(propagator_.get(), nullptr);
 
   Model* const model = dimension()->model();
-  if (model->IsEnd(next_accessor(model->Start(vehicle))) &&
-      !model->IsVehicleUsedWhenEmpty(vehicle)) {
+  const absl::Span<const int64_t> route =
+      ExtractCurrentRouteNodes(vehicle, route_nodes);
+  if (route.size() == 2 && !model->IsVehicleUsedWhenEmpty(vehicle)) {
     // An unused empty vehicle doesn't require resources.
     DCHECK(!optimize_with_resources);
     optimize_vehicle_costs = false;
@@ -917,7 +936,7 @@ DimensionCumulOptimizerCore::OptimizeSingleRouteWithResources(
   const int64_t cumul_offset =
       dimension_->GetLocalOptimizerOffsetForVehicle(vehicle);
   int64_t cost_offset = 0;
-  if (!SetRouteCumulConstraints(vehicle, next_accessor, transit_accessor, {},
+  if (!SetRouteCumulConstraints(vehicle, route, transit_accessor, {},
                                 dimension_travel_info, cumul_offset,
                                 optimize_vehicle_costs, solver, transit_cost,
                                 &cost_offset)) {
@@ -1040,9 +1059,12 @@ DimensionSchedulingStatus DimensionCumulOptimizerCore::Optimize(
             ? nullptr
             : &dimension_travel_info_per_route[vehicle];
     if (!SetRouteCumulConstraints(
-            vehicle, next_accessor, dimension_->transit_evaluator(vehicle), {},
-            dimension_travel_info, cumul_offset, optimize_vehicle_costs, solver,
-            &route_transit_cost, &route_cost_offset)) {
+            vehicle,
+            ExtractCurrentRouteNodes(
+                vehicle, NextAccessorNodeRange(*model, vehicle, next_accessor)),
+            dimension_->transit_evaluator(vehicle), {}, dimension_travel_info,
+            cumul_offset, optimize_vehicle_costs, solver, &route_transit_cost,
+            &route_cost_offset)) {
       return DimensionSchedulingStatus::INFEASIBLE;
     }
     DCHECK_GE(current_route_cumul_variables_.size(), 2);
@@ -1142,10 +1164,10 @@ DimensionSchedulingStatus DimensionCumulOptimizerCore::OptimizeAndPack(
   return status;
 }
 
+template <typename NodeRange>
 DimensionSchedulingStatus
 DimensionCumulOptimizerCore::OptimizeAndPackSingleRoute(
-    int vehicle, double solve_duration_ratio,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
     const RouteDimensionTravelInfo* dimension_travel_info,
     const Model::ResourceGroup::Resource* resource, LinearSolverWrapper* solver,
     std::vector<int64_t>* cumul_values, std::vector<int64_t>* break_values) {
@@ -1162,7 +1184,7 @@ DimensionCumulOptimizerCore::OptimizeAndPackSingleRoute(
   // maybe divide by 2 and let PackRoutes() divide by 2 itself (since the 2
   // solves in PackRoutes() should start with a very good first solution hint).
   DimensionSchedulingStatus status = OptimizeSingleRouteWithResource(
-      vehicle, solve_duration_ratio, next_accessor, dimension_travel_info,
+      vehicle, solve_duration_ratio, route_nodes, dimension_travel_info,
       resource, /*optimize_vehicle_costs=*/true, solver,
       /*cumul_values=*/nullptr, /*break_values=*/nullptr,
       /*cost_without_transit=*/nullptr, /*transit_cost=*/nullptr,
@@ -1260,10 +1282,10 @@ DimensionSchedulingStatus DimensionCumulOptimizerCore::PackRoutes(
   return status;
 }
 
+template <typename NodeRange>
 DimensionSchedulingStatus
 DimensionCumulOptimizerCore::OptimizeSingleRouteWithTransitTargets(
-    int vehicle, double solve_duration_ratio,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, double solve_duration_ratio, const NodeRange& route_nodes,
     const Model::TransitTargetInfo& transit_target_info,
     LinearSolverWrapper* solver,
     std::vector<int64_t>* optimal_variable_transits,
@@ -1277,10 +1299,12 @@ DimensionCumulOptimizerCore::OptimizeSingleRouteWithTransitTargets(
       dimension_->GetLocalOptimizerOffsetForVehicle(vehicle);
   const auto& transit_evaluator = dimension_->transit_evaluator(vehicle);
   const auto& [transit_targets, transit_target_cost] = transit_target_info;
+  const absl::Span<const int64_t> route =
+      ExtractCurrentRouteNodes(vehicle, route_nodes);
   // Setup the regular route cumul constraints.
   if (!SetRouteCumulConstraints(
-          vehicle, next_accessor, transit_evaluator, transit_targets, {},
-          cumul_offset, /*optimize_costs=*/false, solver, nullptr, nullptr)) {
+          vehicle, route, transit_evaluator, transit_targets, {}, cumul_offset,
+          /*optimize_costs=*/false, solver, nullptr, nullptr)) {
     return DimensionSchedulingStatus::INFEASIBLE;
   }
   DCHECK_GE(current_route_cumul_variables_.size(), 2);
@@ -1302,8 +1326,7 @@ DimensionCumulOptimizerCore::OptimizeSingleRouteWithTransitTargets(
     int variable_transit = variable_transits[pos];
     if (variable_transit < 0) {
       DCHECK_EQ(transit_targets[pos],
-                transit_evaluator(current_route_nodes_[pos],
-                                  current_route_nodes_[pos + 1]));
+                transit_evaluator(route[pos], route[pos + 1]));
       continue;
     }
 
@@ -1345,8 +1368,7 @@ DimensionCumulOptimizerCore::OptimizeSingleRouteWithTransitTargets(
 
     const int64_t transit_target = transit_targets[pos];
     const int64_t fixed_transit = CapSub(transit_target, variable_transit_ub);
-    DCHECK_EQ(fixed_transit, transit_evaluator(current_route_nodes_[pos],
-                                               current_route_nodes_[pos + 1]));
+    DCHECK_EQ(fixed_transit, transit_evaluator(route[pos], route[pos + 1]));
     DCHECK_GT(transit_target, fixed_transit);
     DCHECK_GE(fixed_transit, 0);
     const int64_t threshold = std::max<int64_t>(
@@ -1397,8 +1419,8 @@ DimensionCumulOptimizerCore::OptimizeSingleRouteWithTransitTargets(
                               variable_transit_value);
   }
   solver->ClearObjective();
-  SetRouteCumulCosts(vehicle, cumul_offset, /*total_fixed_transit=*/0, solver,
-                     nullptr, nullptr);
+  SetRouteCumulCosts(vehicle, route, cumul_offset, /*total_fixed_transit=*/0,
+                     solver, nullptr, nullptr);
   status = solver->Solve(model.RemainingTime() * solve_duration_ratio);
   if (status == DimensionSchedulingStatus::INFEASIBLE) {
     solver->Clear();
@@ -1834,42 +1856,50 @@ bool DimensionCumulOptimizerCore::SetRouteTravelConstraints(
 }
 
 namespace {
+template <typename NodeRange>
 bool RouteIsValid(const Model& model, int vehicle,
-                  const std::function<int64_t(int64_t)>& next_accessor) {
+                  const NodeRange& route_nodes) {
   absl::flat_hash_set<int64_t> visited;
-  int node = model.Start(vehicle);
-  visited.insert(node);
-  while (!model.IsEnd(node)) {
-    node = next_accessor(node);
-    if (visited.contains(node)) return false;
-    visited.insert(node);
+  int64_t last_node = -1;
+  for (const int64_t node : route_nodes) {
+    if (visited.empty() && node != model.Start(vehicle)) return false;
+    if (!visited.insert(node).second) return false;
+    last_node = node;
+    if (model.IsEnd(node)) break;
   }
-  return visited.size() >= 2;
+  return visited.size() >= 2 && model.IsEnd(last_node);
 }
 }  // namespace
 
+template <typename NodeRange>
+absl::Span<const int64_t> DimensionCumulOptimizerCore::ExtractCurrentRouteNodes(
+    int vehicle, const NodeRange& route_nodes) {
+  const Model& model = *dimension_->model();
+  DCHECK(RouteIsValid(model, vehicle, route_nodes));
+  if constexpr (std::is_same_v<NodeRange, absl::Span<const int64_t>>) {
+    if (!route_nodes.empty() && model.IsEnd(route_nodes.back())) {
+      return route_nodes;
+    }
+  }
+  current_route_nodes_.clear();
+  for (const int64_t node : route_nodes) {
+    current_route_nodes_.push_back(node);
+    if (model.IsEnd(node)) break;
+  }
+  DCHECK_GE(current_route_nodes_.size(), 2);
+  return current_route_nodes_;
+}
+
 bool DimensionCumulOptimizerCore::SetRouteCumulConstraints(
-    int vehicle, const std::function<int64_t(int64_t)>& next_accessor,
+    int vehicle, absl::Span<const int64_t> path,
     const std::function<int64_t(int64_t, int64_t)>& transit_accessor,
     absl::Span<const int64_t> transit_targets,
     const RouteDimensionTravelInfo* dimension_travel_info, int64_t cumul_offset,
     bool optimize_costs, LinearSolverWrapper* solver,
     int64_t* route_transit_cost, int64_t* route_cost_offset) {
   Model* const model = dimension_->model();
-  // Extract the vehicle's path from next_accessor.
-  std::vector<int64_t>& path = current_route_nodes_;
-  path.clear();
-  {
-    DCHECK(RouteIsValid(*model, vehicle, next_accessor));
-    int node = model->Start(vehicle);
-    path.push_back(node);
-    while (!model->IsEnd(node)) {
-      node = next_accessor(node);
-      path.push_back(node);
-    }
-    DCHECK_GE(path.size(), 2);
-  }
   const int path_size = path.size();
+  DCHECK_GE(path_size, 2);
 
   std::vector<int64_t> fixed_transit(path_size - 1);
   int64_t total_fixed_transit = 0;
@@ -1958,7 +1988,7 @@ bool DimensionCumulOptimizerCore::SetRouteCumulConstraints(
   // Add pickup and delivery limits.
   std::vector<int> visited_pairs;
   StoreVisitedPickupDeliveryPairsOnRoute(
-      *dimension_, vehicle, next_accessor, &visited_pairs,
+      *dimension_, path, &visited_pairs,
       &visited_pickup_delivery_indices_for_pair_);
   for (int pair_index : visited_pairs) {
     const int64_t pickup_index =
@@ -1994,7 +2024,7 @@ bool DimensionCumulOptimizerCore::SetRouteCumulConstraints(
   }
 
   if (optimize_costs) {
-    SetRouteCumulCosts(vehicle, cumul_offset, total_fixed_transit, solver,
+    SetRouteCumulCosts(vehicle, path, cumul_offset, total_fixed_transit, solver,
                        route_transit_cost, route_cost_offset);
   }
 
@@ -2475,11 +2505,10 @@ bool DimensionCumulOptimizerCore::SetRouteCumulConstraints(
 }  // NOLINT(readability/fn_size)
 
 void DimensionCumulOptimizerCore::SetRouteCumulCosts(
-    int vehicle, int64_t cumul_offset, int64_t total_fixed_transit,
-    LinearSolverWrapper* solver, int64_t* route_transit_cost,
-    int64_t* route_cost_offset) {
+    int vehicle, absl::Span<const int64_t> path, int64_t cumul_offset,
+    int64_t total_fixed_transit, LinearSolverWrapper* solver,
+    int64_t* route_transit_cost, int64_t* route_cost_offset) {
   const std::vector<int>& lp_cumuls = current_route_cumul_variables_;
-  const std::vector<int64_t>& path = current_route_nodes_;
   const int path_size = path.size();
   // Add soft upper bounds.
   for (int pos = 0; pos < path_size; ++pos) {
@@ -3043,13 +3072,14 @@ void MoveValuesToIndicesFrom(std::vector<T>* out_values,
 
 }  // namespace
 
+template <typename NodeRange>
 bool ComputeVehicleToResourceClassAssignmentCosts(
     int v, double solve_duration_ratio,
     const Model::ResourceGroup& resource_group,
     const util_intops::StrongVector<ResourceClassIndex,
                                     absl::flat_hash_set<int>>&
         ignored_resources_per_class,
-    const std::function<int64_t(int64_t)>& next_accessor,
+    const NodeRange& route_nodes,
     const std::function<int64_t(int64_t, int64_t)>& transit_accessor,
     bool optimize_vehicle_costs,
     LocalDimensionCumulOptimizer* absl_nonnull lp_optimizer,
@@ -3068,7 +3098,7 @@ bool ComputeVehicleToResourceClassAssignmentCosts(
   Model* const model = dimension->model();
   if (!resource_group.VehicleRequiresAResource(v) ||
       (!model->IsVehicleUsedWhenEmpty(v) &&
-       next_accessor(model->Start(v)) == model->End(v))) {
+       IsRouteEmpty(*model, route_nodes))) {
     return true;
   }
   if (model->CheckLimit()) {
@@ -3119,7 +3149,7 @@ bool ComputeVehicleToResourceClassAssignmentCosts(
   std::vector<std::vector<int64_t>> considered_break_values;
   std::vector<DimensionSchedulingStatus> statuses =
       optimizer->ComputeRouteCumulCostsForResourcesWithoutFixedTransits(
-          v, solve_duration_ratio, next_accessor, transit_accessor, resources,
+          v, solve_duration_ratio, route_nodes, transit_accessor, resources,
           considered_resource_indices, optimize_vehicle_costs,
           &considered_assignment_costs,
           cumul_values == nullptr ? nullptr : &considered_cumul_values,
@@ -3170,7 +3200,7 @@ bool ComputeVehicleToResourceClassAssignmentCosts(
   std::vector<std::vector<int64_t>> mp_cumul_values;
   std::vector<std::vector<int64_t>> mp_break_values;
   mp_optimizer->ComputeRouteCumulCostsForResourcesWithoutFixedTransits(
-      v, solve_duration_ratio, next_accessor, transit_accessor, resources,
+      v, solve_duration_ratio, route_nodes, transit_accessor, resources,
       mp_resource_indices, optimize_vehicle_costs, &mp_assignment_costs,
       cumul_values == nullptr ? nullptr : &mp_cumul_values,
       break_values == nullptr ? nullptr : &mp_break_values);
@@ -3711,5 +3741,94 @@ std::string CPSatWrapper::PrintModel() const {
 
   return s;
 }
+
+#define INSTANTIATE_LP_SCHEDULING_FOR_NODE_RANGE(NodeRange)                    \
+  template DimensionSchedulingStatus                                           \
+  DimensionCumulOptimizerCore::OptimizeSingleRouteWithResource<NodeRange>(     \
+      int, double, const NodeRange&, const RouteDimensionTravelInfo*,          \
+      const Resource*, bool, LinearSolverWrapper*, std::vector<int64_t>*,      \
+      std::vector<int64_t>*, int64_t*, int64_t*, bool);                        \
+  template DimensionSchedulingStatus DimensionCumulOptimizerCore::             \
+      ComputeSingleRouteSolutionCostWithoutFixedTransits<NodeRange>(           \
+          int, double, const NodeRange&, const RouteDimensionTravelInfo*,      \
+          LinearSolverWrapper*, absl::Span<const int64_t>,                     \
+          absl::Span<const int64_t>, int64_t*, int64_t*, bool, bool, bool,     \
+          absl::Duration*);                                                    \
+  template std::vector<DimensionSchedulingStatus>                              \
+  DimensionCumulOptimizerCore::OptimizeSingleRouteWithResources<NodeRange>(    \
+      int, double, const NodeRange&,                                           \
+      const std::function<int64_t(int64_t, int64_t)>&,                         \
+      const RouteDimensionTravelInfo*, absl::Span<const Resource>,             \
+      absl::Span<const int>, bool, LinearSolverWrapper*,                       \
+      std::vector<std::vector<int64_t>>*, std::vector<std::vector<int64_t>>*,  \
+      std::vector<int64_t>*, int64_t*, bool);                                  \
+  template DimensionSchedulingStatus                                           \
+  DimensionCumulOptimizerCore::OptimizeAndPackSingleRoute<NodeRange>(          \
+      int, double, const NodeRange&, const RouteDimensionTravelInfo*,          \
+      const Resource*, LinearSolverWrapper*, std::vector<int64_t>*,            \
+      std::vector<int64_t>*);                                                  \
+  template DimensionSchedulingStatus DimensionCumulOptimizerCore::             \
+      OptimizeSingleRouteWithTransitTargets<NodeRange>(                        \
+          int, double, const NodeRange&, const Model::TransitTargetInfo&,      \
+          LinearSolverWrapper*, std::vector<int64_t>*, std::vector<int64_t>*,  \
+          std::vector<int64_t>*);                                              \
+  template DimensionSchedulingStatus                                           \
+  LocalDimensionCumulOptimizer::ComputeRouteCumulCost<NodeRange>(              \
+      int, double, const NodeRange&, int64_t*);                                \
+  template DimensionSchedulingStatus LocalDimensionCumulOptimizer::            \
+      ComputeRouteCumulCostWithoutFixedTransits<NodeRange>(                    \
+          int, double, const NodeRange&,                                       \
+          const Model::ResourceGroup::Resource*, int64_t*);                    \
+  template std::vector<DimensionSchedulingStatus>                              \
+  LocalDimensionCumulOptimizer::                                               \
+      ComputeRouteCumulCostsForResourcesWithoutFixedTransits<NodeRange>(       \
+          int, double, const NodeRange&,                                       \
+          const std::function<int64_t(int64_t, int64_t)>&,                     \
+          absl::Span<const Model::ResourceGroup::Resource>,                    \
+          absl::Span<const int>, bool, std::vector<int64_t>*,                  \
+          std::vector<std::vector<int64_t>>*,                                  \
+          std::vector<std::vector<int64_t>>*);                                 \
+  template DimensionSchedulingStatus                                           \
+  LocalDimensionCumulOptimizer::ComputeRouteCumuls<NodeRange>(                 \
+      int, double, const NodeRange&, const Model::RouteDimensionTravelInfo*,   \
+      const Model::ResourceGroup::Resource*, std::vector<int64_t>*,            \
+      std::vector<int64_t>*);                                                  \
+  template DimensionSchedulingStatus LocalDimensionCumulOptimizer::            \
+      ComputeRouteCumulsAndCostWithoutFixedTransits<NodeRange>(                \
+          int, double, const NodeRange&,                                       \
+          const Model::RouteDimensionTravelInfo*, std::vector<int64_t>*,       \
+          std::vector<int64_t>*, int64_t*);                                    \
+  template DimensionSchedulingStatus LocalDimensionCumulOptimizer::            \
+      ComputeRouteSolutionCostWithoutFixedTransits<NodeRange>(                 \
+          int, double, const NodeRange&,                                       \
+          const Model::RouteDimensionTravelInfo*, absl::Span<const int64_t>,   \
+          absl::Span<const int64_t>, int64_t*, int64_t*, bool, bool,           \
+          absl::Duration*);                                                    \
+  template DimensionSchedulingStatus                                           \
+  LocalDimensionCumulOptimizer::ComputePackedRouteCumuls<NodeRange>(           \
+      int, double, const NodeRange&, const Model::RouteDimensionTravelInfo*,   \
+      const Model::ResourceGroup::Resource*, std::vector<int64_t>*,            \
+      std::vector<int64_t>*);                                                  \
+  template DimensionSchedulingStatus LocalDimensionCumulOptimizer::            \
+      ComputeRouteCumulsWithTransitTargets<NodeRange>(                         \
+          int, double, const NodeRange&, const Model::TransitTargetInfo&,      \
+          std::vector<int64_t>*, std::vector<int64_t>*,                        \
+          std::vector<int64_t>*);                                              \
+  template bool ComputeVehicleToResourceClassAssignmentCosts<NodeRange>(       \
+      int, double, const Model::ResourceGroup&,                                \
+      const util_intops::StrongVector<ResourceClassIndex,                      \
+                                      absl::flat_hash_set<int>>&,              \
+      const NodeRange&, const std::function<int64_t(int64_t, int64_t)>&, bool, \
+      LocalDimensionCumulOptimizer* absl_nonnull,                              \
+      LocalDimensionCumulOptimizer* absl_nonnull,                              \
+      std::vector<int64_t>* absl_nonnull, std::vector<std::vector<int64_t>>*,  \
+      std::vector<std::vector<int64_t>>*)
+
+INSTANTIATE_LP_SCHEDULING_FOR_NODE_RANGE(PathState::NodeRange);
+INSTANTIATE_LP_SCHEDULING_FOR_NODE_RANGE(NextVarNodeRange);
+INSTANTIATE_LP_SCHEDULING_FOR_NODE_RANGE(NextAccessorNodeRange);
+INSTANTIATE_LP_SCHEDULING_FOR_NODE_RANGE(absl::Span<const int64_t>);
+
+#undef INSTANTIATE_LP_SCHEDULING_FOR_NODE_RANGE
 
 }  // namespace operations_research::routing
