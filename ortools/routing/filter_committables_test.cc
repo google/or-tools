@@ -726,8 +726,9 @@ TEST(PropagateTransitAndSpan, FeasibleTransits) {
   };
   const DimensionValuesPathScenario expected_scenario = {
       .nodes = {1, 0, 3},
-      .cumuls = {
-          {.min = 0, .max = 8}, {.min = 1, .max = 9}, {.min = 2, .max = 10}},
+      .cumuls = {{.min = 0, .max = 8},
+                 {.min = 1, .max = 9},
+                 {.min = 2, .max = 10}},
   };
   DimensionValues dimension(1, 4);
   FillDimensionValuesWithPathScenario(scenario, 0, dimension);
@@ -754,14 +755,16 @@ TEST(PropagateTransitAndSpan, TimeWindowsToSpan) {
   using Interval = DimensionValues::Interval;
   const DimensionValuesPathScenario scenario = {
       .nodes = {1, 0, 3},
-      .cumuls = {
-          {.min = 0, .max = 1}, {.min = 4, .max = 7}, {.min = 0, .max = 7}},
+      .cumuls = {{.min = 0, .max = 1},
+                 {.min = 4, .max = 7},
+                 {.min = 0, .max = 7}},
       .travels = {2, 2},
   };
   const DimensionValuesPathScenario expected_scenario = {
       .nodes = {1, 0, 3},
-      .cumuls = {
-          {.min = 0, .max = 1}, {.min = 4, .max = 5}, {.min = 6, .max = 7}},
+      .cumuls = {{.min = 0, .max = 1},
+                 {.min = 4, .max = 5},
+                 {.min = 6, .max = 7}},
       .span = Interval{.min = 5, .max = 7},
   };
   for (int s = 0; s < 3; ++s) {
