@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <string>
 #include <utility>
@@ -22,6 +23,7 @@
 
 #include "absl/log/check.h"
 #include "absl/random/distributions.h"
+#include "absl/types/span.h"
 #include "benchmark/benchmark.h"
 #include "google/protobuf/duration.pb.h"
 #include "ortools/base/types.h"
@@ -75,15 +77,15 @@ DimensionSchedulingStatus ComputeRouteCumuls(
     std::vector<int64_t>* optimal_cumuls,
     std::vector<int64_t>* optimal_breaks = nullptr,
     int64_t* optimal_cost_without_fixed_transits = nullptr) {
-  // Builds the next_accessor such as i -> i+1
+  // Builds the route 0 -> 1 -> ... -> kNodes.
   const int kNodes = travel_info.transition_info.size();
-  std::vector<int64_t> nexts;
-  for (int node = 0; node < kNodes; ++node) nexts.push_back(1 + node);
-  const auto next_accessor = [&nexts](int index) { return nexts[index]; };
+  std::vector<int64_t> route(kNodes + 1);
+  std::iota(route.begin(), route.end(), 0);
 
   return optimizer->ComputeRouteCumulsAndCostWithoutFixedTransits(
-      /*vehicle=*/0, /*solve_duration_ratio=*/1.0, next_accessor, &travel_info,
-      optimal_cumuls, optimal_breaks, optimal_cost_without_fixed_transits);
+      /*vehicle=*/0, /*solve_duration_ratio=*/1.0, absl::MakeConstSpan(route),
+      &travel_info, optimal_cumuls, optimal_breaks,
+      optimal_cost_without_fixed_transits);
 }
 
 std::vector<int64_t> FillRandomTrafficInfo(

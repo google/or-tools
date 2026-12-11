@@ -1481,6 +1481,9 @@ class OR_ROUTING_DLL Model {
   void AddLocalSearchOperator(LocalSearchOperator* ls_operator);
   /// Adds a search monitor to the search used to solve the routing model.
   void AddSearchMonitor(SearchMonitor* monitor);
+  /// Adds a custom search limit callback; the search stops when `limiter()`
+  /// returns true.
+  void AddCustomLimit(std::function<bool()> limiter);
   // Adds a callback called at the beginning of the search.
   void AddEnterSearchCallback(std::function<void()> callback);
   /// Adds a callback called each time a solution is found during the search.
@@ -1491,6 +1494,13 @@ class OR_ROUTING_DLL Model {
   /// obtained when solver_parameters.check_solution_period > 1 (aka fastLS).
   void AddAtSolutionCallback(std::function<void()> callback,
                              bool track_unchecked_neighbors = false);
+  /// Returns the objective cost of the current solution during search (e.g.,
+  /// inside an AtSolution callback, including unchecked neighbors when
+  /// track_unchecked_neighbors is true).
+  int64_t GetCurrentSolutionCost() const;
+  /// Returns a description of the current search context (e.g., the active
+  /// first solution heuristic or local search operator).
+  std::string GetSearchContext() const;
   // Internal-only: Adds a callback to reset
   // RestoreDimensionValuesForUnchangedRoutes at the beginning of the search.
   void AddRestoreDimensionValuesResetCallback(std::function<void()> callback);
@@ -1589,6 +1599,9 @@ class OR_ROUTING_DLL Model {
       const operations_research::Assignment* source_assignment);
   /// Returns detailed search statistics.
   operations_research::SubSolverStatistics GetSubSolverStatistics() const;
+  /// Returns combined local search, constraint solver, and sub-solver
+  /// statistics.
+  operations_research::SearchStatistics GetSearchStatistics() const;
   /// Computes a lower bound to the routing problem solving a linear assignment
   /// problem. The routing model must be closed before calling this method.
   /// Note that problems with node disjunction constraints (including optional
@@ -1599,6 +1612,11 @@ class OR_ROUTING_DLL Model {
   /// Returns the current lower bound found by internal solvers during the
   /// search.
   int64_t objective_lower_bound() const { return objective_lower_bound_; }
+  /// Returns the current upper bound on the objective (or kint64max if the
+  /// cost variable has not been created yet).
+  int64_t objective_upper_bound() const {
+    return cost_ != nullptr ? cost_->Max() : kint64max;
+  }
   /// Returns the current status of the routing model.
   RoutingSearchStatus::Value status() const { return status_; }
   /// Returns search statistics.
@@ -3021,6 +3039,93 @@ class OR_ROUTING_DLL ModelVisitor : public operations_research::BaseObject {
 void FillPathEvaluation(absl::Span<const int64_t> path,
                         const TransitCallback2& evaluator,
                         std::vector<int64_t>* values);
+
+// Range iterating over the nodes of a vehicle route by following bound NextVar
+// values from Start(vehicle) to End(vehicle) inclusive. If an unbound NextVar
+// is encountered, iteration jumps directly to End(vehicle).
+class NextVarNodeRange {
+ public:
+  class Iterator {
+   public:
+    Iterator() = default;
+    Iterator(const Model& model, int vehicle)
+        : model_(&model),
+          current_node_(model.Start(vehicle)),
+          end_node_(model.End(vehicle)) {}
+    Iterator& operator++() {
+      DCHECK_NE(current_node_, -1);
+      if (current_node_ == end_node_) {
+        current_node_ = -1;
+      } else {
+        current_node_ = model_->NextVar(current_node_)->Bound()
+                            ? model_->NextVar(current_node_)->Value()
+                            : end_node_;
+      }
+      return *this;
+    }
+    int64_t operator*() const { return current_node_; }
+    bool operator==(Iterator other) const {
+      return current_node_ == other.current_node_;
+    }
+
+   private:
+    const Model* model_ = nullptr;
+    int64_t current_node_ = -1;
+    int64_t end_node_ = -1;
+  };
+
+  NextVarNodeRange(const Model& model, int vehicle)
+      : model_(&model), vehicle_(vehicle) {}
+  Iterator begin() const { return {*model_, vehicle_}; }
+  Iterator end() const { return {}; }
+
+ private:
+  const Model* model_;
+  int vehicle_;
+};
+
+// Range iterating over the nodes of a vehicle route by following a
+// next_accessor callback from Start(vehicle) to End(vehicle) inclusive.
+class NextAccessorNodeRange {
+ public:
+  class Iterator {
+   public:
+    Iterator(const Model& model, int64_t current_node,
+             const std::function<int64_t(int64_t)>* next_accessor)
+        : model_(&model),
+          current_node_(current_node),
+          next_accessor_(next_accessor) {}
+    Iterator& operator++() {
+      current_node_ =
+          model_->IsEnd(current_node_) ? -1 : (*next_accessor_)(current_node_);
+      return *this;
+    }
+    int64_t operator*() const { return current_node_; }
+    bool operator==(Iterator other) const {
+      return current_node_ == other.current_node_;
+    }
+
+   private:
+    const Model* model_;
+    int64_t current_node_;
+    const std::function<int64_t(int64_t)>* next_accessor_;
+  };
+
+  NextAccessorNodeRange(const Model& model, int vehicle,
+                        std::function<int64_t(int64_t)> next_accessor)
+      : model_(&model),
+        start_node_(model.Start(vehicle)),
+        next_accessor_(std::move(next_accessor)) {
+    DCHECK(next_accessor_ != nullptr);
+  }
+  Iterator begin() const { return {*model_, start_node_, &next_accessor_}; }
+  Iterator end() const { return {*model_, -1, &next_accessor_}; }
+
+ private:
+  const Model* model_;
+  int64_t start_node_;
+  std::function<int64_t(int64_t)> next_accessor_;
+};
 #endif  // !defined(SWIG)
 
 class TypeRegulationsChecker {

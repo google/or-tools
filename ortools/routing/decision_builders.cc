@@ -300,10 +300,6 @@ class SetCumulsFromLocalDimensionCosts : public DecisionBuilder {
 
     DetermineVehiclesRequiringResourceAssignment();
 
-    const auto next = [&model = model_](int64_t n) {
-      return model.NextVar(n)->Value();
-    };
-
     // First look at vehicles that do not need resource assignment (fewer/faster
     // computations).
     // NOTE(user): If it ever becomes an issue, we can consider leaving more
@@ -318,8 +314,7 @@ class SetCumulsFromLocalDimensionCosts : public DecisionBuilder {
       // cases with the remaining time (if any) after all routes have been
       // scheduled with the initial 'solve_duration_ratio'.
       if (!ComputeVariableValuesForVehicle(
-              vehicle, /*solve_duration_ratio=*/1.0 / solve_duration_shares,
-              next)) {
+              vehicle, /*solve_duration_ratio=*/1.0 / solve_duration_shares)) {
         return false;
       }
       solve_duration_shares--;
@@ -335,14 +330,13 @@ class SetCumulsFromLocalDimensionCosts : public DecisionBuilder {
     // Do resource assignment for the vehicles requiring it and append the
     // corresponding var and values.
     if (!ComputeVehicleResourceClassValuesAndIndices(
-            vehicles_with_resource_assignment_, used_resources_per_class_,
-            next)) {
+            vehicles_with_resource_assignment_, used_resources_per_class_)) {
       return false;
     }
     DCHECK_EQ(resource_indices_.size(), model_.vehicles());
     const int num_resource_classes = resource_group_->GetResourceClassesCount();
     for (int v : vehicles_with_resource_assignment_) {
-      DCHECK(next(model_.Start(v)) != model_.End(v) ||
+      DCHECK(model_.NextVar(model_.Start(v))->Value() != model_.End(v) ||
              model_.IsVehicleUsedWhenEmpty(v));
       const auto& [unused, cumul_values, break_values] =
           vehicle_resource_class_values_[v];
@@ -445,32 +439,30 @@ class SetCumulsFromLocalDimensionCosts : public DecisionBuilder {
   DimensionSchedulingStatus OptimizeRoute(
       LocalDimensionCumulOptimizer* optimizer, int vehicle,
       double solve_duration_ratio,
-      const std::function<int64_t(int64_t)>& next_accessor,
       const RouteDimensionTravelInfo* dimension_travel_info,
       const Resource* resource) {
+    const NextVarNodeRange route_nodes(model_, vehicle);
     if (!transit_target_info_per_route_.empty()) {
       DCHECK_EQ(dimension_travel_info, nullptr);
       DCHECK_EQ(resource, nullptr) << "NOT IMPLEMENTED YET!";
       DCHECK_LE(vehicle, transit_target_info_per_route_.size());
       return optimizer->ComputeRouteCumulsWithTransitTargets(
-          vehicle, solve_duration_ratio, next_accessor,
+          vehicle, solve_duration_ratio, route_nodes,
           transit_target_info_per_route_[vehicle], &variable_transit_values_,
           &cumul_values_, &break_start_end_values_);
     }
-    return optimize_and_pack_
-               ? optimizer->ComputePackedRouteCumuls(
-                     vehicle, solve_duration_ratio, next_accessor,
-                     dimension_travel_info, resource, &cumul_values_,
-                     &break_start_end_values_)
-               : optimizer->ComputeRouteCumuls(
-                     vehicle, solve_duration_ratio, next_accessor,
-                     dimension_travel_info, resource, &cumul_values_,
-                     &break_start_end_values_);
+    return optimize_and_pack_ ? optimizer->ComputePackedRouteCumuls(
+                                    vehicle, solve_duration_ratio, route_nodes,
+                                    dimension_travel_info, resource,
+                                    &cumul_values_, &break_start_end_values_)
+                              : optimizer->ComputeRouteCumuls(
+                                    vehicle, solve_duration_ratio, route_nodes,
+                                    dimension_travel_info, resource,
+                                    &cumul_values_, &break_start_end_values_);
   }
 
-  bool ComputeVariableValuesForVehicle(
-      int vehicle, double solve_duration_ratio,
-      const std::function<int64_t(int64_t)>& next_accessor) {
+  bool ComputeVariableValuesForVehicle(int vehicle,
+                                       double solve_duration_ratio) {
     cumul_values_.clear();
     break_start_end_values_.clear();
     variable_transit_values_.clear();
@@ -496,14 +488,14 @@ class SetCumulsFromLocalDimensionCosts : public DecisionBuilder {
         use_mp_optimizer ? mp_optimizer_ : lp_optimizer_;
     DCHECK_NE(optimizer, nullptr);
     DimensionSchedulingStatus status =
-        OptimizeRoute(optimizer, vehicle, solve_duration_ratio, next_accessor,
+        OptimizeRoute(optimizer, vehicle, solve_duration_ratio,
                       dimension_travel_info, resource);
     // If relaxation is not feasible, try the MP optimizer.
     if (status == DimensionSchedulingStatus::RELAXED_OPTIMAL_ONLY) {
       DCHECK(!use_mp_optimizer);
       DCHECK_NE(mp_optimizer_, nullptr);
       status = OptimizeRoute(mp_optimizer_, vehicle, solve_duration_ratio,
-                             next_accessor, dimension_travel_info, resource);
+                             dimension_travel_info, resource);
     }
     return status != DimensionSchedulingStatus::INFEASIBLE;
   }
@@ -511,8 +503,7 @@ class SetCumulsFromLocalDimensionCosts : public DecisionBuilder {
   bool ComputeVehicleResourceClassValuesAndIndices(
       absl::Span<const int> vehicles_to_assign,
       const util_intops::StrongVector<RCIndex, absl::flat_hash_set<int>>&
-          used_resources_per_class,
-      const std::function<int64_t(int64_t)>& next_accessor) {
+          used_resources_per_class) {
     resource_indices_.assign(model_.vehicles(), -1);
     if (vehicles_to_assign.empty()) return true;
     DCHECK_NE(resource_group_, nullptr);
@@ -524,8 +515,8 @@ class SetCumulsFromLocalDimensionCosts : public DecisionBuilder {
           vehicle_resource_class_values_[v];
       if (!ComputeVehicleToResourceClassAssignmentCosts(
               v, /*solve_duration_ratio=*/1.0 / solve_duration_shares,
-              *resource_group_, used_resources_per_class, next_accessor,
-              dimension_.transit_evaluator(v),
+              *resource_group_, used_resources_per_class,
+              NextVarNodeRange(model_, v), dimension_.transit_evaluator(v),
               /*optimize_vehicle_costs*/ true, lp_optimizer_, mp_optimizer_,
               &assignment_costs, &cumul_values, &break_values)) {
         return false;

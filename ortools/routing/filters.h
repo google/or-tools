@@ -112,6 +112,7 @@ IntVarLocalSearchFilter* MakeGlobalLPCumulFilter(
 LocalSearchFilter* MakeResourceAssignmentFilter(
     LocalDimensionCumulOptimizer* absl_nonnull optimizer,
     LocalDimensionCumulOptimizer* absl_nonnull mp_optimizer,
+    const PathState* absl_nonnull path_state,
     bool propagate_own_objective_value, bool filter_objective_cost);
 
 /// Returns a filter checking the current solution using CP propagation.

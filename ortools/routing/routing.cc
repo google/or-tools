@@ -3563,6 +3563,10 @@ void Model::AddSearchMonitor(SearchMonitor* monitor) {
   secondary_ls_monitors_.push_back(monitor);
 }
 
+void Model::AddCustomLimit(std::function<bool()> limiter) {
+  AddSearchMonitor(solver_->MakeCustomLimit(std::move(limiter)));
+}
+
 void Model::AddRestoreDimensionValuesResetCallback(
     std::function<void()> callback) {
   if (callback) {
@@ -3628,6 +3632,15 @@ void Model::AddAtSolutionCallback(std::function<void()> callback,
   at_solution_monitors_.push_back(monitor);
   AddSearchMonitor(monitor);
 }
+
+int64_t Model::GetCurrentSolutionCost() const {
+  if (cost_ == nullptr) return 0;
+  return cost_->Bound()
+             ? cost_->Min()
+             : solver_->GetOrCreateLocalSearchState()->ObjectiveMin();
+}
+
+std::string Model::GetSearchContext() const { return solver_->SearchContext(); }
 
 const Assignment* Model::Solve(const Assignment* assignment) {
   return SolveFromAssignmentWithParameters(assignment,
@@ -4312,6 +4325,15 @@ SubSolverStatistics Model::GetSubSolverStatistics() const {
   stats.set_num_cp_sat_calls_in_lp_scheduling(
       search_stats_.num_cp_sat_calls_in_lp_scheduling);
   stats.set_num_min_cost_flow_calls(search_stats_.num_min_cost_flow_calls);
+  return stats;
+}
+
+SearchStatistics Model::GetSearchStatistics() const {
+  SearchStatistics stats;
+  *stats.add_local_search_statistics() = solver_->GetLocalSearchStatistics();
+  *stats.add_constraint_solver_statistics() =
+      solver_->GetConstraintSolverStatistics();
+  *stats.add_sub_solver_statistics() = GetSubSolverStatistics();
   return stats;
 }
 
@@ -7733,44 +7755,6 @@ void TypeRegulationsConstraint::PropagateNodeRegulations(int node) {
   DCHECK(vehicle_demons_[vehicle] != nullptr);
   EnqueueDelayedDemon(vehicle_demons_[vehicle]);
 }
-
-namespace {
-class NextVarNodeRange {
- public:
-  class Iterator {
-   public:
-    Iterator(const Model& model, int64_t current_node, int64_t end_node)
-        : model_(model), current_node_(current_node), end_node_(end_node) {}
-    Iterator& operator++() {
-      current_node_ = model_.NextVar(current_node_)->Bound()
-                          ? model_.NextVar(current_node_)->Value()
-                          : end_node_;
-      return *this;
-    }
-    int64_t operator*() const { return current_node_; }
-    bool operator==(Iterator other) const {
-      return current_node_ == other.current_node_;
-    }
-
-   private:
-    const Model& model_;
-    int64_t current_node_;
-    const int64_t end_node_;
-  };
-
-  NextVarNodeRange(const Model& model, int vehicle)
-      : model_(model),
-        start_node_(model.Start(vehicle)),
-        end_node_(model.End(vehicle)) {}
-  Iterator begin() const { return {model_, start_node_, end_node_}; }
-  Iterator end() const { return {model_, end_node_, end_node_}; }
-
- private:
-  const Model& model_;
-  const int64_t start_node_;
-  const int64_t end_node_;
-};
-}  // namespace
 
 void TypeRegulationsConstraint::CheckRegulationsOnVehicle(int vehicle) {
   const NextVarNodeRange route_nodes(model_, vehicle);

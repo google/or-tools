@@ -700,6 +700,10 @@ created. It is false if a dimension with the same name has already
 been created (and doesn't create the new dimension but still register
 a new callback).)doc";
 
+static const char *mkd_doc_operations_research_routing_Model_AddCustomLimit =
+R"doc(Adds a custom search limit callback; the search stops when `limiter()`
+returns true.)doc";
+
 static const char *mkd_doc_operations_research_routing_Model_AddDimension =
 R"doc(Creates a dimension where the transit variable is constrained to be
 equal to evaluator(i, next(i)); 'slack_max' is the upper bound of the
@@ -1256,6 +1260,11 @@ static const char *mkd_doc_operations_research_routing_Model_GetCostClassIndexOf
 
 static const char *mkd_doc_operations_research_routing_Model_GetCostClassesCount = R"doc(Returns the number of different cost classes in the model.)doc";
 
+static const char *mkd_doc_operations_research_routing_Model_GetCurrentSolutionCost =
+R"doc(Returns the objective cost of the current solution during search
+(e.g., inside an AtSolution callback, including unchecked neighbors
+when track_unchecked_neighbors is true).)doc";
+
 static const char *mkd_doc_operations_research_routing_Model_GetDeliveryPosition =
 R"doc(Returns the pickup and delivery positions where the node is a
 delivery.)doc";
@@ -1516,7 +1525,15 @@ static const char *mkd_doc_operations_research_routing_Model_GetSameVehicleRequi
 R"doc(Returns the set of same-vehicle requirement alternatives for the given
 type.)doc";
 
+static const char *mkd_doc_operations_research_routing_Model_GetSearchContext =
+R"doc(Returns a description of the current search context (e.g., the active
+first solution heuristic or local search operator).)doc";
+
 static const char *mkd_doc_operations_research_routing_Model_GetSearchMonitors = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_Model_GetSearchStatistics =
+R"doc(Returns combined local search, constraint solver, and sub-solver
+statistics.)doc";
 
 static const char *mkd_doc_operations_research_routing_Model_GetSingleNodesOfType = R"doc()doc";
 
@@ -2693,6 +2710,10 @@ search.)doc";
 
 static const char *mkd_doc_operations_research_routing_Model_objective_lower_bound_2 = R"doc()doc";
 
+static const char *mkd_doc_operations_research_routing_Model_objective_upper_bound =
+R"doc(Returns the current upper bound on the objective (or kint64max if the
+cost variable has not been created yet).)doc";
+
 static const char *mkd_doc_operations_research_routing_Model_operator_assign = R"doc()doc";
 
 static const char *mkd_doc_operations_research_routing_Model_optimized_dimensions_assignment_collector = R"doc()doc";
@@ -2860,6 +2881,66 @@ static const char *mkd_doc_operations_research_routing_Model_vehicles = R"doc(Re
 static const char *mkd_doc_operations_research_routing_Model_vehicles_2 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_routing_Model_visit_type_components = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_Iterator = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_Iterator_Iterator = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_Iterator_current_node = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_Iterator_model = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_Iterator_next_accessor = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_Iterator_operator_eq = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_Iterator_operator_inc = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_Iterator_operator_mul = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_NextAccessorNodeRange = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_begin = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_end = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_model = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_next_accessor = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextAccessorNodeRange_start_node = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_Iterator = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_Iterator_Iterator = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_Iterator_Iterator_2 = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_Iterator_current_node = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_Iterator_end_node = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_Iterator_model = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_Iterator_operator_eq = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_Iterator_operator_inc = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_Iterator_operator_mul = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_NextVarNodeRange = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_begin = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_end = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_model = R"doc()doc";
+
+static const char *mkd_doc_operations_research_routing_NextVarNodeRange_vehicle = R"doc()doc";
 
 static const char *mkd_doc_operations_research_routing_PathsMetadata = R"doc()doc";
 

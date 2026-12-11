@@ -2277,16 +2277,20 @@ TEST(RoutingFilteredHeuristicTest, BuildSolutionFromRoutes_WithResource) {
 
     model.CloseModel();
 
-    // Create the ResourceGroupAssignmentFilter.
+    // Create the PathStateFilter and ResourceAssignmentFilter.
+    auto [path_state, path_state_filter] = MakeTestPathStateAndFilter(model);
     LocalSearchFilter* resource_filter = MakeResourceAssignmentFilter(
         model.GetMutableLocalCumulLPOptimizer(*dimension),
-        model.GetMutableLocalCumulMPOptimizer(*dimension), false, false);
+        model.GetMutableLocalCumulMPOptimizer(*dimension), path_state,
+        /*propagate_own_objective_value=*/false,
+        /*filter_objective_cost=*/false);
 
     const GlobalCheapestInsertionParameters gci_parameters =
         DefaultRoutingSearchParameters()
             .global_cheapest_insertion_first_solution_parameters();
 
-    LocalSearchFilterManager filter_manager({resource_filter});
+    LocalSearchFilterManager filter_manager(
+        std::vector<LocalSearchFilter*>{path_state_filter, resource_filter});
     GlobalCheapestInsertionFilteredHeuristic heuristic(
         &model, []() { return false; },
         [](int64_t, int64_t, int64_t) { return 250; },
