@@ -244,6 +244,18 @@ inline void CapSubFrom(int64_t amount, int64_t* target) {
   *target = CapSub(*target, amount);
 }
 
+// Computes *result = x - y, and returns true iff there is an overflow.
+inline bool SubIntoOverflow(int64_t x, int64_t y, int64_t* result) {
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_sub_overflow(x, y, result);
+#else
+  const int64_t diff = TwosComplementSubtraction(x, y);
+  if (SubHadOverflow(x, y, diff)) return true;
+  *result = diff;
+  return false;
+#endif
+}
+
 inline int64_t CapProd(int64_t x, int64_t y) {
 #if defined(__GNUC__) || defined(__clang__)
   return CapProdBuiltIn(x, y);

@@ -211,6 +211,20 @@ TEST_F(SaturatedArithmeticTest, CapSubFrom) {
   }
 }
 
+TEST_F(SaturatedArithmeticTest, SubIntoOverflow) {
+  for (int64_t a : int64_values_) {
+    for (int64_t b : int64_values_) {
+      int64_t result = 0;
+      if (SubIntoOverflow(a, b, &result)) {
+        EXPECT_TRUE(SubOverflows(a, b));
+      } else {
+        EXPECT_FALSE(SubOverflows(a, b));
+        EXPECT_EQ(result, a - b);
+      }
+    }
+  }
+}
+
 TEST_F(SaturatedArithmeticTest, MulIntoOverflow) {
   std::vector<int64_t> values = int64_values_;
   for (int64_t extra :
