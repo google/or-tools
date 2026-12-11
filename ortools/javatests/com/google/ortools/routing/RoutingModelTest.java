@@ -36,7 +36,6 @@ import com.google.ortools.routing.RoutingSearchStatus;
 import com.google.ortools.util.Domain;
 import com.google.protobuf.Duration;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongBinaryOperator;
 import java.util.function.LongUnaryOperator;
@@ -900,7 +899,7 @@ public final class RoutingModelTest {
     timeDim.setSpanCostCoefficientForAllVehicles(1);
     timeDim.setCumulVarSoftUpperBound(1, 5, 2);
 
-    assertThat(Arrays.asList(model.getAllDimensionNames())).containsExactly("time", "capacity");
+    assertThat(model.getAllDimensionNames()).containsExactly("time", "capacity");
     assertThat(model.getDimensions()).hasLength(2);
     assertThat(model.getDimensionsWithSoftOrSpanCosts()).hasLength(1);
     assertEquals("time", model.getDimensionsWithSoftOrSpanCosts()[0].name());
