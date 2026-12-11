@@ -295,9 +295,21 @@ void ColumnDeletionHelper::MarkColumnForDeletionWithState(
     ColIndex col, Fractional fixed_value, VariableStatus status) {
   DCHECK_GE(col, 0);
   if (col >= is_column_deleted_.size()) {
-    is_column_deleted_.resize(col + 1, false);
-    stored_value_.resize(col + 1, 0.0);
-    stored_status_.resize(col + 1, VariableStatus::FREE);
+    // Grow geometrically so marking columns in ascending order stays O(n) even
+    // when std::vector::resize() allocates the exact requested capacity.
+    const ColIndex new_size = col + 1;
+    const ColIndex min_capacity =
+        std::min({is_column_deleted_.capacity(), stored_value_.capacity(),
+                  stored_status_.capacity()});
+    if (new_size > min_capacity) {
+      const ColIndex new_capacity = std::max(new_size, 2 * min_capacity);
+      is_column_deleted_.reserve(new_capacity);
+      stored_value_.reserve(new_capacity);
+      stored_status_.reserve(new_capacity);
+    }
+    is_column_deleted_.resize(new_size, false);
+    stored_value_.resize(new_size, 0.0);
+    stored_status_.resize(new_size, VariableStatus::FREE);
   }
   is_column_deleted_[col] = true;
   stored_value_[col] = fixed_value;
@@ -348,7 +360,12 @@ void RowDeletionHelper::Clear() { is_row_deleted_.clear(); }
 void RowDeletionHelper::MarkRowForDeletion(RowIndex row) {
   DCHECK_GE(row, 0);
   if (row >= is_row_deleted_.size()) {
-    is_row_deleted_.resize(row + 1, false);
+    const RowIndex new_size = row + 1;
+    if (new_size > is_row_deleted_.capacity()) {
+      is_row_deleted_.reserve(
+          std::max(new_size, 2 * is_row_deleted_.capacity()));
+    }
+    is_row_deleted_.resize(new_size, false);
   }
   is_row_deleted_[row] = true;
 }
@@ -589,7 +606,7 @@ Preprocessor::Result ProportionalColumnPreprocessor::Run(LinearProgram* lp) {
           << " columns which belong to " << num_proportionality_classes
           << " proportionality classes.";
 
-  // NOTE(fdid): using the first coefficient may not give the best precision.
+  // NOTE(user): using the first coefficient may not give the best precision.
   const ColIndex num_cols = lp->num_variables();
   column_factors_.assign(num_cols, 0.0);
   for (const ColIndex col : proportional_columns) {
@@ -922,7 +939,7 @@ Preprocessor::Result ProportionalRowPreprocessor::Run(LinearProgram* lp) {
   // Use the first coefficient of each row to compute the proportionality
   // factor. Note that the sign is important.
   //
-  // NOTE(fdid): using the first coefficient may not give the best precision.
+  // NOTE(user): using the first coefficient may not give the best precision.
   row_factors_.assign(num_rows, 0.0);
   for (RowIndex row(0); row < num_rows; ++row) {
     const SparseColumn& row_transpose = transpose.column(RowToColIndex(row));
@@ -1471,7 +1488,7 @@ Preprocessor::Result ImpliedFreePreprocessor::Run(LinearProgram* lp) {
   // use two handy utility classes that allow us to do that efficiently while
   // dealing properly with infinite bounds.
   const int size = num_rows.value();
-  // TODO(krunalp) : Replace SumWithNegativeInfiniteAndOneMissing and
+  // TODO(user) : Replace SumWithNegativeInfiniteAndOneMissing and
   // SumWithPositiveInfiniteAndOneMissing with IntervalSumWithOneMissing.
   util_intops::StrongVector<RowIndex, SumWithNegativeInfiniteAndOneMissing>
       lb_sums(size);
@@ -2557,7 +2574,7 @@ void SingletonPreprocessor::DeleteSingletonRow(MatrixEntry e,
 
   // If the variable is integer, make the new bounds integers.
   if (in_mip_context_ && lp->IsVariableInteger(e.col)) {
-    // TODO(krunalp) : solution_feasibility_tolerance is not the best tolerance
+    // TODO(user) : solution_feasibility_tolerance is not the best tolerance
     // to use here. This should be integer_feasibility_tolerance present in MIP
     // parameters.
     const double tolerance = parameters_.solution_feasibility_tolerance();
@@ -3426,7 +3443,7 @@ Preprocessor::Result DoubletonEqualityRowPreprocessor::Run(LinearProgram* lp) {
     // Collect the two row items. Skip the ones involving a deleted column.
     // Note: we filled r.col[] and r.coeff[] by item order, and currently we
     // always pick the first column as the to-be-deleted one.
-    // TODO(viger): make a smarter choice of which column to delete, and
+    // TODO(user): make a smarter choice of which column to delete, and
     // swap col[] and coeff[] accordingly.
     RestoreInfo r;  // Use a short name since we're using it everywhere.
     int entry_index = 0;
@@ -3483,7 +3500,7 @@ Preprocessor::Result DoubletonEqualityRowPreprocessor::Run(LinearProgram* lp) {
     // underflows/overflows that could be avoided if we did the computations
     // more carefully; but for now we just treat those cases as
     // ProblemStatus::ABNORMAL.
-    // TODO(viger): consider skipping the problematic rows in this preprocessor,
+    // TODO(user): consider skipping the problematic rows in this preprocessor,
     // or trying harder to avoid the under/overflow.
     {
       const Fractional carry_over_offset = r.rhs / r.coeff[MODIFIED];
@@ -3502,7 +3519,7 @@ Preprocessor::Result DoubletonEqualityRowPreprocessor::Run(LinearProgram* lp) {
       // condition is not satisfied then skip the substitution.
       if (in_mip_context_ && lp->IsVariableInteger(r.col[DELETED]) &&
           lp->IsVariableInteger(r.col[MODIFIED])) {
-        // TODO(krunalp): If both variables are integer, scale up the
+        // TODO(user): If both variables are integer, scale up the
         // coefficients such that c/a and b/a are integers.
         if (!IsIntegerWithinTolerance(
                 r.coeff[MODIFIED] / r.coeff[DELETED],
@@ -3607,7 +3624,7 @@ Preprocessor::Result DoubletonEqualityRowPreprocessor::Run(LinearProgram* lp) {
     }
 
     // Carry over the constant factor of the substitution as well.
-    // TODO(viger): rename that method to reflect the fact that it also updates
+    // TODO(user): rename that method to reflect the fact that it also updates
     // the objective offset, in the other direction.
     SubtractColumnMultipleFromConstraintBound(r.col[DELETED],
                                               constant_offset_factor, lp);
@@ -3712,7 +3729,7 @@ void DoubletonEqualityRowPreprocessor::RecoverSolutionImpl(
   // was in the submatrix we have a singleton column. If it is outside, we have
   // 2 n - 1 entries for a matrix with n columns, so one must be singleton.
   //
-  // NOTE(fdid): Another advantage of working on the "original" matrix before
+  // NOTE(user): Another advantage of working on the "original" matrix before
   // this presolve is an increased precision.
   //
   // TODO(user): We can probably use something better than a vector of set,
@@ -3916,7 +3933,7 @@ Preprocessor::Result DualizerPreprocessor::Run(LinearProgram* lp) {
   return {.postsolve_is_needed = true};
 }
 
-// NOTE(fdid): This assumes that LinearProgram.PopulateFromDual() uses
+// NOTE(user): This assumes that LinearProgram.PopulateFromDual() uses
 // the first ColIndex and RowIndex for the rows and columns of the given
 // problem.
 void DualizerPreprocessor::RecoverSolutionImpl(

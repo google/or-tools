@@ -199,6 +199,31 @@ TEST(ColumnDeletionHelperTest, DeletionsAnyOrderForMip) {
   EXPECT_EQ(-1.0, solution[ColIndex(12)]);
 }
 
+TEST(ColumnDeletionHelperTest, AscendingDeletionsGrowGeometrically) {
+  ColumnDeletionHelper helper;
+  constexpr int kNumCols = 10'000;
+  for (ColIndex col(0); col < kNumCols; ++col) {
+    helper.MarkColumnForDeletionWithState(
+        col, static_cast<Fractional>(col.value()), VariableStatus::FIXED_VALUE);
+  }
+  EXPECT_EQ(helper.GetMarkedColumns().size(), ColIndex(kNumCols));
+  EXPECT_GT(helper.GetStoredValue().capacity(), ColIndex(kNumCols));
+  EXPECT_TRUE(helper.IsColumnMarked(ColIndex(0)));
+  EXPECT_TRUE(helper.IsColumnMarked(ColIndex(kNumCols - 1)));
+}
+
+TEST(RowDeletionHelperTest, AscendingDeletionsGrowGeometrically) {
+  RowDeletionHelper helper;
+  constexpr int kNumRows = 10'000;
+  for (RowIndex row(0); row < kNumRows; ++row) {
+    helper.MarkRowForDeletion(row);
+  }
+  EXPECT_EQ(helper.GetMarkedRows().size(), RowIndex(kNumRows));
+  EXPECT_GT(helper.GetMarkedRows().capacity(), RowIndex(kNumRows));
+  EXPECT_TRUE(helper.IsRowMarked(RowIndex(0)));
+  EXPECT_TRUE(helper.IsRowMarked(RowIndex(kNumRows - 1)));
+}
+
 // --------------------------------------------------------
 // EmptyColumnPreprocessorTest
 // --------------------------------------------------------
@@ -237,9 +262,9 @@ TEST(EmptyColumnPreprocessorTest, NoObjectiveButEntries) {
 TEST(EmptyColumnPreprocessorTest, OneUnusedColumn) {
   const int kNumCols = 3;
   const int kNumRows = 3;
-  // NOTE(pawell): stating all variables in the objective enforces the order of
+  // NOTE(user): stating all variables in the objective enforces the order of
   // columns in LinearProgram.
-  // NOTE(pawell): using "=0;" creates an empty constraint, which is required
+  // NOTE(user): using "=0;" creates an empty constraint, which is required
   // for the number of dual values to be correct.
   const std::string kLinearProgram =
       "max: 0 + 0 x + 0 y + 2 z;"
