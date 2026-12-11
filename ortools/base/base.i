@@ -48,32 +48,50 @@ PRIMITIVE_TYPEMAP(unsigned long int, long long);
 #undef PRIMITIVE_TYPEMAP
 #endif // defined(SWIGWORDSIZE64)
 
-// Return std::vector<std::string> as String[].
-%typemap(jni) std::vector<std::string> "jobjectArray"
-%typemap(jtype) std::vector<std::string> "String[]"
-%typemap(jstype) std::vector<std::string> "String[]"
+// Return std::vector<std::string> as java.util.List<String>.
+%typemap(jni) std::vector<std::string> "jobject"
+%typemap(jtype) std::vector<std::string> "java.util.List<String>"
+%typemap(jstype) std::vector<std::string> "java.util.List<String>"
 %typemap(javaout) std::vector<std::string> {
   return $jnicall;
 }
 %typemap(out) std::vector<std::string> %{
   const std::vector<std::string>& vec = $1;
-  jclass string_class = jenv->FindClass("java/lang/String");
-  if (string_class == nullptr) return $null;
-  $result = jenv->NewObjectArray(static_cast<jsize>(vec.size()), string_class, nullptr);
-  if ($result == nullptr) {
-    jenv->DeleteLocalRef(string_class);
+  jclass list_class = jenv->FindClass("java/util/ArrayList");
+  if (list_class == nullptr) return $null;
+  jmethodID list_ctor_id = jenv->GetMethodID(list_class, "<init>", "()V");
+  if (list_ctor_id == nullptr) {
+    jenv->DeleteLocalRef(list_class);
     return $null;
   }
-  for (size_t i = 0; i < vec.size(); ++i) {
-    jstring elem = jenv->NewStringUTF(vec[i].c_str());
+  jmethodID list_add_id =
+      jenv->GetMethodID(list_class, "add", "(Ljava/lang/Object;)Z");
+  if (list_add_id == nullptr) {
+    jenv->DeleteLocalRef(list_class);
+    return $null;
+  }
+  jobject java_list = jenv->NewObject(list_class, list_ctor_id);
+  if (java_list == nullptr) {
+    jenv->DeleteLocalRef(list_class);
+    return $null;
+  }
+  for (const std::string& str : vec) {
+    jstring elem = jenv->NewStringUTF(str.c_str());
     if (elem == nullptr) {
-      jenv->DeleteLocalRef(string_class);
+      jenv->DeleteLocalRef(java_list);
+      jenv->DeleteLocalRef(list_class);
       return $null;
     }
-    jenv->SetObjectArrayElement($result, static_cast<jsize>(i), elem);
+    jenv->CallBooleanMethod(java_list, list_add_id, elem);
     jenv->DeleteLocalRef(elem);
+    if (jenv->ExceptionCheck()) {
+      jenv->DeleteLocalRef(java_list);
+      jenv->DeleteLocalRef(list_class);
+      return $null;
+    }
   }
-  jenv->DeleteLocalRef(string_class);
+  jenv->DeleteLocalRef(list_class);
+  $result = java_list;
 %}
 
 #endif // defined(SWIGJAVA)
