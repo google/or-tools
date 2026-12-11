@@ -49,6 +49,7 @@ namespace Google.OrTools.Tests {
       long[] inputIndices = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 };
       int[] expectedNodes = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
       Assert.Equal(expectedNodes, manager.IndicesToNodes(inputIndices));
+      Assert.Equal(expectedNodes, manager.GetIndexToNodeMap());
 
       for (int i = 0; i < manager.GetNumberOfNodes(); i++) {
         Assert.Equal(i, manager.NodeToIndex(i));
@@ -85,6 +86,7 @@ namespace Google.OrTools.Tests {
 
       long[] allIndices = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 };
       Assert.Equal(expectedNodes, manager.IndicesToNodes(allIndices));
+      Assert.Equal(expectedNodes, manager.GetIndexToNodeMap());
 
       long unassignedIndex = IndexManager.kUnassigned;
       long[] expectedIndices = { 0, unassignedIndex, 1, 2, 3, 4, 5, 6, 7, 8 };
@@ -95,6 +97,17 @@ namespace Google.OrTools.Tests {
       int[] inputNodes = { 0, 2, 3, 4, 5, 6, 7, 8, 9 };
       long[] expectedIndicesFromNodes = { 0, 1, 2, 3, 4, 5, 6, 7, 8 };
       Assert.Equal(expectedIndicesFromNodes, manager.NodesToIndices(inputNodes));
+    }
+
+    [Fact]
+    public void TestIndicesToNodesValidation() {
+      IndexManager manager = new IndexManager(5, 2, 0);
+      int numIndices = manager.GetNumberOfIndices();
+      Assert.Throws<ArgumentOutOfRangeException>(() => manager.IndicesToNodes(new long[] { -1 }));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => manager.IndicesToNodes(new long[] { numIndices }));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => manager.IndicesToNodes(new long[] { 0, numIndices }));
     }
   }
 }  // namespace Google.OrTools.Tests
