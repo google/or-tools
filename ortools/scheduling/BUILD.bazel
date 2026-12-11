@@ -44,9 +44,12 @@ or_cc_library(
     deps = [
         ":rcpsp_cc_proto",
         "//ortools/base:path",
-        "//ortools/util:filelineiter",
+        "//ortools/util:line_reader",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
     ],
 )
@@ -71,6 +74,8 @@ or_cc_test(
         ":rcpsp_parser",
         "//ortools/base:gmock_main",
         "//ortools/base:path",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/strings:string_view",
     ],
 )
@@ -94,10 +99,13 @@ or_cc_library(
     deps = [
         ":jobshop_scheduling_cc_proto",
         "//ortools/base:path",
-        "//ortools/util:filelineiter",
+        "//ortools/util:line_reader",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@protobuf//:wrappers_cc_proto",
     ],
@@ -122,6 +130,8 @@ or_cc_test(
         ":jobshop_scheduling_parser",
         "//ortools/base:gmock_main",
         "//ortools/base:path",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/strings:string_view",
     ],
 )

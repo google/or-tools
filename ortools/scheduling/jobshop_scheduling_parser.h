@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <string>
 
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "ortools/scheduling/jobshop_scheduling.pb.h"
 
@@ -26,6 +27,11 @@ namespace jssp {
 
 class JsspParser {
  public:
+  // Parses a file to load a jobshop problem.
+  // Tries to auto detect the file format.
+  static absl::StatusOr<JsspInputProblem> ParseFile(absl::string_view filename);
+
+ private:
   enum ProblemType {
     UNDEFINED,
     JSSP,
@@ -53,16 +59,8 @@ class JsspParser {
     DONE
   };
 
-  ~JsspParser() = default;
+  JsspParser() = default;
 
-  // Parses a file to load a jobshop problem.
-  // Tries to auto detect the file format.
-  bool ParseFile(absl::string_view filename);
-
-  // Returns the loaded problem.
-  const JsspInputProblem& problem() const { return problem_; }
-
- private:
   void ProcessJsspLine(const std::string& line);
   void ProcessTaillardLine(const std::string& line);
   void ProcessFlexibleLine(const std::string& line);

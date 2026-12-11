@@ -15,8 +15,11 @@
 
 #include <string>
 
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "absl/strings/string_view.h"
 #include "gtest/gtest.h"
+#include "ortools/base/gmock.h"
 #include "ortools/base/path.h"
 #include "ortools/scheduling/jobshop_scheduling.pb.h"
 
@@ -25,6 +28,8 @@ namespace scheduling {
 namespace jssp {
 namespace {
 
+using ::absl_testing::StatusIs;
+
 std::string GetPath(absl::string_view filename) {
   constexpr absl::string_view kTestDataDir =
       "_main/ortools/scheduling/testdata/";
@@ -32,33 +37,29 @@ std::string GetPath(absl::string_view filename) {
 }
 
 TEST(RcpspParserTest, Jssp) {
-  JsspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("ft06")));
-  const JsspInputProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const JsspInputProblem problem,
+                       JsspParser::ParseFile(GetPath("ft06")));
   EXPECT_EQ(6, problem.jobs_size());
   EXPECT_EQ(6, problem.machines_size());
 }
 
 TEST(RcpspParserTest, Taillard) {
-  JsspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("50_10_01_ta041.txt")));
-  const JsspInputProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const JsspInputProblem problem,
+                       JsspParser::ParseFile(GetPath("50_10_01_ta041.txt")));
   EXPECT_EQ(50, problem.jobs_size());
   EXPECT_EQ(10, problem.machines_size());
 }
 
 TEST(RcpspParserTest, Flexible) {
-  JsspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("02a.fjs")));
-  const JsspInputProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const JsspInputProblem problem,
+                       JsspParser::ParseFile(GetPath("02a.fjs")));
   EXPECT_EQ(10, problem.jobs_size());
   EXPECT_EQ(5, problem.machines_size());
 }
 
 TEST(RcpspParserTest, Sdst) {
-  JsspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("SDST10_ta001.txt")));
-  const JsspInputProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const JsspInputProblem problem,
+                       JsspParser::ParseFile(GetPath("SDST10_ta001.txt")));
   EXPECT_EQ(20, problem.jobs_size());
   EXPECT_EQ(5, problem.machines_size());
   for (const Machine& m : problem.machines()) {
@@ -69,9 +70,8 @@ TEST(RcpspParserTest, Sdst) {
 }
 
 TEST(RcpspParserTest, CompressedSdst) {
-  JsspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("SDST10_ta001.txt.gz")));
-  const JsspInputProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const JsspInputProblem problem,
+                       JsspParser::ParseFile(GetPath("SDST10_ta001.txt.gz")));
   EXPECT_EQ(20, problem.jobs_size());
   EXPECT_EQ(5, problem.machines_size());
   for (const Machine& m : problem.machines()) {
@@ -82,32 +82,34 @@ TEST(RcpspParserTest, CompressedSdst) {
 }
 
 TEST(RcpspParserTest, Tardiness) {
-  JsspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("jb1.txt")));
-  const JsspInputProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const JsspInputProblem problem,
+                       JsspParser::ParseFile(GetPath("jb1.txt")));
   EXPECT_EQ(10, problem.jobs_size());
   EXPECT_EQ(5, problem.machines_size());
 }
 
 TEST(RcpspParserTest, Pss) {
-  JsspParser parser;
-  ASSERT_TRUE(
-      parser.ParseFile(GetPath("taillard-jobshop-15_15-1_225_100_150-1")));
-  const JsspInputProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(
+      const JsspInputProblem problem,
+      JsspParser::ParseFile(GetPath("taillard-jobshop-15_15-1_225_100_150-1")));
   EXPECT_EQ(15, problem.jobs_size());
   EXPECT_EQ(15, problem.machines_size());
 }
 
 TEST(RcpspParserTest, EarlyTardy) {
-  JsspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("1010_1_3")));
-  const JsspInputProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const JsspInputProblem problem,
+                       JsspParser::ParseFile(GetPath("1010_1_3")));
   EXPECT_EQ(10, problem.jobs_size());
   EXPECT_EQ(10, problem.machines_size());
   EXPECT_EQ(1033, problem.jobs(0).early_due_date());
   EXPECT_EQ(1033, problem.jobs(0).late_due_date());
   EXPECT_EQ(3, problem.jobs(0).earliness_cost_per_time_unit());
   EXPECT_EQ(10, problem.jobs(0).lateness_cost_per_time_unit());
+}
+
+TEST(RcpspParserTest, NonExistentFile) {
+  EXPECT_THAT(JsspParser::ParseFile(GetPath("nonexistent_jssp_file")),
+              StatusIs(absl::StatusCode::kNotFound));
 }
 
 }  // namespace
