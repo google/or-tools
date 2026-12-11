@@ -310,20 +310,14 @@ function(ortools_cxx_library)
   if(NOT LIBRARY_NAME)
     message(FATAL_ERROR "no NAME provided")
   endif()
-  if(NOT LIBRARY_SOURCES)
+  if(NOT LIBRARY_SOURCES AND NOT LIBRARY_TYPE STREQUAL "INTERFACE")
     message(FATAL_ERROR "no SOURCES provided")
   endif()
   message(STATUS "Configuring library ${LIBRARY_NAME} ...")
 
-  add_library(${LIBRARY_NAME} ${LIBRARY_TYPE} "")
-  set_target_properties(${LIBRARY_NAME} PROPERTIES
-    CXX_STANDARD 20
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-    POSITION_INDEPENDENT_CODE ON)
-
-
+  include(GNUInstallDirs)
   if(LIBRARY_TYPE STREQUAL "INTERFACE")
+    add_library(${LIBRARY_NAME} INTERFACE)
     target_include_directories(${LIBRARY_NAME} INTERFACE
       $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
       $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}>
@@ -335,6 +329,13 @@ function(ortools_cxx_library)
     target_link_options(${LIBRARY_NAME} INTERFACE ${LIBRARY_LINK_OPTIONS})
     target_link_libraries(${LIBRARY_NAME} INTERFACE ${LIBRARY_LINK_LIBRARIES})
   else()
+    add_library(${LIBRARY_NAME} ${LIBRARY_TYPE} "")
+    set_target_properties(${LIBRARY_NAME} PROPERTIES
+      CXX_STANDARD 20
+      CXX_STANDARD_REQUIRED ON
+      CXX_EXTENSIONS OFF
+      POSITION_INDEPENDENT_CODE ON)
+
     target_include_directories(${LIBRARY_NAME} PUBLIC
       $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>
       $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}>
@@ -350,27 +351,26 @@ function(ortools_cxx_library)
     target_compile_definitions(${LIBRARY_NAME} PRIVATE ${LIBRARY_LOCAL_COMPILE_DEFINITIONS})
     target_compile_options(${LIBRARY_NAME} PRIVATE ${LIBRARY_LOCAL_COMPILE_OPTIONS})
     target_link_options(${LIBRARY_NAME} PRIVATE ${LIBRARY_LOCAL_LINK_OPTIONS})
-  endif()
 
-  include(GNUInstallDirs)
-  if(APPLE)
+    if(APPLE)
+      set_target_properties(${LIBRARY_NAME} PROPERTIES
+        INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR};@loader_path"
+        # Apple Clang don't support version x.y.z with z > 255
+        VERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
+      )
+    elseif(UNIX)
+      cmake_path(RELATIVE_PATH CMAKE_INSTALL_FULL_LIBDIR
+        BASE_DIRECTORY ${CMAKE_INSTALL_FULL_BINDIR}
+        OUTPUT_VARIABLE libdir_relative_path)
+      set_target_properties(${LIBRARY_NAME} PROPERTIES
+        INSTALL_RPATH "$ORIGIN/${libdir_relative_path}:$ORIGIN"
+        VERSION ${PROJECT_VERSION}
+      )
+    endif()
     set_target_properties(${LIBRARY_NAME} PROPERTIES
-      INSTALL_RPATH "@loader_path/../${CMAKE_INSTALL_LIBDIR};@loader_path"
-      # Apple Clang don't support version x.y.z with z > 255
-      VERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
-    )
-  elseif(UNIX)
-    cmake_path(RELATIVE_PATH CMAKE_INSTALL_FULL_LIBDIR
-      BASE_DIRECTORY ${CMAKE_INSTALL_FULL_BINDIR}
-      OUTPUT_VARIABLE libdir_relative_path)
-    set_target_properties(${LIBRARY_NAME} PROPERTIES
-      INSTALL_RPATH "$ORIGIN/${libdir_relative_path}:$ORIGIN"
-      VERSION ${PROJECT_VERSION}
+      SOVERSION ${PROJECT_VERSION_MAJOR}
     )
   endif()
-  set_target_properties(${LIBRARY_NAME} PROPERTIES
-    SOVERSION ${PROJECT_VERSION_MAJOR}
-  )
   if(NOT LIBRARY_NO_INSTALL)
     install(TARGETS ${LIBRARY_NAME}
       EXPORT ${PROJECT_NAME}Targets
@@ -628,42 +628,27 @@ endif()
 ##  ORTOOLS  ##
 ###############
 
-add_subdirectory(ortools/init)
 # Main Target
 ortools_cxx_library(
   NAME
     ortools
   TYPE
-    SHARED
-  SOURCES
-    $<TARGET_OBJECTS:ortools_init>
+    INTERFACE
   COMPILE_DEFINITIONS
     ${OR_TOOLS_COMPILE_DEFINITIONS}
   COMPILE_OPTIONS
     ${OR_TOOLS_COMPILE_OPTIONS}
   LINK_OPTIONS
     ${OR_TOOLS_LINK_OPTIONS}
-  LINK_LIBRARIES
-    ${PROJECT_NAMESPACE}::ortools_proto
-    absl::flags
-    absl::strings
-    protobuf::libprotobuf
 )
 set_target_properties(ortools PROPERTIES
   INTERFACE_ortools_MAJOR_VERSION ${PROJECT_VERSION_MAJOR}
   COMPATIBLE_INTERFACE_STRING ortools_MAJOR_VERSION
 )
-# Xcode fails to build if library doesn't contains at least one source file.
-if(XCODE)
-  file(GENERATE
-    OUTPUT ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/version.cpp
-    CONTENT "namespace {char* version = \"${PROJECT_VERSION}\";}")
-  target_sources(${PROJECT_NAME} PRIVATE ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/version.cpp)
-endif()
 
 # Generate sub library to avoid to have too many symbols
 set(CORE_SRCS)
-foreach(SUBPROJECT IN ITEMS base port util algorithms graph
+foreach(SUBPROJECT IN ITEMS base init port util algorithms graph
   bop glop ${PDLP_DIR} sat set_cover third_party_solvers lp_data linear_solver
 )
   add_subdirectory(ortools/${SUBPROJECT})
@@ -721,7 +706,7 @@ if(XCODE)
     ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/core_version.cpp)
 endif()
 
-target_link_libraries(ortools PUBLIC ortools_core)
+target_link_libraries(ortools INTERFACE ortools_core)
 
 if(BUILD_MATH_OPT)
   add_subdirectory(ortools/gurobi)
@@ -733,12 +718,12 @@ if(BUILD_MATH_OPT)
     target_sources(ortools_math_opt PRIVATE
       ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/math_opt_version.cpp)
   endif()
-  target_link_libraries(ortools PUBLIC ortools_math_opt)
+  target_link_libraries(ortools INTERFACE ortools_math_opt)
 endif()
 
 if(BUILD_PACKING)
   add_subdirectory(ortools/packing)
-  target_link_libraries(ortools PUBLIC ortools_packing)
+  target_link_libraries(ortools INTERFACE ortools_packing)
 endif()
 
 if(BUILD_ROUTING)
@@ -770,12 +755,12 @@ if(BUILD_ROUTING)
     target_sources(ortools_routing PRIVATE
       ${PROJECT_BINARY_DIR}/${PROJECT_NAME}/routing_version.cpp)
   endif()
-  target_link_libraries(ortools PUBLIC ortools_routing)
+  target_link_libraries(ortools INTERFACE ortools_routing)
 endif()
 
 if(BUILD_SCHEDULING)
   add_subdirectory(ortools/scheduling)
-  target_link_libraries(ortools PUBLIC ortools_scheduling)
+  target_link_libraries(ortools INTERFACE ortools_scheduling)
 endif()
 
 ###############
@@ -807,7 +792,7 @@ if(BUILD_CXX_DOC)
       COMMAND ${CMAKE_COMMAND} -E make_directory ${PROJECT_BINARY_DIR}/docs/cpp
       COMMAND ${DOXYGEN_EXECUTABLE} ${PROJECT_BINARY_DIR}/cpp/Doxyfile
       DEPENDS
-        ${PROJECT_NAMESPACE}::ortools
+        ${PROJECT_NAMESPACE}::ortools_proto
         ${PROJECT_BINARY_DIR}/cpp/Doxyfile
         ${PROJECT_BINARY_DIR}/cpp/doxygen-awesome.css
         ${PROJECT_SOURCE_DIR}/ortools/doxygen/header.html
@@ -827,10 +812,6 @@ endif()
 ## Install rules ##
 ###################
 include(GNUInstallDirs)
-include(GenerateExportHeader)
-GENERATE_EXPORT_HEADER(${PROJECT_NAME})
-install(FILES ${PROJECT_BINARY_DIR}/${PROJECT_NAME}_export.h
-  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
 install(EXPORT ${PROJECT_NAME}Targets
   NAMESPACE ${PROJECT_NAMESPACE}::

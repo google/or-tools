@@ -24,11 +24,13 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "absl/log/check.h"
+#include "absl/status/status.h"
 #include "absl/strings/string_view.h"
 #include "ortools/graph/linear_assignment.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 
 namespace operations_research {
 
@@ -38,12 +40,6 @@ class DimacsAssignmentParser {
   using NodeIndex = typename GraphType::NodeIndex;
   using ArcIndex = typename GraphType::ArcIndex;
   using CostValue = typename LinearSumAssignment<GraphType>::CostValueT;
-
-  explicit DimacsAssignmentParser(absl::string_view filename,
-                                  bool maximize_cost)
-      : filename_(filename),
-        assignment_(nullptr),
-        maximize_cost_(maximize_cost) {}
 
   // Reads an assignment problem description from the given file in
   // DIMACS format and returns a LinearSumAssignment object representing
@@ -58,10 +54,15 @@ class DimacsAssignmentParser {
   // representation back to the caller, the caller lacks a good way to
   // free the underlying graph (which isn't owned by the
   // LinearAssignment instance).
-  LinearSumAssignment<GraphType>* Parse(std::string* error_message,
-                                        GraphType** graph);
+  static LinearSumAssignment<GraphType>* Parse(absl::string_view filename,
+                                               bool maximize_cost,
+                                               std::string* error_message,
+                                               GraphType** graph);
 
  private:
+  explicit DimacsAssignmentParser(bool maximize_cost)
+      : maximize_cost_(maximize_cost) {}
+
   void ParseProblemLine(const std::string& line);
 
   void ParseNodeLine(const std::string& line);
@@ -69,8 +70,6 @@ class DimacsAssignmentParser {
   void ParseArcLine(const std::string& line);
 
   void ParseOneLine(const std::string& line);
-
-  std::string filename_;
 
   struct ErrorTrackingState {
     ErrorTrackingState()
@@ -90,7 +89,7 @@ class DimacsAssignmentParser {
 
   ErrorTrackingState state_;
   std::unique_ptr<typename GraphType::Builder> graph_builder_;
-  LinearSumAssignment<GraphType>* assignment_;
+  std::unique_ptr<LinearSumAssignment<GraphType>> assignment_;
   bool maximize_cost_;
 };
 
@@ -150,8 +149,8 @@ void DimacsAssignmentParser<GraphType>::ParseArcLine(const std::string& line) {
   if (!state_.nodes_described) {
     state_.nodes_described = true;
     DCHECK(assignment_ == nullptr);
-    assignment_ = new LinearSumAssignment<GraphType>(state_.num_left_nodes,
-                                                     state_.num_arcs);
+    assignment_ = std::make_unique<LinearSumAssignment<GraphType>>(
+        state_.num_left_nodes, state_.num_arcs);
   }
   NodeIndex tail;
   NodeIndex head;
@@ -218,34 +217,41 @@ void DimacsAssignmentParser<GraphType>::ParseOneLine(const std::string& line) {
 // LinearAssignment instance).
 template <typename GraphType>
 LinearSumAssignment<GraphType>* DimacsAssignmentParser<GraphType>::Parse(
-    std::string* error_message, GraphType** graph_handle) {
+    absl::string_view filename, bool maximize_cost, std::string* error_message,
+    GraphType** graph_handle) {
   CHECK(error_message != nullptr);
   CHECK(graph_handle != nullptr);
 
-  for (const std::string& line : FileLines(filename_)) {
-    if (line.empty()) {
-      continue;
-    }
-    ParseOneLine(line);
-  }
-
-  if (state_.bad) {
-    *error_message = state_.reason;
-    *error_message = *error_message + ": \"" + *state_.bad_line + "\"";
+  DimacsAssignmentParser parser(maximize_cost);
+  const absl::Status status =
+      ForEachLine(filename, [&](absl::string_view line) {
+        if (!line.empty()) {
+          parser.ParseOneLine(std::string(line));
+        }
+        return parser.state_.bad ? LineReader::kStop : LineReader::kContinue;
+      });
+  if (!status.ok()) {
+    *error_message = std::string(status.message());
     return nullptr;
   }
-  if (graph_builder_ == nullptr) {
+
+  if (parser.state_.bad) {
+    *error_message = parser.state_.reason;
+    *error_message = *error_message + ": \"" + *parser.state_.bad_line + "\"";
+    return nullptr;
+  }
+  if (parser.graph_builder_ == nullptr || parser.assignment_ == nullptr) {
     *error_message = "empty graph description";
     return nullptr;
   }
-  auto graph = std::move(*graph_builder_).Build(nullptr);
-  assignment_->SetGraph(graph.get());
+  auto graph = std::move(*parser.graph_builder_).Build(nullptr);
+  parser.assignment_->SetGraph(graph.get());
   *error_message = "";
   // Return a handle on the graph to the caller so the caller can free
   // the graph's memory, because the LinearSumAssignment object does
   // not take ownership of the graph and hence will not free it.
   *graph_handle = graph.release();
-  return assignment_;
+  return parser.assignment_.release();
 }
 
 }  // namespace operations_research

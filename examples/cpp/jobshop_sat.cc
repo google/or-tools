@@ -21,6 +21,7 @@
 #include "absl/log/check.h"
 #include "absl/log/globals.h"
 #include "absl/log/log.h"
+#include "absl/status/statusor.h"
 #include "examples/cpp/jobshop_sat_model.h"
 #include "google/protobuf/text_format.h"
 #include "google/protobuf/wrappers.pb.h"
@@ -214,8 +215,10 @@ int main(int argc, char** argv) {
     LOG(FATAL) << "Please supply a data file with --input=";
   }
 
-  operations_research::scheduling::jssp::JsspParser parser;
-  CHECK(parser.ParseFile(absl::GetFlag(FLAGS_input)));
-  operations_research::sat::Solve(parser.problem());
+  const absl::StatusOr<JsspInputProblem> problem =
+      operations_research::scheduling::jssp::JsspParser::ParseFile(
+          absl::GetFlag(FLAGS_input));
+  QCHECK_OK(problem);
+  operations_research::sat::Solve(*problem);
   return EXIT_SUCCESS;
 }

@@ -389,10 +389,7 @@ def solve_rcpsp(
 
 
 def main(_):
-    rcpsp_parser = rcpsp.RcpspParser()
-    rcpsp_parser.parse_file(_INPUT.value)
-
-    problem = rcpsp_parser.problem()
+    problem = rcpsp.parse_file(_INPUT.value)
     print_problem_statistics(problem)
 
     last_task = len(problem.tasks) - 1

@@ -33,4 +33,4 @@ RUN arch="$(dpkg --print-architecture)"; \
 WORKDIR /root
 ADD or-tools_amd64_debian-12_cpp_v*.tar.gz .
 
-RUN cd or-tools_*_v* && julia "$(julia -e 'using Pkg; Pkg.add("ORTools"); using ORTools; print(joinpath(pkgdir(ORTools), "test", "cli_c_tests.jl"))')" lib/libortools.so
+RUN cd or-tools_*_v* && julia "$(julia -e 'using Pkg; Pkg.add("ORTools"); using ORTools; print(joinpath(pkgdir(ORTools), "test", "cli_c_tests.jl"))')" lib/libortools_core.so lib/libortools_math_opt.so
