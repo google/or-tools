@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -225,12 +226,17 @@ bool Domain::IsFixed() const { return Min() == Max(); }
 int64_t Domain::Size() const {
   int64_t size = 0;
   for (const ClosedInterval interval : intervals_) {
-    size = operations_research::CapAdd(
-        size, operations_research::CapSub(interval.end, interval.start));
+    int64_t diff;
+    if (SubIntoOverflow(interval.end, interval.start, &diff) ||
+        AddIntoOverflow(diff, &size)) {
+      return std::numeric_limits<int64_t>::max();
+    }
   }
-  // Because the intervals are closed on both side above, with miss 1 per
+  // Because the intervals are closed on both sides above, we miss 1 per
   // interval.
-  size = operations_research::CapAdd(size, intervals_.size());
+  if (AddIntoOverflow(static_cast<int64_t>(intervals_.size()), &size)) {
+    return std::numeric_limits<int64_t>::max();
+  }
   return size;
 }
 
@@ -510,16 +516,17 @@ Domain Domain::AdditionWith(const Domain& domain) const {
   result.intervals_.reserve(a.size() * b.size());
   for (const ClosedInterval& i : a) {
     for (const ClosedInterval& j : b) {
-      if (i.start > 0 && j.start > 0) {
-        if (AddOverflows(i.start, j.start)) continue;  // empty.
-        result.intervals_.push_back({i.start + j.start, CapAdd(i.end, j.end)});
-      } else if (i.end < 0 && j.end < 0) {
-        if (AddOverflows(i.end, j.end)) continue;  // empty.
-        result.intervals_.push_back({CapAdd(i.start, j.start), i.end + j.end});
-      } else {
-        result.intervals_.push_back(
-            {CapAdd(i.start, j.start), CapAdd(i.end, j.end)});
+      int64_t start = i.start;
+      if (AddIntoOverflow(j.start, &start)) {
+        if (i.start > 0) continue;  // empty.
+        start = std::numeric_limits<int64_t>::min();
       }
+      int64_t end = i.end;
+      if (AddIntoOverflow(j.end, &end)) {
+        if (i.end < 0) continue;  // empty.
+        end = std::numeric_limits<int64_t>::max();
+      }
+      result.intervals_.push_back({start, end});
     }
   }
 

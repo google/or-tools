@@ -15,8 +15,11 @@
 
 #include <string>
 
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "absl/strings/string_view.h"
 #include "gtest/gtest.h"
+#include "ortools/base/gmock.h"
 #include "ortools/base/path.h"
 #include "ortools/scheduling/rcpsp.pb.h"
 
@@ -26,6 +29,8 @@ namespace rcpsp {
 
 namespace {
 
+using ::absl_testing::StatusIs;
+
 std::string GetPath(absl::string_view filename) {
   constexpr absl::string_view kTestDataDir =
       "_main/ortools/scheduling/testdata/";
@@ -33,34 +38,30 @@ std::string GetPath(absl::string_view filename) {
 }
 
 TEST(RcpspParserTest, SingleMode) {
-  RcpspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("j301_1.sm")));
-  const RcpspProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const RcpspProblem problem,
+                       RcpspParser::ParseFile(GetPath("j301_1.sm")));
   EXPECT_EQ(32, problem.tasks_size());
   EXPECT_EQ(4, problem.resources_size());
 }
 
 TEST(RcpspParserTest, MultiMode) {
-  RcpspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("c1510_1.mm.txt")));
-  const RcpspProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const RcpspProblem problem,
+                       RcpspParser::ParseFile(GetPath("c1510_1.mm.txt")));
   EXPECT_EQ(18, problem.tasks_size());
   EXPECT_EQ(4, problem.resources_size());
 }
 
 TEST(RcpspParserTest, MultiModeMax) {
-  RcpspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("psp1.sch")));
-  const RcpspProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const RcpspProblem problem,
+                       RcpspParser::ParseFile(GetPath("psp1.sch")));
   EXPECT_EQ(12, problem.tasks_size());
   EXPECT_EQ(7, problem.resources_size());
   EXPECT_TRUE(problem.is_rcpsp_max());
 }
 
 TEST(RcpspParserTest, SingleModeMax) {
-  RcpspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("ubo_10_psp2.sch")));
-  const RcpspProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const RcpspProblem problem,
+                       RcpspParser::ParseFile(GetPath("ubo_10_psp2.sch")));
   EXPECT_EQ(12, problem.tasks_size());
   EXPECT_EQ(5, problem.resources_size());
   EXPECT_TRUE(problem.is_rcpsp_max());
@@ -68,9 +69,8 @@ TEST(RcpspParserTest, SingleModeMax) {
 }
 
 TEST(RcpspParserTest, SingleModeMaxReservoir) {
-  RcpspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("psp10_1.sch")));
-  const RcpspProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const RcpspProblem problem,
+                       RcpspParser::ParseFile(GetPath("psp10_1.sch")));
   EXPECT_EQ(12, problem.tasks_size());
   EXPECT_EQ(5, problem.resources_size());
   EXPECT_TRUE(problem.is_rcpsp_max());
@@ -78,9 +78,8 @@ TEST(RcpspParserTest, SingleModeMaxReservoir) {
 }
 
 TEST(RcpspParserTest, SingleModeInvestment) {
-  RcpspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("rip1.sch")));
-  const RcpspProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const RcpspProblem problem,
+                       RcpspParser::ParseFile(GetPath("rip1.sch")));
   EXPECT_EQ(12, problem.tasks_size());
   EXPECT_EQ(1, problem.resources_size());
   EXPECT_TRUE(problem.is_resource_investment());
@@ -88,28 +87,32 @@ TEST(RcpspParserTest, SingleModeInvestment) {
 }
 
 TEST(RcpspParserTest, SingleModePatterson) {
-  RcpspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("rg30_set1_pat1.rcp")));
-  const RcpspProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const RcpspProblem problem,
+                       RcpspParser::ParseFile(GetPath("rg30_set1_pat1.rcp")));
   EXPECT_EQ(32, problem.tasks_size());
   EXPECT_EQ(4, problem.resources_size());
 }
 
 TEST(RcpspParserTest, SingleModeLargePatterson) {
-  RcpspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("rg300_1.rcp")));
-  const RcpspProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(const RcpspProblem problem,
+                       RcpspParser::ParseFile(GetPath("rg300_1.rcp")));
   EXPECT_EQ(302, problem.tasks_size());
   EXPECT_EQ(4, problem.resources_size());
 }
 
 TEST(RcpspParserTest, MultiModeMmLib) {
-  RcpspParser parser;
-  ASSERT_TRUE(parser.ParseFile(GetPath("mmlib100_j100100_1.mm.txt")));
-  const RcpspProblem problem = parser.problem();
+  ASSERT_OK_AND_ASSIGN(
+      const RcpspProblem problem,
+      RcpspParser::ParseFile(GetPath("mmlib100_j100100_1.mm.txt")));
   EXPECT_EQ(102, problem.tasks_size());
   EXPECT_EQ(4, problem.resources_size());
 }
+
+TEST(RcpspParserTest, NonExistentFile) {
+  EXPECT_THAT(RcpspParser::ParseFile(GetPath("nonexistent_rcpsp_file.sm")),
+              StatusIs(absl::StatusCode::kNotFound));
+}
+
 }  // namespace
 }  // namespace rcpsp
 }  // namespace scheduling

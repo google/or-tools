@@ -153,8 +153,7 @@ endforeach()
 add_custom_target(Py${PROJECT_NAME}_proto
   DEPENDS
     ${PROTO_PYS}
-    ${PROTO_MYPYS}
-    ${PROJECT_NAMESPACE}::ortools)
+    ${PROTO_MYPYS})
 
 ###################
 ##  Python Test  ##
@@ -435,7 +434,7 @@ set(need_windows_highs_lib "$<AND:${is_windows},$<BOOL:${BUILD_HIGHS}>>")
 set(need_unix_scip_lib "$<AND:${is_not_windows},$<BOOL:${BUILD_SCIP}>>")
 set(need_windows_scip_lib "$<AND:${is_windows},$<BOOL:${BUILD_SCIP}>>")
 
-set(is_ortools_shared "$<STREQUAL:$<TARGET_PROPERTY:ortools,TYPE>,SHARED_LIBRARY>")
+set(is_ortools_shared "$<STREQUAL:$<TARGET_PROPERTY:ortools_core,TYPE>,SHARED_LIBRARY>")
 set(need_unix_ortools_lib "$<AND:${is_not_windows},${is_ortools_shared}>")
 set(need_windows_ortools_lib "$<AND:${is_windows},${is_ortools_shared}>")
 
@@ -611,8 +610,6 @@ add_custom_command(
     $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_routing>>
     $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_scheduling>>
     $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_scheduling>>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools>>
     ${PYTHON_PROJECT}/.libs
 
   COMMAND ${CMAKE_COMMAND} -E touch ${PROJECT_BINARY_DIR}/python/ortools_timestamp
@@ -620,7 +617,12 @@ add_custom_command(
     ortools/python/setup.py.in
   DEPENDS
     Py${PROJECT_NAME}_proto
-    ${PROJECT_NAMESPACE}::ortools
+    ${PROJECT_NAMESPACE}::ortools_proto
+    ${PROJECT_NAMESPACE}::ortools_core
+    ${PROJECT_NAMESPACE}::ortools_math_opt
+    ${PROJECT_NAMESPACE}::ortools_packing
+    ${PROJECT_NAMESPACE}::ortools_routing
+    ${PROJECT_NAMESPACE}::ortools_scheduling
   WORKING_DIRECTORY python
   COMMAND_EXPAND_LISTS)
 

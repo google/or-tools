@@ -14,45 +14,56 @@
 #include "ortools/packing/vector_bin_packing_parser.h"
 
 #include <cstdint>
-#include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "ortools/packing/vector_bin_packing.pb.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 
 namespace operations_research {
 namespace packing {
 namespace vbp {
 
-bool VbpParser::ParseFile(absl::string_view data_filename) {
-  vbp_.Clear();
-
-  load_status_ = DIMENSION_SECTION;
-  for (const std::string& line : FileLines(data_filename)) {
-    if (load_status_ == ERROR_FOUND) break;
-    ProcessLine(line);
-  }
+absl::StatusOr<VectorBinPackingProblem> VbpParser::ParseFile(
+    absl::string_view data_filename) {
+  VbpParser parser;
+  parser.load_status_ = DIMENSION_SECTION;
+  ABSL_RETURN_IF_ERROR(ForEachLine(data_filename, [&](absl::string_view line) {
+    parser.ProcessLine(line);
+    return parser.load_status_ == ERROR_FOUND ? LineReader::kStop
+                                              : LineReader::kContinue;
+  }));
 
   // Checks status.
-  if (load_status_ == ERROR_FOUND) {
-    LOG(INFO) << vbp_;
-    return false;
+  if (parser.load_status_ == ERROR_FOUND) {
+    LOG(INFO) << parser.vbp_;
+    return absl::InvalidArgumentError(
+        absl::StrCat("Error parsing '", data_filename, "'"));
   }
-  return vbp_.item_size() == num_declared_items_;
+  if (parser.vbp_.item_size() != parser.num_declared_items_) {
+    return absl::InvalidArgumentError(absl::StrCat(
+        "Item count mismatch in '", data_filename, "': expected ",
+        parser.num_declared_items_, ", got ", parser.vbp_.item_size()));
+  }
+  return std::move(parser.vbp_);
 }
 
-void VbpParser::ReportError(const std::string& line) {
+void VbpParser::ReportError(absl::string_view line) {
   LOG(ERROR) << "Error: status = " << load_status_ << ", line = " << line;
   load_status_ = ERROR_FOUND;
 }
 
-void VbpParser::ProcessLine(const std::string& line) {
-  const std::vector<std::string> words =
+void VbpParser::ProcessLine(absl::string_view line) {
+  const std::vector<absl::string_view> words =
       absl::StrSplit(line, absl::ByAnyChar(" :\t\r"), absl::SkipEmpty());
 
   if (words.empty()) return;
@@ -75,7 +86,7 @@ void VbpParser::ProcessLine(const std::string& line) {
         ReportError(line);
         return;
       }
-      for (const std::string& dim_str : words) {
+      for (const absl::string_view dim_str : words) {
         vbp_.add_resource_capacity(strtoint64(dim_str));
       }
       load_status_ = NUMBER_OF_ITEMS_SECTION;

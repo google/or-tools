@@ -197,6 +197,9 @@ class RevisedSimplex {
   Fractional GetDualValue(RowIndex row) const;
   Fractional GetConstraintActivity(RowIndex row) const;
   VariableStatus GetVariableStatus(ColIndex col) const;
+  const VariableStatusRow& GetVariableStatuses() const {
+    return variables_info_.GetStatusRow();
+  }
   ConstraintStatus GetConstraintStatus(RowIndex row) const;
   const BasisState& GetState() const;
   double DeterministicTime() const;

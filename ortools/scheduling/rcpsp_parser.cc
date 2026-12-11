@@ -15,25 +15,29 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "ortools/base/path.h"
 #include "ortools/scheduling/rcpsp.pb.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 
 namespace operations_research {
 namespace scheduling {
 namespace rcpsp {
 
 RcpspParser::RcpspParser()
-    : seed_(-1),
-      load_status_(NOT_STARTED),
+    : load_status_(HEADER_SECTION),
       num_declared_tasks_(-1),
       current_task_(-1),
       unreads_(0) {
@@ -41,47 +45,34 @@ RcpspParser::RcpspParser()
   rcpsp_.set_horizon(-1);
 }
 
-bool RcpspParser::ParseFile(const std::string& file_name) {
-  if (load_status_ != NOT_STARTED) {
-    return false;
-  }
-
-  const bool is_rcpsp_max =
-      absl::EndsWith(file_name, ".sch") || absl::EndsWith(file_name, ".SCH");
-  const bool is_patterson = absl::EndsWith(file_name, ".rcp");
-  load_status_ = HEADER_SECTION;
-
-  for (const std::string& line : FileLines(file_name)) {
-    if (is_rcpsp_max) {
-      ProcessRcpspMaxLine(line);
-    } else if (is_patterson) {
-      ProcessPattersonLine(line);
-    } else {
-      ProcessRcpspLine(line);
-    }
-    if (load_status_ == ERROR_FOUND) {
-      LOG(INFO) << rcpsp_;
-      return false;
-    }
-  }
-  VLOG(1) << "Read file: " << file_name << ", max = " << is_rcpsp_max
-          << ", patterson = " << is_patterson << ", with "
-          << rcpsp_.tasks_size() << " tasks, and " << rcpsp_.resources_size()
-          << " resources.";
-
-  // We use a temporary string as open source protobufs do not accept
-  // set_name(string_view).
-  std::string problem_name(file::Stem(file_name));
-  rcpsp_.set_name(problem_name);
-
+absl::StatusOr<RcpspProblem> RcpspParser::ParseFile(
+    absl::string_view file_name) {
+  RcpspParser parser;
+  const absl::string_view extension = file::Extension(file_name);
+  const bool is_rcpsp_max = extension == "sch" || extension == "SCH";
+  const bool is_patterson = extension == "rcp";
+  ABSL_RETURN_IF_ERROR(ForEachLine(file_name, [&](absl::string_view line) {
+    if (is_rcpsp_max) return parser.ProcessRcpspMaxLine(line);
+    if (is_patterson) return parser.ProcessPattersonLine(line);
+    return parser.ProcessRcpspLine(line);
+  }));
+  LOG(INFO) << "Read file: " << file_name << ", max = " << is_rcpsp_max
+            << ", patterson = " << is_patterson << ", with "
+            << parser.rcpsp_.tasks_size() << " tasks, and "
+            << parser.rcpsp_.resources_size() << " resources.";
+  parser.rcpsp_.set_name(file::Stem(file_name));
   // Count the extra start and end tasks.
-  return num_declared_tasks_ + 2 == rcpsp_.tasks_size() &&
-         load_status_ == PARSING_FINISHED;
+  if (parser.num_declared_tasks_ + 2 != parser.rcpsp_.tasks_size() ||
+      parser.load_status_ != PARSING_FINISHED) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("Incomplete or invalid RCPSP file '", file_name, "'"));
+  }
+  return std::move(parser.rcpsp_);
 }
 
-void RcpspParser::ReportError(const std::string& line) {
-  LOG(ERROR) << "Error: status = " << load_status_ << ", line = " << line;
-  load_status_ = ERROR_FOUND;
+absl::Status RcpspParser::ReportError(absl::string_view line) const {
+  return absl::InvalidArgumentError(
+      absl::StrCat("Error: status = ", load_status_, ", line = ", line));
 }
 
 void RcpspParser::SetNumDeclaredTasks(int t) {
@@ -89,23 +80,19 @@ void RcpspParser::SetNumDeclaredTasks(int t) {
   recipe_sizes_.resize(t + 2, 0);  // The data format adds 2 sentinels.
 }
 
-void RcpspParser::ProcessRcpspLine(const std::string& line) {
-  if (absl::StartsWith(line, "***")) return;
-  if (absl::StartsWith(line, "---")) return;
+absl::Status RcpspParser::ProcessRcpspLine(absl::string_view line) {
+  if (absl::StartsWith(line, "***")) return absl::OkStatus();
+  if (absl::StartsWith(line, "---")) return absl::OkStatus();
 
-  const std::vector<std::string> words =
+  const std::vector<absl::string_view> words =
       absl::StrSplit(line, absl::ByAnyChar(" :\t\r"), absl::SkipEmpty());
 
-  if (words.empty()) return;
+  if (words.empty()) return absl::OkStatus();
 
   switch (load_status_) {
-    case NOT_STARTED: {
-      ReportError(line);
-      break;
-    }
     case HEADER_SECTION: {
       if (words[0] == "file") {
-        rcpsp_.set_basedata(words[3]);
+        rcpsp_.set_basedata(std::string(words[3]));
       } else if (words[0] == "initial") {
         rcpsp_.set_seed(strtoint64(words[4]));
         load_status_ = PROJECT_SECTION;
@@ -114,7 +101,7 @@ void RcpspParser::ProcessRcpspLine(const std::string& line) {
         SetNumDeclaredTasks(strtoint32(words[4]) - 2);
         load_status_ = PROJECT_SECTION;
       } else {
-        ReportError(line);
+        return ReportError(line);
       }
       break;
     }
@@ -151,7 +138,7 @@ void RcpspParser::ProcessRcpspLine(const std::string& line) {
         // mmlib files have no info section.
         load_status_ = PRECEDENCE_SECTION;
       } else {
-        ReportError(line);
+        return ReportError(line);
       }
       break;
     }
@@ -167,7 +154,7 @@ void RcpspParser::ProcessRcpspLine(const std::string& line) {
       } else if (words.size() == 2 && words[0] == "PRECEDENCE") {
         load_status_ = PRECEDENCE_SECTION;
       } else {
-        ReportError(line);
+        return ReportError(line);
       }
       break;
     }
@@ -180,8 +167,7 @@ void RcpspParser::ProcessRcpspLine(const std::string& line) {
         recipe_sizes_[task_index] = strtoint32(words[1]);
         const int num_successors = strtoint32(words[2]);
         if (words.size() != 3 + num_successors) {
-          ReportError(line);
-          break;
+          return ReportError(line);
         }
         Task* const task = rcpsp_.add_tasks();
         for (int i = 0; i < num_successors; ++i) {
@@ -191,7 +177,7 @@ void RcpspParser::ProcessRcpspLine(const std::string& line) {
       } else if (words[0] == "REQUESTS/DURATIONS") {
         load_status_ = REQUEST_SECTION;
       } else {
-        ReportError(line);
+        return ReportError(line);
       }
       break;
     }
@@ -204,8 +190,7 @@ void RcpspParser::ProcessRcpspLine(const std::string& line) {
         const int current_recipe = strtoint32(words[1]) - 1;
         CHECK_EQ(current_recipe, rcpsp_.tasks(current_task_).recipes_size());
         if (current_recipe != 0) {
-          ReportError(line);
-          break;
+          return ReportError(line);
         }
         Recipe* const recipe =
             rcpsp_.mutable_tasks(current_task_)->add_recipes();
@@ -235,7 +220,7 @@ void RcpspParser::ProcessRcpspLine(const std::string& line) {
                  (words[0] == "RESOURCE" && words[1] == "AVAILABILITIES")) {
         load_status_ = RESOURCE_SECTION;
       } else {
-        ReportError(line);
+        return ReportError(line);
       }
       break;
     }
@@ -248,7 +233,7 @@ void RcpspParser::ProcessRcpspLine(const std::string& line) {
         }
         load_status_ = PARSING_FINISHED;
       } else {
-        ReportError(line);
+        return ReportError(line);
       }
       break;
     }
@@ -259,28 +244,21 @@ void RcpspParser::ProcessRcpspLine(const std::string& line) {
     case PARSING_FINISHED: {
       break;
     }
-    case ERROR_FOUND: {
-      break;
-    }
   }
+  return absl::OkStatus();
 }
 
-void RcpspParser::ProcessRcpspMaxLine(const std::string& line) {
-  const std::vector<std::string> words =
+absl::Status RcpspParser::ProcessRcpspMaxLine(absl::string_view line) {
+  const std::vector<absl::string_view> words =
       absl::StrSplit(line, absl::ByAnyChar(" :\t[]\r"), absl::SkipEmpty());
 
   switch (load_status_) {
-    case NOT_STARTED: {
-      ReportError(line);
-      break;
-    }
     case HEADER_SECTION: {
       rcpsp_.set_is_rcpsp_max(true);
       if (words.size() == 2) {
         rcpsp_.set_is_consumer_producer(true);
       } else if (words.size() < 4 || strtoint32(words[3]) != 0) {
-        ReportError(line);
-        break;
+        return ReportError(line);
       }
 
       if (words.size() == 5) {
@@ -334,14 +312,12 @@ void RcpspParser::ProcessRcpspMaxLine(const std::string& line) {
     }
     case PRECEDENCE_SECTION: {
       if (words.size() < 3) {
-        ReportError(line);
-        break;
+        return ReportError(line);
       }
 
       const int task_id = strtoint32(words[0]);
       if (task_id != current_task_) {
-        ReportError(line);
-        break;
+        return ReportError(line);
       } else {
         current_task_++;
       }
@@ -400,8 +376,7 @@ void RcpspParser::ProcessRcpspMaxLine(const std::string& line) {
         const int current_recipe = strtoint32(words[1]) - 1;
         CHECK_EQ(current_recipe, rcpsp_.tasks(current_task_).recipes_size());
         if (current_recipe != 0) {
-          ReportError(line);
-          break;
+          return ReportError(line);
         }
         Recipe* const recipe =
             rcpsp_.mutable_tasks(current_task_)->add_recipes();
@@ -422,8 +397,7 @@ void RcpspParser::ProcessRcpspMaxLine(const std::string& line) {
         const int current_recipe = strtoint32(words[1]) - 1;
         CHECK_EQ(current_recipe, rcpsp_.tasks(current_task_).recipes_size());
         if (current_recipe != 0) {
-          ReportError(line);
-          break;
+          return ReportError(line);
         }
         Recipe* const recipe =
             rcpsp_.mutable_tasks(current_task_)->add_recipes();
@@ -470,7 +444,7 @@ void RcpspParser::ProcessRcpspMaxLine(const std::string& line) {
         }
         load_status_ = PARSING_FINISHED;
       } else {
-        ReportError(line);
+        return ReportError(line);
       }
       break;
     }
@@ -481,34 +455,27 @@ void RcpspParser::ProcessRcpspMaxLine(const std::string& line) {
         }
         load_status_ = RESOURCE_SECTION;
       } else {
-        ReportError(line);
+        return ReportError(line);
       }
       break;
     }
     case PARSING_FINISHED: {
       break;
     }
-    case ERROR_FOUND: {
-      break;
-    }
   }
+  return absl::OkStatus();
 }
 
-void RcpspParser::ProcessPattersonLine(const std::string& line) {
-  const std::vector<std::string> words =
+absl::Status RcpspParser::ProcessPattersonLine(absl::string_view line) {
+  const std::vector<absl::string_view> words =
       absl::StrSplit(line, absl::ByAnyChar(" :\t[]\r"), absl::SkipEmpty());
 
-  if (words.empty()) return;
+  if (words.empty()) return absl::OkStatus();
 
   switch (load_status_) {
-    case NOT_STARTED: {
-      ReportError(line);
-      break;
-    }
     case HEADER_SECTION: {
       if (words.size() != 2) {
-        ReportError(line);
-        break;
+        return ReportError(line);
       }
       SetNumDeclaredTasks(strtoint32(words[0]) - 2);  // Remove the 2 sentinels.
 
@@ -544,8 +511,7 @@ void RcpspParser::ProcessPattersonLine(const std::string& line) {
         }
       } else {
         if (words.size() < 2 + rcpsp_.resources_size()) {
-          ReportError(line);
-          break;
+          return ReportError(line);
         }
         CHECK_EQ(current_task_, rcpsp_.tasks_size());
         Task* const task = rcpsp_.add_tasks();
@@ -587,7 +553,7 @@ void RcpspParser::ProcessPattersonLine(const std::string& line) {
         load_status_ = PRECEDENCE_SECTION;
         current_task_ = 0;
       } else {
-        ReportError(line);
+        return ReportError(line);
       }
       break;
     }
@@ -598,10 +564,8 @@ void RcpspParser::ProcessPattersonLine(const std::string& line) {
     case PARSING_FINISHED: {
       break;
     }
-    case ERROR_FOUND: {
-      break;
-    }
   }
+  return absl::OkStatus();
 }
 
 int RcpspParser::strtoint32(absl::string_view word) {

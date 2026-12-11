@@ -19,13 +19,17 @@ set_target_properties(rcpsp_pybind11 PROPERTIES
 if(APPLE)
   set_target_properties(rcpsp_pybind11 PROPERTIES
     SUFFIX ".so"
-    INSTALL_RPATH "@loader_path;@loader_path/../../../${PYTHON_PROJECT}/.libs")
+    INSTALL_RPATH
+      "@loader_path;@loader_path/../../../${PYTHON_PROJECT}/.libs;@loader_path/../../../pybind11_abseil")
 elseif(UNIX)
   set_target_properties(rcpsp_pybind11 PROPERTIES
-    INSTALL_RPATH "$ORIGIN:$ORIGIN/../../../${PYTHON_PROJECT}/.libs")
+    INSTALL_RPATH
+    "$ORIGIN:$ORIGIN/../../../${PYTHON_PROJECT}/.libs:$ORIGIN/../../../pybind11_abseil")
 endif()
 target_link_libraries(rcpsp_pybind11 PRIVATE
   ${PROJECT_NAMESPACE}::ortools
+  pybind11_abseil::absl_casters
+  pybind11_abseil::status_casters
   pybind11_native_proto_caster
   protobuf::libprotobuf)
 

@@ -16,15 +16,18 @@
 #include <sys/types.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/match.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
@@ -43,7 +46,7 @@
 #include "ortools/set_cover/base_types.h"
 #include "ortools/set_cover/set_cover.pb.h"
 #include "ortools/set_cover/set_cover_model.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 
 namespace operations_research {
 
@@ -139,74 +142,52 @@ void WriteSolution(const SetCoverModel& model, const SubsetBoolVector& solution,
   }
 }
 
+namespace {
+
 class SetCoverReader {
  public:
-  explicit SetCoverReader(File* file);
-  absl::string_view GetNextToken();
-  double ParseNextDouble();
-  int64_t ParseNextInteger();
+  explicit SetCoverReader(absl::string_view filename)
+      : line_reader_(OpenOrDie(filename)) {}
+
+  double ParseNextDouble() {
+    double value = 0;
+    CHECK(absl::SimpleAtod(GetNextToken(), &value));
+    return value;
+  }
+
+  int64_t ParseNextInteger() {
+    int64_t value = 0;
+    CHECK(absl::SimpleAtoi(GetNextToken(), &value));
+    return value;
+  }
 
  private:
-  size_t SkipBlanks(size_t pos) const;
-  size_t SkipNonBlanks(size_t pos) const;
-  FileLineIterator line_iter_;
-  absl::string_view line_;
-  int start_pos_;
-  int end_pos_;
+  static LineReader OpenOrDie(absl::string_view filename) {
+    absl::StatusOr<LineReader> reader =
+        LineReader::Open(filename, LineReader::Defaults());
+    CHECK_OK(reader.status());
+    return *std::move(reader);
+  }
+
+  absl::string_view GetNextToken() {
+    while (remaining_line_.empty()) {
+      absl::StatusOr<std::optional<absl::string_view>> next_line =
+          line_reader_.NextLine();
+      CHECK_OK(next_line.status());
+      if (!next_line->has_value()) return {};
+      remaining_line_ = absl::StripLeadingAsciiWhitespace(**next_line);
+    }
+    const std::pair<absl::string_view, absl::string_view> split =
+        absl::StrSplit(remaining_line_,
+                       absl::MaxSplits(absl::ByAsciiWhitespace(), 1));
+    remaining_line_ = absl::StripLeadingAsciiWhitespace(split.second);
+    return split.first;
+  }
+
+  LineReader line_reader_;
+  absl::string_view remaining_line_;
 };
 
-SetCoverReader::SetCoverReader(File* file)
-    : line_iter_(file, FileLineIterator::REMOVE_INLINE_CR |
-                           FileLineIterator::REMOVE_BLANK_LINES),
-      start_pos_(0),
-      end_pos_(0) {
-  line_ = *line_iter_;
-}
-
-size_t SetCoverReader::SkipBlanks(size_t pos) const {
-  const size_t size = line_.size();
-  // As it is expected that the blanks will be spaces, we can skip them faster
-  // by checking for spaces only.
-  for (; pos < size && line_[pos] == ' '; ++pos) {
-  }
-  // We skip all forms of blanks to be on the safe side.
-  for (; pos < size && std::isspace(line_[pos]); ++pos) {
-  }
-  return pos;
-}
-
-size_t SetCoverReader::SkipNonBlanks(size_t pos) const {
-  const size_t size = line_.size();
-  for (; pos < size && !std::isspace(line_[pos]); ++pos) {
-  }
-  return pos;
-}
-
-absl::string_view SetCoverReader::GetNextToken() {
-  const size_t size = line_.size();
-  start_pos_ = SkipBlanks(end_pos_);
-  if (start_pos_ >= size) {
-    ++line_iter_;
-    line_ = *line_iter_;
-    start_pos_ = SkipBlanks(0);
-  }
-  end_pos_ = SkipNonBlanks(start_pos_);
-  return line_.substr(start_pos_, end_pos_ - start_pos_);
-}
-
-double SetCoverReader::ParseNextDouble() {
-  double value = 0;
-  CHECK(absl::SimpleAtod(GetNextToken(), &value));
-  return value;
-}
-
-int64_t SetCoverReader::ParseNextInteger() {
-  int64_t value = 0;
-  CHECK(absl::SimpleAtoi(GetNextToken(), &value));
-  return value;
-}
-
-namespace {
 double Percent(SubsetIndex subset, BaseInt total) {
   return subset.value() == 0 ? 0 : 100.0 * subset.value() / total;
 }
@@ -226,9 +207,8 @@ File* OpenFile(absl::string_view filename) {
 
 std::vector<std::string> GetFileLines(absl::string_view filename) {
   std::vector<std::string> lines;
-  for (absl::string_view line : FileLines(filename)) {
-    lines.emplace_back(line);
-  }
+  CHECK_OK(ForEachLine(
+      filename, [&](absl::string_view line) { lines.emplace_back(line); }));
   return lines;
 }
 
@@ -254,8 +234,7 @@ std::string ReadFileToString(absl::string_view filename) {
 SetCoverModel ReadOrlibScp(absl::string_view filename) {
   CHECK_OK(file::Exists(filename, file::Defaults()));
   SetCoverModel model;
-  File* file(OpenFile(filename));
-  SetCoverReader reader(file);
+  SetCoverReader reader(filename);
   const ElementIndex num_rows(reader.ParseNextInteger());
   const SubsetIndex num_cols(reader.ParseNextInteger());
   model.ResizeNumSubsets(num_cols);
@@ -279,7 +258,6 @@ SetCoverModel ReadOrlibScp(absl::string_view filename) {
   }
   LOG(INFO) << "Read " << model.num_subsets() << " subsets, "
             << model.num_elements() << " elements";
-  file->Close(file::Defaults()).IgnoreError();
   model.CreateSparseRowView();
   return model;
 }
@@ -288,8 +266,7 @@ SetCoverModel ReadOrlibScp(absl::string_view filename) {
 SetCoverModel ReadOrlibRail(absl::string_view filename) {
   CHECK_OK(file::Exists(filename, file::Defaults()));
   SetCoverModel model;
-  File* file(OpenFile(filename));
-  SetCoverReader reader(file);
+  SetCoverReader reader(filename);
   const ElementIndex num_rows(reader.ParseNextInteger());
   const SubsetIndex num_cols(reader.ParseNextInteger());
   model.ResizeNumSubsets(num_cols);
@@ -312,7 +289,6 @@ SetCoverModel ReadOrlibRail(absl::string_view filename) {
   }
   LOG(INFO) << "Read " << model.num_subsets() << " subsets, "
             << model.num_elements() << " elements";
-  file->Close(file::Defaults()).IgnoreError();
   model.CreateSparseRowView();
   return model;
 }
@@ -503,8 +479,7 @@ void WriteSetCoverProto(const SetCoverModel& model, absl::string_view filename,
 SubsetBoolVector ReadSetCoverSolutionText(absl::string_view filename) {
   CHECK_OK(file::Exists(filename, file::Defaults()));
   SubsetBoolVector solution;
-  File* file(OpenFile(filename));
-  SetCoverReader reader(file);
+  SetCoverReader reader(filename);
   const BaseInt num_cols(reader.ParseNextInteger());
   solution.resize(num_cols, false);
   const BaseInt cardinality(reader.ParseNextInteger());
@@ -517,7 +492,6 @@ SubsetBoolVector ReadSetCoverSolutionText(absl::string_view filename) {
     const SubsetIndex subset(raw_subset);
     solution[subset] = true;
   }
-  file->Close(file::Defaults()).IgnoreError();
   return solution;
 }
 
@@ -549,11 +523,9 @@ SubsetBoolVector ReadSetCoverSolutionDat(absl::string_view filename,
     return solution;
   }
   bool cost_read = false;
-  for (const std::string& line : FileLines(filename)) {
-    std::vector<std::string> tokens =
-        absl::StrSplit(line, ' ', absl::SkipEmpty());
-    for (const std::string& token : tokens) {
-      if (token.empty()) continue;
+  CHECK_OK(ForEachLine(filename, [&](absl::string_view line) {
+    for (const absl::string_view token :
+         absl::StrSplit(line, ' ', absl::SkipEmpty())) {
       if (!cost_read) {
         double cost;
         CHECK(absl::SimpleAtod(token, &cost));
@@ -568,7 +540,7 @@ SubsetBoolVector ReadSetCoverSolutionDat(absl::string_view filename,
         solution[SubsetIndex(subset_val)] = true;
       }
     }
-  }
+  }));
   return solution;
 }
 

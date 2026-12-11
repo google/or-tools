@@ -36,6 +36,7 @@
 #include "absl/log/check.h"
 #include "absl/log/globals.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
@@ -44,7 +45,7 @@
 #include "ortools/sat/cp_model.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/model.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 #include "ortools/util/sorted_interval_list.h"
 
 ABSL_FLAG(std::string, input, "", "Input file.");
@@ -93,10 +94,11 @@ class ShiftMinimizationParser {
 
     load_status_ = STARTED;
 
-    for (const std::string& line :
-         FileLines(file_name, FileLineIterator::REMOVE_LINEFEED |
-                                  FileLineIterator::REMOVE_INLINE_CR)) {
-      ProcessLine(line);
+    const absl::Status status = ForEachLine(
+        file_name, [&](absl::string_view line) { ProcessLine(line); });
+    if (!status.ok()) {
+      LOG(ERROR) << "Error reading '" << file_name << "': " << status;
+      return false;
     }
 
     LOG(INFO) << "Read file " << file_name << " with " << declared_num_jobs_
@@ -115,7 +117,7 @@ class ShiftMinimizationParser {
     return result;
   }
 
-  void ProcessLine(const std::string& line) {
+  void ProcessLine(absl::string_view line) {
     if (line.empty() || line[0] == '#') {
       return;
     }

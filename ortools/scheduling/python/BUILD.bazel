@@ -20,6 +20,9 @@ or_pybind_extension(
     visibility = ["//visibility:public"],
     deps = [
         "//ortools/scheduling:rcpsp_parser",
+        "@pybind11_abseil//pybind11_abseil:absl_casters",
+        "@pybind11_abseil//pybind11_abseil:import_status_module",
+        "@pybind11_abseil//pybind11_abseil:status_casters",
         "@pybind11_protobuf//pybind11_protobuf:native_proto_caster",
     ],
 )
@@ -33,5 +36,6 @@ py_test(
         ":rcpsp",
         "//ortools/scheduling:rcpsp_py_pb2",
         "@pip_deps//absl_py",
+        "@pybind11_abseil//pybind11_abseil:status",
     ],
 )

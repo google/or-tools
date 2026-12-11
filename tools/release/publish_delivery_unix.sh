@@ -119,8 +119,10 @@ function publish_java() {
   log "DONE"
 
   if [[ "${OS}" == "Darwin" ]]; then
-    log -n "  Check libortools.dylib..."
-    otool -L temp_java/lib/libortools.dylib | grep -vqz "/Users"
+    log -n "  Check libortools_*.dylib..."
+    for lib in temp_java/lib/libortools_*.dylib; do
+      otool -L "${lib}" | grep -vqz "/Users"
+    done
     log "DONE"
   fi
 

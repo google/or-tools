@@ -32,6 +32,7 @@
 #include "absl/log/check.h"
 #include "absl/log/globals.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
@@ -48,7 +49,7 @@
 #include "ortools/graph/graph.h"
 #include "ortools/graph/min_cost_flow.h"
 #include "ortools/util/file_util.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 #include "ortools/util/stats.h"
 
 ABSL_FLAG(std::string, input, "", "Input file of the problem.");
@@ -114,69 +115,74 @@ bool ConvertDimacsToFlowModel(absl::string_view file,
                               FlowModelProto* flow_model) {
   flow_model->Clear();
   FlowModelProto::ProblemType problem_type;
-  for (const std::string& line : FileLines(file)) {
-    if (line.empty()) continue;
-    if (line[0] == 'p') {
-      if (absl::StartsWith(line, "p min")) {
-        problem_type = FlowModelProto::MIN_COST_FLOW;
-      } else if (absl::StartsWith(line, "p max")) {
-        problem_type = FlowModelProto::MAX_FLOW;
-      } else {
-        LOG(ERROR) << "Unknown dimacs problem format.";
-        return false;
-      }
-      flow_model->set_problem_type(problem_type);
-    }
-    if (line[0] == 'n') {
-      int64_t id;
-      int64_t supply;
-      std::stringstream ss(line.substr(1));
-      switch (problem_type) {
-        case FlowModelProto::MIN_COST_FLOW:
-          ss >> id >> supply;
-          break;
-        case FlowModelProto::MAX_FLOW: {
-          std::string type;
-          ss >> id >> type;
-          supply = (type == "s" ? 1 : -1);
-          break;
+  const absl::Status status =
+      ForEachLine(file, [&](absl::string_view line) -> absl::Status {
+        if (line.empty()) return absl::OkStatus();
+        if (line[0] == 'p') {
+          if (absl::StartsWith(line, "p min")) {
+            problem_type = FlowModelProto::MIN_COST_FLOW;
+          } else if (absl::StartsWith(line, "p max")) {
+            problem_type = FlowModelProto::MAX_FLOW;
+          } else {
+            return absl::InvalidArgumentError("Unknown dimacs problem format.");
+          }
+          flow_model->set_problem_type(problem_type);
         }
-        default:
-          LOG(ERROR) << "Node line before the problem type definition.";
-          return false;
-      }
-      FlowNodeProto* node = flow_model->add_nodes();
-      node->set_id(id - 1);
-      node->set_supply(supply);
-    }
-    if (line[0] == 'a') {
-      int64_t tail;
-      int64_t head;
-      int64_t min_capacity = 0;
-      int64_t max_capacity = 0;
-      int64_t unit_cost = 0;
-      std::stringstream ss(line.substr(1));
-      switch (problem_type) {
-        case FlowModelProto::MIN_COST_FLOW:
-          ss >> tail >> head >> min_capacity >> max_capacity >> unit_cost;
-          break;
-        case FlowModelProto::MAX_FLOW:
-          ss >> tail >> head >> max_capacity;
-          break;
-        default:
-          LOG(ERROR) << "Arc line before the problem type definition.";
-          return false;
-      }
-      FlowArcProto* arc = flow_model->add_arcs();
-      arc->set_tail(tail - 1);
-      arc->set_head(head - 1);
-      arc->set_capacity(max_capacity);
-      arc->set_unit_cost(unit_cost);
-      if (min_capacity != 0) {
-        LOG(ERROR) << "We do not support minimum capacity.";
-        return false;
-      }
-    }
+        if (line[0] == 'n') {
+          int64_t id;
+          int64_t supply;
+          std::stringstream ss(std::string(line.substr(1)));
+          switch (problem_type) {
+            case FlowModelProto::MIN_COST_FLOW:
+              ss >> id >> supply;
+              break;
+            case FlowModelProto::MAX_FLOW: {
+              std::string type;
+              ss >> id >> type;
+              supply = (type == "s" ? 1 : -1);
+              break;
+            }
+            default:
+              return absl::InvalidArgumentError(
+                  "Node line before the problem type definition.");
+          }
+          FlowNodeProto* node = flow_model->add_nodes();
+          node->set_id(id - 1);
+          node->set_supply(supply);
+        }
+        if (line[0] == 'a') {
+          int64_t tail;
+          int64_t head;
+          int64_t min_capacity = 0;
+          int64_t max_capacity = 0;
+          int64_t unit_cost = 0;
+          std::stringstream ss(std::string(line.substr(1)));
+          switch (problem_type) {
+            case FlowModelProto::MIN_COST_FLOW:
+              ss >> tail >> head >> min_capacity >> max_capacity >> unit_cost;
+              break;
+            case FlowModelProto::MAX_FLOW:
+              ss >> tail >> head >> max_capacity;
+              break;
+            default:
+              return absl::InvalidArgumentError(
+                  "Arc line before the problem type definition.");
+          }
+          FlowArcProto* arc = flow_model->add_arcs();
+          arc->set_tail(tail - 1);
+          arc->set_head(head - 1);
+          arc->set_capacity(max_capacity);
+          arc->set_unit_cost(unit_cost);
+          if (min_capacity != 0) {
+            return absl::InvalidArgumentError(
+                "We do not support minimum capacity.");
+          }
+        }
+        return absl::OkStatus();
+      });
+  if (!status.ok()) {
+    LOG(ERROR) << status;
+    return false;
   }
   return true;
 }

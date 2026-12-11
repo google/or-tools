@@ -158,7 +158,6 @@ public class Loader {
             (new AbstractMap.SimpleEntry("ortools_packing", true)),
             (new AbstractMap.SimpleEntry("ortools_routing", true)),
             (new AbstractMap.SimpleEntry("ortools_scheduling", true)),
-            (new AbstractMap.SimpleEntry("ortools", true)),
             (new AbstractMap.SimpleEntry("jniortools", true)));
 
         for (Map.Entry<String, Boolean> dll : dlls) {

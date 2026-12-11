@@ -26,7 +26,7 @@ namespace operations_research {
 /**
  * Simple structure that holds useful C++ flags to setup from non-C++ languages.
  */
-struct OR_INIT_DLL CppFlags {
+struct OR_DLL CppFlags {
   /**
    * @brief Controls the logging level shown on stderr.
    *
@@ -78,7 +78,7 @@ struct OR_INIT_DLL CppFlags {
  *
  * It is meant to be used once at the start of a program.
  */
-class OR_INIT_DLL CppBridge {
+class OR_DLL CppBridge {
  public:
   /**
    * Initialize the C++ logging layer.

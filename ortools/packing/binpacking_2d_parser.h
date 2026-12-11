@@ -14,9 +14,7 @@
 #ifndef ORTOOLS_PACKING_BINPACKING_2D_PARSER_H_
 #define ORTOOLS_PACKING_BINPACKING_2D_PARSER_H_
 
-#include <string>
-#include <vector>
-
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "ortools/packing/multiple_dimensions_bin_packing.pb.h"
 
@@ -44,27 +42,22 @@ namespace packing {
 // Each item must not overlap (in n dimensions) with any other item.
 class BinPacking2dParser {
  public:
-  BinPacking2dParser();
-
-  // Loads the 'instance'th instance of the bin packing problem if the given
-  // file. The instance are 1 based (first is 1).
-  // Only one call to a Load*() function is supported. All the subsequent
-  // calls will do nothing and return false.
-  bool Load2BPFile(absl::string_view file_name, int instance);
-  MultipleDimensionsBinPackingProblem problem() const { return problem_; }
+  // Loads the 'instance'th instance of the bin packing problem in the given
+  // file. The instances are 1-based (first is 1).
+  static absl::StatusOr<MultipleDimensionsBinPackingProblem> Load2BPFile(
+      absl::string_view file_name, int instance);
 
  private:
   enum LoadStatus { NOT_STARTED = 0, INSTANCE_FOUND = 1, PARSING_FINISHED = 2 };
 
-  void ProcessNew2BpLine(const std::string& line, int instance);
+  BinPacking2dParser() = default;
+
+  void ProcessNew2BpLine(absl::string_view line, int instance);
 
   MultipleDimensionsBinPackingProblem problem_;
-  int num_dimensions_;
-
-  // Temporary.
-  LoadStatus load_status_;
-  int num_items_;
-  int instances_seen_;
+  LoadStatus load_status_ = NOT_STARTED;
+  int num_items_ = 0;
+  int instances_seen_ = 0;
 };
 
 }  // namespace packing

@@ -34,9 +34,13 @@ target_include_directories(${NAME} PRIVATE
 target_link_libraries(${NAME} PRIVATE
   ZLIB::ZLIB
   absl::base
+  absl::check
   absl::memory
   absl::source_location
+  absl::status
   absl::status_builder
+  absl::status_macros
+  absl::statusor
   absl::strings
   absl::str_format
   protobuf::libprotobuf
@@ -58,6 +62,7 @@ if(BUILD_CXX_TESTING)
         ${_FILE_NAME}
       LINK_LIBRARIES
         absl::scoped_mock_log
+        absl::status_matchers
         GTest::gtest
         GTest::gtest_main
         GTest::gmock

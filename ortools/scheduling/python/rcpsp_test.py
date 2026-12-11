@@ -15,6 +15,7 @@
 import os
 
 from absl.testing import absltest
+from pybind11_abseil import status
 
 from ortools.scheduling import rcpsp_pb2
 from ortools.scheduling.python import rcpsp
@@ -29,11 +30,13 @@ class RcpspTest(absltest.TestCase):
             filename = f"{test_srcdir}/_main/{data}"
         else:
             filename = f"../../../{data}"
-        parser = rcpsp.RcpspParser()
-        self.assertTrue(parser.parse_file(filename))
-        problem: rcpsp_pb2.RCPSP = parser.problem()
+        problem: rcpsp_pb2.RcpspProblem = rcpsp.parse_file(filename)
         self.assertLen(problem.resources, 4)
         self.assertLen(problem.tasks, 32)
+
+    def testNonExistentFile(self):
+        with self.assertRaises(status.StatusNotOk):
+            rcpsp.parse_file("does_not_exist.sm")
 
 
 if __name__ == "__main__":

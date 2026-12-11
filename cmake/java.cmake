@@ -39,7 +39,7 @@ endif()
 if(UNIX AND NOT APPLE)
   list(APPEND CMAKE_SWIG_FLAGS "-DSWIGWORDSIZE64")
 endif()
-list(APPEND CMAKE_SWIG_FLAGS "-DOR_DLL=" "-DOR_INIT_DLL=" "-DOR_ROUTING_DLL=")
+list(APPEND CMAKE_SWIG_FLAGS "-DOR_DLL=" "-DOR_ROUTING_DLL=")
 
 # Find Java and JNI
 find_package(Java 21 COMPONENTS Development REQUIRED)
@@ -134,8 +134,7 @@ foreach(PROTO_FILE IN LISTS ORTOOLS_JAVA_PROTOS)
 endforeach()
 add_custom_target(Java${PROJECT_NAME}_proto
   DEPENDS
-    ${PROTO_JAVAS}
-    ${PROJECT_NAMESPACE}::ortools)
+    ${PROTO_JAVAS})
 
 # Create the native library
 add_library(jni${JAVA_ARTIFACT} SHARED "")
@@ -317,7 +316,7 @@ set(need_windows_highs_lib "$<AND:${is_windows},$<BOOL:${BUILD_HIGHS}>>")
 set(need_unix_scip_lib "$<AND:${is_not_windows},$<BOOL:${BUILD_SCIP}>>")
 set(need_windows_scip_lib "$<AND:${is_windows},$<BOOL:${BUILD_SCIP}>>")
 
-set(is_ortools_shared "$<STREQUAL:$<TARGET_PROPERTY:ortools,TYPE>,SHARED_LIBRARY>")
+set(is_ortools_shared "$<STREQUAL:$<TARGET_PROPERTY:ortools_core,TYPE>,SHARED_LIBRARY>")
 set(need_unix_ortools_lib "$<AND:${is_not_windows},${is_ortools_shared}>")
 set(need_windows_ortools_lib "$<AND:${is_windows},${is_ortools_shared}>")
 
@@ -490,8 +489,6 @@ add_custom_command(
     $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_routing>>
     $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_scheduling>>
     $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_scheduling>>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools>>
     ${JAVA_RESSOURCES_PATH}/${JAVA_NATIVE_PROJECT}/
 
   COMMAND ${CMAKE_COMMAND} -E copy
@@ -504,6 +501,12 @@ add_custom_command(
     ${JAVA_NATIVE_PROJECT_DIR}/pom.xml
     Java${PROJECT_NAME}_proto
     jni${JAVA_ARTIFACT}
+    ${PROJECT_NAMESPACE}::ortools_proto
+    ${PROJECT_NAMESPACE}::ortools_core
+    ${PROJECT_NAMESPACE}::ortools_math_opt
+    ${PROJECT_NAMESPACE}::ortools_packing
+    ${PROJECT_NAMESPACE}::ortools_routing
+    ${PROJECT_NAMESPACE}::ortools_scheduling
   BYPRODUCTS
     ${JAVA_NATIVE_PROJECT_DIR}/target
   COMMENT "Generate Java native package ${JAVA_NATIVE_PROJECT} (${JAVA_NATIVE_PROJECT_DIR}/timestamp)"
