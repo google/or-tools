@@ -2,7 +2,7 @@
 
 This is the documentation page for the Java wrapper of OR-Tools.
 
-This project aim to explain how you build a Java 1.8 native (for win32-x86-64,
+This project aim to explain how you build a JDK 21 (or later) native (for win32-x86-64,
 linux-x86-64 and darwin-x86-64) maven multiple package using [`mvn`](http://maven.apache.org/)
 and few [POM.xml](http://maven.apache.org/pom.html).
 
@@ -21,7 +21,7 @@ and few [POM.xml](http://maven.apache.org/pom.html).
 
 ## Requirement
 
-You'll need a "Java SDK >= 1.8" and "Maven >= 3.6".
+You'll need a "Java SDK >= 21" and "Maven >= 3.6".
 
 ## Directory Layout
 
