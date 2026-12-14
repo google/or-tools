@@ -138,6 +138,17 @@ void GetBestScalingOfDoublesToInt64(absl::Span<const double> input,
   bool recompute_sum = false;
   bool is_first_value = true;
   const int msb = MostSignificantBitPosition64(max_absolute_sum);
+  // Largest double <= max_absolute_sum, so comparing rounded doubles against it
+  // is exact even when max_absolute_sum > 2^53 (e.g. kint64max / 2).
+  double max_sum_double = static_cast<double>(max_absolute_sum);
+  if (static_cast<uint64_t>(max_sum_double) >
+      static_cast<uint64_t>(max_absolute_sum)) {
+    max_sum_double = std::nextafter(max_sum_double, 0.0);
+  }
+  constexpr int64_t kMaxExactDoubleInt = int64_t{1} << 53;
+  const int64_t max_coeff = std::min(max_absolute_sum, kMaxExactDoubleInt);
+  const int coeff_msb = MostSignificantBitPosition64(max_coeff);
+  const double max_coeff_double = static_cast<double>(max_coeff);
   const int size = input.size();
   for (int i = 0; i < size; ++i) {
     const double x = input[i];
@@ -159,12 +170,25 @@ void GetBestScalingOfDoublesToInt64(absl::Span<const double> input,
     if (candidate >= std::numeric_limits<double>::max_exponent) {
       candidate = std::numeric_limits<double>::max_exponent - 1;
     }
-    if (std::round(FastLdExp(std::abs(c), candidate)) > max_absolute_sum) {
+    if (std::round(FastLdExp(std::abs(c), candidate)) > max_sum_double) {
       --candidate;
     }
     DCHECK_LE(
         std::abs(static_cast<int64_t>(std::round(FastLdExp(c, candidate)))),
         max_absolute_sum);
+    if constexpr (use_bounds) {
+      // Keep every scaled integer coefficient within [-2^53, 2^53] so
+      // int64_t -> double conversion never loses precision.
+      const double abs_x = std::abs(x);
+      int coeff_candidate = coeff_msb - FastILogB(abs_x);
+      if (coeff_candidate >= std::numeric_limits<double>::max_exponent) {
+        coeff_candidate = std::numeric_limits<double>::max_exponent - 1;
+      }
+      if (std::round(FastLdExp(abs_x, coeff_candidate)) > max_coeff_double) {
+        --coeff_candidate;
+      }
+      candidate = std::min(candidate, coeff_candidate);
+    }
 
     // Update factor_exponent which is the min of all the candidates.
     if (is_first_value || candidate < factor_exponent) {
