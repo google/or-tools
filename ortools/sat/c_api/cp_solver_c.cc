@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <limits>
+#include <string>
 
 #include "absl/log/check.h"
 #include "ortools/sat/cp_model.pb.h"
@@ -23,6 +24,7 @@
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/util.h"
+#include "ortools/util/logging.h"
 
 namespace operations_research::sat {
 namespace {
@@ -56,6 +58,22 @@ void SolveCpDestroyEnv(void* const cenv) {
 
 void SolveCpStopSearch(void* cenv) {
   static_cast<operations_research::sat::CpSatEnv*>(cenv)->StopSearch();
+}
+
+void SolveCpSetLogCallback(void* cenv, SolveCpLogCallback callback,
+                           void* user_data) {
+  operations_research::sat::CpSatEnv* env =
+      static_cast<operations_research::sat::CpSatEnv*>(cenv);
+  operations_research::SolverLogger* logger =
+      env->model.GetOrCreate<operations_research::SolverLogger>();
+  logger->ClearInfoLoggingCallbacks();
+  if (callback == nullptr) return;
+  logger->AddInfoLoggingCallback(
+      [callback, user_data](const std::string& message) {
+        const size_t size = message.size();
+        CHECK_LE(size, std::numeric_limits<int>::max());
+        callback(user_data, message.data(), static_cast<int>(size));
+      });
 }
 
 void SolveCpInterruptible(void* const cenv, const void* creq, int creq_len,

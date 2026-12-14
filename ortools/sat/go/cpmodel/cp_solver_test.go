@@ -14,6 +14,7 @@
 package cpmodel
 
 import (
+	"context"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -271,5 +272,65 @@ func TestCpSolver_SolveInterruptible_BadParameters(t *testing.T) {
 	got := res.GetStatus()
 	if want != got {
 		t.Errorf("SolveCpModelInterruptibleWithParameters() returned status = %v, want %v", got, want)
+	}
+}
+
+func TestCpSolver_SolveWithOptions_LogCallback(t *testing.T) {
+	model := NewCpModelBuilder()
+	x := model.NewIntVar(0, 5)
+	y := model.NewIntVar(0, 5)
+	model.AddAllDifferent(x, y)
+	model.Maximize(NewLinearExpr().AddTerm(x, 5).AddTerm(y, 6))
+	params := &sppb.SatParameters{
+		LogSearchProgress: proto.Bool(true),
+		LogToStdout:       proto.Bool(false),
+	}
+
+	m, err := model.Model()
+	if err != nil {
+		t.Fatalf("Model() returned with unexpected error %v", err)
+	}
+
+	var logs []string
+	res, err := SolveCpModelWithOptions(context.Background(), m, params, SolveOptions{
+		LogCallback: func(msg string) {
+			logs = append(logs, msg)
+		},
+	})
+	if err != nil {
+		t.Fatalf("SolveCpModelWithOptions() returned unexpected err: %v", err)
+	}
+	if got, want := res.GetStatus(), cmpb.CpSolverStatus_OPTIMAL; got != want {
+		t.Errorf("SolveCpModelWithOptions() returned status = %v, want %v", got, want)
+	}
+	if len(logs) == 0 {
+		t.Errorf("SolveCpModelWithOptions() delivered 0 log lines to LogCallback, want > 0")
+	}
+}
+
+func TestCpSolver_SolveWithOptions_CancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	model := NewCpModelBuilder()
+	x := model.NewIntVar(0, 5)
+	y := model.NewIntVar(0, 5)
+	model.AddAllDifferent(x, y)
+	model.Maximize(NewLinearExpr().AddTerm(x, 5).AddTerm(y, 6))
+	params := &sppb.SatParameters{
+		MaxTimeInSeconds: proto.Float64(10),
+	}
+
+	m, err := model.Model()
+	if err != nil {
+		t.Fatalf("Model() returned with unexpected error %v", err)
+	}
+
+	res, err := SolveCpModelWithOptions(ctx, m, params, SolveOptions{})
+	if err != nil {
+		t.Fatalf("SolveCpModelWithOptions() returned unexpected err: %v", err)
+	}
+	if got, want := res.GetStatus(), cmpb.CpSolverStatus_UNKNOWN; got != want {
+		t.Errorf("SolveCpModelWithOptions() returned status = %v, want %v", got, want)
 	}
 }
