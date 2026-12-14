@@ -20,16 +20,12 @@
 #include "google/protobuf/text_format.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
-#include "ortools/base/path.h"
 #include "ortools/graph/flow_problem.pb.h"
+#include "ortools/util/data_path_resolver.h"
 #include "ortools/util/file_util.h"
 
 namespace operations_research {
 namespace {
-
-#if not defined(ROOT_DIR)
-#define ROOT_DIR "_main/"
-#endif
 
 TEST(SimpleMaxFlowTest, EmptyWithValidSourceAndSink) {
   SimpleMaxFlow max_flow;
@@ -173,9 +169,8 @@ TEST(SimpleMaxFlowTest, CreateFlowModelProto) {
 TEST(SimpleMaxFlowTest, ProblematicProblemWithMaxCapacity) {
   ASSERT_OK_AND_ASSIGN(
       FlowModelProto model,
-      ReadFileToProto<FlowModelProto>(file::JoinPathRespectAbsolute(
-          ::testing::SrcDir(),
-          ROOT_DIR "ortools/graph/testdata/max_flow_test1.pb.txt")));
+      ReadFileToProto<FlowModelProto>(ortools::GetDataDependencyFilepath(
+          "ortools/graph/testdata/max_flow_test1.pb.txt")));
   SimpleMaxFlow solver;
   EXPECT_EQ(SimpleMaxFlow::OPTIMAL, LoadAndSolveFlowModel(model, &solver));
   EXPECT_EQ(10290243, solver.OptimalFlow());
