@@ -15,8 +15,8 @@
 #define ORTOOLS_SAT_OPB_READER_H_
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -26,7 +26,11 @@
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
@@ -34,7 +38,7 @@
 #include "ortools/base/types.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_utils.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 
 namespace operations_research {
 namespace sat {
@@ -44,63 +48,64 @@ namespace sat {
 //   http://www.cril.univ-artois.fr/PB24/format.pdf
 class OpbReader {
  public:
-  OpbReader() = default;
-  // This type is neither copyable nor movable.
-  OpbReader(const OpbReader&) = delete;
-  OpbReader& operator=(const OpbReader&) = delete;
-
-  // Returns the number of variables in the problem.
-  int num_variables() const { return num_variables_; }
-
-  // Returns true if the model is supported. A model is not supported if it
-  // contains an integer that does not fit in int64_t.
-  bool model_is_supported() const { return model_is_supported_; }
-
-  // Loads the given opb filename into the given problem.
-  // Returns true on success.
-  [[nodiscard]] bool LoadAndValidate(const std::string& filename,
-                                     CpModelProto* model) {
+  // Loads and validates the given opb file into `model`, returning the number
+  // of original variables in the problem on success.
+  // Returns absl::UnimplementedError if the model contains an integer that does
+  // not fit in int64_t, absl::InvalidArgumentError if the file is empty or
+  // fails validation, or the underlying I/O error status on read failure.
+  static absl::StatusOr<int> LoadAndValidate(absl::string_view filename,
+                                             CpModelProto* model) {
+    CHECK(model != nullptr);
     model->Clear();
-    model->set_name(ExtractProblemName(filename));
 
-    num_variables_ = 0;
+    OpbReader reader;
     int num_lines = 0;
-    model_is_supported_ = true;
 
     // Read constraints line by line (1 constraint per line).
     // We process into a temporary structure to support non-linear constraints
     // and weighted constraints.
-    for (const std::string& line : FileLines(filename)) {
+    ABSL_RETURN_IF_ERROR(ForEachLine(filename, [&](absl::string_view line) {
       ++num_lines;
-      ProcessNewLine(line);
+      reader.ProcessNewLine(line);
 
       // Check if the model is supported. It is not supported if one constant
       // contains an integer that does not fit in an int64_t.
-      if (!model_is_supported_) return false;
+      return reader.model_is_supported_ ? LineReader::kContinue
+                                        : LineReader::kStop;
+    }));
+    if (!reader.model_is_supported_) {
+      return absl::UnimplementedError(absl::StrCat(
+          "File '", filename, "' contains an integer outside int64_t range."));
     }
     if (num_lines == 0) {
-      LOG(ERROR) << "File '" << filename << "' is empty or can't be read.";
-      return false;
+      return absl::InvalidArgumentError(
+          absl::StrCat("File '", filename, "' is empty."));
     }
 
     LOG(INFO) << "Read " << num_lines << " lines from " << filename;
-    LOG(INFO) << "#variables: " << num_variables_;
-    LOG(INFO) << "#constraints: " << constraints_.size();
-    LOG(INFO) << "#objective: " << objective_.size();
-    if (top_cost_.has_value()) LOG(INFO) << "top_cost: " << top_cost_.value();
-
-    const std::string error_message = ValidateModel();
-    if (!error_message.empty()) {
-      LOG(ERROR) << "Error while trying to parse '" << filename
-                 << "': " << error_message;
-      return false;
+    LOG(INFO) << "#variables: " << reader.num_variables_;
+    LOG(INFO) << "#constraints: " << reader.constraints_.size();
+    LOG(INFO) << "#objective: " << reader.objective_.size();
+    if (reader.top_cost_.has_value()) {
+      LOG(INFO) << "top_cost: " << reader.top_cost_.value();
     }
 
-    BuildModel(model);
-    return true;
+    const std::string error_message = reader.ValidateModel();
+    if (!error_message.empty()) {
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Error while trying to parse '", filename, "': ", error_message));
+    }
+
+    model->set_name(ExtractProblemName(filename));
+    reader.BuildModel(model);
+    return reader.num_variables_;
   }
 
  private:
+  OpbReader() = default;
+  OpbReader(const OpbReader&) = delete;
+  OpbReader& operator=(const OpbReader&) = delete;
+
   // A term is coeff * Product(literals).
   // Note that it is okay to have duplicate literals here, we will just merge
   // them. Having a literal and its negation will always result in a product of
@@ -125,14 +130,14 @@ class OpbReader {
 
   // Since the problem name is not stored in the opb format, we infer it from
   // the file name.
-  static std::string ExtractProblemName(const std::string& filename) {
-    const int found = filename.find_last_of('/');
-    const std::string problem_name =
-        found != std::string::npos ? filename.substr(found + 1) : filename;
-    return problem_name;
+  static std::string ExtractProblemName(absl::string_view filename) {
+    const size_t found = filename.find_last_of('/');
+    return std::string(found != absl::string_view::npos
+                           ? filename.substr(found + 1)
+                           : filename);
   }
 
-  void ProcessNewLine(const std::string& line) {
+  void ProcessNewLine(absl::string_view line) {
     const std::vector<std::string> words =
         absl::StrSplit(line, absl::ByAnyChar(" ;"), absl::SkipEmpty());
     if (words.empty() || words[0].empty() || words[0][0] == '*') return;
@@ -375,7 +380,7 @@ class OpbReader {
     }
   }
 
-  int num_variables_;
+  int num_variables_ = 0;
   std::vector<PbTerm> objective_;
   std::vector<PbConstraint> constraints_;
   absl::flat_hash_map<absl::Span<const int>, int> product_to_var_;

@@ -123,7 +123,15 @@ void GateCongruenceClosure::EarlyGateDetection() {
   // Allow to fill old_truth_tables_bitset_ with tight values.
   // Note that this changes dtime and the solver behavior.
   StructureExtraction(logger);
-  tmp_binary_clauses_.clear();
+  ReleaseGatesMemory();
+}
+
+void GateCongruenceClosure::ReleaseGatesMemory() {
+  gtl::STLClearObject(&gates_target_);
+  gtl::STLClearObject(&gates_type_);
+  gates_inputs_ = {};
+  gates_clauses_ = {};
+  gtl::STLClearObject(&tmp_binary_clauses_);
   if (lrat_proof_handler_ != nullptr) {
     lrat_proof_handler_->DeleteTemporaryBinaryClauses();
   }
@@ -444,6 +452,7 @@ void GateCongruenceClosure::ExtractAndGatesAndFillShortTruthTables(
     }
     outer_timer.Advance(num_short_clauses);
   }
+  gtl::STLClearObject(&ids5_);
 
   logger.AddCounter("and_gates", gates_inputs_.size());
 }
@@ -675,6 +684,8 @@ void GateCongruenceClosure::ExtractShortGates(ScopedTimeLogger& logger) {
         tmp_ids_, tmp_clauses_,
         /*minimum_num_nodes=*/truth_tables_bitset_.size());
     CHECK_EQ(truth_tables_bitset_.size(), truth_tables_clauses_.size());
+    gtl::STLClearObject(&tmp_ids_);
+    gtl::STLClearObject(&tmp_clauses_);
   }
 
   // This is used to combine two 3 arity tables into one 4 arity one if they
@@ -1334,6 +1345,29 @@ void GateCongruenceClosure::StructureExtraction(ScopedTimeLogger& logger) {
   ExtractAndGatesAndFillShortTruthTables(logger);
   ExtractShortGates(logger);
 
+  // Release temporary extraction structures that are not needed after
+  // StructureExtraction(). Only size-3 truth tables are reused by
+  // ProcessPreviousTruthTables() on subsequent rounds.
+  if (truth_tables_inputs_.size() > ids3_.size()) {
+    const int num_size3 = ids3_.size();
+    CompactVectorVector<TruthTableId, BooleanVariable> size3_inputs;
+    util_intops::StrongVector<TruthTableId, SmallBitset> size3_bitsets;
+    size3_inputs.reserve(num_size3, 3 * num_size3);
+    size3_bitsets.reserve(num_size3);
+    for (TruthTableId i(0); i < truth_tables_inputs_.size(); ++i) {
+      if (truth_tables_inputs_[i].size() != 3) continue;
+      size3_inputs.Add(truth_tables_inputs_[i]);
+      size3_bitsets.push_back(truth_tables_bitset_[i]);
+    }
+    truth_tables_inputs_ = std::move(size3_inputs);
+    truth_tables_bitset_ = std::move(size3_bitsets);
+  }
+  gtl::STLClearObject(&ids2_);
+  gtl::STLClearObject(&ids3_);
+  gtl::STLClearObject(&ids4_);
+  truth_tables_clauses_ = {};
+  gtl::STLClearObject(&old_truth_tables_bitset_);
+
   // All vectors have the same size.
   // Except gates_clauses_ which is only filled if we need proof.
   CHECK_EQ(gates_target_.size(), gates_type_.size());
@@ -1356,14 +1390,9 @@ bool GateCongruenceClosure::DoOneRound(bool log_info) {
                           /*work_limit=*/12.0);
   logger.OverrideLogging(log_info || VLOG_IS_ON(2));
 
-  // Let's release the memory on exit.
+  // Release temporary gate and clause memory on exit.
   CHECK(tmp_binary_clauses_.empty());
-  absl::Cleanup binary_cleanup = [this] {
-    tmp_binary_clauses_.clear();
-    if (lrat_proof_handler_ != nullptr) {
-      lrat_proof_handler_->DeleteTemporaryBinaryClauses();
-    }
-  };
+  absl::Cleanup gates_cleanup = [this] { ReleaseGatesMemory(); };
 
   const int num_variables(sat_solver_->NumVariables());
   const int num_literals(num_variables * 2);
@@ -1906,7 +1935,6 @@ void GateCongruenceClosure::ExploitCircuitStructure(
                                                            false);
   util_intops::StrongVector<BooleanVariable, bool> is_defined(num_variables,
                                                               false);
-  int num_defining_gates = 0;
   for (BooleanVariable var(0); var < num_variables; ++var) {
     if (defining_id[var] < 0) continue;
 
@@ -1915,7 +1943,6 @@ void GateCongruenceClosure::ExploitCircuitStructure(
     const Literal a = get_rep(gates_inputs_[id][0]);
     const Literal b = get_rep(gates_inputs_[id][1]);
 
-    ++num_defining_gates;
     is_used[a.Variable()] = true;
     is_used[b.Variable()] = true;
     is_defined[target.Variable()] = true;

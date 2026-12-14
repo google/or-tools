@@ -27,9 +27,9 @@ set(ORTOOLS_CPP_PROTOS_CORE
   ortools/sat/cp_model.proto
   ortools/sat/lrat.proto
   ortools/sat/mip_model.proto
+  ortools/sat/presolve/solution_crush.proto
   ortools/sat/routes_support_graph.proto
   ortools/sat/sat_parameters.proto
-  ortools/sat/solution_crush.proto
   ortools/set_cover/capacity.proto
   ortools/set_cover/set_cover.proto
   ortools/util/optional_boolean.proto
@@ -137,9 +137,9 @@ set(ORTOOLS_PYTHON_PROTOS_CORE
   ortools/sat/cp_model.proto
   ortools/sat/lrat.proto
   ortools/sat/mip_model.proto
+  ortools/sat/presolve/solution_crush.proto
   ortools/sat/routes_support_graph.proto
   ortools/sat/sat_parameters.proto
-  ortools/sat/solution_crush.proto
   ortools/set_cover/capacity.proto
   ortools/set_cover/set_cover.proto
   ortools/util/optional_boolean.proto
@@ -292,9 +292,9 @@ set(ORTOOLS_DOTNET_PROTOS_CORE
   ortools/sat/cp_model.proto
   ortools/sat/lrat.proto
   ortools/sat/mip_model.proto
+  ortools/sat/presolve/solution_crush.proto
   ortools/sat/routes_support_graph.proto
   ortools/sat/sat_parameters.proto
-  ortools/sat/solution_crush.proto
   ortools/util/optional_boolean.proto
   ortools/util/status.proto
 )

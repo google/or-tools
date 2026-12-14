@@ -95,11 +95,10 @@ struct IntervalAffine {
 bool IsBarrierIntervalCandidate(int interval_idx,
                                 absl::Span<const int> resource_interval_indices,
                                 const CpModelProto& model_proto) {
-  if (interval_idx < 0 || interval_idx >= model_proto.constraints_size()) {
-    return false;
-  }
+  DCHECK_GE(interval_idx, 0);
+  DCHECK_LT(interval_idx, model_proto.constraints_size());
   const auto& ct = model_proto.constraints(interval_idx);
-  if (ct.constraint_case() != ConstraintProto::kInterval) return false;
+  DCHECK_EQ(ct.constraint_case(), ConstraintProto::kInterval);
   const auto& interval = ct.interval();
 
   // Must be unconditional.
@@ -117,52 +116,25 @@ bool IsBarrierIntervalCandidate(int interval_idx,
   const int64_t size_min = GetAffineExprMin(size, model_proto);
   const int64_t size_max = GetAffineExprMax(size, model_proto);
 
-  // Check condition (b): start is >= all other intervals' end_max.
-  bool condition_b = true;
+  int64_t max_other_end_max = kint64min;
   for (int other_idx : resource_interval_indices) {
     if (other_idx == interval_idx) continue;
-    if (other_idx < 0 || other_idx >= model_proto.constraints_size()) {
-      condition_b = false;
-      break;
-    }
+    DCHECK_GE(other_idx, 0);
+    DCHECK_LT(other_idx, model_proto.constraints_size());
     const auto& other_ct = model_proto.constraints(other_idx);
-    if (other_ct.constraint_case() != ConstraintProto::kInterval) {
-      condition_b = false;
-      break;
-    }
+    DCHECK_EQ(other_ct.constraint_case(), ConstraintProto::kInterval);
     const AffineExpr other_end = GetAffineExpr(other_ct.interval().end());
-    if (start_min < GetAffineExprMax(other_end, model_proto)) {
-      condition_b = false;
-      break;
-    }
+    max_other_end_max =
+        std::max(max_other_end_max, GetAffineExprMax(other_end, model_proto));
   }
-  if (condition_b) return true;
 
-  // Check condition (a): fixed end at horizon, variable size, and end_min >=
+  // Condition (b): start is >= all other intervals' end_max.
+  if (start_min >= max_other_end_max) return true;
+
+  // Condition (a): fixed end at horizon, variable size, and end_min >=
   // all other end_max.
-  if (end_min == end_max && size_min < size_max) {
-    bool condition_a = true;
-    for (int other_idx : resource_interval_indices) {
-      if (other_idx == interval_idx) continue;
-      if (other_idx < 0 || other_idx >= model_proto.constraints_size()) {
-        condition_a = false;
-        break;
-      }
-      const auto& other_ct = model_proto.constraints(other_idx);
-      if (other_ct.constraint_case() != ConstraintProto::kInterval) {
-        condition_a = false;
-        break;
-      }
-      const AffineExpr other_end = GetAffineExpr(other_ct.interval().end());
-      if (end_min < GetAffineExprMax(other_end, model_proto)) {
-        condition_a = false;
-        break;
-      }
-    }
-    if (condition_a) return true;
-  }
-
-  return false;
+  return end_min == end_max && size_min < size_max &&
+         end_min >= max_other_end_max;
 }
 
 // Detects when the makespan is modeled as a physical "barrier" interval at the

@@ -20,6 +20,7 @@
 #include <limits>
 #include <numeric>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1550,6 +1551,120 @@ double ComputeFloatObjectiveValue(const FloatObjectiveProto& proto,
     sum.AddProd(proto.coeffs(i), solution[proto.vars(i)]);
   }
   return proto.maximize() ? sum.TightLowerBound() : sum.TightUpperBound();
+}
+
+bool CanonicalizeGraphArcsAndNodes(
+    google::protobuf::RepeatedField<int32_t>* tails,
+    google::protobuf::RepeatedField<int32_t>* heads,
+    google::protobuf::RepeatedField<int32_t>* literals,
+    bool keep_node_zero_index, int true_lit,
+    absl::flat_hash_map<int, int>* old_node_index_to_new) {
+  const int num_arcs = literals->size();
+  DCHECK_EQ(tails->size(), num_arcs);
+  DCHECK_EQ(heads->size(), num_arcs);
+  if (num_arcs <= 1) return false;
+
+  using Arc = std::tuple<int, int, int>;  // (lit, tail, head).
+  constexpr int kUnmapped = std::numeric_limits<int>::max();
+
+  std::vector<Arc> arcs;
+  arcs.reserve(num_arcs);
+  for (int i = 0; i < num_arcs; ++i) {
+    arcs.emplace_back((*literals)[i], (*tails)[i], (*heads)[i]);
+  }
+  absl::c_sort(arcs);
+
+  absl::flat_hash_map<int, int> old_to_new;
+  old_to_new.reserve(num_arcs);
+  int next_node = 0;
+  if (keep_node_zero_index) {
+    old_to_new[0] = 0;
+    next_node = 1;
+  }
+  const auto get_new_node = [&](int old_node) {
+    const auto [it, inserted] = old_to_new.try_emplace(old_node, next_node);
+    if (inserted) ++next_node;
+    return it->second;
+  };
+  const auto mapped_or_max = [&](int old_node) {
+    const auto it = old_to_new.find(old_node);
+    return it == old_to_new.end() ? kUnmapped : it->second;
+  };
+
+  // Pass 1: Assign node IDs from arcs with unique non-fixed literals, whose
+  // order is independent of the original node numbering.
+  std::vector<int> remaining_indices;
+  for (int i = 0; i < num_arcs; ++i) {
+    const int lit = std::get<0>(arcs[i]);
+    const bool is_unique =
+        lit != true_lit && (i == 0 || std::get<0>(arcs[i - 1]) != lit) &&
+        (i + 1 == num_arcs || std::get<0>(arcs[i + 1]) != lit);
+    if (is_unique) {
+      get_new_node(std::get<1>(arcs[i]));
+      get_new_node(std::get<2>(arcs[i]));
+    } else {
+      remaining_indices.push_back(i);
+    }
+  }
+
+  // Pass 2: Iteratively propagate node IDs wave-by-wave across remaining
+  // (duplicate or fixed-true) arcs adjacent to already-mapped nodes, ordered by
+  // `(lit, mapped_or_max(tail), mapped_or_max(head))` so tie-breaking depends
+  // only on already-canonicalized node IDs.
+  while (!remaining_indices.empty()) {
+    const int mapped_before = next_node;
+    absl::c_sort(remaining_indices, [&](int a, int b) {
+      const auto& [la, ta, ha] = arcs[a];
+      const auto& [lb, tb, hb] = arcs[b];
+      return std::make_tuple(la, mapped_or_max(ta), mapped_or_max(ha), ta, ha) <
+             std::make_tuple(lb, mapped_or_max(tb), mapped_or_max(hb), tb, hb);
+    });
+    int new_size = 0;
+    bool assigned_any = false;
+    for (const int idx : remaining_indices) {
+      const auto& [lit, tail, head] = arcs[idx];
+      const int mapped_tail = mapped_or_max(tail);
+      const int mapped_head = mapped_or_max(head);
+      if (mapped_tail < mapped_before && mapped_head < mapped_before) {
+        continue;
+      }
+      if (mapped_tail < mapped_before || mapped_head < mapped_before) {
+        get_new_node(tail);
+        get_new_node(head);
+        assigned_any = true;
+        continue;
+      }
+      remaining_indices[new_size++] = idx;
+    }
+    remaining_indices.resize(new_size);
+    if (!assigned_any && !remaining_indices.empty()) {
+      // Only completely unmapped components remain; seed one arc and repeat.
+      const auto& [lit, tail, head] = arcs[remaining_indices[0]];
+      get_new_node(tail);
+      get_new_node(head);
+    }
+  }
+
+  for (auto& [lit, tail, head] : arcs) {
+    tail = old_to_new[tail];
+    head = old_to_new[head];
+  }
+  absl::c_sort(arcs);
+
+  bool modified = false;
+  for (int i = 0; i < num_arcs; ++i) {
+    const auto [lit, tail, head] = arcs[i];
+    if ((*tails)[i] != tail || (*heads)[i] != head || (*literals)[i] != lit) {
+      (*tails)[i] = tail;
+      (*heads)[i] = head;
+      (*literals)[i] = lit;
+      modified = true;
+    }
+  }
+  if (old_node_index_to_new != nullptr) {
+    *old_node_index_to_new = std::move(old_to_new);
+  }
+  return modified;
 }
 
 }  // namespace sat

@@ -50,7 +50,6 @@
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_loader.h"
 #include "ortools/sat/cp_model_mapping.h"
-#include "ortools/sat/cp_model_postsolve.h"
 #include "ortools/sat/cp_model_search.h"
 #include "ortools/sat/cp_model_solver_logging.h"
 #include "ortools/sat/cp_model_utils.h"
@@ -75,6 +74,7 @@
 #include "ortools/sat/model.h"
 #include "ortools/sat/optimization.h"
 #include "ortools/sat/precedences.h"
+#include "ortools/sat/presolve/cp_model_postsolve.h"
 #include "ortools/sat/probing.h"
 #include "ortools/sat/sat_clause.h"
 #include "ortools/sat/sat_literal.h"
@@ -791,6 +791,19 @@ void RegisterLinear2BoundsImport(SharedLinear2Bounds* shared_linear2_bounds,
   auto* sat_solver = model->GetOrCreate<SatSolver>();
   const int import_id =
       shared_linear2_bounds->RegisterNewImportId(model->Name());
+
+  // Unregisters the import id when the model of this worker is destroyed (e.g.
+  // when it is done), so that the shared repository can forget the updates
+  // read by all the other importers.
+  struct ImportIdUnregisterer {
+    ~ImportIdUnregisterer() {
+      shared_linear2_bounds->UnregisterImportId(import_id);
+    }
+    SharedLinear2Bounds* const shared_linear2_bounds;
+    const int import_id;
+  };
+  model->TakeOwnership(
+      new ImportIdUnregisterer{shared_linear2_bounds, import_id});
   const auto& import_function = [import_id, shared_linear2_bounds, root_linear2,
                                  cp_model_mapping, sat_solver, model]() {
     const auto new_bounds =
@@ -875,10 +888,8 @@ void RegisterObjectiveBoundsImport(
   auto* integer_trail = model->GetOrCreate<IntegerTrail>();
   auto* objective = model->GetOrCreate<ObjectiveDefinition>();
   const std::string name = model->Name();
-  DebugSolution* debug_sol = model->GetOrCreate<DebugSolution>();
   const auto import_objective_bounds = [name = name, solver, integer_trail,
-                                        objective, shared_response_manager,
-                                        debug_sol]() {
+                                        objective, shared_response_manager]() {
     if (solver->AssumptionLevel() != 0) return true;
     bool tighter_bounds = false;
 
@@ -1387,6 +1398,15 @@ void LoadCpModel(const CpModelProto& model_proto, Model* model) {
     if (!sat_solver->FinishPropagation()) return unsat();
   }
 
+  // When linearization_level == 0 and no element encoding candidates exist,
+  // no remaining pass or search phase reads ImpliedBounds.
+  if (parameters.linearization_level() == 0) {
+    auto* implied_bounds = model->GetOrCreate<ImpliedBounds>();
+    if (!implied_bounds->IsCollectingImpliedValues()) {
+      implied_bounds->ClearAndDisable();
+    }
+  }
+
   if (parameters.use_sat_inprocessing()) {
     if (parameters.inprocessing_detect_and_sweep_circuit()) {
       auto solve_cp_model_callback = [worker_time_limit =
@@ -1448,6 +1468,12 @@ void LoadCpModel(const CpModelProto& model_proto, Model* model) {
 
   // Note that it is important to do that after the probing.
   ExtractElementEncoding(model_proto, model);
+
+  // After element encoding extraction, only LP linearization and cuts consume
+  // ImpliedBounds, so release and disable it when linearization_level == 0.
+  if (parameters.linearization_level() == 0) {
+    model->GetOrCreate<ImpliedBounds>()->ClearAndDisable();
+  }
 
   // Compute decomposed energies on demands helper.
   IntervalsRepository* repository = model->Mutable<IntervalsRepository>();

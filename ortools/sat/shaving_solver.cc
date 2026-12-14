@@ -32,14 +32,14 @@
 #include "google/protobuf/arena.h"
 #include "ortools/base/macros/buildenv.h"
 #include "ortools/graph/connected_components.h"
-#include "ortools/sat/cp_model_copy.h"
 #include "ortools/sat/cp_model_lns.h"
-#include "ortools/sat/cp_model_presolve.h"
 #include "ortools/sat/cp_model_solver_helpers.h"
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/model.h"
-#include "ortools/sat/presolve_context.h"
+#include "ortools/sat/presolve/cp_model_copy.h"
+#include "ortools/sat/presolve/cp_model_presolve.h"
+#include "ortools/sat/presolve/presolve_context.h"
 #include "ortools/sat/subsolver.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/sat/util.h"
@@ -105,16 +105,21 @@ std::function<void()> ObjectiveShavingSolver::GenerateTask(int64_t task_id) {
     absl::MutexLock mutex_lock(mutex_);
     task_in_flight_ = false;
     if (local_model_ != nullptr) {
-      const double dtime =
+      // The shared time limit is only advanced in Synchronize() so that, in
+      // interleaved search, the floating-point sum does not depend on the
+      // completion order of the tasks of a batch.
+      dtime_since_last_sync_ +=
           local_model_->GetOrCreate<TimeLimit>()->GetElapsedDeterministicTime();
-      AddTaskDeterministicDuration(dtime);
-      shared_->time_limit->AdvanceDeterministicTime(dtime);
     }
   };
 }
 
 void ObjectiveShavingSolver::Synchronize() {
   absl::MutexLock mutex_lock(mutex_);
+  AddTaskDeterministicDuration(dtime_since_last_sync_);
+  shared_->time_limit->AdvanceDeterministicTime(dtime_since_last_sync_);
+  dtime_since_last_sync_ = 0.0;
+
   if (!task_in_flight_) return;
 
   // We are just waiting for the inner code to check the time limit or
@@ -385,15 +390,21 @@ std::function<void()> VariablesShavingSolver::GenerateTask(int64_t task_id) {
     }
 
     absl::MutexLock mutex_lock(mutex_);
-    const double dtime =
-        local_sat_model.GetOrCreate<TimeLimit>()->GetElapsedDeterministicTime();
-    AddTaskDeterministicDuration(dtime);
-    shared_->time_limit->AdvanceDeterministicTime(dtime);
+    dtime_since_last_sync_.Add(local_sat_model.GetOrCreate<TimeLimit>()
+                                   ->GetElapsedDeterministicTime());
   };
 }
 
 void VariablesShavingSolver::Synchronize() {
   absl::MutexLock mutex_lock(mutex_);
+
+  // Several tasks can run in the same batch, so we use an exact sum to make
+  // the result independent of their completion order.
+  const double dtime = dtime_since_last_sync_.TightLowerBound();
+  dtime_since_last_sync_.Clear();
+  AddTaskDeterministicDuration(dtime);
+  shared_->time_limit->AdvanceDeterministicTime(dtime);
+
   // We are just waiting for the inner code to check the time limit or
   // to return nicely.
   if (stop_current_chunk_) return;

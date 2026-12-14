@@ -660,6 +660,8 @@ bool CoreBasedOptimizer::CoverOptimization() {
   });
 
   for (const ObjectiveTerm& term : terms_) {
+    if (stop_ || time_limit_->LimitReached()) break;
+
     // We currently skip the initial objective terms as there could be many
     // of them. TODO(user): provide an option to cover-optimize them? I
     // fear that this will slow down the solver too much though.
@@ -1609,7 +1611,9 @@ SatSolver::Status CoreBasedOptimizer::Optimize() {
     // Convert integer_assumptions to Literals.
     std::vector<Literal> assumptions;
     literal_to_term_index.clear();
+    TimeLimitCheckEveryNCalls time_limit_check(1000, time_limit_);
     for (int i = 0; i < integer_assumptions.size(); ++i) {
+      if (time_limit_check.LimitReached()) return SatSolver::LIMIT_REACHED;
       assumptions.push_back(integer_encoder_->GetOrCreateAssociatedLiteral(
           integer_assumptions[i]));
 

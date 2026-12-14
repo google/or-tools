@@ -17,7 +17,6 @@
 #include <stdint.h>
 
 #include <deque>
-#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -59,12 +58,8 @@ namespace sat {
 // a conflict.
 class ConstraintPropagationOrder {
  public:
-  ConstraintPropagationOrder(
-      absl::BitGenRef random, TimeLimit* time_limit,
-      std::function<absl::Span<const IntegerVariable>(int)> id_to_vars)
-      : random_(random),
-        time_limit_(time_limit),
-        id_to_vars_func_(std::move(id_to_vars)) {}
+  ConstraintPropagationOrder(absl::BitGenRef random, TimeLimit* time_limit)
+      : random_(random), time_limit_(time_limit) {}
 
   void Resize(int num_vars, int num_ids) {
     var_has_entry_.Resize(IntegerVariable(num_vars));
@@ -113,7 +108,8 @@ class ConstraintPropagationOrder {
   // var_to_ids_func_() to maintain the degree. But note that since we reorder
   // constraints and because we expect mainly degree zero, this seems to be
   // faster.
-  int NextId() {
+  template <typename IdToVars>
+  int NextId(const IdToVars& id_to_vars) {
     if (ids_.empty()) return -1;
 
     DeterministicTimer<{.scale = 6.3e-09, .offset = 2.0e-07}> timer(
@@ -135,7 +131,7 @@ class ConstraintPropagationOrder {
       // the propagation of a constraint with positive degree until all involved
       // lower bounds are up to date (i.e. degree == 0).
       int degree = 0;
-      absl::Span<const IntegerVariable> vars = id_to_vars_func_(id);
+      const absl::Span<const IntegerVariable> vars = id_to_vars(id);
       work_done += vars.size();
       for (const IntegerVariable var : vars) {
         if (var_has_entry[var]) {
@@ -210,7 +206,6 @@ class ConstraintPropagationOrder {
  public:
   absl::BitGenRef random_;
   TimeLimit* time_limit_;
-  std::function<absl::Span<const IntegerVariable>(int)> id_to_vars_func_;
 
   // For each variable we only keep the constraint id that pushes it further.
   // In case of tie, we only keep the first to be registered.
@@ -333,7 +328,6 @@ class LinearPropagator : public PropagatorInterface,
   GenericLiteralWatcher* watcher_;
   TimeLimit* time_limit_;
   RevIntRepository* rev_int_repository_;
-  RevIntegerValueRepository* rev_integer_value_repository_;
   EnforcedLinear2Bounds* precedences_;
   Linear2Indices* lin2_indices_;
   Linear2BoundsFromLinear3* linear3_bounds_;
@@ -352,9 +346,17 @@ class LinearPropagator : public PropagatorInterface,
   // IntegerVariable that changed since the last clear.
   SparseBitset<IntegerVariable> modified_vars_;
 
-  // Per constraint info used during propagation. Note that we keep pointer for
-  // the rev_size/rhs there, so we do need a deque.
-  std::deque<ConstraintInfo> infos_;
+  // Per constraint info used during propagation. Reversible rev_size/rev_rhs
+  // updates are trailed in saved_constraint_states_ and restored in SetLevel(),
+  // allowing contiguous std::vector storage instead of std::deque.
+  struct SavedConstraintState {
+    int id;
+    int rev_size;
+    IntegerValue rev_rhs;
+  };
+  std::vector<ConstraintInfo> infos_;
+  std::vector<SavedConstraintState> saved_constraint_states_;
+  std::vector<int> saved_state_starts_;
   std::vector<IntegerValue> initial_rhs_;
 
   // Buffer of the constraints data.
@@ -384,8 +386,8 @@ class LinearPropagator : public PropagatorInterface,
   // are re-queued so no level-zero deductions are lost across backtracks.
   bool level_zero_propagation_aborted_ = false;
 
-  // Lin3 constraints that need to be processed to push lin2 bounds.
-  SparseBitset<int> lin3_ids_;
+  // Indices into `lin2_cache_` that need to be processed to push lin2 bounds.
+  SparseBitset<int> lin3_cache_indices_;
 
   // This only contains constraints that currently push some bounds.
   ConstraintPropagationOrder order_;
@@ -418,16 +420,16 @@ class LinearPropagator : public PropagatorInterface,
   std::vector<std::pair<IntegerVariable, IntegerValue>> disassemble_candidates_;
 
   // We cache once and for all the 3 lin2 with affine bound that are "implied"
-  // by a linear3.
-  //
-  // TODO(user): We "waste" memory for non-linear3 constraints, but then this is
-  // not much more than ConstraintInfo that we already keep for each constraint.
+  // by an unenforced linear3, stored densely in `lin2_cache_` and indexed via
+  // `id_to_lin2_cache_index_` to avoid allocating entries for other
+  // constraints.
   struct Lin2AffineBoundsCache {
     LinearExpression2Index indices[3];
     IntegerValue gcds[3];
     AffineExpression affine_ubs[3];
   };
-  std::vector<Lin2AffineBoundsCache> id_to_lin2_cache_;
+  std::vector<int> id_to_lin2_cache_index_;
+  std::vector<Lin2AffineBoundsCache> lin2_cache_;
 
   // This is used to update the deterministic time.
   int64_t num_terms_for_dtime_update_ = 0;

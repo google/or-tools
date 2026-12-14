@@ -147,6 +147,7 @@ TEST_F(FeasibilityPumpTest, SimpleRounding) {
   EXPECT_NEAR(-7.2, fp_->LPSolutionObjectiveValue(), kTolerance);
   EXPECT_FALSE(fp_->LPSolutionIsInteger());
   EXPECT_NEAR(0.4, fp_->LPSolutionFractionality(), kTolerance);
+  EXPECT_FALSE(fp_->IsDone());
 
   EXPECT_TRUE(fp_->HasIntegerSolution());
   EXPECT_EQ(-6, fp_->IntegerSolutionObjectiveValue());
@@ -470,6 +471,51 @@ TEST(FPTest, SkipsNearFeasiblePoolAndStopsAfterFeasibleBudget) {
     EXPECT_TRUE(fp->Solve());
   }
   EXPECT_TRUE(fp->IsDone());
+}
+
+TEST(FPTest, ReportsFeasibleRoundedIntegerSolutionDirectly) {
+  Model model;
+  SatParameters* params = model.GetOrCreate<SatParameters>();
+  params->set_fp_rounding(SatParameters::NEAREST_INTEGER);
+
+  // Minimize x + y subject to 2x + 2y >= 1, x, y in [0, 1].
+  // Iter-0 LP optimum has a fractional coordinate (e.g. (0.5, 0) or (0, 0.5)),
+  // whose nearest-integer rounding (1, 0) or (0, 1) is immediately feasible.
+  CpModelProto model_proto;
+  AddVariable(0, 1, &model_proto);
+  AddVariable(0, 1, &model_proto);
+  auto* lin = model_proto.add_constraints()->mutable_linear();
+  lin->add_vars(0);
+  lin->add_coeffs(2);
+  lin->add_vars(1);
+  lin->add_coeffs(2);
+  lin->add_domain(1);
+  lin->add_domain(4);
+  model_proto.mutable_objective()->add_vars(0);
+  model_proto.mutable_objective()->add_coeffs(1);
+  model_proto.mutable_objective()->add_vars(1);
+  model_proto.mutable_objective()->add_coeffs(1);
+
+  auto* response_manager = model.GetOrCreate<SharedResponseManager>();
+  response_manager->InitializeObjective(model_proto);
+  response_manager->SetSynchronizationMode(/*always_synchronize=*/true);
+
+  auto* mapping = model.GetOrCreate<CpModelMapping>();
+  LoadVariables(model_proto, /*view_all_booleans_as_integers=*/true, &model);
+  const IntegerVariable x = mapping->Integer(0);
+  const IntegerVariable y = mapping->Integer(1);
+
+  FeasibilityPump* fp = model.Create<FeasibilityPump>();
+  LinearConstraintBuilder ct(IntegerValue(1), IntegerValue(4));
+  ct.AddTerm(x, IntegerValue(2));
+  ct.AddTerm(y, IntegerValue(2));
+  fp->AddLinearConstraint(ct.Build());
+  fp->SetObjectiveCoefficient(x, IntegerValue(1));
+  fp->SetObjectiveCoefficient(y, IntegerValue(1));
+
+  EXPECT_TRUE(fp->Solve());
+  EXPECT_TRUE(fp->IntegerSolutionIsFeasible());
+  EXPECT_TRUE(response_manager->HasFeasibleSolution());
 }
 
 }  // namespace

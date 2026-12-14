@@ -562,7 +562,7 @@ class CompiledIntDivConstraint : public CompiledConstraintWithProto {
 //   )
 //
 // If target and expr0 have different signs:
-//   abs(value(target)) + abs(value(expr0) % value(expr1))
+//   abs(target) + abs(expr0)
 class CompiledIntModConstraint : public CompiledConstraintWithProto {
  public:
   explicit CompiledIntModConstraint(const ConstraintProto& ct_proto);

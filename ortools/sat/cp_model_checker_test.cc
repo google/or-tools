@@ -37,10 +37,14 @@ using ::testing::HasSubstr;
 // This just checks that the code is at least properly executed.
 TEST(SolutionIsFeasibleTest, BasicExample) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { name: 'x' domain: 0 domain: 10 }
-    variables { name: 'y' domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }  # x
+    variables { domain: [ 0, 10 ] }  # y
     constraints {
-      linear { vars: 0 coeffs: 1 vars: 1 coeffs: 1 domain: 0 domain: 10 }
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 0, 10 ]
+      }
     }
   )pb");
   EXPECT_FALSE(SolutionIsFeasible(model, {8, 8}));
@@ -50,8 +54,8 @@ TEST(SolutionIsFeasibleTest, BasicExample) {
 
 TEST(SolutionIsFeasibleTest, LinMax) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { name: 'x' domain: 0 domain: 10 }
-    variables { name: 'y' domain: 0 domain: 30 }
+    variables { domain: [ 0, 10 ] }  # x
+    variables { domain: [ 0, 30 ] }  # y
     constraints {
       lin_max {
         target { vars: 1 coeffs: 1 offset: 0 }
@@ -134,12 +138,8 @@ TEST(SolutionIsFeasibleTest, LegacyInverse) {
     variables { domain: [ 0, 2 ] }
     constraints {
       inverse {
-        f_direct: 0
-        f_direct: 1
-        f_direct: 2
-        f_inverse: 3
-        f_inverse: 4
-        f_inverse: 5
+        f_direct: [ 0, 1, 2 ]
+        f_inverse: [ 3, 4, 5 ]
       }
     }
   )pb");
@@ -267,12 +267,16 @@ TEST(SolutionIsFeasibleTest, BoolXor) {
 
 TEST(SolutionIsFeasibleTest, WithEnforcement) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { name: 'a' domain: 0 domain: 1 }
-    variables { name: 'b' domain: 0 domain: 1 }
-    variables { name: 'y' domain: 0 domain: 10 }
+    variables { domain: [ 0, 1 ] }   # a
+    variables { domain: [ 0, 1 ] }   # b
+    variables { domain: [ 0, 10 ] }  # y
     constraints {
       enforcement_literal: [ 0, 1 ]
-      linear { vars: 2 coeffs: 1 domain: 7 domain: 7 }
+      linear {
+        vars: 2
+        coeffs: 1
+        domain: [ 7, 7 ]
+      }
     }
   )pb");
   EXPECT_TRUE(SolutionIsFeasible(model, {0, 0, 5}));
@@ -284,8 +288,8 @@ TEST(SolutionIsFeasibleTest, WithEnforcement) {
 
 TEST(SolutionIsFeasibleTest, ObjectiveDomain) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { name: 'x' domain: 0 domain: 10 }
-    variables { name: 'y' domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }  # x
+    variables { domain: [ 0, 10 ] }  # y
     objective {
       vars: [ 0, 1 ]
       coeffs: [ 1, 1 ]
@@ -299,37 +303,28 @@ TEST(SolutionIsFeasibleTest, ObjectiveDomain) {
 
 TEST(ValidateCpModelTest, BadVariableDomain1) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { name: 'a' domain: 0 domain: 1 domain: 3 }
+    variables { domain: [ 0, 1, 3 ] }  # a
   )pb");
   EXPECT_THAT(ValidateCpModel(model), HasSubstr("odd domain"));
 }
 
 TEST(ValidateCpModelTest, VariableUpperBoundTooLarge) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables {
-      name: 'a'
-      domain: [ 0, 9223372036854775807 ]
-    }
+    variables { domain: [ 0, 9223372036854775807 ] }  # a
   )pb");
   EXPECT_THAT(ValidateCpModel(model), HasSubstr("does not fall in"));
 }
 
 TEST(ValidateCpModelTest, VariableLowerBoundTooLarge1) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables {
-      name: 'a'
-      domain: [ -9223372036854775807, 0 ]
-    }
+    variables { domain: [ -9223372036854775807, 0 ] }  # a
   )pb");
   EXPECT_THAT(ValidateCpModel(model), HasSubstr("does not fall in"));
 }
 
 TEST(ValidateCpModelTest, VariableLowerBoundTooLarge2) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables {
-      name: 'a'
-      domain: [ -9223372036854775808, 0 ]
-    }
+    variables { domain: [ -9223372036854775808, 0 ] }  # a
   )pb");
   EXPECT_THAT(ValidateCpModel(model), HasSubstr("does not fall in"));
 }
@@ -338,33 +333,29 @@ TEST(ValidateCpModelTest, VariableDomainOverflow) {
   CHECK_EQ(kint64max / 2, int64_t{4611686018427387903});
 
   const CpModelProto model_ok = ParseTestProto(R"pb(
-    variables {
-      name: 'a'
-      domain: -2305843009213693951
-      domain: 2305843009213693952
-    }
+    variables { domain: [ -2305843009213693951, 2305843009213693952 ] }  # a
   )pb");
   EXPECT_TRUE(ValidateCpModel(model_ok).empty());
 
   // max(0, UB) - min(0, LB) > kint64max / 2.
   const CpModelProto model_too_large = ParseTestProto(R"pb(
-    variables { name: 'a' domain: -1 domain: 4611686018427387903 }
+    variables { domain: [ -1, 4611686018427387903 ] }  # a
   )pb");
   EXPECT_THAT(ValidateCpModel(model_too_large), HasSubstr("too large"));
 
   const CpModelProto model_bad0 = ParseTestProto(R"pb(
-    variables { name: 'a' domain: 0 domain: 4611686018427387904 }
+    variables { domain: [ 0, 4611686018427387904 ] }  # a
   )pb");
   EXPECT_THAT(ValidateCpModel(model_bad0), HasSubstr("does not fall in"));
 
   const CpModelProto model_bad1 = ParseTestProto(R"pb(
-    variables { name: 'a' domain: -4611686018427387904 domain: 0 }
+    variables { domain: [ -4611686018427387904, 0 ] }  # a
   )pb");
   EXPECT_THAT(ValidateCpModel(model_bad1), HasSubstr("does not fall in"));
 
   CHECK_EQ(kint64min + 2, int64_t{-9223372036854775806});
   const CpModelProto model_bad2 = ParseTestProto(R"pb(
-    variables { name: 'a' domain: -9223372036854775806 domain: 2 }
+    variables { domain: [ -9223372036854775806, 2 ] }  # a
   )pb");
   EXPECT_THAT(ValidateCpModel(model_bad2), HasSubstr("does not fall in"));
 }
@@ -636,7 +627,7 @@ TEST(ValidateCpModelTest, NegativeValueInIntervalSizeDomain) {
 
 TEST(ValidateCpModelTest, ParallelVectorMustHaveTheSameSize) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 4503599627370529 }
+    variables { domain: [ 0, 4503599627370529 ] }
     constraints {
       interval {
         start { offset: 1 }
@@ -645,7 +636,10 @@ TEST(ValidateCpModelTest, ParallelVectorMustHaveTheSameSize) {
       }
     }
     constraints {
-      no_overlap_2d { x_intervals: 0 y_intervals: 0 y_intervals: 0 }
+      no_overlap_2d {
+        x_intervals: 0
+        y_intervals: [ 0, 0 ]
+      }
     }
   )pb");
   EXPECT_THAT(ValidateCpModel(model), HasSubstr("must have the same size"));
@@ -653,8 +647,8 @@ TEST(ValidateCpModelTest, ParallelVectorMustHaveTheSameSize) {
 
 TEST(ValidateCpModelTest, InvalidDomainInLinear) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { domain: -288230376151711744 domain: 262144 }
-    variables { domain: 0 domain: 5 }
+    variables { domain: [ -288230376151711744, 262144 ] }
+    variables { domain: [ 0, 5 ] }
     constraints {
       linear {
         vars: [ 1, 0 ]
@@ -668,8 +662,8 @@ TEST(ValidateCpModelTest, InvalidDomainInLinear) {
 
 TEST(ValidateCpModelTest, InvalidDomainInLinear2) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { domain: -288230376151711744 domain: 262144 }
-    variables { domain: 0 domain: 5 }
+    variables { domain: [ -288230376151711744, 262144 ] }
+    variables { domain: [ 0, 5 ] }
     constraints {
       name: "T"
       linear {
@@ -685,8 +679,8 @@ TEST(ValidateCpModelTest, InvalidDomainInLinear2) {
 
 TEST(ValidateCpModelTest, NegatedReferenceInLinear) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { name: "c" domain: 1 domain: 1 }
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 1, 1 ] }  # c
+    variables { domain: [ 0, 1 ] }
     constraints {
       int_div {
         target {}
@@ -788,7 +782,10 @@ TEST(ValidateCpModelTest, TwoTermDivisorNeverZero) {
       int_div {
         target { vars: 0 coeffs: 1 }
         exprs { vars: 1 coeffs: 1 }
-        exprs { vars: 2 vars: 3 coeffs: 1 coeffs: 1 }
+        exprs {
+          vars: [ 2, 3 ]
+          coeffs: [ 1, 1 ]
+        }
       }
     }
   )pb");
@@ -806,7 +803,11 @@ TEST(ValidateCpModelTest, TwoTermDivisorCanBeZero) {
       int_div {
         target { vars: 0 coeffs: 1 }
         exprs { vars: 1 coeffs: 1 }
-        exprs { vars: 2 vars: 3 coeffs: 2 coeffs: 1 offset: -1 }
+        exprs {
+          vars: [ 2, 3 ]
+          coeffs: [ 2, 1 ]
+          offset: -1
+        }
       }
     }
   )pb");
@@ -862,7 +863,7 @@ TEST(ValidateCpModelTest, NegativeModulo) {
 
 TEST(ValidateCpModelTest, InvalidLegacyInverseConstraint) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
     constraints { inverse { f_direct: [ 0 ] } }
   )pb");
   EXPECT_THAT(ValidateCpModel(model),
@@ -871,7 +872,7 @@ TEST(ValidateCpModelTest, InvalidLegacyInverseConstraint) {
 
 TEST(ValidateCpModelTest, InvalidInverseConstraint) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
     constraints {
       inverse {
         f_expr_direct: {
@@ -887,7 +888,7 @@ TEST(ValidateCpModelTest, InvalidInverseConstraint) {
 
 TEST(ValidateCpModelTest, InconsistentInverseConstraint) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
     constraints {
       inverse {
         f_direct: [ 0 ]
@@ -911,16 +912,13 @@ TEST(ValidateCpModelTest, InconsistentInverseConstraint) {
 
 TEST(ValidateCpModelTest, IncompatibleAutomatonTransitions) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
     constraints {
       automaton {
         final_states: 0
-        transition_tail: 0
-        transition_tail: 0
-        transition_head: 0
-        transition_head: 1
-        transition_label: 0
-        transition_label: 0
+        transition_tail: [ 0, 0 ]
+        transition_head: [ 0, 1 ]
+        transition_label: [ 0, 0 ]
         vars: 0
       }
     }
@@ -931,16 +929,13 @@ TEST(ValidateCpModelTest, IncompatibleAutomatonTransitions) {
 
 TEST(ValidateCpModelTest, DuplicateAutomatonTransitions) {
   const CpModelProto model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
     constraints {
       automaton {
         final_states: 0
-        transition_tail: 0
-        transition_tail: 0
-        transition_head: 0
-        transition_head: 0
-        transition_label: 0
-        transition_label: 0
+        transition_tail: [ 0, 0 ]
+        transition_head: [ 0, 0 ]
+        transition_label: [ 0, 0 ]
         vars: 0
       }
     }
@@ -1349,6 +1344,99 @@ TEST(ValidateCpModelTest, ValidateMappingModel) {
     EXPECT_THAT(ValidateCpModel(model, CpModelValidationMode::kMappingModel),
                 HasSubstr("Possible integer overflow"));
   }
+}
+
+TEST(ValidateCpModelTest, NonAffineLinearExpressionOverflow) {
+  CHECK_EQ(kint64max / 4, int64_t{2305843009213693951});
+
+  // Non-affine reservoir level_change with span exactly kint64max / 4 is valid.
+  const CpModelProto reservoir_ok = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      reservoir {
+        min_level: -1000000
+        max_level: 1000000
+        time_exprs { offset: 0 }
+        level_changes {
+          vars: [ 0, 1 ]
+          coeffs: [ 1, 2305843009213693950 ]
+        }
+      }
+    }
+  )pb");
+  EXPECT_EQ(ValidateCpModel(reservoir_ok), "");
+
+  // Non-affine reservoir level_change with span kint64max / 4 + 1 is rejected
+  // because ModelCopy expands it into a defining linear constraint whose span
+  // doubles and exceeds kint64max / 2.
+  const CpModelProto reservoir_overflow = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      reservoir {
+        min_level: -1000000
+        max_level: 1000000
+        time_exprs { offset: 0 }
+        level_changes {
+          vars: [ 0, 1 ]
+          coeffs: [ 1, 2305843009213693951 ]
+        }
+      }
+    }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(reservoir_overflow),
+              HasSubstr("Possible overflow in linear expression"));
+
+  // An affine reservoir level_change with span kint64max / 4 + 1 is still
+  // valid because ModelCopy does not expand affine expressions.
+  const CpModelProto reservoir_affine_ok = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      reservoir {
+        min_level: -1000000
+        max_level: 1000000
+        time_exprs { offset: 0 }
+        level_changes {
+          vars: [ 0 ]
+          coeffs: [ 2305843009213693952 ]
+        }
+      }
+    }
+  )pb");
+  EXPECT_EQ(ValidateCpModel(reservoir_affine_ok), "");
+
+  // Non-affine all_diff expression follows the same kint64max / 4 limit.
+  const CpModelProto all_diff_ok = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      all_diff {
+        exprs {
+          vars: [ 0, 1 ]
+          coeffs: [ 1, 2305843009213693950 ]
+        }
+        exprs { offset: 0 }
+      }
+    }
+  )pb");
+  EXPECT_EQ(ValidateCpModel(all_diff_ok), "");
+
+  const CpModelProto all_diff_overflow = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      all_diff {
+        exprs {
+          vars: [ 0, 1 ]
+          coeffs: [ 1, 2305843009213693951 ]
+        }
+        exprs { offset: 0 }
+      }
+    }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(all_diff_overflow),
+              HasSubstr("Possible overflow in linear expression"));
 }
 
 }  // namespace

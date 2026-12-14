@@ -24,6 +24,7 @@
 #include "ortools/base/gmock.h"
 #include "ortools/base/parse_test_proto.h"
 #include "ortools/sat/cp_model.pb.h"
+#include "ortools/sat/cp_model_loader.h"
 #include "ortools/sat/cp_model_mapping.h"
 #include "ortools/sat/cp_model_solver_helpers.h"
 #include "ortools/sat/implied_bounds.h"
@@ -36,6 +37,7 @@
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_trail.h"
+#include "ortools/sat/synchronization.h"
 #include "ortools/util/sorted_interval_list.h"
 
 namespace operations_research {
@@ -46,6 +48,7 @@ using ::google::protobuf::contrib::parse_proto::ParseTestProto;
 using ::testing::ElementsAre;
 using ::testing::FieldsAre;
 using ::testing::IsEmpty;
+using ::testing::SizeIs;
 using ::testing::UnorderedElementsAre;
 
 // A simple macro to make the code more readable.
@@ -226,6 +229,39 @@ TEST(EnforcedLinear2BoundsTest, ConditionalRelations) {
       lin2_indices->AddOrGet(expr_a_plus_b), kMaxIntegerValue, &literal_reason,
       &integer_reason);
   EXPECT_THAT(literal_reason, IsEmpty());
+}
+
+TEST(RegisterLinear2BoundsImportTest, UnregistersWhenTheModelIsDestroyed) {
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+  )pb");
+  SharedLinear2Bounds shared;
+  const int id = shared.RegisterNewId("exporter");
+  const int other_import_id = shared.RegisterNewImportId("other");
+  SharedLinear2Bounds::Key key;
+  key.vars[0] = 0;
+  key.vars[1] = 1;
+  key.coeffs[0] = 1;
+  key.coeffs[1] = -1;
+  {
+    Model model;
+    LoadVariables(model_proto, /*view_all_booleans_as_integers=*/false, &model);
+    RegisterLinear2BoundsImport(&shared, &model);
+    shared.Add(id, key, IntegerValue(0), IntegerValue(10));
+    ASSERT_TRUE(
+        model.GetOrCreate<LevelZeroCallbackHelper>()->callbacks.back()());
+    EXPECT_THAT(shared.NewlyUpdatedBounds(other_import_id), SizeIs(1));
+
+    // The update is kept as long as the importer of the model did not read it.
+    shared.Add(id, key, IntegerValue(0), IntegerValue(5));
+    EXPECT_THAT(shared.NewlyUpdatedBounds(other_import_id), SizeIs(1));
+    EXPECT_EQ(shared.NumUnreadUpdates(), 1);
+  }
+
+  // The importer of the destroyed model does not block the compression.
+  EXPECT_THAT(shared.NewlyUpdatedBounds(other_import_id), IsEmpty());
+  EXPECT_EQ(shared.NumUnreadUpdates(), 0);
 }
 
 TEST(PrecedencesPropagatorTest, Empty) {

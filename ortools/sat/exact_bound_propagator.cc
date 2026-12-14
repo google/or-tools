@@ -44,6 +44,9 @@ constexpr int kNoConstraint = -1;
 // Sentinel constraint index value used during the initial row-major dual pass
 // before a variable has found a blocking constraint.
 constexpr int kSeekingConstraint = -2;
+// Sentinel index into `SideData::exact_activities` when a constraint side has
+// not yet materialized an exact `TightSum`.
+constexpr int kNoActivity = -1;
 
 // Direction of a bound or constraint activity: kLower for lower bounds / min
 // activity, kUpper for upper bounds / max activity.
@@ -225,8 +228,7 @@ class BoundPropagator {
   //   upper_bound) and variable upper-bound dual state.
   struct SideData {
     SideData(int num_variables, int num_constraints, bool enable_dual_reasoning)
-        : cst_activity(
-              std::make_unique<std::optional<TightSum>[]>(num_constraints)),
+        : cst_activity_index(std::make_unique<int[]>(num_constraints)),
           cst_activity_bound_enclosure(
               std::make_unique<std::optional<std::pair<double, double>>[]>(
                   num_constraints)),
@@ -244,14 +246,19 @@ class BoundPropagator {
           var_blocking_cst_cursor_index(
               enable_dual_reasoning ? std::make_unique<int[]>(num_variables)
                                     : nullptr) {
+      std::fill_n(cst_activity_index.get(), num_constraints, kNoActivity);
       if (enable_dual_reasoning) {
         std::fill_n(var_blocking_cst.get(), num_variables, kNoConstraint);
       }
     }
 
     // Exact minimum (kLower) or maximum (kUpper) activity of each constraint,
-    // excluding infinite terms. Fixed size: num_constraints.
-    std::unique_ptr<std::optional<TightSum>[]> cst_activity;
+    // excluding infinite terms. Allocated lazily in `exact_activities` and
+    // indexed via `cst_activity_index` (`kNoActivity` if not yet computed)
+    // because `TightSum` is large and most constraints are handled by the fast
+    // double enclosure alone. Fixed size of index array: num_constraints.
+    std::unique_ptr<int[]> cst_activity_index;
+    std::deque<TightSum> exact_activities;
 
     // Valid double enclosure `[value_down, value_up]` of the minimum (kLower)
     // or maximum (kUpper) constraint activity excluding infinite terms, with
@@ -777,22 +784,23 @@ template <Side side>
 void BoundPropagator::MaybeInitializeActivity(const int c) {
   SideData& side_activity = side_data<side>();
   DCHECK_LE(side_activity.cst_num_infinite_terms[c], 1);
-  if (side_activity.cst_activity[c].has_value()) return;
+  if (side_activity.cst_activity_index[c] != kNoActivity) return;
 
-  side_activity.cst_activity[c].emplace();
+  side_activity.cst_activity_index[c] =
+      static_cast<int>(side_activity.exact_activities.size());
+  TightSum& activity = side_activity.exact_activities.emplace_back();
   const EnforcedLinearConstraintProto& ct = constraint(c);
   for (int i = 0; i < ct.vars_size(); ++i) {
     const double coeff = ct.coeffs(i);
     const double bound = TermVarBound<side>(ct.vars(i), coeff);
     if (std::isfinite(bound) && coeff != 0.0 && bound != 0.0) {
-      side_activity.cst_activity[c]->AddProd(coeff, bound);
+      activity.AddProd(coeff, bound);
     }
   }
   if (c == obj_cst_idx_) {
-    side_activity.cst_activity[c]->Add(mp_model_.objective_offset());
+    activity.Add(mp_model_.objective_offset());
   }
-  side_activity.cst_activity_bound_enclosure[c] =
-      side_activity.cst_activity[c]->TightBounds();
+  side_activity.cst_activity_bound_enclosure[c] = activity.TightBounds();
 }
 
 template <Side side>
@@ -823,17 +831,17 @@ void BoundPropagator::UpdateActivity(const int c, const double coeff,
   SideData& side_activity = side_data<side>();
   if (!std::isfinite(old_bound)) --side_activity.cst_num_infinite_terms[c];
 
-  if (side_activity.cst_activity[c].has_value()) {
+  if (const int idx = side_activity.cst_activity_index[c]; idx != kNoActivity) {
+    TightSum& activity = side_activity.exact_activities[idx];
     if (std::isfinite(old_bound) && old_bound != 0.0) {
-      side_activity.cst_activity[c]->AddProd(-coeff, old_bound);
+      activity.AddProd(-coeff, old_bound);
     }
     if (new_bound != 0.0) {
-      side_activity.cst_activity[c]->AddProd(coeff, new_bound);
+      activity.AddProd(coeff, new_bound);
     }
     // In the case where we already have an exact activity bound, we use its
     // tight bounds as enclosure.
-    side_activity.cst_activity_bound_enclosure[c] =
-        side_activity.cst_activity[c]->TightBounds();
+    side_activity.cst_activity_bound_enclosure[c] = activity.TightBounds();
   } else if (side_activity.cst_activity_bound_enclosure[c].has_value()) {
     auto& enclosure = *side_activity.cst_activity_bound_enclosure[c];
     if (std::isfinite(old_bound) && old_bound != 0.0) {
@@ -1111,7 +1119,8 @@ inline double BoundPropagator::TermBound(const int c, const int v,
   }
   if constexpr (kind == BoundKind::kExact) {
     MaybeInitializeActivity<kOp<side>>(c);
-    TightSum& activity = *op_activity.cst_activity[c];
+    TightSum& activity =
+        op_activity.exact_activities[op_activity.cst_activity_index[c]];
     const double signed_tol = side == Side::kLower ? tol : -tol;
     if (tol > 0.0) activity.Add(signed_tol);
     activity.Add(-bound);

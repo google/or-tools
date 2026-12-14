@@ -27,6 +27,7 @@
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/model.h"
+#include "ortools/sat/precedences.h"
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_solver.h"
 #include "ortools/util/strong_integers.h"
@@ -384,6 +385,118 @@ TEST(AddWeightedSumLowerOrEqual,
   for (int i = 0; i < kNumConstraints; ++i) {
     EXPECT_EQ(integer_trail->UpperBound(ys[i]), 0) << "at index " << i;
   }
+}
+
+// Enforcing a constraint with a decision used to be mistaken for an aborted
+// level-zero propagation, which re-queued all the constraints after each
+// backtrack to level zero (making each probe O(num_constraints)).
+TEST(AddWeightedSumLowerOrEqual,
+     EnforcingDecisionDoesNotRequeueAllConstraints) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* time_limit = model.GetOrCreate<TimeLimit>();
+
+  constexpr int kNumConstraints = 20000;
+  for (int i = 0; i < kNumConstraints; ++i) {
+    const IntegerVariable x = model.Add(NewIntegerVariable(0, 1));
+    const IntegerVariable y = model.Add(NewIntegerVariable(0, 10));
+    AddWeightedSumLowerOrEqual({y, x}, {1, -1}, 0, &model);
+  }
+  const Literal b(model.Add(NewBooleanVariable()), true);
+  const IntegerVariable z = model.Add(NewIntegerVariable(0, 10));
+  model.GetOrCreate<LinearPropagator>()->AddConstraint(
+      {b}, {z}, {IntegerValue(1)}, IntegerValue(5));
+  ASSERT_TRUE(sat_solver->Propagate());
+
+  const double start_dtime = time_limit->GetElapsedDeterministicTime();
+  constexpr int kNumProbes = 100;
+  for (int i = 0; i < kNumProbes; ++i) {
+    ASSERT_NE(sat_solver->EnqueueDecisionAndBackjumpOnConflict(b),
+              kUnsatTrailIndex);
+    ASSERT_TRUE(sat_solver->ResetToLevelZero());
+  }
+
+  // Scanning all the constraints once costs about 2 * kNumConstraints * 1.1e-8
+  // = 4.4e-4. All the probes together must cost less than that.
+  EXPECT_LT(time_limit->GetElapsedDeterministicTime() - start_dtime, 4e-4);
+}
+
+TEST(AddWeightedSumLowerOrEqual, InfeasibleCycleDetectedQuickly) {
+  Model model;
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 1000000000000LL));
+  const IntegerVariable y = model.Add(NewIntegerVariable(0, 1000000000000LL));
+  const IntegerVariable z = model.Add(NewIntegerVariable(0, 1000000000000LL));
+
+  // Infeasible cycle: x <= y <= z <= x - 1. Without DisassembleSubtree() cycle
+  // detection, bound propagation would hit the incomplete-propagation cap
+  // instead of reporting conflict in a single Propagate() call.
+  AddWeightedSumLowerOrEqual({x, y}, {1, -1}, 0, &model);
+  AddWeightedSumLowerOrEqual({y, z}, {1, -1}, 0, &model);
+  AddWeightedSumLowerOrEqual({z, x}, {1, -1}, -1, &model);
+
+  EXPECT_FALSE(model.GetOrCreate<SatSolver>()->Propagate());
+}
+
+TEST(AddWeightedSumLowerOrEqual, PushAffineUbForUnenforcedLinear3Only) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  auto* propag = model.GetOrCreate<LinearPropagator>();
+  auto* lin2_indices = model.GetOrCreate<Linear2Indices>();
+  auto* root_bounds = model.GetOrCreate<RootLevelLinear2Bounds>();
+  auto* lin3_bounds = model.GetOrCreate<Linear2BoundsFromLinear3>();
+  propag->SetPushAffineUbForBinaryRelation();
+
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable y = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable z = model.Add(NewIntegerVariable(2, 10));
+  const IntegerVariable w = model.Add(NewIntegerVariable(0, 10));
+  const Literal enf(model.Add(NewBooleanVariable()), true);
+  const Literal fixed_true(model.Add(NewBooleanVariable()), true);
+  ASSERT_TRUE(sat_solver->AddUnitClause(fixed_true));
+
+  // Add non-linear3 constraints first so constraint ids diverge from dense
+  // lin2_cache_ indices.
+  AddWeightedSumLowerOrEqual({x, y}, {1, 1}, 15, &model);
+  AddWeightedSumLowerOrEqual({x, y, z, w}, {1, 1, 1, 1}, 30, &model);
+
+  // Enforced linear3 must not populate Linear2BoundsFromLinear3 even once
+  // enforced at a positive decision level.
+  propag->AddConstraint({enf}, {x, y, w},
+                        {IntegerValue(1), IntegerValue(1), IntegerValue(1)},
+                        IntegerValue(5));
+
+  // Unenforced linear3: x + y + z <= 10 => x + y <= 10 - z <= 8.
+  AddWeightedSumLowerOrEqual({x, y, z}, {1, 1, 1}, 10, &model);
+
+  // Linear3 whose enforcement literal is already fixed true at level 0 becomes
+  // unenforced (enf_id == -1): x + w + z <= 9 => x + w <= 9 - z <= 7.
+  propag->AddConstraint({fixed_true}, {x, w, z},
+                        {IntegerValue(1), IntegerValue(1), IntegerValue(1)},
+                        IntegerValue(9));
+
+  ASSERT_TRUE(sat_solver->Propagate());
+
+  auto get_index = [lin2_indices](IntegerVariable a, IntegerVariable b) {
+    LinearExpression2 expr(a, b, IntegerValue(1), IntegerValue(1));
+    expr.SimpleCanonicalization();
+    expr.DivideByGcd();
+    return lin2_indices->AddOrGet(expr);
+  };
+  const LinearExpression2Index xy_index = get_index(x, y);
+  const LinearExpression2Index xw_index = get_index(x, w);
+  EXPECT_EQ(root_bounds->LevelZeroUpperBound(xy_index), 8);
+  EXPECT_EQ(root_bounds->LevelZeroUpperBound(xw_index), 7);
+
+  // Deciding `enf` true activates the enforced linear3 (x + y + w <= 5),
+  // which must not tighten the Linear2BoundsFromLinear3 bound on x + y.
+  // Tightening z >= 3 at level 1 pushes both unenforced linear3 affine bounds.
+  ASSERT_NE(sat_solver->EnqueueDecisionAndBackjumpOnConflict(enf),
+            kUnsatTrailIndex);
+  ASSERT_TRUE(integer_trail->Enqueue(IntegerLiteral::GreaterOrEqual(z, 3)));
+  ASSERT_TRUE(sat_solver->Propagate());
+  EXPECT_EQ(lin3_bounds->GetUpperBoundFromLinear3(xy_index), 7);
+  EXPECT_EQ(lin3_bounds->GetUpperBoundFromLinear3(xw_index), 6);
 }
 
 }  // namespace

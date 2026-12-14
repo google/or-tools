@@ -159,6 +159,11 @@ class FeasibilityPump {
   bool CheckAndReportSolution(absl::Span<const int64_t> proto_solution,
                               absl::string_view source_info);
 
+  // Hands an infeasible assignment to near_feasible_ (ranked by violated
+  // integer_lp_ rows) before a feasible solution exists, returning the count.
+  int AddToNearFeasibleRepo(absl::Span<const int64_t> col_values,
+                            std::vector<int64_t> proto_solution);
+
   // When all discrete variables are integer in lp_solution_ but naive rounding
   // of continuous variables is infeasible, solves a standalone continuous-only
   // LP over integer_lp_ with inward 0.5 * cont_l1 margins (without crossing 0)
@@ -300,6 +305,7 @@ class FeasibilityPump {
   int num_consecutive_cycles_ = 0;
   bool has_previous_unsolved_state_ = false;
   bool simplex_has_feasible_basis_ = false;
+  bool simplex_state_is_clean_ = true;
 
   std::vector<double> tmp_solution_;
 };

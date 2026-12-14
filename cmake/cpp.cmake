@@ -666,6 +666,9 @@ list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_linear_solver_wrappers>)
 add_subdirectory(ortools/linear_solver/proto_solver)
 list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_linear_solver_proto_solver>)
 
+add_subdirectory(ortools/sat/presolve)
+list(APPEND CORE_SRCS $<TARGET_OBJECTS:ortools_sat_presolve>)
+
 ortools_cxx_library(
   NAME
     ortools_core

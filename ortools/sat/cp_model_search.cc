@@ -782,6 +782,7 @@ absl::flat_hash_map<std::string, SatParameters> GetNamedParameters(
   {
     // TODO(user): Experiment with search_random_variable_pool_size.
     SatParameters new_params = base_params;
+    new_params.set_linearization_level(1);
     new_params.set_search_branching(
         SatParameters::PORTFOLIO_WITH_QUICK_RESTART_SEARCH);
     strategies["quick_restart"] = new_params;
@@ -1170,6 +1171,9 @@ std::vector<SatParameters> GetFullWorkerParameters(
   // Add shared tree workers if asked.
   for (int i = 0; i < num_shared_tree_workers; ++i) {
     SatParameters params = strategies.at("shared_tree");
+    if (!has_objective && i % 2 == 0) {
+      params.set_linearization_level(0);
+    }
     params.set_random_seed(CombineSeed(
         base_params->random_seed(), static_cast<int64_t>(result.size()) + 1));
     result.push_back(params);

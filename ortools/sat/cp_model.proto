@@ -80,11 +80,12 @@ message BoolArgumentProto {
 // Overflow preconditions (parameterized by `limit`, default kint64max / 2):
 //   - Any partial sum of the terms (with or without the offset) must fit in
 //     [-limit, limit], and the span of the terms (max - min) must be <= limit.
-//   - In constraints that compare or combine expressions pairwise (element's
-//     target/exprs, int_div, int_mod, lin_max, and reservoir.time_exprs), each
-//     expression must satisfy this precondition with the tighter limit
-//     kint64max / 4 so that pairwise sums or differences satisfy it with
-//     kint64max / 2.
+//   - Non-affine expressions (`vars_size() >= 2`) and expressions in
+//     constraints that compare or combine expressions pairwise (element's
+//     target/exprs, int_div, int_mod, lin_max, and reservoir.time_exprs) must
+//     satisfy this precondition with the tighter limit kint64max / 4 so that
+//     defining linear constraints (`y = sum a_i * x_i`) and pairwise sums or
+//     differences satisfy it with kint64max / 2.
 message LinearExpressionProto {
   repeated int32 vars = 1;
   repeated int64 coeffs = 2;

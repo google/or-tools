@@ -1083,10 +1083,8 @@ TEST(MaxBoundedSubsetSumExactTest, RandomTest) {
   absl::BitGen random;
   std::vector<int64_t> elements(num_elements);
   const int average_size = 2 * bin_size / num_elements;
-  int64_t sum_of_all = 0;
   for (int i = 0; i < num_elements; ++i) {
     elements[i] = absl::Uniform(random, average_size - 3, average_size + 3);
-    sum_of_all += elements[i];
   }
 
   // Let's compute the maximum by brute force.
@@ -1109,9 +1107,6 @@ TEST(MaxBoundedSubsetSumExactTest, UsedToFail) {
   const std::vector<int64_t> elements = {
       9, 2, 1, 9, 7, 10, 3, 4, 5, 5, 5, 8, 1, 3, 1, 7, 9, 5, 2, 7, 9, 6, 1,
       5, 2, 2, 2, 3, 1,  2, 3, 5, 9, 8, 4, 1, 5, 3, 5, 4, 6, 7, 9, 1, 1, 3};
-
-  int64_t sum_of_elements = 0;
-  for (const int64_t e : elements) sum_of_elements += e;
 
   MaxBoundedSubsetSumExact helper;
   EXPECT_EQ(helper.MaxSubsetSum(elements, capacity), capacity);

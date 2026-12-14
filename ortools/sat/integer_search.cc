@@ -30,6 +30,7 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
+#include "absl/numeric/bits.h"
 #include "absl/random/bit_gen_ref.h"
 #include "absl/random/distributions.h"
 #include "absl/strings/str_cat.h"
@@ -129,6 +130,41 @@ IntegerLiteral SplitAroundGivenValue(IntegerVariable var, IntegerValue value,
   return IntegerLiteral();
 }
 
+IntegerLiteral SplitAtLowerBoundWithGalloping(IntegerVariable var,
+                                              Model* model) {
+  auto* integer_trail = model->GetOrCreate<IntegerTrail>();
+  auto* state = model->GetOrCreate<GallopingBranchingState>();
+  const IntegerValue lb = integer_trail->LowerBound(var);
+  const IntegerValue ub = integer_trail->UpperBound(var);
+  DCHECK_LT(lb, ub);
+
+  // If the lower bound is now above our last target, we assume that
+  // `var <= last_target` was refuted, and we double the step. Otherwise, for
+  // instance after backtracking above that decision, we start again from the
+  // bound. This is only a heuristic estimate: after a backtrack, this can be
+  // called again with a higher lower bound, which increases the estimate even
+  // if the previous decision was not refuted.
+  int num_refuted_estimate = 0;
+  const auto it = state->var_to_last_target.find(var);
+  if (it != state->var_to_last_target.end() && lb > it->second.first) {
+    num_refuted_estimate = it->second.second + 1;
+  }
+
+  // We never branch farther than the middle of the domain, so that each
+  // decision keeps at most half of the domain once the step is large enough.
+  // This bounds a chain of refuted decisions by O(log(domain size)).
+  const IntegerValue half = (ub - lb) / 2;
+  IntegerValue step = half;
+  if (num_refuted_estimate <
+      absl::bit_width(static_cast<uint64_t>(half.value()))) {
+    // Note that 2^num_refuted_estimate <= half, so this cannot overflow.
+    step = IntegerValue((int64_t{1} << num_refuted_estimate) - 1);
+  }
+  const IntegerValue target = lb + step;
+  state->var_to_last_target[var] = {target, num_refuted_estimate};
+  return IntegerLiteral::LowerOrEqual(var, target);
+}
+
 IntegerLiteral SplitAroundLpValue(IntegerVariable var, Model* model) {
   auto* parameters = model->GetOrCreate<SatParameters>();
   auto* lp_dispatcher = model->GetOrCreate<LinearProgrammingDispatcher>();
@@ -156,6 +192,38 @@ IntegerLiteral SplitAroundLpValue(IntegerVariable var, Model* model) {
   auto* integer_trail = model->GetOrCreate<IntegerTrail>();
   const IntegerValue lb = integer_trail->LowerBound(positive_var);
   const IntegerValue ub = integer_trail->UpperBound(positive_var);
+
+  // On large domains, we do not branch around the LP value as below: if the LP
+  // solution follows a bound, e.g. lp_value = ub - 1.3 or ub - 32 after each
+  // new `var <= round(lp_value)` decision, each decision removes only a few
+  // values, and a dive over a domain of size 1e8 overflows the integer trail
+  // (this happened on MIPLIB a2c1s1). Instead:
+  //  - If the LP value is at a bound, we branch on that bound, which is usually
+  //    a good guess (e.g. the LP says 0 on [0, 1e6]). If such decisions keep
+  //    being refuted, SplitAtLowerBoundWithGalloping() moves away from the
+  //    bound exponentially, so that we do not step one value at a time either.
+  //  - Otherwise, we split the domain in two halves and take the one containing
+  //    the LP value.
+  // In both cases, a sequence of decisions on this variable needs
+  // O(log(domain size)) decisions to fix it. Note that the model validation
+  // ensures that ub - lb + 1 does not overflow.
+  const IntegerValue domain_size = ub - lb + 1;
+  if (domain_size >= 2 &&
+      domain_size >=
+          IntegerValue(parameters->lp_branching_halving_min_domain_size())) {
+    if (lp_value < static_cast<double>(lb.value()) + 0.5) {
+      return SplitAtLowerBoundWithGalloping(positive_var, model);
+    }
+    if (lp_value > static_cast<double>(ub.value()) - 0.5) {
+      return SplitAtLowerBoundWithGalloping(NegationOf(positive_var), model);
+    }
+    const IntegerValue mid = lb + (ub - lb) / 2;
+    if (lp_value < static_cast<double>(mid.value()) + 0.5) {
+      return IntegerLiteral::LowerOrEqual(positive_var, mid);
+    }
+    return IntegerLiteral::GreaterOrEqual(positive_var, mid + 1);
+  }
+
   if (value > lb && value < ub) {
     // When the LP value is fractional, keep it inside the chosen branch first
     // so we narrow directly toward `value` instead of stepping away from a
@@ -1464,6 +1532,21 @@ std::function<BooleanOrIntegerLiteral()> CumulativePrecedenceSearchHeuristic(
 }
 
 namespace {
+bool HasContinuousIntervals(Model* model) {
+  const auto* continuous = model->Get<ContinuousVariables>();
+  if (continuous == nullptr || continuous->num_continuous == 0) return false;
+  const auto* repo = model->Get<IntervalsRepository>();
+  if (repo == nullptr) return false;
+  for (IntervalVariable i(0); i < repo->NumIntervals(); ++i) {
+    const AffineExpression start = repo->Start(i);
+    if (start.var != kNoIntegerVariable &&
+        continuous->IsContinuous(start.var)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 std::function<BooleanOrIntegerLiteral()> RandomizeOnRestartHeuristic(
     bool lns_mode, Model* model) {
   SatSolver* sat_solver = model->GetOrCreate<SatSolver>();
@@ -1812,9 +1895,16 @@ void ConfigureSearchHeuristics(Model* model) {
     }
     case SatParameters::FIXED_SEARCH: {
       // Not all Boolean might appear in fixed_search(), so once there is no
-      // decision left, we fix all Booleans that are still undecided.
-      heuristics.decision_policies = {SequentialSearch(
-          {heuristics.fixed_search, SatSolverHeuristic(model)})};
+      // decision left, we fix all Booleans that are still undecided. When
+      // there is no user search and intervals have continuous-like start
+      // variables, decide Booleans before fixing continuous interval starts.
+      if (heuristics.user_search == nullptr && HasContinuousIntervals(model)) {
+        heuristics.decision_policies = {SequentialSearch(
+            {SatSolverHeuristic(model), heuristics.fixed_search})};
+      } else {
+        heuristics.decision_policies = {SequentialSearch(
+            {heuristics.fixed_search, SatSolverHeuristic(model)})};
+      }
 
       if (parameters.randomize_search()) {
         heuristics.restart_policies = {SatSolverRestartPolicy(model)};
@@ -2100,6 +2190,7 @@ bool IntegerSearchHelper::BeforeTakingDecision() {
       << "Level zero callback left decisions on the trail ?";
 
   // We apply inprocessing if we have budget.
+  if (time_limit_->LimitReached()) return true;
   if (parameters_.use_sat_inprocessing() &&
       !inprocessing_->InprocessingRound()) {
     sat_solver_->NotifyThatModelIsUnsat();
@@ -2236,7 +2327,6 @@ SatSolver::Status IntegerSearchHelper::SolveIntegerProblem() {
   // Main search loop.
   const int64_t old_num_conflicts = sat_solver_->num_failures();
   const int64_t conflict_limit = parameters_.max_number_of_conflicts();
-  int64_t num_decisions_since_last_lp_record_ = 0;
   while (!time_limit_->LimitReached() &&
          (sat_solver_->num_failures() - old_num_conflicts < conflict_limit)) {
     // If needed, restart and switch decision_policy.
@@ -2327,10 +2417,6 @@ SatSolver::Status IntegerSearchHelper::SolveIntegerProblem() {
       return SatSolver::FEASIBLE;
     }
 
-    if (!TakeDecision(Literal(decision))) {
-      return sat_solver_->UnsatStatus();
-    }
-
     // In multi-thread, we really only want to save the LP relaxation for
     // threads with high linearization level to avoid polluting the repository
     // with sub-par LP solutions.
@@ -2353,6 +2439,10 @@ SatSolver::Status IntegerSearchHelper::SolveIntegerProblem() {
         RecordLPRelaxationValues(model_);
         num_decisions_since_last_lp_record_ = 0;
       }
+    }
+
+    if (!TakeDecision(Literal(decision))) {
+      return sat_solver_->UnsatStatus();
     }
   }
   return SatSolver::Status::LIMIT_REACHED;

@@ -642,22 +642,10 @@ TEST(LinMinTest, NotAlwaysFalseWithUnassignedEnforcementLiteral) {
 
 TEST(LinMinTest, CheckEnumerateAllSolutionsWithoutEnforcementLiteral) {
   CpModelProto initial_model = ParseTestProto(R"pb(
-    variables {
-      name: 'b'
-      domain: [ 0, 1 ]
-    }
-    variables {
-      name: 'x'
-      domain: [ 0, 6 ]
-    }
-    variables {
-      name: 'y'
-      domain: [ 1, 7 ]
-    }
-    variables {
-      name: 'z'
-      domain: [ -5, 5 ]
-    }
+    variables { domain: [ 0, 1 ] }   # b
+    variables { domain: [ 0, 6 ] }   # x
+    variables { domain: [ 1, 7 ] }   # y
+    variables { domain: [ -5, 5 ] }  # z
     constraints {
       enforcement_literal: 0
       lin_max {
@@ -874,9 +862,9 @@ TEST(SquareConstraintTest, RandomCases) {
 
 TEST(ProductConstraintTest, RestrictedProductDomainPosPos) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { name: 'y' domain: 0 domain: 3 }
-    variables { name: 'x' domain: 0 domain: 2 }
-    variables { name: 'p' domain: 0 domain: 4 }
+    variables { domain: [ 0, 3 ] }  # y
+    variables { domain: [ 0, 2 ] }  # x
+    variables { domain: [ 0, 4 ] }  # p
     constraints {
       int_prod {
         target { vars: 2 coeffs: 1 }
@@ -898,9 +886,9 @@ TEST(ProductConstraintTest, RestrictedProductDomainPosPos) {
 
 TEST(ProductConstraintTest, RestrictedProductDomainPosNeg) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { name: 'y' domain: 0 domain: 3 }
-    variables { name: 'x' domain: -2 domain: 0 }
-    variables { name: 'p' domain: -4 domain: 0 }
+    variables { domain: [ 0, 3 ] }   # y
+    variables { domain: [ -2, 0 ] }  # x
+    variables { domain: [ -4, 0 ] }  # p
     constraints {
       int_prod {
         target { vars: 2 coeffs: 1 }
@@ -922,9 +910,9 @@ TEST(ProductConstraintTest, RestrictedProductDomainPosNeg) {
 
 TEST(ProductConstraintTest, RestrictedProductDomainNegPos) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { name: 'y' domain: -3 domain: 0 }
-    variables { name: 'x' domain: 0 domain: 2 }
-    variables { name: 'p' domain: -4 domain: 0 }
+    variables { domain: [ -3, 0 ] }  # y
+    variables { domain: [ 0, 2 ] }   # x
+    variables { domain: [ -4, 0 ] }  # p
     constraints {
       int_prod {
         target { vars: 2 coeffs: 1 }
@@ -947,9 +935,9 @@ TEST(ProductConstraintTest, RestrictedProductDomainNegPos) {
 
 TEST(ProductConstraintTest, RestrictedProductDomainNegNeg) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { name: 'y' domain: -3 domain: 0 }
-    variables { name: 'x' domain: -2 domain: 0 }
-    variables { name: 'p' domain: 0 domain: 4 }
+    variables { domain: [ -3, 0 ] }  # y
+    variables { domain: [ -2, 0 ] }  # x
+    variables { domain: [ 0, 4 ] }   # p
     constraints {
       int_prod {
         target { vars: 2 coeffs: 1 }
@@ -972,9 +960,9 @@ TEST(ProductConstraintTest, RestrictedProductDomainNegNeg) {
 
 TEST(ProductConstraintTest, ProductIsNull) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { name: 'y' domain: 0 domain: 3 }
-    variables { name: 'x' domain: 0 domain: 2 }
-    variables { name: 'p' domain: 0 domain: 6 }
+    variables { domain: [ 0, 3 ] }  # y
+    variables { domain: [ 0, 2 ] }  # x
+    variables { domain: [ 0, 6 ] }  # p
     constraints {
       int_prod {
         target { vars: 2 coeffs: 1 }
@@ -982,7 +970,13 @@ TEST(ProductConstraintTest, ProductIsNull) {
         exprs { vars: 1 coeffs: 1 }
       }
     }
-    constraints { linear { vars: 2 coeffs: 1 domain: 0 domain: 0 } }
+    constraints {
+      linear {
+        vars: 2
+        coeffs: 1
+        domain: [ 0, 0 ]
+      }
+    }
   )pb");
   absl::btree_set<std::vector<int>> solutions;
   const CpSolverResponse response =
@@ -1050,9 +1044,9 @@ TEST(ProductConstraintTest, CheckAllSolutionsRandomProblem) {
 
 TEST(ProductPropagationTest, RightAcrossZero) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { name: 'y' domain: 2 domain: 4 }
-    variables { name: 'x' domain: -6 domain: 6 }
-    variables { name: 'p' domain: -30 domain: 30 }
+    variables { domain: [ 2, 4 ] }     # y
+    variables { domain: [ -6, 6 ] }    # x
+    variables { domain: [ -30, 30 ] }  # p
     constraints {
       int_prod {
         target { vars: 2 coeffs: 1 }
@@ -1081,9 +1075,9 @@ TEST(ProductPropagationTest, RightAcrossZero) {
 
 TEST(ProductPropagationTest, BothAcrossZero) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { name: 'y' domain: -2 domain: 3 }
-    variables { name: 'x' domain: -3 domain: 2 }
-    variables { name: 'p' domain: -10 domain: 10 }
+    variables { domain: [ -2, 3 ] }    # y
+    variables { domain: [ -3, 2 ] }    # x
+    variables { domain: [ -10, 10 ] }  # p
     constraints {
       int_prod {
         target { vars: 2 coeffs: 1 }
@@ -1111,9 +1105,9 @@ TEST(ProductPropagationTest, BothAcrossZero) {
 
 TEST(ProductPropagationTest, BothAcrossZeroWithRangeRestriction) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { name: 'y' domain: -2 domain: 3 }
-    variables { name: 'x' domain: -3 domain: 2 }
-    variables { name: 'p' domain: -3 domain: 4 }
+    variables { domain: [ -2, 3 ] }  # y
+    variables { domain: [ -3, 2 ] }  # x
+    variables { domain: [ -3, 4 ] }  # p
     constraints {
       int_prod {
         target { vars: 2 coeffs: 1 }
@@ -1203,8 +1197,8 @@ TEST(ProductPropagationTest, BothAcrossZeroWithNegativeTarget) {
 
 TEST(ProductPropagationTest, LargePositiveDomain) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 3000000000 }
-    variables { domain: 0 domain: 3000000000 }
+    variables { domain: [ 0, 3000000000 ] }
+    variables { domain: [ 0, 3000000000 ] }
     variables { domain: [ -30, -15, 15, 30 ] }
     constraints {
       int_prod {
@@ -1232,8 +1226,8 @@ TEST(ProductPropagationTest, LargePositiveDomain) {
 
 TEST(ProductPropagationTest, LargeDomain) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { domain: -30 domain: 3000000000 }
-    variables { domain: -30 domain: 3000000000 }
+    variables { domain: [ -30, 3000000000 ] }
+    variables { domain: [ -30, 3000000000 ] }
     variables { domain: [ -30, -15, 15, 30 ] }
     constraints {
       int_prod {
@@ -1387,10 +1381,10 @@ TEST(ProductConstraintTest, CheckPropagationWhenFalse) {
 TEST(ProductConstraintTest,
      CheckEnumerateAllSolutionsWithoutEnforcementLiteral) {
   CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { name: 'b' domain: 0 domain: 1 }
-    variables { name: 'x' domain: 0 domain: 15 }
-    variables { name: 'y' domain: 0 domain: 15 }
-    variables { name: 'z' domain: 10 domain: 15 }
+    variables { domain: [ 0, 1 ] }    # b
+    variables { domain: [ 0, 15 ] }   # x
+    variables { domain: [ 0, 15 ] }   # y
+    variables { domain: [ 10, 15 ] }  # z
     constraints {
       enforcement_literal: 0
       int_prod {
@@ -1591,8 +1585,8 @@ TEST(DivisionConstraintTest, CheckAllPropagationsRandomProblem) {
 
 TEST(DivisionConstraintTest, ConstantDivisionNeedsPropagatingMoreThanOnce) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 2 }
-    variables { domain: -1 domain: 0 }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ -1, 0 ] }
     constraints {
       int_div {
         target { vars: 0 coeffs: -4096 offset: -651 }
@@ -2116,9 +2110,9 @@ TEST(ModuloConstraintTest, CheckPropagationWhenFalse) {
 TEST(ModuloConstraintTest,
      CheckEnumerateAllSolutionsWithoutEnforcementLiteral) {
   CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { name: 'b' domain: 0 domain: 1 }
-    variables { name: 'x' domain: -10 domain: 10 }
-    variables { name: 'y' domain: -3 domain: 3 }
+    variables { domain: [ 0, 1 ] }     # b
+    variables { domain: [ -10, 10 ] }  # x
+    variables { domain: [ -3, 3 ] }    # y
     constraints {
       enforcement_literal: 0
       int_mod {
@@ -2259,9 +2253,9 @@ TEST(SquareConstraintTest, NotAlwaysFalseWithOneUnassignedEnforcementLiteral) {
 TEST(SquareConstraintTest,
      CheckEnumerateAllSolutionsWithoutEnforcementLiteral) {
   CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { name: 'b' domain: 0 domain: 1 }
-    variables { name: 'x' domain: 0 domain: 15 }
-    variables { name: 'y' domain: 5 domain: 20 }
+    variables { domain: [ 0, 1 ] }   # b
+    variables { domain: [ 0, 15 ] }  # x
+    variables { domain: [ 5, 20 ] }  # y
     constraints {
       enforcement_literal: 0
       int_prod {
@@ -2292,8 +2286,8 @@ TEST(SquareConstraintTest,
 
 TEST(SquareConstraintTest, CheckEnumerateAllSolutionsAllSign) {
   CpModelProto initial_model = ParseTestProto(R"pb(
-    variables { name: 'x' domain: -15 domain: 15 }
-    variables { name: 'y' domain: -10 domain: 100 }
+    variables { domain: [ -15, 15 ] }   # x
+    variables { domain: [ -10, 100 ] }  # y
     constraints {
       int_prod {
         target { vars: 1 coeffs: 1 }

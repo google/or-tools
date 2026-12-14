@@ -115,6 +115,8 @@ IntegerValue ClampRoundedDoubleToBound(double rounded,
 }
 
 constexpr IntegerValue kSafeActivityCap = kMaxIntegerValue / 4;
+constexpr absl::int128 kMaxSafeCutInt128 =
+    absl::MakeInt128(int64_t{1} << 61, 0);
 
 // Returns true iff a * b >= rhs in exact integer arithmetic, for a, b >= 0.
 bool NonNegativeProdGe(IntegerValue a, IntegerValue b, IntegerValue rhs) {
@@ -126,155 +128,187 @@ bool NonNegativeProdGe(IntegerValue a, IntegerValue b, IntegerValue rhs) {
 
 // Computes the divisor-independent contribution of a single `term` (with
 // `mag = |term.coeff| > 0`) to ComputeMaxSafeUnscaledScaling(). Returns false
-// if the term's activity span alone exceeds `kSafeActivityCap`.
+// if `var_span` alone exceeds `kSafeActivityCap` (in which case even
+// scaling = 1 cannot keep the term's activity within `kSafeActivityCap`).
 bool ComputeTermUnscaledSafety(const CutData& cut, const CutTerm& term,
-                               IntegerValue mag, IntegerValue* term_max_mag,
-                               IntegerValue* term_span) {
+                               IntegerValue mag, absl::int128* term_max_mag,
+                               absl::int128* term_span,
+                               absl::int128* term_var_span) {
   DCHECK_GT(mag, 0);
   if (term.expr_offset.value() == kint64min) return false;
-  const IntegerValue max_expr = cut.SubstitutedInfinityNorm(term);
+  const int64_t max_expr = cut.SubstitutedInfinityNorm(term).value();
   const int64_t bound_diff = std::max<int64_t>(0, term.bound_diff.value());
-  int64_t half_span = bound_diff;
-  if (AddIntoOverflow(max_expr.value(), &half_span)) return false;
-  int64_t var_span = half_span;
-  if (AddIntoOverflow(half_span, &var_span) ||
-      AddIntoOverflow(std::abs(term.expr_offset.value()), &var_span)) {
-    return false;
-  }
-  int64_t span;
-  if (MulIntoOverflow(mag.value(), var_span, &span) ||
-      span > kSafeActivityCap.value()) {
-    return false;
-  }
-  *term_span = IntegerValue(span);
+  const absl::int128 var_span =
+      2 * (absl::int128(bound_diff) + absl::int128(max_expr)) +
+      absl::int128(std::abs(term.expr_offset.value()));
+  if (var_span > absl::int128(kSafeActivityCap.value())) return false;
 
-  // Since mag >= 1 and var_span >= 2 * (bound_diff + max_expr), having
-  // mag * var_span <= kSafeActivityCap guarantees that both mag * max_expr and
-  // mag * bound_diff fit in int64_t without overflow.
-  int64_t max_m = std::max(mag.value(), mag.value() * max_expr.value());
+  const absl::int128 m(mag.value());
+  *term_var_span = var_span;
+  // Since m < 2^63 and var_span <= kSafeActivityCap < 2^61, m * var_span <
+  // 2^124.
+  *term_span = m * var_span;
+  absl::int128 max_m = std::max(m, m * absl::int128(max_expr));
   if (term.IsSimple() && bound_diff > 1 &&
       (term.cached_implied_lb >= 0 || term.cached_implied_ub >= 0)) {
-    max_m = std::max(max_m, mag.value() * bound_diff);
+    max_m = std::max(max_m, m * absl::int128(bound_diff));
   }
-  *term_max_mag = IntegerValue(max_m);
+  *term_max_mag = max_m;
   return true;
 }
 
-// Precomputes the divisor-independent `terms_max_mag` and `terms_span` of
+// Precomputes the divisor-independent `terms_max_mag`, `terms_span`
+// (`sum |c_i| * var_span_i`), and `terms_var_span` (`sum var_span_i`) of
 // `cut.terms` for ComputeMaxSafeUnscaledScaling(). Sets `*terms_span` to
-// `kMaxIntegerValue` (`> kSafeActivityCap`) when the span overflows the cap.
-void ComputeUnscaledSafetyTerms(const CutData& cut, IntegerValue* terms_max_mag,
-                                IntegerValue* terms_span) {
-  *terms_max_mag = IntegerValue(0);
-  int64_t total_terms_span = 0;
+// `kMaxSafeCutInt128 + 1` on overflow.
+void ComputeUnscaledSafetyTerms(const CutData& cut, absl::int128* terms_max_mag,
+                                absl::int128* terms_span,
+                                absl::int128* terms_var_span) {
+  *terms_max_mag = 0;
+  absl::int128 total_span = 0;
+  absl::int128 total_var_span = 0;
+  const absl::int128 cap(kSafeActivityCap.value());
   for (const CutTerm& term : cut.terms) {
     if (term.coeff.value() == kint64min) {
-      *terms_span = kMaxIntegerValue;
+      *terms_span = kMaxSafeCutInt128 + 1;
+      *terms_var_span = 0;
       return;
     }
     const IntegerValue mag = IntTypeAbs(term.coeff);
     if (mag == 0) continue;
-    IntegerValue term_max_mag;
-    IntegerValue term_span;
-    if (!ComputeTermUnscaledSafety(cut, term, mag, &term_max_mag, &term_span) ||
-        AddIntoOverflow(term_span.value(), &total_terms_span) ||
-        total_terms_span > kSafeActivityCap.value()) {
-      *terms_span = kMaxIntegerValue;
+    absl::int128 term_max_mag;
+    absl::int128 term_span;
+    absl::int128 term_var_span;
+    if (!ComputeTermUnscaledSafety(cut, term, mag, &term_max_mag, &term_span,
+                                   &term_var_span) ||
+        total_span + term_span > kMaxSafeCutInt128 ||
+        total_var_span + term_var_span > cap) {
+      *terms_span = kMaxSafeCutInt128 + 1;
+      *terms_var_span = 0;
       return;
     }
     *terms_max_mag = std::max(*terms_max_mag, term_max_mag);
+    total_span += term_span;
+    total_var_span += term_var_span;
   }
-  *terms_span = IntegerValue(total_terms_span);
+  *terms_span = total_span;
+  *terms_var_span = total_var_span;
 }
 
-// Updates a cached `terms_span` in O(1) when a single `old_term` of `cut` is
-// complemented into `new_term` (`terms_max_mag` is invariant under
-// CutTerm::Complement()).
+// Updates cached `(terms_span, terms_var_span)` in O(1) when a single
+// `old_term` of `cut` is complemented into `new_term` (`terms_max_mag` is
+// invariant under CutTerm::Complement()).
 void UpdateUnscaledSafetyTermsForComplement(const CutData& cut,
                                             const CutTerm& old_term,
                                             const CutTerm& new_term,
-                                            IntegerValue* terms_span) {
+                                            absl::int128* terms_span,
+                                            absl::int128* terms_var_span) {
   if (*terms_span < 0) return;
-  if (*terms_span > kSafeActivityCap) {
+  if (*terms_span > kMaxSafeCutInt128) {
     // Complementing a term can shrink |expr_offset|; recompute lazily if
     // needed.
-    *terms_span = IntegerValue(-1);
+    *terms_span = -1;
     return;
   }
   const IntegerValue mag = IntTypeAbs(old_term.coeff);
   if (mag == 0) return;
-  IntegerValue old_max_mag;
-  IntegerValue old_term_span;
-  const bool old_ok = ComputeTermUnscaledSafety(cut, old_term, mag,
-                                                &old_max_mag, &old_term_span);
+  absl::int128 old_max_mag;
+  absl::int128 old_span;
+  absl::int128 old_var_span;
+  const bool old_ok = ComputeTermUnscaledSafety(
+      cut, old_term, mag, &old_max_mag, &old_span, &old_var_span);
   DCHECK(old_ok);
-  DCHECK_LE(old_term_span, *terms_span);
+  DCHECK_LE(old_span, *terms_span);
+  DCHECK_LE(old_var_span, *terms_var_span);
 
-  IntegerValue new_max_mag;
-  IntegerValue new_term_span;
-  if (!ComputeTermUnscaledSafety(cut, new_term, mag, &new_max_mag,
-                                 &new_term_span)) {
-    *terms_span = kMaxIntegerValue;
+  absl::int128 new_max_mag;
+  absl::int128 new_span;
+  absl::int128 new_var_span;
+  if (!ComputeTermUnscaledSafety(cut, new_term, mag, &new_max_mag, &new_span,
+                                 &new_var_span)) {
+    *terms_span = kMaxSafeCutInt128 + 1;
+    *terms_var_span = 0;
     return;
   }
   DCHECK_EQ(old_max_mag, new_max_mag);
-  int64_t updated_span = (*terms_span - old_term_span).value();
-  if (AddIntoOverflow(new_term_span.value(), &updated_span) ||
-      updated_span > kSafeActivityCap.value()) {
-    *terms_span = kMaxIntegerValue;
+  const absl::int128 updated_span = *terms_span - old_span + new_span;
+  const absl::int128 updated_var_span =
+      *terms_var_span - old_var_span + new_var_span;
+  if (updated_span > kMaxSafeCutInt128 ||
+      updated_var_span > absl::int128(kSafeActivityCap.value())) {
+    *terms_span = kMaxSafeCutInt128 + 1;
+    *terms_var_span = 0;
   } else {
-    *terms_span = IntegerValue(updated_span);
+    *terms_span = updated_span;
+    *terms_var_span = updated_var_span;
   }
 }
 
 // Computes the largest safe `max_scaling` (for t = 1 MIR / strengthening
-// functions, which satisfy |f(v)| <= |v| for all v in Z when unscaled) so that
-// negative implied-bound slacks -c_i * S_i are not diluted when `divisor` is
-// large (e.g. c_i * U_i ~ 5e13 under mip_scale_for_precision), while keeping
-// all post-f coefficients in exact 53-bit IEEE-754 integer range once LP slacks
-// are substituted back by their rows (see CutData::SubstitutedInfinityNorm())
-// and keeping the final cut's activity span well within int64_t bounds.
+// functions, which satisfy |f(v)| <= |v| and |f(v)| <= (|v| / d + 1) * s when
+// f(d) <= s <= d) so that negative implied-bound slacks -c_i * S_i are not
+// diluted when `divisor` is large (e.g. c_i * U_i ~ 5e13 under
+// mip_scale_for_precision), while keeping all post-f coefficients in exact
+// 53-bit IEEE-754 integer range once LP slacks are substituted back by their
+// rows (see CutData::SubstitutedInfinityNorm()) and keeping the final cut's
+// activity span + |f(rhs)| within `kSafeActivityCap`.
 IntegerValue ComputeMaxSafeUnscaledScaling(absl::int128 rhs,
-                                           IntegerValue terms_max_mag,
-                                           IntegerValue terms_span,
+                                           absl::int128 terms_max_mag,
+                                           absl::int128 terms_span,
+                                           absl::int128 terms_var_span,
                                            IntegerValue divisor) {
   DCHECK_GT(divisor, 0);
   DCHECK_GE(terms_span, 0);
   constexpr int64_t kMaxExactDoubleScaling = int64_t{1} << 51;
   constexpr int64_t kMaxPostFCoeff = int64_t{1} << 52;
-  if (terms_span > kSafeActivityCap ||
-      rhs > absl::int128(kSafeActivityCap.value()) ||
-      rhs < -absl::int128(kSafeActivityCap.value())) {
-    return IntegerValue(1);
-  }
-  int64_t total_span = std::abs(static_cast<int64_t>(rhs));
-  if (AddIntoOverflow(terms_span.value(), &total_span) ||
-      total_span > kSafeActivityCap.value()) {
+  if (terms_span > kMaxSafeCutInt128 || rhs < -kMaxSafeCutInt128 ||
+      rhs > kMaxSafeCutInt128) {
     return IntegerValue(1);
   }
 
-  const IntegerValue max_mag = std::max(divisor, terms_max_mag);
-  int64_t max_multiple = CeilRatio(max_mag, divisor).value();
-  if (AddIntoOverflow(int64_t{2}, &max_multiple)) {
-    return IntegerValue(1);
+  const absl::int128 d128(divisor.value());
+  const absl::int128 max_mag = std::max(d128, terms_max_mag);
+  const absl::int128 max_multiple = (max_mag + d128 - 1) / d128 + 2;
+  if (max_multiple > kMaxPostFCoeff) return IntegerValue(1);
+  int64_t safe_scaling = std::min<int64_t>(
+      kMaxExactDoubleScaling,
+      static_cast<int64_t>(absl::int128(kMaxPostFCoeff) / max_multiple));
+  if (safe_scaling <= 1) return IntegerValue(1);
+
+  const absl::int128 cap(kSafeActivityCap.value());
+  const absl::int128 abs_rhs = rhs >= 0 ? rhs : -rhs;
+  if (abs_rhs + terms_span > cap) {
+    // Raw |rhs| + terms_span exceeds kSafeActivityCap, but after dividing by d
+    // we still have |f(rhs)| <= (|rhs| / d + 2) * s and
+    // sum |f(c_i)| * var_span_i <= (ceil(terms_span / d) + terms_var_span) * s.
+    // Note that d * activity_mult > |rhs| + terms_span > cap, so
+    // cap / activity_mult < d automatically.
+    const absl::int128 rhs_mult = abs_rhs / d128 + 2;
+    const absl::int128 terms_mult =
+        (terms_span + d128 - 1) / d128 + terms_var_span;
+    const absl::int128 activity_mult = rhs_mult + terms_mult;
+    if (activity_mult > cap) return IntegerValue(1);
+    const absl::int128 activity_scaling = cap / activity_mult;
+    if (activity_scaling <= 1) return IntegerValue(1);
+    safe_scaling = std::min<int64_t>(
+        safe_scaling, static_cast<int64_t>(std::min<absl::int128>(
+                          activity_scaling, safe_scaling)));
   }
-  const int64_t safe_scaling =
-      std::min(kMaxExactDoubleScaling, kMaxPostFCoeff / max_multiple);
   return IntegerValue(std::max<int64_t>(1, safe_scaling));
 }
 
 IntegerValue ComputeMaxSafeUnscaledScaling(const CutData& cut,
                                            IntegerValue divisor) {
   DCHECK_GT(divisor, 0);
-  if (cut.rhs > absl::int128(kSafeActivityCap.value()) ||
-      cut.rhs < -absl::int128(kSafeActivityCap.value())) {
+  if (cut.rhs < -kMaxSafeCutInt128 || cut.rhs > kMaxSafeCutInt128) {
     return IntegerValue(1);
   }
-  IntegerValue terms_max_mag;
-  IntegerValue terms_span;
-  ComputeUnscaledSafetyTerms(cut, &terms_max_mag, &terms_span);
+  absl::int128 terms_max_mag;
+  absl::int128 terms_span;
+  absl::int128 terms_var_span;
+  ComputeUnscaledSafetyTerms(cut, &terms_max_mag, &terms_span, &terms_var_span);
   return ComputeMaxSafeUnscaledScaling(cut.rhs, terms_max_mag, terms_span,
-                                       divisor);
+                                       terms_var_span, divisor);
 }
 
 // Returns true if rounding `cut` by `divisor` (with `rhs_remainder` in
@@ -356,12 +390,13 @@ bool NeedsUnscaledStrengthening(const CutData& cut,
 // safe scaling from ComputeMaxSafeUnscaledScaling() if it still improves on
 // `max_scaling`. Returns 0 when the caller should keep its default scaling.
 IntegerValue GetUnscaledOrSafeScaling(absl::int128 rhs,
-                                      IntegerValue terms_max_mag,
-                                      IntegerValue terms_span,
+                                      absl::int128 terms_max_mag,
+                                      absl::int128 terms_span,
+                                      absl::int128 terms_var_span,
                                       IntegerValue divisor, IntegerValue size,
                                       IntegerValue max_scaling) {
-  const IntegerValue safe_scaling =
-      ComputeMaxSafeUnscaledScaling(rhs, terms_max_mag, terms_span, divisor);
+  const IntegerValue safe_scaling = ComputeMaxSafeUnscaledScaling(
+      rhs, terms_max_mag, terms_span, terms_var_span, divisor);
   if (size <= safe_scaling) return std::max(IntegerValue(1), size);
   if (safe_scaling <= max_scaling) return IntegerValue(0);
   return safe_scaling;
@@ -728,8 +763,6 @@ namespace {
 // Minimum amount of violation of the cut constraint by the solution. This
 // is needed to avoid numerical issues and adding cuts with minor effect.
 const double kMinCutViolation = 1e-4;
-constexpr absl::int128 kMaxSafeCutInt128 =
-    absl::MakeInt128(int64_t{1} << 61, 0);
 
 // Largest |coeff| for which f(coeff), GetBumpedCoeff(), and ApplyGubLifting()
 // stay strictly within int64_t bounds without checking inside f().
@@ -1521,14 +1554,16 @@ IntegerValue IntegerRoundingCutHelper::GetCachedUnscaledOrSafeScaling(
     IntegerValue divisor, IntegerValue size, IntegerValue max_scaling) {
   if (unscaled_terms_span_ < 0) {
     ComputeUnscaledSafetyTerms(cut_, &unscaled_terms_max_mag_,
-                               &unscaled_terms_span_);
+                               &unscaled_terms_span_,
+                               &unscaled_terms_var_span_);
   }
   DCHECK_EQ(ComputeMaxSafeUnscaledScaling(cut_.rhs, unscaled_terms_max_mag_,
-                                          unscaled_terms_span_, divisor),
+                                          unscaled_terms_span_,
+                                          unscaled_terms_var_span_, divisor),
             ComputeMaxSafeUnscaledScaling(cut_, divisor));
-  return GetUnscaledOrSafeScaling(cut_.rhs, unscaled_terms_max_mag_,
-                                  unscaled_terms_span_, divisor, size,
-                                  max_scaling);
+  return GetUnscaledOrSafeScaling(
+      cut_.rhs, unscaled_terms_max_mag_, unscaled_terms_span_,
+      unscaled_terms_var_span_, divisor, size, max_scaling);
 }
 
 double IntegerRoundingCutHelper::GetScaledViolation(
@@ -1837,8 +1872,9 @@ bool IntegerRoundingCutHelper::ComputeCut(
   // relevant positions not the full cut size, but this is still too much on
   // some problems.
   FillLargeDomainIndices(cut_, &large_domain_indices_);
-  unscaled_terms_max_mag_ = IntegerValue(0);
-  unscaled_terms_span_ = IntegerValue(-1);
+  unscaled_terms_max_mag_ = 0;
+  unscaled_terms_span_ = -1;
+  unscaled_terms_var_span_ = 0;
   const auto has_unscaled_neg_slack = [&]() {
     return options.use_tight_upper_ib &&
            WillHaveNegativeIbSlack(cut_, large_domain_indices_, ib_processor);
@@ -1890,10 +1926,12 @@ bool IntegerRoundingCutHelper::ComputeCut(
     // since CutTerm::Complement() is not involutive in floating point.
     const CutTerm saved_entry = entry;
     const absl::int128 saved_rhs = cut_.rhs;
-    const IntegerValue saved_terms_span = unscaled_terms_span_;
+    const absl::int128 saved_terms_span = unscaled_terms_span_;
+    const absl::int128 saved_terms_var_span = unscaled_terms_var_span_;
     entry.Complement(&cut_.rhs);
     UpdateUnscaledSafetyTermsForComplement(cut_, saved_entry, entry,
-                                           &unscaled_terms_span_);
+                                           &unscaled_terms_span_,
+                                           &unscaled_terms_var_span_);
 
     const double violation =
         GetScaledViolation(best_divisor, options.max_scaling,
@@ -1908,12 +1946,13 @@ bool IntegerRoundingCutHelper::ComputeCut(
       entry = saved_entry;
       cut_.rhs = saved_rhs;
       unscaled_terms_span_ = saved_terms_span;
+      unscaled_terms_var_span_ = saved_terms_var_span;
     }
   }
 
   // Adjust coefficients as computed by the best GetScaledViolation().
   if (!best_adjusted_coeffs_.empty()) {
-    unscaled_terms_span_ = IntegerValue(-1);
+    unscaled_terms_span_ = -1;
   }
   for (const auto [index, new_coeff] : best_adjusted_coeffs_) {
     ++total_num_coeff_adjust_;
@@ -2543,9 +2582,15 @@ bool CoverCutHelper::TrySingleNodeFlow(const CutData& input_ct,
       if (max_scaling <= scaled_cap) max_scaling = IntegerValue(0);
     }
   }
-  const bool use_unscaled = max_scaling > 0;
-  if (!use_unscaled) max_scaling = scaled_cap;
-  const bool use_scaling = (!use_unscaled && has_large_coeff) ||
+  // Only use the unscaled GetSuperAdditiveStrengtheningFunction() when exact
+  // unscaled coefficients up to positive_rhs are safe; when ComputeMaxSafe
+  // capped max_scaling below positive_rhs, use the scaled MIR function so the
+  // safe scaling cap is actually enforced.
+  const bool use_exact_unscaled = max_scaling >= positive_rhs;
+  const bool use_capped_unscaled = max_scaling > 0 && !use_exact_unscaled;
+  if (max_scaling == 0) max_scaling = scaled_cap;
+  const bool use_scaling = use_capped_unscaled ||
+                           (!use_exact_unscaled && has_large_coeff) ||
                            min_magnitude == 1 || min_magnitude >= positive_rhs;
   auto f =
       use_scaling
@@ -2646,61 +2691,60 @@ bool CoverCutHelper::TryWithLetchfordSouliLifting(
   }
   if (cover_size == 0) return false;
 
-  // We don't support big rhs here.
-  // Note however that since this only deals with Booleans, it is less likely.
-  if (cut_.rhs > absl::int128(kint64max)) {
-    ++ls_stats_.num_overflow_aborts;
-    return false;
-  }
-  const IntegerValue rhs = static_cast<int64_t>(cut_.rhs);
+  const absl::int128 rhs = cut_.rhs;
 
   // Collect the weight in the cover.
-  IntegerValue sum(0);
+  // Each weight is <= kMaxIntegerValue (< 2^63) and cover_size < 2^31, so sum
+  // and all intermediate 128-bit products below stay strictly below 2^125.
+  absl::int128 sum = 0;
   std::vector<IntegerValue> cover_weights;
+  cover_weights.reserve(cover_size);
   for (int i = 0; i < cover_size; ++i) {
     CHECK_EQ(cut_.terms[i].bound_diff, 1);
     CHECK_GT(cut_.terms[i].coeff, 0);
     cover_weights.push_back(cut_.terms[i].coeff);
-    if (!AddTo(cut_.terms[i].coeff, &sum)) {
-      ++ls_stats_.num_overflow_aborts;
-      return false;
-    }
+    sum += absl::int128(cut_.terms[i].coeff.value());
   }
   CHECK_GT(sum, rhs);
 
   // Compute the correct threshold so that if we round down larger weights to
   // p/q. We have sum of the weight in cover == base_rhs.
-  IntegerValue p(0);
-  IntegerValue q(0);
-  IntegerValue previous_sum(0);
+  absl::int128 p = 0;
+  int64_t q = 0;
+  absl::int128 previous_sum = 0;
   std::sort(cover_weights.begin(), cover_weights.end());
   for (int i = 0; i < cover_size; ++i) {
-    q = IntegerValue(cover_weights.size() - i);
-    if (previous_sum + cover_weights[i] * q > rhs) {
+    q = static_cast<int64_t>(cover_weights.size() - i);
+    if (previous_sum +
+            absl::int128(cover_weights[i].value()) * absl::int128(q) >
+        rhs) {
       p = rhs - previous_sum;
       break;
     }
-    previous_sum += cover_weights[i];
+    previous_sum += absl::int128(cover_weights[i].value());
   }
   CHECK_GE(q, 1);
+  DCHECK_GE(p, 0);
 
   // Compute thresholds.
   // For the first q values, thresholds[i] is the smallest integer such that
-  // q * threshold[i] > p * (i + 1).
-  std::vector<IntegerValue> thresholds;
-  for (int i = 0; i < q; ++i) {
-    IntegerValue numerator(1);
-    if (!AddProductTo(p, IntegerValue(i + 1), &numerator)) {
-      ++ls_stats_.num_overflow_aborts;
-      return false;
-    }
-    thresholds.push_back(CeilRatio(numerator, q));
+  // q * thresholds[i] > p * (i + 1), i.e. floor(p * (i + 1) / q) + 1.
+  // Decomposing p = (p / q) * q + (p % q) keeps every 128-bit product small.
+  std::vector<absl::int128> thresholds;
+  thresholds.reserve(cover_size);
+  const absl::int128 q128(q);
+  const absl::int128 p_div_q = p / q128;
+  const absl::int128 p_mod_q = p % q128;
+  for (int64_t i = 0; i < q; ++i) {
+    const absl::int128 k(i + 1);
+    thresholds.push_back(p_div_q * k + (p_mod_q * k) / q128 + 1);
   }
 
   // For the other values, we just add the weights.
   std::reverse(cover_weights.begin(), cover_weights.end());
-  for (int i = q.value(); i < cover_size; ++i) {
-    thresholds.push_back(thresholds.back() + cover_weights[i]);
+  for (int i = static_cast<int>(q); i < cover_size; ++i) {
+    thresholds.push_back(thresholds.back() +
+                         absl::int128(cover_weights[i].value()));
   }
   CHECK_EQ(thresholds.back(), rhs + 1);
 
@@ -2720,7 +2764,7 @@ bool CoverCutHelper::TryWithLetchfordSouliLifting(
   DCHECK(std::is_sorted(thresholds.begin(), thresholds.end()));
   for (int i = 0; i < base_size; ++i) {
     const CutTerm& term = cut_.terms[i];
-    const IntegerValue coeff = term.coeff;
+    const absl::int128 coeff(term.coeff.value());
     IntegerValue cut_coeff(1);
     if (coeff < thresholds[0]) {
       if (i >= cover_size) continue;

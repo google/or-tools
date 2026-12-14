@@ -32,6 +32,7 @@
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
 #include "ortools/util/strong_integers.h"
+#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {
@@ -374,6 +375,40 @@ TEST(LinearConstraintManagerTest, OnlyAddInfeasibleConstraints) {
   EXPECT_EQ(state.statuses[glop::ColIndex(3)], glop::VariableStatus::BASIC);
 }
 
+// When the time limit is reached in the middle of the constraint addition
+// loop, the constraints already added to the LP must still be reflected in
+// the solution state and in the number of new constraints.
+TEST(LinearConstraintManagerTest, TimeLimitDuringAdditionKeepsStateConsistent) {
+  Model model;
+  LinearConstraintManager manager(&model);
+
+  // Many violated and pairwise orthogonal constraints x_i >= 1, so that the
+  // addition loop does enough iterations for the time limit to be checked.
+  const int num_vars = 300;
+  for (int i = 0; i < num_vars; ++i) {
+    const IntegerVariable x = model.Add(NewIntegerVariable(-10, 10));
+    SetLpValue(x, 0.0, &model);
+    LinearConstraintBuilder ct(IntegerValue(1), IntegerValue(10));
+    ct.AddTerm(x, IntegerValue(1));
+    manager.Add(ct.Build());
+  }
+  ASSERT_TRUE(manager.LpConstraints().empty());
+
+  auto* time_limit = model.GetOrCreate<TimeLimit>();
+  time_limit->ChangeDeterministicLimit(0.0);
+  time_limit->AdvanceDeterministicTime(1.0);
+
+  glop::BasisState state;
+  state.statuses.resize(glop::ColIndex(num_vars));  // Content is not relevant.
+  int num_added = -1;
+  EXPECT_TRUE(manager.ChangeLp(&state, &num_added));
+  const int num_rows = manager.LpConstraints().size();
+  EXPECT_GT(num_rows, 0);
+  EXPECT_LT(num_rows, num_vars);
+  EXPECT_EQ(num_added, num_rows);
+  EXPECT_EQ(state.statuses.size(), glop::ColIndex(num_vars + num_rows));
+}
+
 TEST(LinearConstraintManagerTest, OnlyAddOrthogonalConstraints) {
   Model model;
   model.GetOrCreate<SatParameters>()->set_min_orthogonality_for_lp_constraints(
@@ -660,6 +695,98 @@ TEST(LinearConstraintManagerTest, LargeDomainsDoNotCrashOnThresholdOverflow) {
     EXPECT_TRUE(added);
     EXPECT_EQ(manager.AllConstraints().size(), 1);
   }
+}
+
+TEST(LinearConstraintManagerTest, SkipOrTightenExisting) {
+  Model model;
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable y = model.Add(NewIntegerVariable(0, 10));
+  LinearConstraintManager manager(&model);
+
+  // Add x + y <= 5 as a non-deletable constraint.
+  LinearConstraintBuilder ct(kMinIntegerValue, IntegerValue(5));
+  ct.AddTerm(x, IntegerValue(1));
+  ct.AddTerm(y, IntegerValue(1));
+  const ConstraintIndex idx = manager.Add(ct.Build());
+
+  // Unseen LHS (x <= 4) returns false and does not modify the manager.
+  LinearConstraintBuilder unseen(kMinIntegerValue, IntegerValue(4));
+  unseen.AddTerm(x, IntegerValue(1));
+  EXPECT_FALSE(manager.SkipOrTightenExisting(unseen.Build()));
+
+  // Identical and looser bounds return true without changing bounds.
+  EXPECT_TRUE(manager.SkipOrTightenExisting(ct.Build()));
+  LinearConstraintBuilder looser(kMinIntegerValue, IntegerValue(6));
+  looser.AddTerm(x, IntegerValue(1));
+  looser.AddTerm(y, IntegerValue(1));
+  EXPECT_TRUE(manager.SkipOrTightenExisting(looser.Build()));
+  EXPECT_EQ(manager.AllConstraints()[idx].constraint.ub, IntegerValue(5));
+
+  // Tighter bound (x + y <= 4) returns true and tightens ub in place.
+  LinearConstraintBuilder tighter(kMinIntegerValue, IntegerValue(4));
+  tighter.AddTerm(x, IntegerValue(1));
+  tighter.AddTerm(y, IntegerValue(1));
+  EXPECT_TRUE(manager.SkipOrTightenExisting(tighter.Build()));
+  EXPECT_EQ(manager.AllConstraints()[idx].constraint.ub, IntegerValue(4));
+  EXPECT_FALSE(manager.AllConstraints()[idx].is_deletable);
+
+  // Negated looser equivalent (-x - y >= -5) leaves ub at 4.
+  LinearConstraintBuilder negated(IntegerValue(-5), kMaxIntegerValue);
+  negated.AddTerm(x, IntegerValue(-1));
+  negated.AddTerm(y, IntegerValue(-1));
+  EXPECT_TRUE(manager.SkipOrTightenExisting(negated.Build()));
+  EXPECT_EQ(manager.AllConstraints()[idx].constraint.ub, IntegerValue(4));
+
+  // Tighter negated equivalent (-x - y >= -3, i.e. x + y <= 3) tightens ub.
+  LinearConstraintBuilder tighter_negated(IntegerValue(-3), kMaxIntegerValue);
+  tighter_negated.AddTerm(x, IntegerValue(-1));
+  tighter_negated.AddTerm(y, IntegerValue(-1));
+  EXPECT_TRUE(manager.SkipOrTightenExisting(tighter_negated.Build()));
+  EXPECT_EQ(manager.AllConstraints()[idx].constraint.ub, IntegerValue(3));
+  EXPECT_EQ(manager.AllConstraints().size(), 1);
+}
+
+TEST(TopNCutsTest, DeduplicatesSameLhsAndRejectsLowEfficacy) {
+  Model model;
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable y = model.Add(NewIntegerVariable(0, 10));
+  LinearConstraintManager manager(&model);
+
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(std::max(NegationOf(x), NegationOf(y)).value() + 1, 0.0);
+  lp_values[x] = 3.0;
+  lp_values[NegationOf(x)] = -3.0;
+  lp_values[y] = 3.0;
+  lp_values[NegationOf(y)] = -3.0;
+
+  TopNCuts pool(2);
+
+  // Unviolated / low-efficacy cut is rejected.
+  LinearConstraintBuilder unviolated(kMinIntegerValue, IntegerValue(6));
+  unviolated.AddTerm(x, IntegerValue(1));
+  unviolated.AddTerm(y, IntegerValue(1));
+  EXPECT_FALSE(pool.AddCut(unviolated.Build(), "TEST", lp_values));
+
+  // Violated cut x + y <= 5 is accepted; duplicate (and unscaled 2x + 2y <= 10)
+  // is rejected so it does not consume a slot.
+  LinearConstraintBuilder cut1(kMinIntegerValue, IntegerValue(5));
+  cut1.AddTerm(x, IntegerValue(1));
+  cut1.AddTerm(y, IntegerValue(1));
+  EXPECT_TRUE(pool.AddCut(cut1.Build(), "TEST", lp_values));
+  EXPECT_FALSE(pool.AddCut(cut1.Build(), "TEST", lp_values));
+
+  LinearConstraintBuilder scaled_dup(kMinIntegerValue, IntegerValue(10));
+  scaled_dup.AddTerm(x, IntegerValue(2));
+  scaled_dup.AddTerm(y, IntegerValue(2));
+  EXPECT_FALSE(pool.AddCut(scaled_dup.Build(), "TEST", lp_values));
+
+  // A distinct violated cut x <= 2 gets the second slot.
+  LinearConstraintBuilder cut2(kMinIntegerValue, IntegerValue(2));
+  cut2.AddTerm(x, IntegerValue(1));
+  EXPECT_TRUE(pool.AddCut(cut2.Build(), "TEST", lp_values));
+
+  pool.TransferToManager(&manager);
+  EXPECT_EQ(manager.num_cuts(), 2);
 }
 
 }  // namespace

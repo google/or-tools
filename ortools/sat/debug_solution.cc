@@ -227,5 +227,26 @@ bool DebugSolution::CheckCut(const LinearConstraint& cut,
   return true;
 }
 
+bool DebugSolution::CheckCut(const LinearLE128& cut) const {
+  if (IsLookingForSolutionBetterThanDebugSolution()) return true;
+  if (proto_values_.empty()) return true;
+  absl::int128 activity(0);
+  for (int i = 0; i < cut.num_terms; ++i) {
+    const IntegerVariable var = cut.vars[i];
+    const IntegerValue coeff = cut.coeffs[i];
+    if (var >= ivar_has_value_.size() || !ivar_has_value_[var]) {
+      return true;
+    }
+    activity += absl::int128(coeff.value()) * ivar_values_[var].value();
+  }
+  if (activity > cut.ub) {
+    LOG(INFO) << cut.DebugString();
+    LOG(INFO) << "activity " << activity << " > " << cut.ub;
+    LOG(INFO) << "Cut is not satisfied by loaded solution.";
+    return false;
+  }
+  return true;
+}
+
 }  // namespace sat
 }  // namespace operations_research

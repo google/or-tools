@@ -67,7 +67,7 @@ ImpliedBounds::~ImpliedBounds() {
 }
 
 bool ImpliedBounds::Add(Literal literal, IntegerLiteral integer_literal) {
-  if (!parameters_.use_implied_bounds()) return true;
+  if (disabled_ || !parameters_.use_implied_bounds()) return true;
   const IntegerVariable var = integer_literal.var;
 
   // Ignore any Add() with a bound worse than the level zero one.
@@ -87,26 +87,43 @@ bool ImpliedBounds::Add(Literal literal, IntegerLiteral integer_literal) {
   // it.
   if (root_lb + 1 >= integer_trail_->LevelZeroUpperBound(var)) return true;
 
-  // Add or update the current bound.
+  // Add or update the current bound, respecting the memory cap.
+  constexpr size_t kMaxNumImpliedBounds = 10'000'000;
   const auto key = std::make_pair(literal.Index(), var);
-  auto insert_result = bounds_.insert({key, integer_literal.bound});
-  if (!insert_result.second) {
-    if (insert_result.first->second < integer_literal.bound) {
-      insert_result.first->second = integer_literal.bound;
-    } else {
+  bool stored = false;
+  if (bounds_.size() < kMaxNumImpliedBounds) {
+    auto [it, inserted] = bounds_.insert({key, integer_literal.bound});
+    if (!inserted) {
+      if (it->second >= integer_literal.bound) {
+        // No new info.
+        return true;
+      }
+      it->second = integer_literal.bound;
+    }
+    stored = true;
+  } else if (auto it = bounds_.find(key); it != bounds_.end()) {
+    if (it->second >= integer_literal.bound) {
       // No new info.
       return true;
     }
+    it->second = integer_literal.bound;
+    stored = true;
   }
 
-  // Checks if the variable is now fixed.
-  if (integer_trail_->LevelZeroUpperBound(var) == integer_literal.bound) {
-    AddLiteralImpliesVarEqValue(literal, var, integer_literal.bound);
-  } else {
-    const auto it =
-        bounds_.find(std::make_pair(literal.Index(), NegationOf(var)));
-    if (it != bounds_.end() && it->second == -integer_literal.bound) {
-      AddLiteralImpliesVarEqValue(literal, var, integer_literal.bound);
+  // Checks if the variable is now fixed. Only populate
+  // `literal_to_var_to_value_` when `bounds_` accepted the entry so its memory
+  // stays bounded at capacity too.
+  if (stored) {
+    if (collect_implied_values_) {
+      if (integer_trail_->LevelZeroUpperBound(var) == integer_literal.bound) {
+        AddLiteralImpliesVarEqValue(literal, var, integer_literal.bound);
+      } else {
+        const auto it =
+            bounds_.find(std::make_pair(literal.Index(), NegationOf(var)));
+        if (it != bounds_.end() && it->second == -integer_literal.bound) {
+          AddLiteralImpliesVarEqValue(literal, var, integer_literal.bound);
+        }
+      }
     }
   }
 
@@ -141,7 +158,7 @@ bool ImpliedBounds::Add(Literal literal, IntegerLiteral integer_literal) {
         bounds_.erase(it);
       }
       if (integer_literal.bound == deduction) {
-        bounds_.erase(std::make_pair(literal.Index(), var));
+        bounds_.erase(key);
 
         // No need to update var_to_bounds_ in this case.
         return true;
@@ -205,6 +222,7 @@ bool ImpliedBounds::Add(Literal literal, IntegerLiteral integer_literal) {
 
   // The information below is currently only used for cuts.
   // So no need to store it if we aren't going to use it.
+  if (!stored) return true;
   if (parameters_.linearization_level() == 0) return true;
   if (parameters_.cut_level() == 0) return true;
 
@@ -214,6 +232,7 @@ bool ImpliedBounds::Add(Literal literal, IntegerLiteral integer_literal) {
   if (integer_encoder_->GetLiteralView(literal) != kNoIntegerVariable) {
     if (var_to_bounds_.size() <= var) {
       var_to_bounds_.resize(var.value() + 1);
+      var_to_last_cleaned_lb_.resize(var.value() + 1, kMinIntegerValue);
       has_implied_bounds_.Resize(var + 1);
     }
     ++num_enqueued_in_var_to_bounds_;
@@ -224,6 +243,7 @@ bool ImpliedBounds::Add(Literal literal, IntegerLiteral integer_literal) {
              kNoIntegerVariable) {
     if (var_to_bounds_.size() <= var) {
       var_to_bounds_.resize(var.value() + 1);
+      var_to_last_cleaned_lb_.resize(var.value() + 1, kMinIntegerValue);
       has_implied_bounds_.Resize(var + 1);
     }
     ++num_enqueued_in_var_to_bounds_;
@@ -239,13 +259,18 @@ const std::vector<ImpliedBoundEntry>& ImpliedBounds::GetImpliedBounds(
     IntegerVariable var) {
   if (var >= var_to_bounds_.size()) return empty_implied_bounds_;
 
+  std::vector<ImpliedBoundEntry>& ref = var_to_bounds_[var];
+  const IntegerValue root_lb = integer_trail_->LevelZeroLowerBound(var);
+  // Add() only appends bounds strictly greater than LevelZeroLowerBound(var),
+  // so no new entry can be obsolete until root_lb increases.
+  if (var_to_last_cleaned_lb_[var] == root_lb) return ref;
+  var_to_last_cleaned_lb_[var] = root_lb;
+
   // Lazily remove obsolete entries from the vector.
   //
   // TODO(user): Check no duplicate and remove old entry if the enforcement
   // is tighter.
   int new_size = 0;
-  std::vector<ImpliedBoundEntry>& ref = var_to_bounds_[var];
-  const IntegerValue root_lb = integer_trail_->LevelZeroLowerBound(var);
   for (int i = 0; i < ref.size(); ++i) {
     if (ref[i].lower_bound <= root_lb) continue;
     if (new_size != i) {
@@ -263,6 +288,7 @@ const std::vector<ImpliedBoundEntry>& ImpliedBounds::GetImpliedBounds(
 void ImpliedBounds::AddLiteralImpliesVarEqValue(Literal literal,
                                                 IntegerVariable var,
                                                 IntegerValue value) {
+  if (!collect_implied_values_) return;
   if (!VariableIsPositive(var)) {
     var = NegationOf(var);
     value = -value;
@@ -270,8 +296,23 @@ void ImpliedBounds::AddLiteralImpliesVarEqValue(Literal literal,
   literal_to_var_to_value_[literal.Index()][var] = value;
 }
 
+void ImpliedBounds::ClearAndDisableImpliedValues() {
+  collect_implied_values_ = false;
+  decltype(literal_to_var_to_value_)().swap(literal_to_var_to_value_);
+}
+
+void ImpliedBounds::ClearAndDisable() {
+  disabled_ = true;
+  decltype(bounds_)().swap(bounds_);
+  decltype(var_to_bounds_)().swap(var_to_bounds_);
+  decltype(var_to_last_cleaned_lb_)().swap(var_to_last_cleaned_lb_);
+  has_implied_bounds_.ClearAndResize(IntegerVariable(0));
+  decltype(tmp_integer_literals_)().swap(tmp_integer_literals_);
+  ClearAndDisableImpliedValues();
+}
+
 bool ImpliedBounds::ProcessIntegerTrail(Literal first_decision) {
-  if (!parameters_.use_implied_bounds()) return true;
+  if (disabled_ || !parameters_.use_implied_bounds()) return true;
 
   DeterministicTimer<{.scale = 1.1e-07, .offset = 3.4e-07}> timer(time_limit_);
   CHECK_EQ(sat_solver_->CurrentDecisionLevel(), 1);

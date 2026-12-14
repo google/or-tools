@@ -1277,15 +1277,15 @@ void IntegerTrail::RemoveLevelZeroBounds(
 }
 
 std::vector<Literal>* IntegerTrail::InitializeConflict(
-    IntegerLiteral integer_literal, bool use_lazy_reason,
+    const LazyReasonEntry* lazy_reason,
     absl::Span<const Literal> literals_reason,
     absl::Span<const IntegerLiteral> bounds_reason) {
   DCHECK(tmp_queue_.empty());
   std::vector<Literal>* conflict = trail_->MutableConflict();
-  if (use_lazy_reason) {
-    // We use the current trail index here.
+  if (lazy_reason != nullptr) {
+    // Explain directly from `lazy_reason` without appending to `lazy_reasons_`.
     conflict->clear();
-    ComputeLazyReasonIfNeeded(-ReasonIndex(lazy_reasons_.size()));
+    ComputeLazyReason(*lazy_reason);
     *conflict = lazy_reason_literals_;
     tmp_queue_ = lazy_reason_trail_indices_;
   } else {
@@ -1299,7 +1299,7 @@ std::vector<Literal>* IntegerTrail::InitializeConflict(
   if (new_conflict_resolution_) {
     tmp_reason_.clear();
     global_id_conflict_timestamp_ = trail_->conflict_timestamp();
-    if (use_lazy_reason) {
+    if (lazy_reason != nullptr) {
       // We make a "deep copy" of tmp_lazy_reason_.
       //
       // TODO(user): This should no longer be necessary when we just return
@@ -1587,7 +1587,8 @@ bool IntegerTrail::ReasonIsValid(
 bool IntegerTrail::EnqueueLiteral(
     Literal literal, absl::Span<const Literal> literal_reason,
     absl::Span<const IntegerLiteral> integer_reason) {
-  return EnqueueLiteralInternal(literal, false, literal_reason, integer_reason);
+  return EnqueueLiteralInternal(literal, /*lazy_reason_index=*/ReasonIndex(0),
+                                literal_reason, integer_reason);
 }
 
 bool IntegerTrail::SafeEnqueueLiteral(
@@ -1609,24 +1610,25 @@ bool IntegerTrail::SafeEnqueueLiteral(
     if (lit.IsAlwaysTrue()) continue;
     tmp_cleaned_reason_.push_back(lit);
   }
-  return EnqueueLiteralInternal(literal, false, literal_reason,
-                                tmp_cleaned_reason_);
+  return EnqueueLiteralInternal(literal, /*lazy_reason_index=*/ReasonIndex(0),
+                                literal_reason, tmp_cleaned_reason_);
 }
 
 bool IntegerTrail::EnqueueLiteralInternal(
-    Literal literal, bool use_lazy_reason,
+    Literal literal, ReasonIndex lazy_reason_index,
     absl::Span<const Literal> literal_reason,
     absl::Span<const IntegerLiteral> integer_reason) {
   DCHECK(!trail_->Assignment().LiteralIsAssigned(literal));
-  DCHECK(use_lazy_reason ||
+  DCHECK(lazy_reason_index < 0 ||
          ReasonIsValid(literal, literal_reason, integer_reason));
   if (integer_search_levels_.empty()) {
     // Level zero. We don't keep any reason.
+    DCHECK_EQ(lazy_reason_index, 0);
     trail_->EnqueueWithUnitReason(literal);
   } else {
     // If we are fixing something at a positive level, remember it.
-    if (!integer_search_levels_.empty() && integer_reason.empty() &&
-        literal_reason.empty() && !use_lazy_reason) {
+    if (integer_reason.empty() && literal_reason.empty() &&
+        lazy_reason_index >= 0) {
       delayed_to_fix_->literal_to_fix.push_back(literal);
     }
 
@@ -1636,8 +1638,8 @@ bool IntegerTrail::EnqueueLiteralInternal(
     }
 
     const ReasonIndex reason_index =
-        use_lazy_reason
-            ? -ReasonIndex(lazy_reasons_.size())
+        lazy_reason_index < 0
+            ? lazy_reason_index
             : AppendReasonToInternalBuffers(literal_reason, integer_reason);
     boolean_trail_index_to_reason_index_[trail_index] = reason_index;
 
@@ -1775,11 +1777,11 @@ ReasonIndex IntegerTrail::AppendReasonToInternalBuffers(
 }
 
 bool IntegerTrail::EnqueueInternal(
-    IntegerLiteral i_lit, bool use_lazy_reason,
+    IntegerLiteral i_lit, const LazyReasonEntry* lazy_reason,
     absl::Span<const Literal> literal_reason,
     absl::Span<const IntegerLiteral> integer_reason,
     int trail_index_with_same_reason) {
-  DCHECK(use_lazy_reason ||
+  DCHECK(lazy_reason != nullptr ||
          ReasonIsValid(i_lit, literal_reason, integer_reason));
   const IntegerVariable var(i_lit.var);
 
@@ -1805,8 +1807,8 @@ bool IntegerTrail::EnqueueInternal(
 
     // Note that we want only one call to MergeReasonIntoInternal() for
     // efficiency and a potential smaller reason.
-    auto* conflict = InitializeConflict(i_lit, use_lazy_reason, literal_reason,
-                                        integer_reason);
+    auto* conflict =
+        InitializeConflict(lazy_reason, literal_reason, integer_reason);
     if (!IsTrueAtLevelZero(ub_reason)) {
       tmp_queue_.push_back(FindLowestTrailIndexThatExplainBound(ub_reason));
     }
@@ -1844,8 +1846,9 @@ bool IntegerTrail::EnqueueInternal(
   // TODO(user): Some propagation code has CHECKs in place and does not like
   // when something they just pushed is not reflected right away. They must be
   // aware of that, which is a bit tricky.
-  const bool has_non_empty_reason =
-      use_lazy_reason || !literal_reason.empty() || !integer_reason.empty();
+  const bool has_non_empty_reason = lazy_reason != nullptr ||
+                                    !literal_reason.empty() ||
+                                    !integer_reason.empty();
   if (has_non_empty_reason && InPropagationLoop() &&
       IntTypeAbs(i_lit.bound) > 1) {
     // Note that we still propagate "big" pushes as it seems better to do that
@@ -1881,6 +1884,20 @@ bool IntegerTrail::EnqueueInternal(
   // all of them here. We have also more liberty to choose the explanation we
   // want. A drawback might be that the implications might not be used in the
   // binary conflict minimization algo.
+  // Lazily appends `*lazy_reason` to `lazy_reasons_` at most once (only when an
+  // entry at a positive decision level actually references it).
+  ReasonIndex lazy_reason_index(0);
+  auto get_or_append_lazy_reason = [&]() -> ReasonIndex {
+    DCHECK(lazy_reason != nullptr);
+    DCHECK(!integer_search_levels_.empty());
+    if (lazy_reason_index == 0) {
+      CHECK_LT(lazy_reasons_.size(), kint32max);
+      lazy_reasons_.push_back(*lazy_reason);
+      lazy_reason_index = -ReasonIndex(lazy_reasons_.size());
+    }
+    return lazy_reason_index;
+  };
+
   IntegerValue to_enqueue_bound;
   const LiteralIndex literal_index =
       encoder_->SearchForLiteralAtOrBefore(i_lit, &to_enqueue_bound);
@@ -1889,8 +1906,8 @@ bool IntegerTrail::EnqueueInternal(
 
     const Literal to_enqueue = Literal(literal_index);
     if (trail_->Assignment().LiteralIsFalse(to_enqueue)) {
-      auto* conflict = InitializeConflict(i_lit, use_lazy_reason,
-                                          literal_reason, integer_reason);
+      auto* conflict =
+          InitializeConflict(lazy_reason, literal_reason, integer_reason);
       conflict->push_back(to_enqueue);
 
       if (new_conflict_resolution_) {
@@ -1911,9 +1928,16 @@ bool IntegerTrail::EnqueueInternal(
 
     // If not already true, we will always enqueue that associated literal.
     if (!trail_->Assignment().LiteralIsTrue(to_enqueue)) {
-      if (!EnqueueLiteralInternal(to_enqueue, use_lazy_reason, literal_reason,
-                                  integer_reason)) {
-        return false;
+      if (integer_search_levels_.empty()) {
+        trail_->EnqueueWithUnitReason(to_enqueue);
+      } else {
+        const ReasonIndex to_enqueue_lazy_reason =
+            lazy_reason != nullptr ? get_or_append_lazy_reason()
+                                   : ReasonIndex(0);
+        if (!EnqueueLiteralInternal(to_enqueue, to_enqueue_lazy_reason,
+                                    literal_reason, integer_reason)) {
+          return false;
+        }
       }
     }
 
@@ -1969,13 +1993,13 @@ bool IntegerTrail::EnqueueInternal(
   // If we are not at level zero but there is no reason, we have a root level
   // deduction. Remember it so that we don't forget on the next restart.
   if (!integer_search_levels_.empty() && integer_reason.empty() &&
-      literal_reason.empty() && !use_lazy_reason) {
+      literal_reason.empty() && lazy_reason == nullptr) {
     if (!RootLevelEnqueue(i_lit)) return false;
   }
 
   ReasonIndex reason_index;
-  if (use_lazy_reason) {
-    reason_index = -static_cast<int>(lazy_reasons_.size());
+  if (lazy_reason != nullptr) {
+    reason_index = get_or_append_lazy_reason();
   } else if (trail_index_with_same_reason >= integer_trail_.size()) {
     reason_index =
         AppendReasonToInternalBuffers(literal_reason, integer_reason);
@@ -2100,9 +2124,16 @@ bool IntegerTrail::EnqueueAssociatedIntegerLiteral(IntegerLiteral i_lit,
 }
 
 void IntegerTrail::ComputeLazyReasonIfNeeded(ReasonIndex index) const {
+  if (index >= 0) {
+    tmp_lazy_reason_.clear();
+    return;  // non-lazy.
+  }
+  ComputeLazyReason(lazy_reasons_[-index - 1]);
+}
+
+void IntegerTrail::ComputeLazyReason(const LazyReasonEntry& entry) const {
   tmp_lazy_reason_.clear();
-  if (index >= 0) return;  // non-lazy.
-  lazy_reasons_[-index - 1].Explain(&tmp_lazy_reason_);
+  entry.Explain(&tmp_lazy_reason_);
 
   constexpr int64_t check_period = 1e6;
   int64_t limit_check = work_done_in_find_indices_ + check_period;
@@ -2705,32 +2736,33 @@ bool GenericLiteralWatcher::Propagate(Trail* trail) {
   // Only once per call to Propagate(), if we are at level zero, we might want
   // to call propagators even if the bounds didn't change.
   const int level = trail->CurrentDecisionLevel();
+  if (time_limit_->LimitReached()) {
+    // Capture newly triggered propagators/watch indices while advancing
+    // `propagation_trail_index_` so `PropagationIsDone()` holds and
+    // `SatSolver::Propagate()` exits cleanly instead of re-entering.
+    UpdateCallingNeeds(trail);
+    integer_trail_->NotifyThatPropagationWasAborted();
+    if (level == 0) {
+      SavePendingLevelZeroPropagators();
+    }
+    return true;
+  }
   if (level == 0) {
-    if (!aborted_level_zero_propagators_.PositionsSetAtLeastOnce().empty()) {
-      if (time_limit_->LimitReached()) {
-        // Avoid running propagators while the limit is still reached (which
-        // could invoke IncrementalPropagate() with only newer watch indices).
-        // Capture any newly triggered level-zero propagators/watch indices too.
-        UpdateCallingNeeds(trail);
-        SavePendingLevelZeroPropagators();
-        return true;
-      }
-      for (const int id :
-           aborted_level_zero_propagators_.PositionsSetAtLeastOnce()) {
-        CallOnNextPropagate(id);
-        std::vector<int>& saved = aborted_level_zero_watch_indices_[id];
-        if (!saved.empty()) {
-          std::vector<int>& current = id_to_watch_indices_[id];
-          if (current.empty()) {
-            current.swap(saved);
-          } else {
-            current.insert(current.end(), saved.begin(), saved.end());
-            saved.clear();
-          }
+    for (const int id :
+         aborted_level_zero_propagators_.PositionsSetAtLeastOnce()) {
+      CallOnNextPropagate(id);
+      std::vector<int>& saved = aborted_level_zero_watch_indices_[id];
+      if (!saved.empty()) {
+        std::vector<int>& current = id_to_watch_indices_[id];
+        if (current.empty()) {
+          current.swap(saved);
+        } else {
+          current.insert(current.end(), saved.begin(), saved.end());
+          saved.clear();
         }
       }
-      aborted_level_zero_propagators_.ResetAllToFalse();
     }
+    aborted_level_zero_propagators_.ResetAllToFalse();
     for (const int id : propagator_ids_to_call_at_level_zero_) {
       CallOnNextPropagate(id);
     }

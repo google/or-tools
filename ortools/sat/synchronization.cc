@@ -254,8 +254,15 @@ SharedNearFeasibleSolutionRepository::GetStartingPoint(absl::BitGenRef random) {
   absl::MutexLock mutex_lock(mutex_);
   ++num_queried_;
   tmp_indices_.clear();
+  int min_selected = kMaxStartsPerSolution;
   for (int i = 0; i < solutions_.size(); ++i) {
-    if (solutions_[i]->num_selected_at_last_sync < kMaxStartsPerSolution) {
+    const int sel = solutions_[i]->num_selected_at_last_sync;
+    if (sel >= kMaxStartsPerSolution) continue;
+    if (sel < min_selected) {
+      min_selected = sel;
+      tmp_indices_.clear();
+    }
+    if (sel == min_selected) {
       tmp_indices_.push_back(i);
     }
   }
@@ -1775,9 +1782,16 @@ int SharedLinear2Bounds::RegisterNewImportId(std::string_view name) {
   absl::MutexLock mutex_lock(mutex_);
   const int import_id = import_id_to_index_.size();
   import_id_to_name_.push_back(std::string(name));
-  import_id_to_index_.push_back(0);
+  // newly_updated_keys_ might already be compressed, so the first import reads
+  // all the bounds instead.
+  import_id_to_index_.push_back(kReadAllBounds);
   import_id_to_num_imported_.push_back(0);
   return import_id;
+}
+
+void SharedLinear2Bounds::UnregisterImportId(int import_id) {
+  absl::MutexLock mutex_lock(mutex_);
+  import_id_to_index_[import_id] = kUnregistered;
 }
 
 std::vector<
@@ -1786,27 +1800,42 @@ SharedLinear2Bounds::NewlyUpdatedBounds(int import_id) {
   std::vector<std::pair<Key, std::pair<IntegerValue, IntegerValue>>> result;
 
   absl::MutexLock mutex_lock(mutex_);
+  DCHECK_NE(import_id_to_index_[import_id], kUnregistered);
   MaybeCompressNewlyUpdateKeys();
   const int size = newly_updated_keys_.size();
-  for (int i = import_id_to_index_[import_id]; i < size; ++i) {
-    const auto& key = newly_updated_keys_[i];
-    result.push_back({key, shared_bounds_[key]});
+  if (import_id_to_index_[import_id] == kReadAllBounds) {
+    // This is rare, so we sort the bounds to make the import order
+    // reproducible (the hash map order is not).
+    result.assign(shared_bounds_.begin(), shared_bounds_.end());
+    absl::c_sort(
+        result, [](const auto& a, const auto& b) { return a.first < b.first; });
+  } else {
+    for (int i = import_id_to_index_[import_id]; i < size; ++i) {
+      const auto& key = newly_updated_keys_[i];
+      result.push_back({key, shared_bounds_[key]});
+    }
   }
   import_id_to_index_[import_id] = size;
   return result;
 }
 
 void SharedLinear2Bounds::MaybeCompressNewlyUpdateKeys() {
-  int min_index = 0;
+  // Remove the prefix of newly_updated_keys_ already read by all the active
+  // importers. The new importers do not need any of it (see
+  // RegisterNewImportId()), and neither do the unregistered ones. Since this
+  // shifts the remaining keys, we only do it when at least half of them can be
+  // removed, so that the cost is amortized.
+  const int size = newly_updated_keys_.size();
+  int min_index = size;
   for (const int index : import_id_to_index_) {
-    min_index = std::min(index, min_index);
+    if (index >= 0) min_index = std::min(index, min_index);
   }
-  if (min_index == 0) return;
+  if (min_index == 0 || 2 * min_index < size) return;
 
   newly_updated_keys_.erase(newly_updated_keys_.begin(),
                             newly_updated_keys_.begin() + min_index);
   for (int& index_ref : import_id_to_index_) {
-    index_ref -= min_index;
+    if (index_ref >= 0) index_ref -= min_index;
   }
 }
 

@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "absl/log/check.h"
+#include "absl/numeric/int128.h"
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
 #include "ortools/base/strong_vector.h"
@@ -169,6 +170,76 @@ struct LinearConstraint {
 };
 
 inline std::ostream& operator<<(std::ostream& os, const LinearConstraint& ct) {
+  os << ct.DebugString();
+  return os;
+}
+
+// One linear inequality `sum_i coeffs[i] * vars[i] <= ub` with a 128-bit upper
+// bound (e.g. exact LP reasons and dual rays whose reduced-cost RHS can exceed
+// int64_t). Like LinearConstraint, this is move-only.
+struct LinearLE128 {
+  absl::int128 ub = 0;
+
+  int num_terms = 0;
+  std::unique_ptr<IntegerVariable[]> vars;
+  std::unique_ptr<IntegerValue[]> coeffs;
+
+  LinearLE128() = default;
+  explicit LinearLE128(absl::int128 _ub) : ub(_ub) {}
+
+  void resize(int size) {
+    if (size == num_terms) return;
+    auto tmp_vars = std::make_unique_for_overwrite<IntegerVariable[]>(size);
+    auto tmp_coeffs = std::make_unique_for_overwrite<IntegerValue[]>(size);
+    const int to_copy = std::min(size, num_terms);
+    if (to_copy > 0) {
+      memcpy(tmp_vars.get(), vars.get(), sizeof(IntegerVariable) * to_copy);
+      memcpy(tmp_coeffs.get(), coeffs.get(), sizeof(IntegerValue) * to_copy);
+    }
+    num_terms = size;
+    vars = std::move(tmp_vars);
+    coeffs = std::move(tmp_coeffs);
+  }
+
+  std::string DebugString() const {
+    std::string result;
+    for (int i = 0; i < num_terms; ++i) {
+      absl::StrAppend(&result, i > 0 ? " " : "",
+                      IntegerTermDebugString(vars[i], coeffs[i]));
+    }
+    absl::StrAppend(&result, " <= ", ub);
+    return result;
+  }
+
+  void CopyFrom(const LinearLE128& other) {
+    const int n = other.num_terms;
+    resize(n);
+    ub = other.ub;
+    if (n > 0) {
+      std::memcpy(vars.get(), other.vars.get(), n * sizeof(IntegerVariable));
+      std::memcpy(coeffs.get(), other.coeffs.get(), n * sizeof(IntegerValue));
+    }
+  }
+
+  bool operator==(const LinearLE128& other) const {
+    if (ub != other.ub || num_terms != other.num_terms) return false;
+    if (num_terms == 0) return true;
+    return memcmp(vars.get(), other.vars.get(),
+                  sizeof(IntegerVariable) * num_terms) == 0 &&
+           memcmp(coeffs.get(), other.coeffs.get(),
+                  sizeof(IntegerValue) * num_terms) == 0;
+  }
+
+  absl::Span<const IntegerVariable> VarsAsSpan() const {
+    return absl::MakeSpan(vars.get(), num_terms);
+  }
+
+  absl::Span<const IntegerValue> CoeffsAsSpan() const {
+    return absl::MakeSpan(coeffs.get(), num_terms);
+  }
+};
+
+inline std::ostream& operator<<(std::ostream& os, const LinearLE128& ct) {
   os << ct.DebugString();
   return os;
 }

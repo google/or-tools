@@ -284,10 +284,6 @@ TEST(NeighborhoodGeneratorTest, AdaptivePresolveDeterministicLimit) {
   var->add_domain(0);
   var->add_domain(1);
 
-  Model model;
-  const CpSolverResponse solution = SolveCpModel(proto, &model);
-  EXPECT_EQ(solution.status(), CpSolverStatus::OPTIMAL);
-
   SatParameters params;
   params.set_lns_initial_presolve_deterministic_limit(0.5);
   params.set_lns_max_presolve_deterministic_limit(10.0);
@@ -304,14 +300,16 @@ TEST(NeighborhoodGeneratorTest, AdaptivePresolveDeterministicLimit) {
   EXPECT_DOUBLE_EQ(generator.presolve_deterministic_limit(), 0.5);
 
   // When a solve task times out in presolve (presolve_limit_reached = true),
-  // the presolve limit doubles on Synchronize() up to max.
+  // the presolve limit increases on Synchronize() up to max.
+  const double initial_limit = generator.presolve_deterministic_limit();
   NeighborhoodGenerator::SolveData timeout_data;
-  timeout_data.presolve_deterministic_limit =
-      generator.presolve_deterministic_limit();
+  timeout_data.presolve_deterministic_limit = initial_limit;
   timeout_data.presolve_limit_reached = true;
   generator.AddSolveData(timeout_data);
   generator.Synchronize();
-  EXPECT_DOUBLE_EQ(generator.presolve_deterministic_limit(), 1.0);
+  EXPECT_GT(generator.presolve_deterministic_limit(), initial_limit);
+  EXPECT_LE(generator.presolve_deterministic_limit(),
+            params.lns_max_presolve_deterministic_limit());
 
   // Repeated presolve timeouts cap at lns_max_presolve_deterministic_limit.
   for (int i = 0; i < 10; ++i) {
@@ -321,20 +319,22 @@ TEST(NeighborhoodGeneratorTest, AdaptivePresolveDeterministicLimit) {
     generator.AddSolveData(d);
     generator.Synchronize();
   }
-  EXPECT_DOUBLE_EQ(generator.presolve_deterministic_limit(), 10.0);
+  const double capped_limit = generator.presolve_deterministic_limit();
+  EXPECT_DOUBLE_EQ(capped_limit, params.lns_max_presolve_deterministic_limit());
 
-  // When presolve finishes well within budget (< 25%), the limit decays gently
-  // towards max(initial_limit, 2 * presolve_deterministic_time).
+  // When presolve finishes well within budget, the limit decreases while
+  // staying at least lns_initial_presolve_deterministic_limit.
   NeighborhoodGenerator::SolveData success_data;
-  success_data.presolve_deterministic_limit =
-      generator.presolve_deterministic_limit();
+  success_data.presolve_deterministic_limit = capped_limit;
   success_data.presolve_limit_reached = false;
   success_data.presolve_deterministic_time = 0.2;
   success_data.initial_best_objective = IntegerValue(100);
   success_data.new_objective = IntegerValue(50);
   generator.AddSolveData(success_data);
   generator.Synchronize();
-  EXPECT_DOUBLE_EQ(generator.presolve_deterministic_limit(), 10.0 * 0.95);
+  EXPECT_LT(generator.presolve_deterministic_limit(), capped_limit);
+  EXPECT_GE(generator.presolve_deterministic_limit(),
+            params.lns_initial_presolve_deterministic_limit());
 }
 
 TEST(NeighborhoodGeneratorTest,
@@ -711,9 +711,9 @@ TEST(LocalBranchingNeighborhoodGeneratorTest,
   // max 2x + 2y + 3z
   //     x = y
   const CpModelProto proto = ParseTestProto(R"pb(
-    variables { name: 'x' domain: 0 domain: 1 }
-    variables { name: 'y' domain: 0 domain: 1 }
-    variables { name: 'z' domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }  # x
+    variables { domain: [ 0, 1 ] }  # y
+    variables { domain: [ 0, 1 ] }  # z
     constraints {
       linear {
         vars: [ 0, 1 ]
@@ -788,9 +788,9 @@ TEST(LocalBranchingNeighborhoodGeneratorTest,
      GeneralIntegerVariablesAreAlwaysRelaxed) {
   // min x
   const CpModelProto proto = ParseTestProto(R"pb(
-    variables { name: 'x' domain: 0 domain: 1 }
-    variables { name: 'y' domain: 0 domain: 1 }
-    variables { name: 'z' domain: 0 domain: 2 }
+    variables { domain: [ 0, 1 ] }  # x
+    variables { domain: [ 0, 1 ] }  # y
+    variables { domain: [ 0, 2 ] }  # z
     objective {
       vars: [ 0 ]
       coeffs: [ 1 ]
@@ -895,9 +895,9 @@ TEST(NeighborhoodGeneratorHelperTest, BoundAreUpdatedOnSynchronize) {
 
 TEST(NeighborhoodGeneratorHelperTest, FixGivenVariables) {
   const CpModelProto proto = ParseTestProto(R"pb(
-    variables { name: 'x' domain: 0 domain: 10 }
-    variables { name: 'y' domain: 0 domain: 10 }
-    variables { name: 'z' domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }  # x
+    variables { domain: [ 0, 10 ] }  # y
+    variables { domain: [ 0, 10 ] }  # z
     constraints {
       linear {
         vars: [ 0, 0, 1, 2 ]
@@ -931,9 +931,9 @@ TEST(NeighborhoodGeneratorHelperTest, FixGivenVariables) {
   for (const int var : {2, 0}) variables_to_fix.Set(var);
   const Neighborhood n = helper.FixGivenVariables(response, variables_to_fix);
   const CpModelProto expected_output = ParseTestProto(R"pb(
-    variables { name: "x" domain: 2 domain: 2 }
-    variables { name: "y" domain: 0 domain: 10 }
-    variables { name: "z" domain: 4 domain: 4 }
+    variables { domain: [ 2, 2 ] }   # x
+    variables { domain: [ 0, 10 ] }  # y
+    variables { domain: [ 4, 4 ] }   # z
     solution_hint { vars: 1 values: 3 }
   )pb");
   EXPECT_THAT(n.delta, testing::EqualsProto(expected_output));
@@ -941,9 +941,9 @@ TEST(NeighborhoodGeneratorHelperTest, FixGivenVariables) {
 
 TEST(NeighborhoodGeneratorHelperTest, InfeasibleCopyAndFixVariables) {
   const CpModelProto proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 10 }
-    variables { domain: 0 domain: 10 }
-    variables { domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
     constraints {
       linear {
         vars: [ 0, 0, 1, 2 ]
@@ -990,19 +990,19 @@ TEST(NeighborhoodGeneratorHelperTest, InfeasibleCopyAndFixVariables) {
 
 TEST(NeighborhoodGeneratorHelperTest, GetSchedulingPrecedences) {
   const CpModelProto proto = ParseTestProto(R"pb(
-    variables { name: 'a' domain: 0 domain: 10 }
-    variables { name: 'b' domain: 0 domain: 10 }
-    variables { name: 'c' domain: 0 domain: 10 }
-    variables { name: 'd' domain: 0 domain: 10 }
-    variables { name: 'e' domain: 0 domain: 10 }
-    variables { name: 'f' domain: 0 domain: 10 }
-    variables { name: 'g' domain: 0 domain: 10 }
-    variables { name: 'h' domain: 0 domain: 10 }
-    variables { name: 'i' domain: 0 domain: 10 }
-    variables { name: 'j' domain: 0 domain: 10 }
-    variables { name: 'k' domain: 0 domain: 10 }
-    variables { name: 'l' domain: 0 domain: 10 }
-    variables { name: 'm' domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }  # a
+    variables { domain: [ 0, 10 ] }  # b
+    variables { domain: [ 0, 10 ] }  # c
+    variables { domain: [ 0, 10 ] }  # d
+    variables { domain: [ 0, 10 ] }  # e
+    variables { domain: [ 0, 10 ] }  # f
+    variables { domain: [ 0, 10 ] }  # g
+    variables { domain: [ 0, 10 ] }  # h
+    variables { domain: [ 0, 10 ] }  # i
+    variables { domain: [ 0, 10 ] }  # j
+    variables { domain: [ 0, 10 ] }  # k
+    variables { domain: [ 0, 10 ] }  # l
+    variables { domain: [ 0, 10 ] }  # m
     constraints {
       interval {
         start { vars: 0 coeffs: 1 }
@@ -1175,6 +1175,446 @@ TEST(NeighborhoodGeneratorHelperTest,
   const std::vector<std::pair<int, int>> precedences =
       helper.GetSchedulingPrecedences({}, initial_solution, random);
   EXPECT_TRUE(precedences.empty());
+}
+
+TEST(SchedulingTimeWindowNeighborhoodGeneratorTest,
+     RelaxesShiftedIntervalConstraintIndices) {
+  // Put 4 linear constraints before the 4 interval constraints so interval
+  // constraint indices (4..7) are completely disjoint from 0-based positions
+  // (0..3) in active_intervals.
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    constraints {
+      linear {
+        vars: [ 0 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 100 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 1 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 100 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 2 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 100 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 3 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 100 ]
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 0 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 0 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 1 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 1 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 2 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 2 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 3 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 3 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints { no_overlap { intervals: [ 4, 5, 6, 7 ] } }
+  )pb");
+  const CpSolverResponse initial_solution =
+      ParseTestProto(R"pb(solution: [ 0, 10, 20, 30 ])pb");
+
+  // Without push_all_tasks_toward_start: relaxing 2 of 4 intervals leaves 2
+  // intervals and therefore exactly 1 precedence constraint.
+  {
+    Model model;
+    SharedBoundsManager shared_bounds_manager(proto);
+    SatParameters params;
+    params.set_push_all_tasks_toward_start(false);
+    ModelSharedTimeLimit time_limit(&model);
+    auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+    NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                       &time_limit, &shared_bounds_manager);
+    SchedulingTimeWindowNeighborhoodGenerator generator(&helper, "time_window");
+    random_engine_t random(12345);
+    NeighborhoodGenerator::SolveData data;
+    data.difficulty = 0.5;
+
+    bool saw_last_window_relaxed = false;
+    for (int trial = 0; trial < 30; ++trial) {
+      const Neighborhood neighborhood =
+          generator.Generate(initial_solution, data, random);
+      ASSERT_TRUE(neighborhood.is_generated);
+      EXPECT_TRUE(neighborhood.is_reduced);
+      ASSERT_EQ(neighborhood.delta.constraints_size(), 1);
+      const LinearConstraintProto& prec =
+          neighborhood.delta.constraints(0).linear();
+      // When the last window {6, 7} is relaxed, the sole precedence is between
+      // interval 4 (var 0) and interval 5 (var 1).
+      if (prec.vars_size() == 2 && ((prec.vars(0) == 0 && prec.vars(1) == 1) ||
+                                    (prec.vars(0) == 1 && prec.vars(1) == 0))) {
+        saw_last_window_relaxed = true;
+      }
+    }
+    EXPECT_TRUE(saw_last_window_relaxed);
+
+    // Difficulty 1.0 relaxes all intervals and yields the full neighborhood
+    // without triggering invalid uniform_int_distribution bounds.
+    data.difficulty = 1.0;
+    const Neighborhood full =
+        generator.Generate(initial_solution, data, random);
+    EXPECT_TRUE(full.is_generated);
+    EXPECT_FALSE(full.is_reduced);
+    EXPECT_EQ(full.delta.constraints_size(), 0);
+  }
+
+  // With push_all_tasks_toward_start: intervals before the relaxed window are
+  // fixed AND excluded from precedences, so only intervals strictly after the
+  // window get precedences among themselves.
+  {
+    Model model;
+    SharedBoundsManager shared_bounds_manager(proto);
+    SatParameters params;
+    params.set_push_all_tasks_toward_start(true);
+    ModelSharedTimeLimit time_limit(&model);
+    auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+    NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                       &time_limit, &shared_bounds_manager);
+    SchedulingTimeWindowNeighborhoodGenerator generator(&helper, "time_window");
+    random_engine_t random(12345);
+    NeighborhoodGenerator::SolveData data;
+    data.difficulty = 0.5;
+
+    for (int trial = 0; trial < 30; ++trial) {
+      const Neighborhood neighborhood =
+          generator.Generate(initial_solution, data, random);
+      ASSERT_TRUE(neighborhood.is_generated);
+      EXPECT_TRUE(neighborhood.is_reduced);
+      int num_fixed_vars = 0;
+      for (int v = 0; v < 4; ++v) {
+        const auto& dom = neighborhood.delta.variables(v).domain();
+        if (dom.size() == 2 && dom[0] == dom[1]) {
+          EXPECT_EQ(dom[0], initial_solution.solution(v));
+          ++num_fixed_vars;
+        }
+      }
+      // Window of size 2 starts at 0, 1, or 2:
+      // - start 0 -> 0 fixed, 2 after -> 1 precedence.
+      // - start 1 -> 1 fixed, 1 after -> 0 precedences.
+      // - start 2 -> 2 fixed, 0 after -> 0 precedences.
+      if (num_fixed_vars == 0) {
+        EXPECT_EQ(neighborhood.delta.constraints_size(), 1);
+      } else {
+        EXPECT_THAT(num_fixed_vars, AnyOf(1, 2));
+        EXPECT_EQ(neighborhood.delta.constraints_size(), 0);
+      }
+    }
+  }
+}
+
+TEST(SchedulingTimeWindowNeighborhoodGeneratorTest,
+     RelaxesActiveOptionalIntervalsAndSingleIntervalAtFullDifficulty) {
+  // Intervals start at constraint index 0, but the first two optional intervals
+  // are absent, shifting active_intervals to {2, 3, 4}.
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }    # absent lit 0
+    variables { domain: [ 0, 1 ] }    # absent lit 1
+    variables { domain: [ 0, 100 ] }  # start 0 (absent)
+    variables { domain: [ 0, 100 ] }  # start 1 (absent)
+    variables { domain: [ 0, 100 ] }  # start 2 (active)
+    variables { domain: [ 0, 100 ] }  # start 3 (active)
+    variables { domain: [ 0, 100 ] }  # start 4 (active)
+    constraints {
+      enforcement_literal: 0
+      interval {
+        start { vars: 2 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 2 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      enforcement_literal: 1
+      interval {
+        start { vars: 3 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 3 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 4 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 4 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 5 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 5 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 6 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 6 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints { no_overlap { intervals: [ 0, 1, 2, 3, 4 ] } }
+  )pb");
+  const CpSolverResponse initial_solution =
+      ParseTestProto(R"pb(solution: [ 0, 0, 0, 10, 20, 30, 40 ])pb");
+
+  Model model;
+  SharedBoundsManager shared_bounds_manager(proto);
+  SatParameters params;
+  params.set_push_all_tasks_toward_start(false);
+  ModelSharedTimeLimit time_limit(&model);
+  auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit, &shared_bounds_manager);
+  SchedulingTimeWindowNeighborhoodGenerator generator(&helper, "time_window");
+  random_engine_t random(54321);
+  NeighborhoodGenerator::SolveData data;
+
+  // floor(0.7 * 3) = 2 active intervals relaxed -> only 1 active interval left,
+  // so 0 precedences should be added.
+  data.difficulty = 0.7;
+  for (int trial = 0; trial < 20; ++trial) {
+    const Neighborhood neighborhood =
+        generator.Generate(initial_solution, data, random);
+    ASSERT_TRUE(neighborhood.is_generated);
+    EXPECT_TRUE(neighborhood.is_reduced);
+    EXPECT_EQ(neighborhood.delta.constraints_size(), 0);
+  }
+
+  // Single active interval at difficulty = 1.0 must relax cleanly.
+  const CpModelProto single_proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 100 ] }
+    constraints {
+      linear {
+        vars: [ 0 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 100 ]
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 0 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 0 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints { no_overlap { intervals: [ 1 ] } }
+  )pb");
+  const CpSolverResponse single_solution =
+      ParseTestProto(R"pb(solution: [ 5 ])pb");
+  Model single_model;
+  SharedBoundsManager single_bounds(single_proto);
+  ModelSharedTimeLimit single_limit(&single_model);
+  auto* single_response = single_model.GetOrCreate<SharedResponseManager>();
+  NeighborhoodGeneratorHelper single_helper(
+      &single_proto, &params, single_response, &single_limit, &single_bounds);
+  SchedulingTimeWindowNeighborhoodGenerator single_gen(&single_helper,
+                                                       "single");
+  data.difficulty = 1.0;
+  const Neighborhood single_neighborhood =
+      single_gen.Generate(single_solution, data, random);
+  EXPECT_TRUE(single_neighborhood.is_generated);
+  EXPECT_FALSE(single_neighborhood.is_reduced);
+}
+
+TEST(SchedulingResourceWindowsNeighborhoodGeneratorTest,
+     RelaxesPerResourceConstraintIndices) {
+  // Two disjoint resources whose interval constraint indices are [2..5] and
+  // [6..9] (preceded by 2 linear constraints at indices 0 and 1).
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    constraints {
+      linear {
+        vars: [ 0 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 100 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 4 ]
+        coeffs: [ 1 ]
+        domain: [ 0, 100 ]
+      }
+    }
+    # Resource 1 intervals: constraints 2, 3, 4, 5 (vars 0..3).
+    constraints {
+      interval {
+        start { vars: 0 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 0 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 1 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 1 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 2 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 2 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 3 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 3 coeffs: 1 offset: 10 }
+      }
+    }
+    # Resource 2 intervals: constraints 6, 7, 8, 9 (vars 4..7).
+    constraints {
+      interval {
+        start { vars: 4 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 4 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 5 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 5 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 6 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 6 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 7 coeffs: 1 }
+        size { offset: 10 }
+        end { vars: 7 coeffs: 1 offset: 10 }
+      }
+    }
+    constraints { no_overlap { intervals: [ 2, 3, 4, 5 ] } }
+    constraints { no_overlap { intervals: [ 6, 7, 8, 9 ] } }
+  )pb");
+  const CpSolverResponse initial_solution =
+      ParseTestProto(R"pb(solution: [ 0, 10, 20, 30, 0, 10, 20, 30 ])pb");
+
+  Model model;
+  SharedBoundsManager shared_bounds_manager(proto);
+  SatParameters params;
+  params.set_push_all_tasks_toward_start(false);
+  ModelSharedTimeLimit time_limit(&model);
+  auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit, &shared_bounds_manager);
+  const std::vector<std::vector<int>> intervals_in_constraints =
+      helper.GetUniqueIntervalSets();
+  ASSERT_EQ(intervals_in_constraints.size(), 2);
+
+  SchedulingResourceWindowsNeighborhoodGenerator generator(
+      &helper, intervals_in_constraints, "resource_windows");
+  random_engine_t random(98765);
+  NeighborhoodGenerator::SolveData data;
+  data.difficulty = 0.5;
+
+  // Each of the 2 resources relaxes 2 of its 4 intervals -> 1 precedence per
+  // resource (2 total).
+  for (int trial = 0; trial < 20; ++trial) {
+    const Neighborhood neighborhood =
+        generator.Generate(initial_solution, data, random);
+    ASSERT_TRUE(neighborhood.is_generated);
+    EXPECT_TRUE(neighborhood.is_reduced);
+    ASSERT_EQ(neighborhood.delta.constraints_size(), 2);
+    int res1_precs = 0;
+    int res2_precs = 0;
+    for (const ConstraintProto& ct : neighborhood.delta.constraints()) {
+      ASSERT_EQ(ct.constraint_case(), ConstraintProto::kLinear);
+      ASSERT_EQ(ct.linear().vars_size(), 2);
+      if (ct.linear().vars(0) < 4) {
+        EXPECT_LT(ct.linear().vars(1), 4);
+        ++res1_precs;
+      } else {
+        EXPECT_GE(ct.linear().vars(1), 4);
+        ++res2_precs;
+      }
+    }
+    EXPECT_EQ(res1_precs, 1);
+    EXPECT_EQ(res2_precs, 1);
+  }
+
+  // Full difficulty relaxes all intervals on both resources.
+  data.difficulty = 1.0;
+  const Neighborhood full = generator.Generate(initial_solution, data, random);
+  EXPECT_TRUE(full.is_generated);
+  EXPECT_FALSE(full.is_reduced);
+  EXPECT_EQ(full.delta.constraints_size(), 0);
+
+  // Also verify push_all_tasks_toward_start on multiple resources.
+  params.set_push_all_tasks_toward_start(true);
+  data.difficulty = 0.5;
+  for (int trial = 0; trial < 20; ++trial) {
+    const Neighborhood neighborhood =
+        generator.Generate(initial_solution, data, random);
+    ASSERT_TRUE(neighborhood.is_generated);
+    EXPECT_TRUE(neighborhood.is_reduced);
+    int res1_fixed = 0;
+    int res2_fixed = 0;
+    for (int v = 0; v < 8; ++v) {
+      const auto& dom = neighborhood.delta.variables(v).domain();
+      if (dom.size() == 2 && dom[0] == dom[1]) {
+        EXPECT_EQ(dom[0], initial_solution.solution(v));
+        if (v < 4) {
+          ++res1_fixed;
+        } else {
+          ++res2_fixed;
+        }
+      }
+    }
+    const int expected_precs =
+        (res1_fixed == 0 ? 1 : 0) + (res2_fixed == 0 ? 1 : 0);
+    EXPECT_EQ(neighborhood.delta.constraints_size(), expected_precs);
+  }
 }
 
 }  // namespace

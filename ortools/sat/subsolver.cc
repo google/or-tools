@@ -73,22 +73,32 @@ int NextSubsolverToSchedule(std::vector<std::unique_ptr<SubSolver>>& subsolvers,
   return best;
 }
 
-void ClearSubsolversThatAreDone(
+std::vector<std::unique_ptr<SubSolver>> ExtractSubsolversThatAreDone(
     absl::Span<const int> num_in_flight_per_subsolvers,
     std::vector<std::unique_ptr<SubSolver>>& subsolvers) {
+  std::vector<std::unique_ptr<SubSolver>> to_delete;
   for (int i = 0; i < subsolvers.size(); ++i) {
     if (subsolvers[i] == nullptr) continue;
     if (num_in_flight_per_subsolvers[i] > 0) continue;
     if (subsolvers[i]->IsDone()) {
-      // Synchronize one last time, so that the deterministic time (and any
-      // other information) of tasks that finished since the last
-      // synchronization is not lost.
-      subsolvers[i]->Synchronize();
-      // We can free the memory used by this solver for good.
-      VLOG(1) << "Deleting " << subsolvers[i]->name();
-      subsolvers[i].reset();
-      continue;
+      to_delete.push_back(std::move(subsolvers[i]));
     }
+  }
+  return to_delete;
+}
+
+void ClearSubsolversThatAreDone(
+    absl::Span<const int> num_in_flight_per_subsolvers,
+    std::vector<std::unique_ptr<SubSolver>>& subsolvers) {
+  for (std::unique_ptr<SubSolver>& subsolver :
+       ExtractSubsolversThatAreDone(num_in_flight_per_subsolvers, subsolvers)) {
+    // Synchronize one last time, so that the deterministic time (and any
+    // other information) of tasks that finished since the last
+    // synchronization is not lost.
+    subsolver->Synchronize();
+    // We can free the memory used by this solver for good.
+    VLOG(1) << "Deleting " << subsolver->name();
+    subsolver.reset();
   }
 }
 
@@ -238,12 +248,14 @@ void NonDeterministicLoop(std::vector<std::unique_ptr<SubSolver>>& subsolvers,
     }
 
     SynchronizeAll(subsolvers);
+    std::vector<std::unique_ptr<SubSolver>> to_delete;
     int best = -1;
     {
       // We need to do that while holding the lock since subtasks below might
       // be currently updating the time via AddTaskDuration().
       const absl::MutexLock mutex_lock(mutex);
-      ClearSubsolversThatAreDone(num_in_flight_per_subsolvers, subsolvers);
+      to_delete = ExtractSubsolversThatAreDone(num_in_flight_per_subsolvers,
+                                               subsolvers);
       best = NextSubsolverToSchedule(subsolvers, /*deterministic=*/false);
       if (VLOG_IS_ON(1) && time_limit->LimitReached()) {
         std::vector<std::string> debug;
@@ -259,6 +271,23 @@ void NonDeterministicLoop(std::vector<std::unique_ptr<SubSolver>>& subsolvers,
               << absl::StrJoin(debug, ",");
         }
       }
+    }
+    for (std::unique_ptr<SubSolver>& subsolver : to_delete) {
+      // Synchronize one last time on the main thread, so that the deterministic
+      // time (and any other information) of tasks that finished since the last
+      // synchronization is not lost.
+      subsolver->Synchronize();
+      // Destroy done subsolvers on the thread pool (outside `mutex`) so large
+      // subsolvers do not stall worker completion or serialize teardown.
+      std::string name = subsolver->name();
+      VLOG(1) << "Deleting " << name;
+      pool.Schedule(
+          [subsolver = std::move(subsolver), name = std::move(name)]() mutable {
+            WallTimer timer;
+            timer.Start();
+            subsolver.reset();
+            VLOG(1) << "Deleted " << name << " in " << timer.Get() << "s.";
+          });
     }
     if (best == -1 || time_limit->LimitReached()) {
       if (all_done) break;
@@ -279,19 +308,21 @@ void NonDeterministicLoop(std::vector<std::unique_ptr<SubSolver>>& subsolvers,
       num_in_flight_per_subsolvers[best]++;
     }
     std::function<void()> task = subsolvers[best]->GenerateTask(task_id++);
-    const std::string name = subsolvers[best]->name();
-    pool.Schedule([task = std::move(task), name, best, &subsolvers, &mutex,
-                   &num_in_flight, &num_in_flight_per_subsolvers]() {
+    std::string name = subsolvers[best]->name();
+    pool.Schedule([task = std::move(task), name = std::move(name), best,
+                   &subsolvers, &mutex, &num_in_flight,
+                   &num_in_flight_per_subsolvers]() {
       WallTimer timer;
       timer.Start();
       task();
+      const double duration = timer.Get();
 
       const absl::MutexLock mutex_lock(mutex);
       DCHECK(subsolvers[best] != nullptr);
       DCHECK_GT(num_in_flight_per_subsolvers[best], 0);
       num_in_flight_per_subsolvers[best]--;
-      VLOG(1) << name << " done in " << timer.Get() << "s.";
-      subsolvers[best]->AddTaskDuration(timer.Get());
+      VLOG(1) << name << " done in " << duration << "s.";
+      subsolvers[best]->AddTaskDuration(duration);
       num_in_flight--;
     });
   }

@@ -25,11 +25,11 @@ using ::google::protobuf::contrib::parse_proto::ParseTestProto;
 
 TEST(FlakyTest, Issue3108) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
     constraints {
       enforcement_literal: 2
       interval {
@@ -49,40 +49,41 @@ TEST(FlakyTest, Issue3108) {
     constraints {
       cumulative {
         capacity { vars: 4 coeffs: 1 }
-        intervals: 0
-        intervals: 1
+        intervals: [ 0, 1 ]
         demands { offset: 1 }
         demands { offset: 1 }
       }
     }
     constraints {
       enforcement_literal: 2
-      linear { vars: 0 coeffs: 1 domain: 0 domain: 1 }
+      linear {
+        vars: 0
+        coeffs: 1
+        domain: [ 0, 1 ]
+      }
     }
     constraints {
       enforcement_literal: -3
       linear {
         vars: 0
         coeffs: 1
-        domain: -9223372036854775808
-        domain: -1
-        domain: 2
-        domain: 9223372036854775807
+        domain: [ -9223372036854775808, -1, 2, 9223372036854775807 ]
       }
     }
     constraints {
       enforcement_literal: 3
-      linear { vars: 1 coeffs: 1 domain: 0 domain: 1 }
+      linear {
+        vars: 1
+        coeffs: 1
+        domain: [ 0, 1 ]
+      }
     }
     constraints {
       enforcement_literal: -4
       linear {
         vars: 1
         coeffs: 1
-        domain: -9223372036854775808
-        domain: -1
-        domain: 2
-        domain: 9223372036854775807
+        domain: [ -9223372036854775808, -1, 2, 9223372036854775807 ]
       }
     }
     objective { vars: 4 coeffs: 1 }

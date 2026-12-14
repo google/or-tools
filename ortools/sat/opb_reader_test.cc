@@ -18,16 +18,19 @@
 #include <vector>
 
 #include "absl/log/check.h"
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "gtest/gtest.h"
 #include "ortools/algorithms/sparse_permutation.h"
+#include "ortools/base/gmock.h"
 #include "ortools/base/helpers.h"
 #include "ortools/base/options.h"
 #include "ortools/base/path.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_checker.h"
-#include "ortools/sat/cp_model_symmetries.h"
+#include "ortools/sat/presolve/cp_model_symmetries.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/util/logging.h"
 #include "ortools/util/time_limit.h"
@@ -36,19 +39,21 @@ namespace operations_research {
 namespace sat {
 namespace {
 
+using ::absl_testing::StatusIs;
+
 TEST(LoadAndValidateBooleanProblemTest, Ok) {
   std::string file =
       "min: 1 x1 1 x2 ;\n"
       "1 x1 1 x2 >= 1 ;\n"
       "1 x1 1 x2 >= 1 ;\n";
   CpModelProto problem;
-  OpbReader reader;
   const std::string filename = file::JoinPath(::testing::TempDir(), "file.opb");
   CHECK_OK(file::SetContents(filename, file, file::Defaults()));
-  CHECK(reader.LoadAndValidate(filename, &problem));
+  ASSERT_OK_AND_ASSIGN(const int num_variables,
+                       OpbReader::LoadAndValidate(filename, &problem));
   EXPECT_TRUE(ValidateCpModel(problem).empty());
   EXPECT_EQ(problem.variables_size(), 2);
-  EXPECT_EQ(reader.num_variables(), 2);
+  EXPECT_EQ(num_variables, 2);
 }
 
 TEST(LoadAndValidateBooleanProblemTest, NonLinear) {
@@ -57,13 +62,13 @@ TEST(LoadAndValidateBooleanProblemTest, NonLinear) {
       "1 x1 1 x2 >= 1 ;\n"
       "1 x1 x2 x3 >= 1 ;\n";
   CpModelProto problem;
-  OpbReader reader;
   const std::string filename = file::JoinPath(::testing::TempDir(), "file.opb");
   CHECK_OK(file::SetContents(filename, file, file::Defaults()));
-  CHECK(reader.LoadAndValidate(filename, &problem));
+  ASSERT_OK_AND_ASSIGN(const int num_variables,
+                       OpbReader::LoadAndValidate(filename, &problem));
   EXPECT_TRUE(ValidateCpModel(problem).empty());
   EXPECT_EQ(problem.variables_size(), 5);
-  EXPECT_EQ(reader.num_variables(), 3);
+  EXPECT_EQ(num_variables, 3);
 }
 
 TEST(LoadAndValidateBooleanProblemTest, Weighted) {
@@ -71,13 +76,13 @@ TEST(LoadAndValidateBooleanProblemTest, Weighted) {
       "1 x1 1 x2 >= 1 ;\n"
       "[32] 2 x1 = 2 ;\n";
   CpModelProto problem;
-  OpbReader reader;
   const std::string filename = file::JoinPath(::testing::TempDir(), "file.opb");
   CHECK_OK(file::SetContents(filename, file, file::Defaults()));
-  CHECK(reader.LoadAndValidate(filename, &problem));
+  ASSERT_OK_AND_ASSIGN(const int num_variables,
+                       OpbReader::LoadAndValidate(filename, &problem));
   EXPECT_TRUE(ValidateCpModel(problem).empty());
   EXPECT_EQ(problem.variables_size(), 3);
-  EXPECT_EQ(reader.num_variables(), 2);
+  EXPECT_EQ(num_variables, 2);
   ASSERT_TRUE(problem.has_objective());
   EXPECT_EQ(problem.objective().vars_size(), 1);
   EXPECT_EQ(problem.objective().vars(0), 2);
@@ -90,11 +95,11 @@ TEST(LoadAndValidateBooleanProblemTest, ZeroCoefficients) {
       "1 x1 0 x2 >= 1 ;\n"
       "1 x1 1 x2 >= 1 ;\n";
   CpModelProto problem;
-  OpbReader reader;
   const std::string filename =
       file::JoinPath(::testing::TempDir(), "file2.opb");
   CHECK_OK(file::SetContents(filename, file, file::Defaults()));
-  EXPECT_FALSE(reader.LoadAndValidate(filename, &problem));
+  EXPECT_THAT(OpbReader::LoadAndValidate(filename, &problem),
+              StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
 TEST(LoadAndValidateBooleanProblemTest, IntegerOverflow) {
@@ -103,25 +108,31 @@ TEST(LoadAndValidateBooleanProblemTest, IntegerOverflow) {
       "1 x1 2 x2 >= 1 ;\n"
       "1 x1 123456789123456789123456789 x2 >= 1 ;\n";
   CpModelProto problem;
-  OpbReader reader;
   const std::string filename =
       file::JoinPath(::testing::TempDir(), "file2.opb");
   CHECK_OK(file::SetContents(filename, file, file::Defaults()));
-  EXPECT_FALSE(reader.LoadAndValidate(filename, &problem));
-  EXPECT_FALSE(reader.model_is_supported());
+  EXPECT_THAT(OpbReader::LoadAndValidate(filename, &problem),
+              StatusIs(absl::StatusCode::kUnimplemented));
+}
+
+TEST(LoadAndValidateBooleanProblemTest, NonExistentFile) {
+  CpModelProto problem;
+  EXPECT_THAT(
+      OpbReader::LoadAndValidate(
+          file::JoinPath(::testing::TempDir(), "missing.opb"), &problem),
+      StatusIs(absl::StatusCode::kNotFound));
 }
 
 void FindSymmetries(
     absl::string_view file,
     std::vector<std::unique_ptr<SparsePermutation>>* generators) {
   CpModelProto problem;
-  OpbReader reader;
   static int counter = 4;
   ++counter;
   const std::string filename = file::JoinPath(
       ::testing::TempDir(), absl::StrCat("file", counter, ".opb"));
   CHECK_OK(file::SetContents(filename, file, file::Defaults()));
-  CHECK(reader.LoadAndValidate(filename, &problem));
+  CHECK_OK(OpbReader::LoadAndValidate(filename, &problem));
   SatParameters params;
   params.set_symmetry_level(2);
   params.set_symmetry_detection_deterministic_time_limit(1000);

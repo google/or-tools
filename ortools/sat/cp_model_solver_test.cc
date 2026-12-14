@@ -636,29 +636,21 @@ TEST(SolveCpModelTest, IntervalsWithSeveralEnforcementLiterals) {
 
 TEST(SolveCpModelTest, TrivialLinearTranslatedModel) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: -10 domain: 10 }
-    variables { domain: -10 domain: 10 }
-    variables { domain: -461168601842738790 domain: 461168601842738790 }
+    variables { domain: [ -10, 10 ] }
+    variables { domain: [ -10, 10 ] }
+    variables { domain: [ -461168601842738790, 461168601842738790 ] }
     constraints {
       linear {
-        vars: 0
-        vars: 1
-        coeffs: 1
-        coeffs: 1
-        domain: -4611686018427387903
-        domain: 4611686018427387903
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ -4611686018427387903, 4611686018427387903 ]
       }
     }
     constraints {
       linear {
-        vars: 0
-        vars: 1
-        vars: 2
-        coeffs: 1
-        coeffs: 2
-        coeffs: -1
-        domain: 0
-        domain: 0
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 2, -1 ]
+        domain: [ 0, 0 ]
       }
     }
     objective { vars: 2 coeffs: -1 scaling_factor: -1 }
@@ -691,10 +683,8 @@ TEST(ConvertMPModelProtoToCpModelProtoTest, SimpleLinearExampleWithMaximize) {
     constraint {
       lower_bound: -100
       upper_bound: 100
-      var_index: 0
-      var_index: 1
-      coefficient: 1
-      coefficient: 1
+      var_index: [ 0, 1 ]
+      coefficient: [ 1, 1 ]
     }
   )pb");
   CpModelProto cp_model;
@@ -714,25 +704,27 @@ TEST(ConvertMPModelProtoToCpModelProtoTest, SimpleLinearExampleWithMaximize) {
 
 TEST(SolveCpModelTest, SmallDualConnectedComponentsModel) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 1 domain: 10 }
-    variables { domain: 1 domain: 10 }
-    variables { domain: 1 domain: 10 }
-    variables { domain: 1 domain: 10 }
+    variables { domain: [ 1, 10 ] }
+    variables { domain: [ 1, 10 ] }
+    variables { domain: [ 1, 10 ] }
+    variables { domain: [ 1, 10 ] }
     constraints {
-      linear { vars: 0 vars: 1 coeffs: 1 coeffs: 2 domain: 0 domain: 8 }
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 2 ]
+        domain: [ 0, 8 ]
+      }
     }
     constraints {
-      linear { vars: 2 vars: 3 coeffs: 1 coeffs: 2 domain: 0 domain: 6 }
+      linear {
+        vars: [ 2, 3 ]
+        coeffs: [ 1, 2 ]
+        domain: [ 0, 6 ]
+      }
     }
     objective {
-      vars: 0
-      vars: 1
-      vars: 2
-      vars: 3
-      coeffs: -1
-      coeffs: -2
-      coeffs: -3
-      coeffs: -4
+      vars: [ 0, 1, 2, 3 ]
+      coeffs: [ -1, -2, -3, -4 ]
       scaling_factor: -1
     }
   )pb");
@@ -747,31 +739,41 @@ TEST(SolveCpModelTest, SmallDualConnectedComponentsModel) {
 
 TEST(SolveCpModelTest, DualConnectedComponentsModel) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 1 domain: 10 }
-    variables { domain: 1 domain: 10 }
-    variables { domain: 1 domain: 10 }
-    variables { domain: 1 domain: 10 }
+    variables { domain: [ 1, 10 ] }
+    variables { domain: [ 1, 10 ] }
+    variables { domain: [ 1, 10 ] }
+    variables { domain: [ 1, 10 ] }
     constraints {
-      linear { vars: 0 vars: 1 coeffs: 1 coeffs: 2 domain: 0 domain: 8 }
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 2 ]
+        domain: [ 0, 8 ]
+      }
     }
     constraints {
-      linear { vars: 0 vars: 1 coeffs: 1 coeffs: 1 domain: 2 domain: 20 }
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 2, 20 ]
+      }
     }
     constraints {
-      linear { vars: 2 vars: 3 coeffs: 1 coeffs: 2 domain: 0 domain: 6 }
+      linear {
+        vars: [ 2, 3 ]
+        coeffs: [ 1, 2 ]
+        domain: [ 0, 6 ]
+      }
     }
     constraints {
-      linear { vars: 2 vars: 3 coeffs: 1 coeffs: 1 domain: 2 domain: 20 }
+      linear {
+        vars: [ 2, 3 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 2, 20 ]
+      }
     }
     objective {
-      vars: 0
-      vars: 1
-      vars: 2
-      vars: 3
-      coeffs: -1
-      coeffs: -2
-      coeffs: -3
-      coeffs: -4
+      vars: [ 0, 1, 2, 3 ]
+      coeffs: [ -1, -2, -3, -4 ]
       scaling_factor: -1
     }
   )pb");
@@ -786,10 +788,10 @@ TEST(SolveCpModelTest, DualConnectedComponentsModel) {
 
 TEST(SolveCpModelTest, EnumerateAllSolutions) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 1 domain: 4 }
-    variables { domain: 1 domain: 4 }
-    variables { domain: 1 domain: 4 }
-    variables { domain: 1 domain: 4 }
+    variables { domain: [ 1, 4 ] }
+    variables { domain: [ 1, 4 ] }
+    variables { domain: [ 1, 4 ] }
+    variables { domain: [ 1, 4 ] }
     constraints {
       all_diff {
         exprs { vars: 0 coeffs: 1 }
@@ -815,10 +817,14 @@ TEST(SolveCpModelTest, EnumerateAllSolutions) {
 
 TEST(SolveCpModelTest, EnumerateAllSolutionsBis) {
   const std::string model_str = R"pb(
-    variables { domain: 0 domain: 5 }
-    variables { domain: 0 domain: 5 }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
     constraints {
-      linear { vars: 0 vars: 1 coeffs: 1 coeffs: 1 domain: 6 domain: 6 }
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 6, 6 ]
+      }
     }
   )pb";
   const CpModelProto model_proto = ParseTestProto(model_str);
@@ -840,13 +846,16 @@ TEST(SolveCpModelTest, EnumerateAllSolutionsBis) {
 
 TEST(SolveCpModelTest, EnumerateAllSolutionsDomainsWithHoleInVar) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 1 domain: 2 domain: 4 domain: 5 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 1, 2, 4, 5 ] }
     constraints {
-      enforcement_literal: 0
-      enforcement_literal: 1
-      linear { vars: 2 coeffs: 1 domain: 2 domain: 2 }
+      enforcement_literal: [ 0, 1 ]
+      linear {
+        vars: 2
+        coeffs: 1
+        domain: [ 2, 2 ]
+      }
     }
   )pb");
 
@@ -865,12 +874,11 @@ TEST(SolveCpModelTest, EnumerateAllSolutionsDomainsWithHoleInVar) {
 
 TEST(SolveCpModelTest, EnumerateAllSolutionsDomainsWithHoleInEnforcedLinear1) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 1 domain: 5 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 1, 5 ] }
     constraints {
-      enforcement_literal: 0
-      enforcement_literal: 1
+      enforcement_literal: [ 0, 1 ]
       linear {
         vars: 2
         coeffs: 1
@@ -894,18 +902,15 @@ TEST(SolveCpModelTest, EnumerateAllSolutionsDomainsWithHoleInEnforcedLinear1) {
 
 TEST(SolveCpModelTest, EnumerateAllSolutionsDomainsWithHoleInEnforcedLinear2) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 2 }
-    variables { domain: 0 domain: 2 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
     constraints {
-      enforcement_literal: 0
-      enforcement_literal: 1
+      enforcement_literal: [ 0, 1 ]
       linear {
-        vars: 2
-        coeffs: 1
-        vars: 3
-        coeffs: 1
+        vars: [ 2, 3 ]
+        coeffs: [ 1, 1 ]
         domain: [ 0, 1, 3, 4 ]
       }
     }
@@ -926,14 +931,12 @@ TEST(SolveCpModelTest, EnumerateAllSolutionsDomainsWithHoleInEnforcedLinear2) {
 
 TEST(SolveCpModelTest, EnumerateAllSolutionsDomainsWithHoleInLinear2) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 2 }
-    variables { domain: 0 domain: 2 }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
     constraints {
       linear {
-        vars: 0
-        coeffs: 1
-        vars: 1
-        coeffs: 1
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
         domain: [ 0, 1, 3, 4 ]
       }
     }
@@ -954,10 +957,14 @@ TEST(SolveCpModelTest, EnumerateAllSolutionsDomainsWithHoleInLinear2) {
 
 TEST(SolveCpModelTest, EnumerateAllSolutionsAndCopyToResponse) {
   const std::string model_str = R"pb(
-    variables { domain: 0 domain: 5 }
-    variables { domain: 0 domain: 5 }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
     constraints {
-      linear { vars: 0 vars: 1 coeffs: 1 coeffs: 1 domain: 6 domain: 6 }
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 6, 6 ]
+      }
     }
   )pb";
   const CpModelProto model_proto = ParseTestProto(model_str);
@@ -991,9 +998,9 @@ TEST(SolveCpModelTest, EnumerateAllSolutionsAndCopyToResponse) {
 
 TEST(SolveCpModelTest, EnumerateAllSolutionsOfEmptyModel) {
   const std::string model_str = R"pb(
-    variables { domain: 0 domain: 2 }
-    variables { domain: 0 domain: 2 }
-    variables { domain: 0 domain: 2 }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 0, 2 ] }
   )pb";
   const CpModelProto model_proto = ParseTestProto(model_str);
 
@@ -1012,10 +1019,10 @@ TEST(SolveCpModelTest, EnumerateAllSolutionsOfEmptyModel) {
 
 TEST(SolveCpModelTest, SolutionsAreCorrectlyPostsolvedInTheObserver) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 1 domain: 4 }
-    variables { domain: 1 domain: 1 }
-    variables { domain: 3 domain: 3 }
-    variables { domain: 1 domain: 4 }
+    variables { domain: [ 1, 4 ] }
+    variables { domain: [ 1, 1 ] }
+    variables { domain: [ 3, 3 ] }
+    variables { domain: [ 1, 4 ] }
   )pb");
   Model model;
   model.Add(NewFeasibleSolutionObserver([](const CpSolverResponse& response) {
@@ -1029,12 +1036,20 @@ TEST(SolveCpModelTest, SolutionsAreCorrectlyPostsolvedInTheObserver) {
 TEST(SolveCpModelTest, ObjectiveDomainLowerBound) {
   // y = 10 - 2x.
   CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 1 domain: 10 }
-    variables { domain: 1 domain: 10 }
+    variables { domain: [ 1, 10 ] }
+    variables { domain: [ 1, 10 ] }
     constraints {
-      linear { vars: 0 vars: 1 coeffs: 2 coeffs: 1 domain: 10 domain: 10 }
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 2, 1 ]
+        domain: [ 10, 10 ]
+      }
     }
-    objective { vars: 1 coeffs: 1 domain: 1 domain: 10 }
+    objective {
+      vars: 1
+      coeffs: 1
+      domain: [ 1, 10 ]
+    }
   )pb");
   for (int lb = 1; lb <= 8; ++lb) {
     model_proto.mutable_objective()->set_domain(0, lb);
@@ -1196,7 +1211,7 @@ TEST(SolveCpModelTest, SquareIntProdWithEnforcementLiteral) {
 
 TEST(SolveCpModelTest, IntProdWithEnforcementLiteralButNoTerms) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
     constraints {
       enforcement_literal: 0
       int_prod { target { vars: 0 coeffs: -4096 offset: 4096 } }
@@ -1352,13 +1367,13 @@ TEST(SolveCpModelTest, AllDifferentWithEnforcementLiteral) {
 
 TEST(SolveCpModelTest, FeasibleCircuitWithEnforcementLiteral) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
     constraints {
       enforcement_literal: 3
       circuit {
@@ -1388,9 +1403,9 @@ TEST(SolveCpModelTest, FeasibleCircuitWithEnforcementLiteral) {
 
 TEST(SolveCpModelTest, InfeasibleCircuitDueToMultiArcsWithEnforcementLiteral) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 1 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 1, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
     constraints {
       enforcement_literal: 2
       circuit {
@@ -1420,11 +1435,11 @@ TEST(SolveCpModelTest, InfeasibleCircuitDueToMultiArcsWithEnforcementLiteral) {
 TEST(SolveCpModelTest,
      InfeasibleCircuitDueToMissingArcsWithEnforcementLiteral) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
     constraints {
       enforcement_literal: 4
       circuit {
@@ -1464,18 +1479,18 @@ TEST(SolveCpModelTest,
 //
 TEST(CircuitConstraintTest, RouteConstraintWithEnforcementLiteral) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
     constraints {
       enforcement_literal: 11
       routes {
@@ -1532,23 +1547,21 @@ TEST(SolveCpModelTest, HintWithCore) {
 
 TEST(SolveCpModelTest, BadHintWithCore) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 5 }
-    variables { domain: 0 domain: 5 }
-    variables { domain: 2 domain: 8 }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 2, 8 ] }
     constraints {
       linear {
-        vars: 0
-        vars: 1
-        vars: 2
-        coeffs: 1
-        coeffs: 1
-        coeffs: -1
-        domain: 0
-        domain: 0
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 1, -1 ]
+        domain: [ 0, 0 ]
       }
     }
     objective { vars: 2 scaling_factor: 1 coeffs: 1 }
-    solution_hint { vars: 0 vars: 1 values: 4 values: 5 }
+    solution_hint {
+      vars: [ 0, 1 ]
+      values: [ 4, 5 ]
+    }
   )pb");
   Model model;
   model.Add(NewSatParameters("optimize_with_core:true, linearization_level:0"));
@@ -1665,23 +1678,21 @@ TEST(SolveCpModelTest, PrimaryAmoFoldingSoundnessWithCore) {
 
 TEST(SolveCpModelTest, ForcedBadHint) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 5 }
-    variables { domain: 0 domain: 5 }
-    variables { domain: 2 domain: 8 }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 2, 8 ] }
     constraints {
       linear {
-        vars: 0
-        vars: 1
-        vars: 2
-        coeffs: 1
-        coeffs: 1
-        coeffs: -1
-        domain: 0
-        domain: 0
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 1, -1 ]
+        domain: [ 0, 0 ]
       }
     }
     objective { vars: 2 scaling_factor: 1 coeffs: 1 }
-    solution_hint { vars: 0 vars: 1 values: 4 values: 5 }
+    solution_hint {
+      vars: [ 0, 1 ]
+      values: [ 4, 5 ]
+    }
   )pb");
   Model model;
   model.Add(NewSatParameters(
@@ -1692,23 +1703,21 @@ TEST(SolveCpModelTest, ForcedBadHint) {
 
 TEST(SolveCpModelTest, UnforcedBadHint) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 5 }
-    variables { domain: 0 domain: 5 }
-    variables { domain: 2 domain: 8 }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 2, 8 ] }
     constraints {
       linear {
-        vars: 0
-        vars: 1
-        vars: 2
-        coeffs: 1
-        coeffs: 1
-        coeffs: -1
-        domain: 0
-        domain: 0
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 1, -1 ]
+        domain: [ 0, 0 ]
       }
     }
     objective { vars: 2 scaling_factor: 1 coeffs: 1 }
-    solution_hint { vars: 0 vars: 1 values: 4 values: 5 }
+    solution_hint {
+      vars: [ 0, 1 ]
+      values: [ 4, 5 ]
+    }
   )pb");
   Model model;
   const CpSolverResponse response = SolveCpModel(model_proto, &model);
@@ -1717,7 +1726,7 @@ TEST(SolveCpModelTest, UnforcedBadHint) {
 
 TEST(SolveCpModelTest, HintWithNegativeRef) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
     solution_hint { vars: -1 values: 1 }
   )pb");
   Model model;
@@ -1911,10 +1920,14 @@ TEST(SolveCpModelTest, SolutionHintOptimalObjectiveTest) {
 
 TEST(SolveCpModelTest, SolutionHintEnumerateTest) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { name: "x" domain: 0 domain: 10 }
-    variables { name: "y" domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }  # x
+    variables { domain: [ 0, 10 ] }  # y
     constraints {
-      linear { vars: 1 vars: 0 coeffs: 1 coeffs: 1 domain: 10 domain: 10 }
+      linear {
+        vars: [ 1, 0 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 10, 10 ]
+      }
     }
     solution_hint { vars: 0 values: -1 }
   )pb");
@@ -1982,18 +1995,9 @@ TEST(SolveCpModelTest, MultipleEnforcementLiteral) {
 TEST(SolveCpModelTest, IntProdWithNonAffineExpressions) {
   // z = (x-2y-1)^2 = (3-x)(1+x)
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables {
-      name: "x"
-      domain: [ -5, 5 ]
-    }
-    variables {
-      name: "y"
-      domain: [ -5, 5 ]
-    }
-    variables {
-      name: "z"
-      domain: [ -5, 5 ]
-    }
+    variables { domain: [ -5, 5 ] }  # x
+    variables { domain: [ -5, 5 ] }  # y
+    variables { domain: [ -5, 5 ] }  # z
     constraints {
       int_prod {
         target { vars: 2 coeffs: 1 }
@@ -2036,19 +2040,14 @@ TEST(SolveCpModelTest, IntProdWithNonAffineExpressions) {
 
 TEST(SolveCpModelTest, TightenedDomains) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 10 }
-    variables { domain: 1 domain: 10 }
-    variables { domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 1, 10 ] }
+    variables { domain: [ 0, 10 ] }
     constraints {
       linear {
-        vars: 0
-        vars: 1
-        vars: 2
-        coeffs: 1
-        coeffs: 2
-        coeffs: 3
-        domain: 0
-        domain: 7
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 2, 3 ]
+        domain: [ 0, 7 ]
       }
     }
   )pb");
@@ -2062,9 +2061,9 @@ TEST(SolveCpModelTest, TightenedDomains) {
       response.tightened_variables();
 
   const CpSolverResponse expected_domains = ParseTestProto(R"pb(
-    tightened_variables { domain: 0 domain: 5 }
-    tightened_variables { domain: 1 domain: 3 }
-    tightened_variables { domain: 0 domain: 1 }
+    tightened_variables { domain: [ 0, 5 ] }
+    tightened_variables { domain: [ 1, 3 ] }
+    tightened_variables { domain: [ 0, 1 ] }
   )pb");
   EXPECT_THAT(expected_domains,
               testing::EqualsProto(response_with_domains_only));
@@ -2072,19 +2071,14 @@ TEST(SolveCpModelTest, TightenedDomains) {
 
 TEST(SolveCpModelTest, TightenedDomainsAfterPresolve) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 10 }
-    variables { domain: 1 domain: 10 }
-    variables { domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 1, 10 ] }
+    variables { domain: [ 0, 10 ] }
     constraints {
       linear {
-        vars: 0
-        vars: 1
-        vars: 2
-        coeffs: 1
-        coeffs: 2
-        coeffs: 3
-        domain: 0
-        domain: 7
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 2, 3 ]
+        domain: [ 0, 7 ]
       }
     }
   )pb");
@@ -2099,9 +2093,9 @@ TEST(SolveCpModelTest, TightenedDomainsAfterPresolve) {
       response.tightened_variables();
 
   const CpSolverResponse expected_domains = ParseTestProto(R"pb(
-    tightened_variables { domain: 0 domain: 5 }
-    tightened_variables { domain: 1 domain: 3 }
-    tightened_variables { domain: 0 domain: 1 }
+    tightened_variables { domain: [ 0, 5 ] }
+    tightened_variables { domain: [ 1, 3 ] }
+    tightened_variables { domain: [ 0, 1 ] }
   )pb");
   EXPECT_THAT(expected_domains,
               testing::EqualsProto(response_with_domains_only));
@@ -2109,15 +2103,23 @@ TEST(SolveCpModelTest, TightenedDomainsAfterPresolve) {
 
 TEST(SolveCpModelTest, TightenedDomains2) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 100 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 100 ] }
     constraints {
       enforcement_literal: 0
-      linear { vars: 1 coeffs: 1 domain: 90 domain: 100 }
+      linear {
+        vars: 1
+        coeffs: 1
+        domain: [ 90, 100 ]
+      }
     }
     constraints {
       enforcement_literal: -1
-      linear { vars: 1 coeffs: 1 domain: 0 domain: 10 }
+      linear {
+        vars: 1
+        coeffs: 1
+        domain: [ 0, 10 ]
+      }
     }
   )pb");
   SatParameters params;
@@ -2130,8 +2132,8 @@ TEST(SolveCpModelTest, TightenedDomains2) {
       response.tightened_variables();
 
   const CpSolverResponse expected_domains = ParseTestProto(R"pb(
-    tightened_variables { domain: 0 domain: 1 }
-    tightened_variables { domain: 0 domain: 10 domain: 90 domain: 100 }
+    tightened_variables { domain: [ 0, 1 ] }
+    tightened_variables { domain: [ 0, 10, 90, 100 ] }
   )pb");
   EXPECT_THAT(expected_domains,
               testing::EqualsProto(response_with_domains_only));
@@ -2139,19 +2141,14 @@ TEST(SolveCpModelTest, TightenedDomains2) {
 
 TEST(SolveCpModelTest, TightenedDomainsIfInfeasible) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 10 }
-    variables { domain: 1 domain: 10 }
-    variables { domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 1, 10 ] }
+    variables { domain: [ 0, 10 ] }
     constraints {
       linear {
-        vars: 0
-        vars: 1
-        vars: 2
-        coeffs: 1
-        coeffs: 2
-        coeffs: 3
-        domain: 80
-        domain: 87
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 2, 3 ]
+        domain: [ 80, 87 ]
       }
     }
   )pb");
@@ -2165,9 +2162,9 @@ TEST(SolveCpModelTest, TightenedDomainsIfInfeasible) {
 
 TEST(SolveCpModelTest, PermutedObjectiveNoPresolve) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 7 domain: 10 }
-    variables { domain: 4 domain: 10 }
-    variables { domain: 5 domain: 10 }
+    variables { domain: [ 7, 10 ] }
+    variables { domain: [ 4, 10 ] }
+    variables { domain: [ 5, 10 ] }
     objective {
       vars: [ 2, 1, 0 ]
       coeffs: [ 1, 2, 3 ]
@@ -2181,8 +2178,8 @@ TEST(SolveCpModelTest, PermutedObjectiveNoPresolve) {
 
 TEST(SolveCpModelTest, TriviallyInfeasibleAssumptions) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 0 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 0 ] }
     assumptions: [ 0, 1 ]
   )pb");
 
@@ -2194,8 +2191,8 @@ TEST(SolveCpModelTest, TriviallyInfeasibleAssumptions) {
 
 TEST(SolveCpModelTest, TriviallyInfeasibleNegatedAssumptions) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 1 domain: 1 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 1, 1 ] }
     assumptions: [ 0, -2 ]
   )pb");
 
@@ -2207,8 +2204,8 @@ TEST(SolveCpModelTest, TriviallyInfeasibleNegatedAssumptions) {
 
 TEST(SolveCpModelTest, AssumptionsAndInfeasibility) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 3 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 3 ] }
     constraints {
       enforcement_literal: 0
       linear {
@@ -2228,10 +2225,10 @@ TEST(SolveCpModelTest, AssumptionsAndInfeasibility) {
 
 TEST(SolveCpModelTest, AssumptionsAndInfeasibility2) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 3 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
     constraints {
       enforcement_literal: 0
       linear {
@@ -2251,30 +2248,12 @@ TEST(SolveCpModelTest, AssumptionsAndInfeasibility2) {
 
 TEST(SolveCpModelTest, AssumptionsAndInfeasibility3) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables {
-      name: "a"
-      domain: [ 0, 1 ]
-    }
-    variables {
-      name: "b"
-      domain: [ 0, 1 ]
-    }
-    variables {
-      name: "i1"
-      domain: [ 0, 1 ]
-    }
-    variables {
-      name: "i2"
-      domain: [ 0, 1 ]
-    }
-    variables {
-      name: "i3"
-      domain: [ 0, 1 ]
-    }
-    variables {
-      name: "i4"
-      domain: [ 0, 1 ]
-    }
+    variables { domain: [ 0, 1 ] }  # a
+    variables { domain: [ 0, 1 ] }  # b
+    variables { domain: [ 0, 1 ] }  # i1
+    variables { domain: [ 0, 1 ] }  # i2
+    variables { domain: [ 0, 1 ] }  # i3
+    variables { domain: [ 0, 1 ] }  # i4
     constraints {
       enforcement_literal: 2
       bool_or { literals: [ -1, 1 ] }
@@ -2554,8 +2533,8 @@ TEST(SolveCpModelTest, AssumptionsWithEarlyFixedVariableRemoval) {
 TEST(SolveCpModelTest, RegressionTest) {
   // This used to wrongly return UNSAT.
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 1 domain: 1 }
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 1, 1 ] }
+    variables { domain: [ 0, 1 ] }
     constraints {
       enforcement_literal: -2
       bool_or { literals: -1 }
@@ -2687,10 +2666,10 @@ TEST(SolveCpModelTest, ObjectiveDomainWithCore2) {
 
 TEST(SolveCpModelTest, EnumerateAllSolutionsReservoir) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables { domain: 1 domain: 4 }
-    variables { domain: 1 domain: 4 }
-    variables { domain: 1 domain: 4 }
-    variables { domain: 1 domain: 4 }
+    variables { domain: [ 1, 4 ] }
+    variables { domain: [ 1, 4 ] }
+    variables { domain: [ 1, 4 ] }
+    variables { domain: [ 1, 4 ] }
     constraints {
       reservoir {
         time_exprs { vars: 0 coeffs: 1 }
@@ -2977,7 +2956,7 @@ TEST(PresolveCpModelTest, BadAutomaton) {
 
 TEST(PresolveCpModelTest, ConstantEnforcementLiteral) {
   const CpModelProto cp_model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 0 }
+    variables { domain: [ 0, 0 ] }
     constraints {
       enforcement_literal: -1
       bool_xor {}
@@ -3019,8 +2998,8 @@ TEST(PresolveCpModelTest, ConstantSearchStrategyExpr) {
 
 TEST(PresolveCpModelTest, NegativeElement) {
   const CpModelProto cp_model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 10 }
-    variables { domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
     constraints { element { target: -1 vars: -1 } }
   )pb");
   SatParameters params;
@@ -3031,7 +3010,7 @@ TEST(PresolveCpModelTest, NegativeElement) {
 
 TEST(PresolveCpModelTest, NegativeAutomaton) {
   const CpModelProto cp_model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }
     constraints {
       automaton {
         final_states: 3
@@ -3050,7 +3029,7 @@ TEST(PresolveCpModelTest, NegativeAutomaton) {
 
 TEST(PresolveCpModelTest, ImpossibleInterval) {
   const CpModelProto cp_model = ParseTestProto(R"pb(
-    variables { domain: 1 domain: 10 }
+    variables { domain: [ 1, 10 ] }
     constraints {
       interval {
         start { vars: 0 coeffs: 1 }
@@ -3066,7 +3045,7 @@ TEST(PresolveCpModelTest, ImpossibleInterval) {
 
 TEST(PresolveCpModelTest, BadCumulative) {
   const CpModelProto cp_model = ParseTestProto(R"pb(
-    variables { domain: 1 domain: 10 }
+    variables { domain: [ 1, 10 ] }
     constraints { cumulative { capacity { vars: 0 coeffs: -1 } } })pb");
   SatParameters params;
   params.set_cp_model_presolve(false);
@@ -3076,8 +3055,8 @@ TEST(PresolveCpModelTest, BadCumulative) {
 
 TEST(PresolveCpModelTest, NegatedStrategy) {
   const CpModelProto cp_model = ParseTestProto(R"pb(
-    variables { domain: 1 domain: 4617263143898057573 }
-    variables { domain: 1 domain: 1 }
+    variables { domain: [ 1, 4617263143898057573 ] }
+    variables { domain: [ 1, 1 ] }
     search_strategy { variables: -1 }
     assumptions: 1)pb");
   SatParameters params;
@@ -3092,10 +3071,10 @@ TEST(PresolveCpModelTest, NegatedStrategy) {
 
 TEST(PresolveCpModelTest, CumulativeWithOverflow) {
   const CpModelProto cp_model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 6 }
-    variables { domain: 3 domain: 3 }
-    variables { domain: 0 domain: 6 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 6 ] }
+    variables { domain: [ 3, 3 ] }
+    variables { domain: [ 0, 6 ] }
     constraints {
       enforcement_literal: 0
       interval {
@@ -3125,8 +3104,8 @@ TEST(PresolveCpModelTest, CumulativeWithOverflow2) {
   const CpModelProto cp_model =
       ParseTestProto(
           R"pb(
-            variables { domain: 1 domain: 10 }
-            variables { domain: 1 domain: 10 }
+            variables { domain: [ 1, 10 ] }
+            variables { domain: [ 1, 10 ] }
             constraints {
               cumulative { capacity { vars: 0 coeffs: 0 offset: -1 } }
             })pb");
@@ -3139,10 +3118,10 @@ TEST(PresolveCpModelTest, CumulativeWithOverflow2) {
 TEST(PresolveCpModelTest, NoOverlap2dCornerCase) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 6 }
-        variables { domain: 0 domain: 6 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 2 domain: 6 }
+        variables { domain: [ 0, 6 ] }
+        variables { domain: [ 0, 6 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 2, 6 ] }
         constraints {
           enforcement_literal: 2
           interval {
@@ -3174,8 +3153,8 @@ TEST(PresolveCpModelTest, NoOverlap2dCornerCase) {
 TEST(PresolveCpModelTest, BadDivision) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 1 domain: 4 }
-        variables { domain: 1 domain: 4 }
+        variables { domain: [ 1, 4 ] }
+        variables { domain: [ 1, 4 ] }
         constraints {
           int_div {
             target { vars: 1 coeffs: 0 }
@@ -3193,11 +3172,11 @@ TEST(PresolveCpModelTest, BadDivision) {
 TEST(PresolveCpModelTest, CumulativeWithNegativeCapacity) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 2 domain: 6 }
-        variables { domain: 2 domain: 2 }
-        variables { domain: 2 domain: 6 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 2, 6 ] }
+        variables { domain: [ 2, 2 ] }
+        variables { domain: [ 2, 6 ] }
         constraints {
           enforcement_literal: 1
           interval {
@@ -3458,10 +3437,14 @@ TEST(NoOverlap2dCpModelTest, RequiresLns) {
 TEST(PresolveCpModelTest, TableWithOverflow) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: -6055696632510658248 domain: 10 }
-        variables { domain: 0 domain: 10 }
+        variables { domain: [ -6055696632510658248, 10 ] }
+        variables { domain: [ 0, 10 ] }
         constraints {
-          table { vars: 1 vars: 0 values: 2 values: 0 negated: true }
+          table {
+            vars: [ 1, 0 ]
+            values: [ 2, 0 ]
+            negated: true
+          }
         })pb");
   SatParameters params;
   params.set_cp_model_presolve(false);
@@ -3476,8 +3459,8 @@ TEST(PresolveCpModelTest, TableWithOverflow) {
 TEST(PresolveCpModelTest, ProdOverflow) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 5 }
-        variables { domain: 0 domain: 5 }
+        variables { domain: [ 0, 5 ] }
+        variables { domain: [ 0, 5 ] }
         constraints {
           int_prod {
             target { offset: -3652538342751591977 }
@@ -3501,9 +3484,9 @@ TEST(PresolveCpModelTest, ProdOverflow) {
 TEST(PresolveCpModelTest, ModuloNotCanonical) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 10 }
-        variables { domain: -2000000000000000000 domain: 10 }
-        variables { domain: 0 domain: 10 }
+        variables { domain: [ 0, 10 ] }
+        variables { domain: [ -2000000000000000000, 10 ] }
+        variables { domain: [ 0, 10 ] }
         constraints {
           int_mod {
             target { vars: 1 coeffs: 1 offset: -4 }
@@ -3511,7 +3494,7 @@ TEST(PresolveCpModelTest, ModuloNotCanonical) {
             exprs { offset: 3 }
           }
         }
-        search_strategy { variables: 0 variables: 1 })pb");
+        search_strategy { variables: [ 0, 1 ] })pb");
   SatParameters params;
   params.set_cp_model_presolve(false);
   params.set_log_search_progress(true);
@@ -3525,15 +3508,15 @@ TEST(PresolveCpModelTest, ModuloNotCanonical) {
 TEST(PresolveCpModelTest, CumulativeWithOverflow3) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 4 }
-        variables { domain: 2 domain: 2 }
-        variables { domain: 0 domain: 4 }
-        variables { domain: 1 domain: 4 }
-        variables { domain: 2 domain: 33554434 }
-        variables { domain: 0 domain: 4 }
-        variables { domain: 3 domain: 3 }
-        variables { domain: 4 domain: 4 }
-        variables { domain: 6 domain: 18014398509481990 }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 2, 2 ] }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 1, 4 ] }
+        variables { domain: [ 2, 33554434 ] }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 3, 3 ] }
+        variables { domain: [ 4, 4 ] }
+        variables { domain: [ 6, 18014398509481990 ] }
         constraints {
           interval {
             start {}
@@ -3551,8 +3534,7 @@ TEST(PresolveCpModelTest, CumulativeWithOverflow3) {
         constraints {
           cumulative {
             capacity { vars: 8 coeffs: 129 }
-            intervals: 0
-            intervals: 1
+            intervals: [ 0, 1 ]
             demands { vars: 2 coeffs: 1 offset: 1 }
             demands { vars: 7 coeffs: 1 }
           }
@@ -3571,15 +3553,15 @@ TEST(PresolveCpModelTest, CumulativeWithOverflow3) {
 TEST(PresolveCpModelTest, CumulativeWithOverflow4) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 4 }
-        variables { domain: 2 domain: 2 }
-        variables { domain: 0 domain: 4 }
-        variables { domain: 1 domain: 4 }
-        variables { domain: 2 domain: 33554434 }
-        variables { domain: 0 domain: 4 }
-        variables { domain: 3 domain: 3 }
-        variables { domain: 4 domain: 32772 }
-        variables { domain: 6 domain: 3848116990577877790 }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 2, 2 ] }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 1, 4 ] }
+        variables { domain: [ 2, 33554434 ] }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 3, 3 ] }
+        variables { domain: [ 4, 32772 ] }
+        variables { domain: [ 6, 3848116990577877790 ] }
         constraints {
           interval {
             start {}
@@ -3597,8 +3579,7 @@ TEST(PresolveCpModelTest, CumulativeWithOverflow4) {
         constraints {
           cumulative {
             capacity { vars: 8 coeffs: 1 }
-            intervals: 0
-            intervals: 1
+            intervals: [ 0, 1 ]
             demands { vars: 6 coeffs: 1 offset: 1 }
             demands { vars: 7 coeffs: 1 offset: 1 }
           }
@@ -4172,10 +4153,10 @@ TEST(PresolveCpModelTest, PresolveChangesFeasibility2) {
 TEST(PresolveCpModelTest, HintContradictsAssumptions) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { name: "x" domain: 0 domain: 1 }
-        variables { name: "y" domain: 0 domain: 1 }
+        variables { domain: [ 0, 1 ] }  # x
+        variables { domain: [ 0, 1 ] }  # y
         constraints { bool_or { literals: 0 } }
-        constraints { bool_or { literals: -1 literals: -2 } }
+        constraints { bool_or { literals: [ -1, -2 ] } }
         solution_hint { vars: 1 values: 1 }
         assumptions: 1
       )pb");
@@ -4186,8 +4167,8 @@ TEST(PresolveCpModelTest, HintContradictsAssumptions) {
 TEST(PresolveCpModelTest, CumulativeOutOfBoundsRead) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 10 }
-        variables { domain: 0 domain: 10 }
+        variables { domain: [ 0, 10 ] }
+        variables { domain: [ 0, 10 ] }
         constraints { cumulative { capacity { vars: 0 coeffs: -1 } } }
       )pb");
   SatParameters params;
@@ -4206,8 +4187,8 @@ TEST(PresolveCpModelTest, CumulativeOutOfBoundsRead) {
 TEST(PresolveCpModelTest, InverseCrash) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 0 }
-        variables { domain: 1 domain: 1 }
+        variables { domain: [ 0, 0 ] }
+        variables { domain: [ 1, 1 ] }
         constraints { inverse { f_direct: 1 f_inverse: 1 } }
         solution_hint { vars: 1 values: -1 })pb");
   SatParameters params;
@@ -4224,15 +4205,15 @@ TEST(PresolveCpModelTest, InverseCrash) {
 TEST(PresolveCpModelTest, CumulativeOutOfBoundsReadFixedDemand) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 4 }
-        variables { domain: 2 domain: 2 }
-        variables { domain: 0 domain: 4 }
-        variables { domain: 1 domain: 4 }
-        variables { domain: 2 domain: 2 }
-        variables { domain: 0 domain: 4 }
-        variables { domain: 3 domain: 3 }
-        variables { domain: 4 domain: 4 }
-        variables { domain: 6 domain: 6 }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 2, 2 ] }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 1, 4 ] }
+        variables { domain: [ 2, 2 ] }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 3, 3 ] }
+        variables { domain: [ 4, 4 ] }
+        variables { domain: [ 6, 6 ] }
         constraints {
           interval {
             start {}
@@ -4250,8 +4231,7 @@ TEST(PresolveCpModelTest, CumulativeOutOfBoundsReadFixedDemand) {
         constraints {
           cumulative {
             capacity { vars: 8 coeffs: 36028797018963969 }
-            intervals: 0
-            intervals: 1
+            intervals: [ 0, 1 ]
             demands { vars: 6 coeffs: 1 offset: -3 }
             demands { vars: 8 coeffs: 1 }
           }
@@ -4298,10 +4278,10 @@ TEST(PresolveCpModelTest, PresolveChangesFeasibilityMultiplication) {
 TEST(PresolveCpModelTest, BadNoOverlap2d) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 2 domain: 2 }
-        variables { domain: 2 domain: 6 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 2, 2 ] }
+        variables { domain: [ 2, 6 ] }
         constraints {
           enforcement_literal: 0
           bool_or {}
@@ -4336,11 +4316,11 @@ TEST(PresolveCpModelTest, NoOverlapLinearizationOverflow) {
   // overflow.
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 2 domain: 6 }
-        variables { domain: -3000000000000000000 domain: 1611686018427387890 }
-        variables { domain: 2 domain: 7 }
-        variables { domain: 0 domain: 1 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 2, 6 ] }
+        variables { domain: [ -3000000000000000000, 1611686018427387890 ] }
+        variables { domain: [ 2, 7 ] }
+        variables { domain: [ 0, 1 ] }
         constraints {
           enforcement_literal: [ 0, 4 ]
           linear {
@@ -4366,22 +4346,20 @@ TEST(PresolveCpModelTest, NoOverlapLinearizationOverflow) {
 TEST(PresolveCpModelTest, TableHintBug) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 576460752303423489 }
-        variables { domain: 0 domain: 268435457 }
-        variables { domain: 0 domain: 576460752303423489 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 576460752303423489 ] }
+        variables { domain: [ 0, 268435457 ] }
+        variables { domain: [ 0, 576460752303423489 ] }
         constraints {
-          table { vars: 1 values: 17179869184 values: 1 negated: true }
+          table {
+            vars: 1
+            values: [ 17179869184, 1 ]
+            negated: true
+          }
         }
         solution_hint {
-          vars: 0
-          vars: 1
-          vars: 2
-          vars: 3
-          values: 1
-          values: 0
-          values: 0
-          values: 1
+          vars: [ 0, 1, 2, 3 ]
+          values: [ 1, 0, 0, 1 ]
         }
       )pb");
   SatParameters params;
@@ -4401,10 +4379,10 @@ TEST(PresolveCpModelTest, TableHintBug) {
 TEST(PresolveCpModelTest, LinearizationBug) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: -4040617518406929344 domain: 10 }
-        variables { domain: 6 domain: 10 }
-        variables { domain: 0 domain: 10 }
-        variables { domain: 1 domain: 10000000 }
+        variables { domain: [ -4040617518406929344, 10 ] }
+        variables { domain: [ 6, 10 ] }
+        variables { domain: [ 0, 10 ] }
+        variables { domain: [ 1, 10000000 ] }
         constraints {
           all_diff {
             exprs {
@@ -4436,16 +4414,13 @@ TEST(PresolveCpModelTest, DetectDuplicateColumnsOverflow) {
   // variable x replacing the duplicate columns x0 and x1 would overflow.
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: -4611686018427387898 domain: 0 }
-        variables { domain: 0 domain: 5 }
-        variables { domain: 0 domain: 5 }
+        variables { domain: [ -4611686018427387898, 0 ] }
+        variables { domain: [ 0, 5 ] }
+        variables { domain: [ 0, 5 ] }
         objective {
-          vars: 0
-          vars: 1
-          coeffs: 1
-          coeffs: 1
-          domain: 1
-          domain: 7666432986417144262
+          vars: [ 0, 1 ]
+          coeffs: [ 1, 1 ]
+          domain: [ 1, 7666432986417144262 ]
         })pb");
   SatParameters params;
 
@@ -4458,16 +4433,14 @@ TEST(PresolveCpModelTest, DetectDuplicateColumnsOverflow) {
 TEST(PresolveCpModelTest, TableExpandPreservesSolutionHint) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 18014398509481985 }
-        variables { domain: 0 domain: 1 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 18014398509481985 ] }
+        variables { domain: [ 0, 1 ] }
         constraints {
           enforcement_literal: -1
           table {
-            values: 9223372036854775807
-            values: 1
-            values: 0
+            values: [ 9223372036854775807, 1, 0 ]
             exprs { vars: 1 coeffs: 1 }
           }
         }
@@ -4490,7 +4463,7 @@ TEST(PresolveCpModelTest, TableExpandPreservesSolutionHint) {
 TEST(PresolveCpModelTest, TableExpandPreservesSolutionHint2) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
+        variables { domain: [ 0, 1 ] }
         variables { domain: [ 0, 1, 18014398509481985, 18014398509481985 ] }
         variables { domain: [ 0, 18014398509481985 ] }
         variables { domain: [ 0, 18014398509481985 ] }
@@ -4527,15 +4500,12 @@ TEST(PresolveCpModelTest, TableExpandPreservesSolutionHint2) {
 TEST(PresolveCpModelTest, PresolveOverflow) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 4611686018427387903 }
-        variables { domain: 0 domain: 1 }
+        variables { domain: [ 0, 4611686018427387903 ] }
+        variables { domain: [ 0, 1 ] }
         variables {
-          domain: 8
-          domain: 12
-          domain: 2986687222969572620
-          domain: 2986687222969572620
+          domain: [ 8, 12, 2986687222969572620, 2986687222969572620 ]
         }
-        variables { domain: 2 domain: 2 }
+        variables { domain: [ 2, 2 ] }
         constraints {
           int_prod {
             target { vars: 2 coeffs: 1 }
@@ -4559,29 +4529,20 @@ TEST(PresolveCpModelTest, InverseBug) {
   // The domain of x2 is such that max(0, UB) - min(0, LB) <= kint64max / 2.
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: -3744721377111001386 domain: 0 }
-        variables { domain: 0 domain: 3 }
+        variables { domain: [ -3744721377111001386, 0 ] }
+        variables { domain: [ 0, 3 ] }
         variables {
-          domain: -1
-          domain: 0
-          domain: 4611686018427387902
-          domain: 4611686018427387902
+          domain: [ -1, 0, 4611686018427387902, 4611686018427387902 ]
         }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
         constraints {
           inverse {
-            f_direct: 0
-            f_direct: 2
-            f_direct: 4
-            f_direct: 6
-            f_inverse: 1
-            f_inverse: 3
-            f_inverse: 5
-            f_inverse: 7
+            f_direct: [ 0, 2, 4, 6 ]
+            f_inverse: [ 1, 3, 5, 7 ]
           }
         }
       )pb");
@@ -4599,71 +4560,59 @@ TEST(PresolveCpModelTest, InverseBug) {
 TEST(PresolveCpModelTest, FuzzerCrash3) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1024 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 1 domain: 4 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 1 domain: 4 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 1 domain: 4 }
-        variables { domain: 0 domain: 4 }
-        variables { domain: 0 domain: 4 }
-        variables { domain: 0 domain: 4 }
-        variables { domain: 0 domain: 4 }
-        variables { domain: 0 domain: 4 }
-        variables { domain: 0 domain: 4 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 512 }
-        variables { domain: 0 domain: 512 }
-        variables { domain: 0 domain: 2048 }
-        variables { domain: 0 domain: 512 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
+        variables { domain: [ 0, 1024 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 1, 4 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 1, 4 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 1, 4 ] }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 0, 4 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 512 ] }
+        variables { domain: [ 0, 512 ] }
+        variables { domain: [ 0, 2048 ] }
+        variables { domain: [ 0, 512 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
         constraints {
           linear {
-            vars: 2
-            vars: 1
-            coeffs: 1
-            coeffs: -1
-            domain: -9223372036854775808
-            domain: 0
+            vars: [ 2, 1 ]
+            coeffs: [ 1, -1 ]
+            domain: [ -9223372036854775808, 0 ]
           }
         }
         constraints {
           linear {
-            vars: 3
-            vars: 1
-            coeffs: 1
-            coeffs: -1
-            domain: 1
-            domain: 9223372036854775807
+            vars: [ 3, 1 ]
+            coeffs: [ 1, -1 ]
+            domain: [ 1, 9223372036854775807 ]
           }
         }
         constraints {}
         constraints {}
         constraints {
           linear {
-            vars: 8
-            vars: 7
-            coeffs: 1
-            coeffs: -1
-            domain: -9223372036854775808
-            domain: 0
+            vars: [ 8, 7 ]
+            coeffs: [ 1, -1 ]
+            domain: [ -9223372036854775808, 0 ]
           }
         }
         constraints {
           linear {
-            vars: 9
-            vars: 7
-            coeffs: 1
-            coeffs: -1
-            domain: 1
-            domain: 9223372036854775807
+            vars: [ 9, 7 ]
+            coeffs: [ 1, -1 ]
+            domain: [ 1, 9223372036854775807 ]
           }
         }
         constraints {}
@@ -4676,14 +4625,9 @@ TEST(PresolveCpModelTest, FuzzerCrash3) {
         }
         constraints {
           linear {
-            vars: 1
-            vars: 2
-            vars: 11
-            coeffs: -1
-            coeffs: 1
-            coeffs: 1
-            domain: 0
-            domain: 0
+            vars: [ 1, 2, 11 ]
+            coeffs: [ -1, 1, 1 ]
+            domain: [ 0, 0 ]
           }
         }
         constraints {
@@ -4695,14 +4639,9 @@ TEST(PresolveCpModelTest, FuzzerCrash3) {
         }
         constraints {
           linear {
-            vars: 6
-            vars: 4
-            vars: 12
-            coeffs: -1
-            coeffs: 1
-            coeffs: 1
-            domain: -1
-            domain: -1
+            vars: [ 6, 4, 12 ]
+            coeffs: [ -1, 1, 1 ]
+            domain: [ -1, -1 ]
           }
         }
         constraints {
@@ -4714,14 +4653,9 @@ TEST(PresolveCpModelTest, FuzzerCrash3) {
         }
         constraints {
           linear {
-            vars: 4
-            vars: 5
-            vars: 13
-            coeffs: -1
-            coeffs: 1
-            coeffs: 1
-            domain: 0
-            domain: 0
+            vars: [ 4, 5, 13 ]
+            coeffs: [ -1, 1, 1 ]
+            domain: [ 0, 0 ]
           }
         }
         constraints {
@@ -4741,14 +4675,9 @@ TEST(PresolveCpModelTest, FuzzerCrash3) {
         }
         constraints {
           linear {
-            vars: 7
-            vars: 8
-            vars: 15
-            coeffs: -1
-            coeffs: 1
-            coeffs: 1
-            domain: 0
-            domain: 0
+            vars: [ 7, 8, 15 ]
+            coeffs: [ -1, 1, 1 ]
+            domain: [ 0, 0 ]
           }
         }
         constraints {
@@ -4760,27 +4689,25 @@ TEST(PresolveCpModelTest, FuzzerCrash3) {
         }
         constraints {
           linear {
-            vars: 5
-            vars: 1
-            coeffs: 1
-            coeffs: -1
-            domain: -9223372036854775808
-            domain: 0
+            vars: [ 5, 1 ]
+            coeffs: [ 1, -1 ]
+            domain: [ -9223372036854775808, 0 ]
           }
         }
         constraints {
           linear {
-            vars: 6
-            vars: 1
-            coeffs: 1
-            coeffs: -1
-            domain: 1
-            domain: 9223372036854775807
+            vars: [ 6, 1 ]
+            coeffs: [ 1, -1 ]
+            domain: [ 1, 9223372036854775807 ]
           }
         }
         constraints {
           enforcement_literal: -17
-          linear { vars: 4 vars: 1 coeffs: 1 coeffs: -1 domain: 0 domain: 0 }
+          linear {
+            vars: [ 4, 1 ]
+            coeffs: [ 1, -1 ]
+            domain: [ 0, 0 ]
+          }
         }
         constraints {
           enforcement_literal: 16
@@ -4799,27 +4726,25 @@ TEST(PresolveCpModelTest, FuzzerCrash3) {
         }
         constraints {
           linear {
-            vars: 8
-            vars: 4
-            coeffs: 1
-            coeffs: -1
-            domain: -9223372036854775808
-            domain: 0
+            vars: [ 8, 4 ]
+            coeffs: [ 1, -1 ]
+            domain: [ -9223372036854775808, 0 ]
           }
         }
         constraints {
           linear {
-            vars: 9
-            vars: 4
-            coeffs: 1
-            coeffs: -1
-            domain: 1
-            domain: 9223372036854775807
+            vars: [ 9, 4 ]
+            coeffs: [ 1, -1 ]
+            domain: [ 1, 9223372036854775807 ]
           }
         }
         constraints {
           enforcement_literal: -18
-          linear { vars: 7 vars: 4 coeffs: 1 coeffs: -1 domain: 0 domain: 0 }
+          linear {
+            vars: [ 7, 4 ]
+            coeffs: [ 1, -1 ]
+            domain: [ 0, 0 ]
+          }
         }
         constraints {
           enforcement_literal: 17
@@ -4829,24 +4754,25 @@ TEST(PresolveCpModelTest, FuzzerCrash3) {
             size { offset: 1 }
           }
         }
-        constraints { linear { vars: 7 coeffs: 1 domain: 0 domain: 0 } }
+        constraints {
+          linear {
+            vars: 7
+            coeffs: 1
+            domain: [ 0, 0 ]
+          }
+        }
         constraints {}
         constraints {
           linear {
-            vars: 18
-            vars: 0
-            coeffs: 2
-            coeffs: -1
-            domain: -9223372036854775808
-            domain: 0
+            vars: [ 18, 0 ]
+            coeffs: [ 2, -1 ]
+            domain: [ -9223372036854775808, 0 ]
           }
         }
         constraints {
           cumulative {
             capacity { vars: 18 coeffs: 1 }
-            intervals: 7
-            intervals: 11
-            intervals: 15
+            intervals: [ 7, 11, 15 ]
             demands { offset: 1 }
             demands { offset: 1 }
             demands { offset: 2 }
@@ -4854,20 +4780,15 @@ TEST(PresolveCpModelTest, FuzzerCrash3) {
         }
         constraints {
           linear {
-            vars: 19
-            vars: 0
-            coeffs: 2
-            coeffs: -1
-            domain: -9223372036854775808
-            domain: 0
+            vars: [ 19, 0 ]
+            coeffs: [ 2, -1 ]
+            domain: [ -9223372036854775808, 0 ]
           }
         }
         constraints {
           cumulative {
             capacity { vars: 19 coeffs: 1 }
-            intervals: 9
-            intervals: 13
-            intervals: 17
+            intervals: [ 9, 13, 17 ]
             demands { offset: 1 }
             demands { offset: 1 }
             demands { offset: 2 }
@@ -4875,31 +4796,24 @@ TEST(PresolveCpModelTest, FuzzerCrash3) {
         }
         constraints {
           linear {
-            vars: 20
-            vars: 0
-            coeffs: 1
-            coeffs: -2
-            domain: -9223372036854775808
-            domain: 0
+            vars: [ 20, 0 ]
+            coeffs: [ 1, -2 ]
+            domain: [ -9223372036854775808, 0 ]
           }
         }
         constraints {
           cumulative {
             capacity { vars: 20 coeffs: 1 }
-            intervals: 21
-            intervals: 26
+            intervals: [ 21, 26 ]
             demands { offset: 1 }
             demands { offset: 2 }
           }
         }
         constraints {
           linear {
-            vars: 21
-            vars: 0
-            coeffs: 2
-            coeffs: -1
-            domain: -9223372036854775808
-            domain: 0
+            vars: [ 21, 0 ]
+            coeffs: [ 2, -1 ]
+            domain: [ -9223372036854775808, 0 ]
           }
         }
         constraints {
@@ -4911,15 +4825,27 @@ TEST(PresolveCpModelTest, FuzzerCrash3) {
         }
         constraints {
           enforcement_literal: 22
-          linear { vars: 2 vars: 3 coeffs: 1 coeffs: -1 domain: -1 domain: -1 }
+          linear {
+            vars: [ 2, 3 ]
+            coeffs: [ 1, -1 ]
+            domain: [ -1, -1 ]
+          }
         }
         constraints {
           enforcement_literal: 23
-          linear { vars: 5 vars: 6 coeffs: 1 coeffs: -1 domain: -1 domain: -1 }
+          linear {
+            vars: [ 5, 6 ]
+            coeffs: [ 1, -1 ]
+            domain: [ -1, -1 ]
+          }
         }
         constraints {
           enforcement_literal: 24
-          linear { vars: 8 vars: 9 coeffs: 1 coeffs: -1 domain: -1 domain: -1 }
+          linear {
+            vars: [ 8, 9 ]
+            coeffs: [ 1, -1 ]
+            domain: [ -1, -1 ]
+          }
         }
         objective { vars: 0 coeffs: 1 }
       )pb");
@@ -4939,26 +4865,29 @@ TEST(PresolveCpModelTest, PotentialOverflow) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
         variables {
-          domain: 2
-          domain: 2447234766972268842
-          domain: 3535826881723299506
-          domain: 4050838349900690071
+          domain: [
+            2,
+            2447234766972268842,
+            3535826881723299506,
+            4050838349900690071
+          ]
         }
         variables {
-          domain: -2798048574462918627
-          domain: 2251799813685248
-          domain: 357364299240879354
-          domain: 1499017952464168848
+          domain: [
+            -2798048574462918627,
+            2251799813685248,
+            357364299240879354,
+            1499017952464168848
+          ]
         }
-        variables { domain: 1 domain: 1 }
-        variables { domain: 0 domain: 1 }
+        variables { domain: [ 1, 1 ] }
+        variables { domain: [ 0, 1 ] }
         constraints {
           reservoir {
             max_level: 2
             time_exprs { vars: 0 coeffs: 1 }
             time_exprs { vars: 1 coeffs: 1 }
-            active_literals: 2
-            active_literals: 3
+            active_literals: [ 2, 3 ]
             level_changes { offset: -1 }
             level_changes { offset: 1 }
           }
@@ -4980,28 +4909,21 @@ TEST(PresolveCpModelTest, PotentialOverflow) {
 TEST(PresolveCpModelTest, LinearizationOverflow) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        variables {
-          domain: 0
-          domain: 6
-          domain: 1495197974356070066
-          domain: 1495197974356070067
-        }
-        variables { domain: 0 domain: 50 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 6, 1495197974356070066, 1495197974356070067 ] }
+        variables { domain: [ 0, 50 ] }
         constraints {
           linear {
-            vars: 0
-            vars: 2
-            vars: 3
-            coeffs: 2
-            coeffs: 4
-            coeffs: -1
-            domain: -896813501530156794
-            domain: 6343756879353628413
-            domain: 9223372036854775807
-            domain: 9223372036854775807
+            vars: [ 0, 2, 3 ]
+            coeffs: [ 2, 4, -1 ]
+            domain: [
+              -896813501530156794,
+              6343756879353628413,
+              9223372036854775807,
+              9223372036854775807
+            ]
           }
         }
       )pb");
@@ -5017,20 +4939,20 @@ TEST(PresolveCpModelTest, LinearizationOverflow) {
 TEST(PresolveCpModelTest, LinearizationOverflow2) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: -1 domain: 0 }
-        variables { domain: 0 domain: 5 }
-        variables { domain: 0 domain: 5 }
-        variables { domain: 2 domain: 8 }
+        variables { domain: [ -1, 0 ] }
+        variables { domain: [ 0, 5 ] }
+        variables { domain: [ 0, 5 ] }
+        variables { domain: [ 2, 8 ] }
         constraints {
           linear {
-            vars: 1
-            vars: 2
-            coeffs: 1
-            coeffs: -1
-            domain: 3
-            domain: 1387315275818938588
-            domain: 9223372036854775807
-            domain: 9223372036854775807
+            vars: [ 1, 2 ]
+            coeffs: [ 1, -1 ]
+            domain: [
+              3,
+              1387315275818938588,
+              9223372036854775807,
+              9223372036854775807
+            ]
           }
         }
       )pb");
@@ -5046,23 +4968,22 @@ TEST(PresolveCpModelTest, LinearizationOverflow2) {
 TEST(PresolveCpModelTest, IntervalThatCanOverflow) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
+        variables { domain: [ 0, 1 ] }
         variables {
-          domain: -2700435943562583052
-          domain: 122393683034791
-          domain: 1153604922529384902
-          domain: 1153604922529384903
+          domain: [
+            -2700435943562583052,
+            122393683034791,
+            1153604922529384902,
+            1153604922529384903
+          ]
         }
-        variables { domain: 2 domain: 2 }
+        variables { domain: [ 2, 2 ] }
         variables {
-          domain: 5
-          domain: 8198
-          domain: 502515202656425278
-          domain: 3082664781292582538
+          domain: [ 5, 8198, 502515202656425278, 3082664781292582538 ]
         }
-        variables { domain: 3 domain: 6 }
-        variables { domain: 3 domain: 3 }
-        variables { domain: 3 domain: 6 }
+        variables { domain: [ 3, 6 ] }
+        variables { domain: [ 3, 3 ] }
+        variables { domain: [ 3, 6 ] }
         constraints {
           enforcement_literal: 0
           interval {
@@ -5092,11 +5013,11 @@ TEST(PresolveCpModelTest, ProdPotentialOverflow) {
   // create a constraint whose activity range exceeds kint64max / 2.
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: -4611686018427387902 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 2 domain: 2 }
-        variables { domain: 0 domain: 100 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ -4611686018427387902, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 2, 2 ] }
+        variables { domain: [ 0, 100 ] }
         constraints {
           int_prod {
             target { vars: 2 coeffs: 1 }
@@ -5122,13 +5043,13 @@ TEST(PresolveCpModelTest, ProdPotentialOverflow) {
 TEST(PresolveCpModelTest, CumulativeCornerCase) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
         constraints { cumulative { capacity { vars: 1 coeffs: -1 } } }
         objective { vars: 1 offset: 1 coeffs: 1 }
         solution_hint {}
-        assumptions: 1
-        assumptions: -1)pb");
+        assumptions: [ 1, -1 ]
+      )pb");
   SatParameters params;
 
   params.set_linearization_level(2);
@@ -5149,8 +5070,8 @@ TEST(PresolveCpModelTest, ReservoirTimeExprsNearOverflow) {
   // expansion is less than kint64max / 2.
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: -1100000000000000000 domain: 1100000000000000000 }
-        variables { domain: -1100000000000000000 domain: 1100000000000000000 }
+        variables { domain: [ -1100000000000000000, 1100000000000000000 ] }
+        variables { domain: [ -1100000000000000000, 1100000000000000000 ] }
         constraints {
           reservoir {
             min_level: 0
@@ -5174,9 +5095,9 @@ TEST(PresolveCpModelTest, ProdPotentialOverflow2) {
   // overflow since 2 * max(|x2|) >= kint64max / 2.
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: -2547768298502951547 domain: 0 }
-        variables { domain: 2 domain: 2 }
-        variables { domain: -4611686018427387902 domain: 1 }
+        variables { domain: [ -2547768298502951547, 0 ] }
+        variables { domain: [ 2, 2 ] }
+        variables { domain: [ -4611686018427387902, 1 ] }
         constraints {
           int_prod {
             target { vars: 2 coeffs: 1 }
@@ -5201,13 +5122,13 @@ TEST(PresolveCpModelTest, ProdPotentialOverflow2) {
 TEST(PresolveCpModelTest, NoOverlap2dBug) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 6 }
-        variables { domain: -2 domain: 19 domain: 2185 domain: 2185 }
-        variables { domain: 0 domain: 6 }
-        variables { domain: 0 domain: 808 }
-        variables { domain: 3 domain: 6 }
-        variables { domain: 3 domain: 3 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 6 ] }
+        variables { domain: [ -2, 19, 2185, 2185 ] }
+        variables { domain: [ 0, 6 ] }
+        variables { domain: [ 0, 808 ] }
+        variables { domain: [ 3, 6 ] }
+        variables { domain: [ 3, 3 ] }
         constraints {
           enforcement_literal: 0
           interval {
@@ -5242,10 +5163,10 @@ TEST(PresolveCpModelTest, NoOverlap2dBug) {
 TEST(PresolveCpModelTest, NoOverlap2dBug2) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 6 }
-        variables { domain: -58 domain: 11 domain: 3523 domain: 3524 }
-        variables { domain: 0 domain: 6 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 6 ] }
+        variables { domain: [ -58, 11, 3523, 3524 ] }
+        variables { domain: [ 0, 6 ] }
         constraints {
           enforcement_literal: 0
           interval {
@@ -5272,14 +5193,18 @@ TEST(PresolveCpModelTest, NoOverlap2dBug2) {
 TEST(PresolveCpModelTest, LinMaxBug) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 4096 }
-        variables { domain: -3013 domain: 516 domain: 680 domain: 681 }
-        variables { domain: 1 domain: 4 }
-        variables { domain: 1 domain: 4 }
-        variables { domain: 1 domain: 4 }
+        variables { domain: [ 0, 4096 ] }
+        variables { domain: [ -3013, 516, 680, 681 ] }
+        variables { domain: [ 1, 4 ] }
+        variables { domain: [ 1, 4 ] }
+        variables { domain: [ 1, 4 ] }
         constraints {
           lin_max {
-            exprs { vars: 0 vars: 0 coeffs: 1 coeffs: -1 offset: -4032 }
+            exprs {
+              vars: [ 0, 0 ]
+              coeffs: [ 1, -1 ]
+              offset: -4032
+            }
           }
         })pb");
 
@@ -5298,14 +5223,14 @@ TEST(PresolveCpModelTest, LinMaxBug) {
 TEST(PresolveCpModelTest, InverseBug2) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
-        variables { domain: 0 domain: 3 }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
+        variables { domain: [ 0, 3 ] }
         constraints {
           lin_max {
             target { vars: 0 coeffs: -1 }
@@ -5314,14 +5239,8 @@ TEST(PresolveCpModelTest, InverseBug2) {
         }
         constraints {
           inverse {
-            f_direct: 0
-            f_direct: 2
-            f_direct: 4
-            f_direct: 6
-            f_inverse: 1
-            f_inverse: 3
-            f_inverse: 5
-            f_inverse: 7
+            f_direct: [ 0, 2, 4, 6 ]
+            f_inverse: [ 1, 3, 5, 7 ]
           }
         })pb");
 
@@ -5334,8 +5253,8 @@ TEST(PresolveCpModelTest, InverseBug2) {
 TEST(PresolveCpModelTest, ElementBug) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 5 }
-        variables { domain: -1298 domain: -1 domain: 4095 domain: 4095 }
+        variables { domain: [ 0, 5 ] }
+        variables { domain: [ -1298, -1, 4095, 4095 ] }
         constraints {
           element {
             linear_index { vars: 0 coeffs: 1 }
@@ -5364,10 +5283,10 @@ TEST(PresolveCpModelTest, ElementBug) {
 TEST(PresolveCpModelTest, AutomatonBug) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: -1 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ -1, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
         constraints {
           automaton {
             final_states: 3
@@ -5397,13 +5316,13 @@ TEST(PresolveCpModelTest, AutomatonBug) {
 TEST(PresolveCpModelTest, NoOverlapBug) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 0 }
-        variables { domain: 0 domain: 0 }
-        variables { domain: 0 domain: 0 }
-        variables { domain: 0 domain: 0 }
-        variables { domain: 0 domain: 0 }
-        variables { domain: 0 domain: 0 domain: 2 domain: 2 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 0 ] }
+        variables { domain: [ 0, 0 ] }
+        variables { domain: [ 0, 0 ] }
+        variables { domain: [ 0, 0 ] }
+        variables { domain: [ 0, 0 ] }
+        variables { domain: [ 0, 0, 2, 2 ] }
         constraints {
           enforcement_literal: 0
           interval {
@@ -5420,9 +5339,7 @@ TEST(PresolveCpModelTest, NoOverlapBug) {
             size { vars: 6 coeffs: 1 }
           }
         }
-        constraints {
-          no_overlap { intervals: 1 intervals: 0 intervals: 1 intervals: 0 }
-        })pb");
+        constraints { no_overlap { intervals: [ 1, 0, 1, 0 ] } })pb");
 
   SatParameters params;
 
@@ -5456,17 +5373,17 @@ TEST(PresolveCpModelTest, NoOverlapBug) {
 TEST(PresolveCpModelTest, NoOverlapBug2) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: -1558 domain: 2 domain: 2476 domain: 3080 }
-        variables { domain: -3998 domain: 5 domain: 3175 domain: 3527 }
-        variables { domain: 3 domain: 38 domain: 2329 domain: 2922 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 2 domain: 6 }
-        variables { domain: 5 domain: 18 domain: 402 domain: 1493 }
-        variables { domain: 258 domain: 1534 domain: 2025 domain: 2026 }
-        variables { domain: -4096 domain: 1962 domain: 2394 domain: 3458 }
-        variables { domain: 3 domain: 3 }
-        variables { domain: 3 domain: 6 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ -1558, 2, 2476, 3080 ] }
+        variables { domain: [ -3998, 5, 3175, 3527 ] }
+        variables { domain: [ 3, 38, 2329, 2922 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 2, 6 ] }
+        variables { domain: [ 5, 18, 402, 1493 ] }
+        variables { domain: [ 258, 1534, 2025, 2026 ] }
+        variables { domain: [ -4096, 1962, 2394, 3458 ] }
+        variables { domain: [ 3, 3 ] }
+        variables { domain: [ 3, 6 ] }
         constraints {
           enforcement_literal: 0
           interval {
@@ -5490,10 +5407,8 @@ TEST(PresolveCpModelTest, NoOverlapBug2) {
             size { vars: 9 coeffs: 1 }
           }
         }
-        constraints {
-          no_overlap { intervals: 1 intervals: 0 intervals: 1 intervals: 2 }
-        }
-        constraints { bool_xor { literals: 0 literals: 4 } }
+        constraints { no_overlap { intervals: [ 1, 0, 1, 2 ] } }
+        constraints { bool_xor { literals: [ 0, 4 ] } }
         floating_point_objective { vars: 1 coeffs: 1 offset: 2 }
       )pb");
 
@@ -5529,7 +5444,7 @@ TEST(PresolveCpModelTest, NoOverlapBug2) {
 TEST(PresolveCpModelTest, LinMaxBug2) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 2 }
+        variables { domain: [ 0, 2 ] }
         constraints {
           lin_max {
             target { vars: 0 coeffs: -1 }
@@ -5547,18 +5462,18 @@ TEST(PresolveCpModelTest, LinMaxBug2) {
 TEST(PresolveCpModelTest, NoOverlap2dBug3) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 6 }
-        variables { domain: 3 domain: 3 }
-        variables { domain: 0 domain: 6 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 2 domain: 6 }
-        variables { domain: -3 domain: 3 domain: 3033 domain: 3033 }
-        variables { domain: 2 domain: 6 }
-        variables { domain: 3 domain: 6 }
-        variables { domain: 0 domain: 0 }
-        variables { domain: 3 domain: 3 }
-        variables { domain: 3 domain: 6 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 6 ] }
+        variables { domain: [ 3, 3 ] }
+        variables { domain: [ 0, 6 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 2, 6 ] }
+        variables { domain: [ -3, 3, 3033, 3033 ] }
+        variables { domain: [ 2, 6 ] }
+        variables { domain: [ 3, 6 ] }
+        variables { domain: [ 0, 0 ] }
+        variables { domain: [ 3, 3 ] }
+        variables { domain: [ 3, 6 ] }
         constraints {
           enforcement_literal: 0
           interval {
@@ -5584,13 +5499,11 @@ TEST(PresolveCpModelTest, NoOverlap2dBug3) {
         }
         constraints {
           no_overlap_2d {
-            x_intervals: 1
-            x_intervals: 1
-            y_intervals: 1
-            y_intervals: 1
+            x_intervals: [ 1, 1 ]
+            y_intervals: [ 1, 1 ]
           }
         }
-        constraints { bool_xor { literals: 0 literals: 4 } })pb");
+        constraints { bool_xor { literals: [ 0, 4 ] } })pb");
 
   SatParameters params;
   params.set_max_time_in_seconds(4.0);
@@ -5624,25 +5537,15 @@ TEST(PresolveCpModelTest, ObjectiveOverflow) {
   // ShiftCostInExactlyOne() refuses.
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 1 }
-        constraints {
-          exactly_one {
-            literals: 0
-            literals: 1
-            literals: 2
-            literals: 3
-            literals: 4
-          }
-        }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 1 ] }
+        constraints { exactly_one { literals: [ 0, 1, 2, 3, 4 ] } }
         objective {
-          vars: 1
-          vars: 0
-          coeffs: 2840275343695124993
-          coeffs: -1771410674732262910
+          vars: [ 1, 0 ]
+          coeffs: [ 2840275343695124993, -1771410674732262910 ]
         })pb");
 
   SatParameters params;
@@ -5677,19 +5580,19 @@ TEST(StopSolveTest, StopBeforeStart) {
 TEST(PresolveCpModelTest, NoOverlap2DCumulativeRelaxationBug) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: -1353 domain: 1143 domain: 3041 domain: 3042 }
-        variables { domain: -2 domain: 5 domain: 1207 domain: 1207 }
-        variables { domain: 0 domain: 6 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: 2 domain: 6 }
-        variables { domain: 2 domain: 2 }
-        variables { domain: 1 domain: 4096 }
-        variables { domain: 1 domain: 4096 }
-        variables { domain: 2 domain: 6 }
-        variables { domain: 1 domain: 4096 }
-        variables { domain: 3 domain: 3 }
-        variables { domain: 3 domain: 6 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ -1353, 1143, 3041, 3042 ] }
+        variables { domain: [ -2, 5, 1207, 1207 ] }
+        variables { domain: [ 0, 6 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 2, 6 ] }
+        variables { domain: [ 2, 2 ] }
+        variables { domain: [ 1, 4096 ] }
+        variables { domain: [ 1, 4096 ] }
+        variables { domain: [ 2, 6 ] }
+        variables { domain: [ 1, 4096 ] }
+        variables { domain: [ 3, 3 ] }
+        variables { domain: [ 3, 6 ] }
         constraints {
           enforcement_literal: 0
           interval {
@@ -5713,10 +5616,13 @@ TEST(PresolveCpModelTest, NoOverlap2DCumulativeRelaxationBug) {
             size { vars: 9 coeffs: 1 }
           }
         }
-        constraints { no_overlap { intervals: 0 intervals: 1 intervals: 2 } }
+        constraints { no_overlap { intervals: [ 0, 1, 2 ] } }
         constraints { no_overlap_2d {} }
         constraints { no_overlap_2d { x_intervals: 0 y_intervals: 0 } }
-        objective { vars: 0 vars: 1 coeffs: -1 coeffs: -3237 }
+        objective {
+          vars: [ 0, 1 ]
+          coeffs: [ -1, -3237 ]
+        }
         search_strategy {
           variables: 1
           domain_reduction_strategy: SELECT_UPPER_HALF
@@ -5734,17 +5640,16 @@ TEST(PresolveCpModelTest, NoOverlap2DCumulativeRelaxationBug) {
 TEST(PresolveCpModelTest, ReservoirBug) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 3 domain: 2805 domain: 2923 domain: 2923 }
-        variables { domain: 0 domain: 0 }
-        variables { domain: 1 domain: 1 }
-        variables { domain: 0 domain: 1 }
+        variables { domain: [ 3, 2805, 2923, 2923 ] }
+        variables { domain: [ 0, 0 ] }
+        variables { domain: [ 1, 1 ] }
+        variables { domain: [ 0, 1 ] }
         constraints {
           reservoir {
             max_level: 2
             time_exprs { vars: 0 coeffs: 1 }
             time_exprs { vars: 1 coeffs: 1 }
-            active_literals: 2
-            active_literals: 3
+            active_literals: [ 2, 3 ]
             level_changes { offset: -1 }
             level_changes { offset: 1 }
           }
@@ -5767,7 +5672,7 @@ TEST(PresolveCpModelTest, ReservoirBug) {
 TEST(PresolveCpModelTest, IntModBug) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: -1264 domain: -1 domain: 4095 domain: 4096 }
+        variables { domain: [ -1264, -1, 4095, 4096 ] }
         constraints {
           int_mod {
             target { offset: 1 }
@@ -5910,10 +5815,10 @@ TEST(PresolveCpModelTest, CumulativeBugWithEmptyInterval) {
 TEST(PresolveCpModelTest, CumulativeBug3) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 1 domain: 1 }
-        variables { domain: 0 domain: 6 }
-        variables { domain: 0 domain: 6 }
-        variables { domain: 0 domain: 6 }
+        variables { domain: [ 1, 1 ] }
+        variables { domain: [ 0, 6 ] }
+        variables { domain: [ 0, 6 ] }
+        variables { domain: [ 0, 6 ] }
         constraints {
           enforcement_literal: 0
           interval {
@@ -5949,13 +5854,13 @@ TEST(PresolveCpModelTest, CumulativeBug3) {
 TEST(PresolveCpModelTest, CumulativeBug4) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 1 }
-        variables { domain: 0 domain: 6 }
-        variables { domain: -920 domain: -15 domain: 1540 domain: 1692 }
-        variables { domain: 0 domain: 6 }
-        variables { domain: 0 domain: 1 }
-        variables { domain: -1 domain: 0 domain: 4096 domain: 4096 }
-        variables { domain: 0 domain: 17 }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ 0, 6 ] }
+        variables { domain: [ -920, -15, 1540, 1692 ] }
+        variables { domain: [ 0, 6 ] }
+        variables { domain: [ 0, 1 ] }
+        variables { domain: [ -1, 0, 4096, 4096 ] }
+        variables { domain: [ 0, 17 ] }
         constraints {
           enforcement_literal: 0
           interval {
@@ -5979,7 +5884,7 @@ TEST(PresolveCpModelTest, CumulativeBug4) {
             demands { vars: 6 coeffs: 1 }
           }
         }
-        constraints { bool_xor { literals: 0 literals: 4 } }
+        constraints { bool_xor { literals: [ 0, 4 ] } }
       )pb");
 
   SatParameters params;
@@ -6047,8 +5952,8 @@ TEST(PresolveCpModelTest, AutomatonNonCanonical) {
 TEST(PresolveCpModelTest, SolutionCrushBug) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables { domain: 0 domain: 2 }
-        variables { domain: 0 domain: 2 }
+        variables { domain: [ 0, 2 ] }
+        variables { domain: [ 0, 2 ] }
         constraints {
           int_mod {
             target {}
@@ -6291,86 +6196,26 @@ TEST(SolveCpModelTest, CumulativeNegativeCapacity16Threads) {
 TEST(CpModelTest, RaceConditionOnLinearPropagator) {
   const CpModelProto cp_model = ParseTestProto(
       R"pb(
-        variables {
-          name: "start1"
-          domain: [ 48, 66 ]
-        }
-        variables {
-          name: "end1"
-          domain: [ 54, 72 ]
-        }
-        variables {
-          name: "start2"
-          domain: [ 58, 76 ]
-        }
-        variables {
-          name: "end2"
-          domain: [ 64, 82 ]
-        }
-        variables {
-          name: "start3"
-          domain: [ 68, 86 ]
-        }
-        variables {
-          name: "end3"
-          domain: [ 74, 92 ]
-        }
-        variables {
-          name: "arc12"
-          domain: [ 0, 1 ]
-        }
-        variables {
-          name: "gap12"
-          domain: [ 0, 22 ]
-        }
-        variables {
-          name: "arc13"
-          domain: [ 0, 1 ]
-        }
-        variables {
-          name: "gap13"
-          domain: [ 0, 32 ]
-        }
-        variables {
-          name: "arc21"
-          domain: [ 0, 1 ]
-        }
-        variables {
-          name: "gap21"
-          domain: [ 0, 2 ]
-        }
-        variables {
-          name: "arc23"
-          domain: [ 0, 1 ]
-        }
-        variables {
-          name: "gap23"
-          domain: [ 0, 22 ]
-        }
-        variables {
-          name: "arc32"
-          domain: [ 0, 1 ]
-        }
-        variables {
-          name: "gap32"
-          domain: [ 0, 2 ]
-        }
-        variables {
-          name: "arc01"
-          domain: [ 0, 1 ]
-        }
-        variables {
-          name: "arc02"
-          domain: [ 0, 1 ]
-        }
-        variables {
-          name: "arc20"
-          domain: [ 0, 1 ]
-        }
-        variables {
-          name: "arc30"
-          domain: [ 0, 1 ]
-        }
+        variables { domain: [ 48, 66 ] }  # start1
+        variables { domain: [ 54, 72 ] }  # end1
+        variables { domain: [ 58, 76 ] }  # start2
+        variables { domain: [ 64, 82 ] }  # end2
+        variables { domain: [ 68, 86 ] }  # start3
+        variables { domain: [ 74, 92 ] }  # end3
+        variables { domain: [ 0, 1 ] }    # arc12
+        variables { domain: [ 0, 22 ] }   # gap12
+        variables { domain: [ 0, 1 ] }    # arc13
+        variables { domain: [ 0, 32 ] }   # gap13
+        variables { domain: [ 0, 1 ] }    # arc21
+        variables { domain: [ 0, 2 ] }    # gap21
+        variables { domain: [ 0, 1 ] }    # arc23
+        variables { domain: [ 0, 22 ] }   # gap23
+        variables { domain: [ 0, 1 ] }    # arc32
+        variables { domain: [ 0, 2 ] }    # gap32
+        variables { domain: [ 0, 1 ] }    # arc01
+        variables { domain: [ 0, 1 ] }    # arc02
+        variables { domain: [ 0, 1 ] }    # arc20
+        variables { domain: [ 0, 1 ] }    # arc30
         constraints {
           name: "task1"
           interval {
@@ -6640,9 +6485,9 @@ TEST(SolveCpModelTest, PostsolveLinMaxWithVariableRemovedInSatPresolve) {
 
 TEST(SolveCpModelTest,
      FloatingPointObjectiveBoundWithRoundedToZeroCoefficient) {
-  // With mip_max_activity_exponent = 10, var 1's floating-point objective
-  // coefficient (1.0) rounds to 0 in the integer objective, and dual bound
-  // strengthening fixes var 1 to its upper bound (1000) during presolve.
+  // With mip_max_objective_activity_exponent = 10, var 1's floating-point
+  // objective coefficient (1.0) rounds to 0 in the integer objective, and dual
+  // bound strengthening fixes var 1 to its upper bound (1000) during presolve.
   // The true optimal objective is 1.0 (at var 0 = 0, var 1 = 1), so
   // best_objective_bound must remain a valid lower bound (<= 1.0).
   const CpModelProto model_proto = ParseTestProto(R"pb(
@@ -6662,7 +6507,7 @@ TEST(SolveCpModelTest,
     }
   )pb");
   SatParameters params;
-  params.set_mip_max_activity_exponent(10);
+  params.set_mip_max_objective_activity_exponent(10);
   params.set_mip_compute_true_objective_bound(true);
   const CpSolverResponse response = SolveWithParameters(model_proto, params);
   ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
@@ -6671,8 +6516,9 @@ TEST(SolveCpModelTest,
 
 TEST(SolveCpModelTest,
      FloatingPointObjectiveCallbacksReportTrueBoundsAndObjectives) {
-  // With mip_max_activity_exponent = 11 (max activity 2048), scaling_factor is
-  // 1.0, so var 1's coefficient (0.6) rounds up to 1 in the integer objective.
+  // With mip_max_objective_activity_exponent = 11 (max activity 2048),
+  // scaling_factor is 1.0, so var 1's coefficient (0.6) rounds up to 1 in the
+  // integer objective.
   // At the optimal solution (var 0 = 0, var 1 = 1000), the raw integer-scaled
   // objective bound is 1000.0, whereas the true floating-point objective is
   // 600.0. Solution and best-bound callbacks must report corrected bounds and
@@ -6704,7 +6550,7 @@ TEST(SolveCpModelTest,
 
       Model model;
       SatParameters* params = model.GetOrCreate<SatParameters>();
-      params->set_mip_max_activity_exponent(11);
+      params->set_mip_max_objective_activity_exponent(11);
       params->set_mip_compute_true_objective_bound(true);
       params->set_cp_model_presolve(cp_model_presolve);
       params->set_num_workers(1);
@@ -6967,6 +6813,79 @@ TEST(SolveCpModelTest,
     EXPECT_THAT(response.solve_log(),
                 ::testing::Not(::testing::ContainsRegex("#[0-9]+ .* ls_")));
   }
+}
+
+TEST(CpModelSolverTest, NonAffineReservoirLevelChangeOverflowRegression) {
+  // Regression test for b/593860441: a non-affine reservoir level_change with
+  // span > kint64max / 4 must be rejected as MODEL_INVALID instead of creating
+  // an overflowing defining linear constraint in ModelCopy.
+  const CpModelProto invalid_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      reservoir {
+        min_level: -3274142503075311510
+        max_level: 16777217
+        time_exprs { offset: -1 }
+        time_exprs { vars: 1 coeffs: 1313888750392469050 }
+        level_changes { offset: -1 }
+        level_changes {
+          vars: [ 0, 1 ]
+          coeffs: [ 1, 2638149729134125824 ]
+          offset: -621023727062911719
+        }
+      }
+    }
+  )pb");
+  EXPECT_EQ(Solve(invalid_model).status(), CpSolverStatus::MODEL_INVALID);
+
+  // At the exact kint64max / 4 boundary (2305843009213693951), expansion and
+  // presolve must succeed without overflowing.
+  const CpModelProto valid_boundary_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      reservoir {
+        min_level: -1000000
+        max_level: 1000000
+        time_exprs { offset: -1 }
+        time_exprs { vars: 1 coeffs: 1 }
+        level_changes { offset: -1 }
+        level_changes {
+          vars: [ 0, 1 ]
+          coeffs: [ 1, 2305843009213693950 ]
+        }
+      }
+    }
+  )pb");
+  const CpSolverResponse response = Solve(valid_boundary_model);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(valid_boundary_model, response.solution()));
+}
+
+TEST(SolveCpModelTest, ViolationLsIntModTargetEqualsModulo) {
+  CpModelProto model_proto;
+  {
+    auto* var = model_proto.add_variables();
+    var->set_name("x");
+    var->add_domain(1);
+    var->add_domain(2);
+  }
+  {
+    auto* ct = model_proto.add_constraints()->mutable_int_mod();
+    ct->mutable_target()->add_vars(0);
+    ct->mutable_target()->add_coeffs(1);
+    ct->add_exprs()->set_offset(1);
+    ct->add_exprs()->set_offset(1);
+  }
+
+  SatParameters params;
+  params.set_num_workers(1);
+  params.set_use_ls_only(true);
+  params.set_cp_model_presolve(false);
+  params.set_max_deterministic_time(0.5);
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::UNKNOWN);
 }
 
 #else
@@ -8139,9 +8058,9 @@ TEST(LoadCpModelTest,
      FloatingPointObjectiveTimeoutDuringPresolveReturnsValidBound) {
   // Minimize `-0.4 * x + 1.0 * y + 400.0` with `x in [0, 1000]` and
   // `y in [0, 1'000'000]`. The true optimum is `0.0` at `x = 1000, y = 0`.
-  // With `mip_max_activity_exponent = 20`, scaling rounds `-0.4` to `0` and
-  // keeps `1 * y + 400.0`, whose uncorrected integer objective lower bound is
-  // `400.0 > 0.0`.
+  // With `mip_max_objective_activity_exponent = 20`, scaling rounds `-0.4` to
+  // `0` and keeps `1 * y + 400.0`, whose uncorrected integer objective lower
+  // bound is `400.0 > 0.0`.
   CpModelProto cp_model;
   IntegerVariableProto* x = cp_model.add_variables();
   x->add_domain(0);
@@ -8177,7 +8096,7 @@ TEST(LoadCpModelTest,
   for (double dtime = 1e-9; dtime <= 1.0; dtime *= 2.0) {
     SatParameters params;
     params.set_mip_compute_true_objective_bound(true);
-    params.set_mip_max_activity_exponent(20);
+    params.set_mip_max_objective_activity_exponent(20);
     params.set_num_workers(1);
     params.set_max_deterministic_time(dtime);
 
@@ -8225,7 +8144,7 @@ TEST(LoadCpModelTest,
   for (double dtime = 1e-9; dtime <= 1.0; dtime *= 2.0) {
     SatParameters params;
     params.set_mip_compute_true_objective_bound(true);
-    params.set_mip_max_activity_exponent(20);
+    params.set_mip_max_objective_activity_exponent(20);
     params.set_num_workers(1);
     params.set_max_deterministic_time(dtime);
 
@@ -8669,31 +8588,6 @@ TEST(SolveCpModelTest, OptimizeWithCoreAndDynamicPrecedenceInCumulative) {
   params.set_cp_model_presolve(false);
   const CpSolverResponse response = SolveWithParameters(model_proto, params);
   EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
-}
-
-TEST(SolveCpModelTest, ViolationLsIntModTargetEqualsModulo) {
-  CpModelProto model_proto;
-  {
-    auto* var = model_proto.add_variables();
-    var->set_name("x");
-    var->add_domain(1);
-    var->add_domain(2);
-  }
-  {
-    auto* ct = model_proto.add_constraints()->mutable_int_mod();
-    ct->mutable_target()->add_vars(0);
-    ct->mutable_target()->add_coeffs(1);
-    ct->add_exprs()->set_offset(1);
-    ct->add_exprs()->set_offset(1);
-  }
-
-  SatParameters params;
-  params.set_num_workers(1);
-  params.set_use_ls_only(true);
-  params.set_cp_model_presolve(false);
-  params.set_max_deterministic_time(0.5);
-  const CpSolverResponse response = SolveWithParameters(model_proto, params);
-  EXPECT_EQ(response.status(), CpSolverStatus::UNKNOWN);
 }
 
 TEST(SolveCpModelTest, LnsFragmentDropsFixedTrueIntervalEnforcement) {

@@ -72,8 +72,7 @@ struct ImpliedBoundEntry {
 // collect these implications at model loading, during probing and during
 // search.
 //
-// TODO(user): This can quickly use up too much memory. Add some limit in place.
-// In particular, each time we have literal => integer_literal we should avoid
+// TODO(user): Each time we have literal => integer_literal we should avoid
 // storing the same integer_literal for all other_literal for which
 // other_literal => literal. For this we need to interact with the
 // BinaryImplicationGraph.
@@ -109,6 +108,19 @@ class ImpliedBounds {
   // Adds literal => var == value.
   void AddLiteralImpliesVarEqValue(Literal literal, IntegerVariable var,
                                    IntegerValue value);
+
+  // Releases all stored `literal => var == value` entries and ignores future
+  // ones. Called once element encoding extraction is finished (or skipped when
+  // the model has no candidate constraints).
+  void ClearAndDisableImpliedValues();
+
+  // Returns whether `literal => var == value` entries are still being
+  // collected for element encoding extraction.
+  bool IsCollectingImpliedValues() const { return collect_implied_values_; }
+
+  // Releases all stored implied bounds and ignores future Add() and
+  // ProcessIntegerTrail() calls.
+  void ClearAndDisable();
 
   // This must be called after first_decision has been enqueued and propagated.
   // It will inspect the trail and add all new implied bounds.
@@ -199,9 +211,13 @@ class ImpliedBounds {
   std::vector<ImpliedBoundEntry> empty_implied_bounds_;
   util_intops::StrongVector<IntegerVariable, std::vector<ImpliedBoundEntry>>
       var_to_bounds_;
+  util_intops::StrongVector<IntegerVariable, IntegerValue>
+      var_to_last_cleaned_lb_;
   SparseBitset<IntegerVariable> has_implied_bounds_;
 
   // Stores implied values per variable.
+  bool disabled_ = false;
+  bool collect_implied_values_ = true;
   absl::flat_hash_map<LiteralIndex,
                       absl::flat_hash_map<IntegerVariable, IntegerValue>>
       literal_to_var_to_value_;

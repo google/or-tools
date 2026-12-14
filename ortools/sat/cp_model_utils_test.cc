@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/strings/str_format.h"
 #include "google/protobuf/descriptor.h"
@@ -750,6 +751,92 @@ TEST(SafeAddLinearExpressionToLinearConstraintTest,
   EXPECT_EQ(ge.domain(0), 5);
   EXPECT_EQ(ge.domain(1), kMaxInt64);
 }
+TEST(CanonicalizeGraphArcsAndNodesTest, RenamesNodesAndSortsArcsByLiteral) {
+  CircuitConstraintProto a = ParseTestProto(R"pb(
+    tails: [ 0, 0, 1, 1, 2, 2 ]
+    heads: [ 1, 2, 0, 2, 0, 1 ]
+    literals: [ 0, 1, 2, 3, 4, 5 ]
+  )pb");
+  // Same circuit with nodes renamed (0->2, 1->0, 2->1) and arcs reordered.
+  CircuitConstraintProto b = ParseTestProto(R"pb(
+    tails: [ 1, 0, 2, 1, 0, 2 ]
+    heads: [ 0, 1, 1, 2, 2, 0 ]
+    literals: [ 5, 3, 1, 4, 2, 0 ]
+  )pb");
+  absl::flat_hash_map<int, int> old_node_index_to_new;
+  EXPECT_FALSE(CanonicalizeGraphArcsAndNodes(
+      a.mutable_tails(), a.mutable_heads(), a.mutable_literals(),
+      /*keep_node_zero_index=*/false));
+  EXPECT_TRUE(CanonicalizeGraphArcsAndNodes(
+      b.mutable_tails(), b.mutable_heads(), b.mutable_literals(),
+      /*keep_node_zero_index=*/false, std::numeric_limits<int>::max(),
+      &old_node_index_to_new));
+  EXPECT_THAT(a, testing::EqualsProto(b));
+  EXPECT_THAT(
+      old_node_index_to_new,
+      testing::UnorderedElementsAre(testing::Pair(2, 0), testing::Pair(0, 1),
+                                    testing::Pair(1, 2)));
+  // Idempotent on second call.
+  EXPECT_FALSE(CanonicalizeGraphArcsAndNodes(
+      b.mutable_tails(), b.mutable_heads(), b.mutable_literals(),
+      /*keep_node_zero_index=*/false));
+}
+
+TEST(CanonicalizeGraphArcsAndNodesTest, KeepNodeZeroIndexPreservesDepot) {
+  RoutesConstraintProto a = ParseTestProto(R"pb(
+    tails: [ 0, 1, 0, 2, 1, 2 ]
+    heads: [ 1, 0, 2, 0, 2, 1 ]
+    literals: [ 0, 1, 2, 3, 4, 5 ]
+  )pb");
+  // Non-depot nodes 1 and 2 swapped -> equivalent.
+  RoutesConstraintProto b = ParseTestProto(R"pb(
+    tails: [ 0, 2, 0, 1, 2, 1 ]
+    heads: [ 2, 0, 1, 0, 1, 2 ]
+    literals: [ 0, 1, 2, 3, 4, 5 ]
+  )pb");
+  // Depot 0 swapped with node 1 -> NOT equivalent.
+  RoutesConstraintProto c = ParseTestProto(R"pb(
+    tails: [ 1, 0, 1, 2, 0, 2 ]
+    heads: [ 0, 1, 2, 1, 2, 0 ]
+    literals: [ 0, 1, 2, 3, 4, 5 ]
+  )pb");
+  for (RoutesConstraintProto* r : {&a, &b, &c}) {
+    CanonicalizeGraphArcsAndNodes(r->mutable_tails(), r->mutable_heads(),
+                                  r->mutable_literals(),
+                                  /*keep_node_zero_index=*/true);
+  }
+  EXPECT_THAT(a, testing::EqualsProto(b));
+  EXPECT_THAT(a, testing::Not(testing::EqualsProto(c)));
+}
+
+TEST(CanonicalizeGraphArcsAndNodesTest,
+     DuplicateLiteralsAndTrueLitAreIsomorphismInvariantAndIdempotent) {
+  // Two isomorphic 4-node circuits (nodes 0 and 1 swapped) with duplicate
+  // literals and a fixed-true literal connected to nodes assigned in Pass 1.
+  CircuitConstraintProto a = ParseTestProto(R"pb(
+    tails: [ 1, 1, 0, 1, 2, 3, 0, 2, 3 ]
+    heads: [ 0, 1, 2, 3, 1, 0, 0, 2, 3 ]
+    literals: [ 0, 1, 2, 2, 2, 2, 3, 3, 3 ]
+  )pb");
+  CircuitConstraintProto b = ParseTestProto(R"pb(
+    tails: [ 0, 0, 1, 0, 2, 3, 1, 2, 3 ]
+    heads: [ 1, 0, 2, 3, 0, 1, 1, 2, 3 ]
+    literals: [ 0, 1, 2, 2, 2, 2, 3, 3, 3 ]
+  )pb");
+  CanonicalizeGraphArcsAndNodes(a.mutable_tails(), a.mutable_heads(),
+                                a.mutable_literals(),
+                                /*keep_node_zero_index=*/false,
+                                /*true_lit=*/3);
+  CanonicalizeGraphArcsAndNodes(b.mutable_tails(), b.mutable_heads(),
+                                b.mutable_literals(),
+                                /*keep_node_zero_index=*/false,
+                                /*true_lit=*/3);
+  EXPECT_THAT(a, testing::EqualsProto(b));
+  EXPECT_FALSE(CanonicalizeGraphArcsAndNodes(
+      a.mutable_tails(), a.mutable_heads(), a.mutable_literals(),
+      /*keep_node_zero_index=*/false, /*true_lit=*/3));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

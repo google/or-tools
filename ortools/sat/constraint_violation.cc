@@ -1214,8 +1214,8 @@ int64_t CompiledIntModConstraint::ComputeViolationWhenEnforced(
   const int64_t mod_value = ExprValue(ct_proto().int_mod().exprs(1), solution);
   DCHECK_NE(mod_value, 0);
   const int64_t rhs_value = expr_value % mod_value;
-  if ((target_value >= 0 && rhs_value >= 0) ||
-      (target_value <= 0 && rhs_value <= 0)) {
+  if ((expr_value >= 0 && target_value >= 0) ||
+      (expr_value <= 0 && target_value <= 0)) {
     const int64_t abs_mod = std::abs(mod_value);
     const int64_t abs_target = std::abs(target_value);
     const int64_t abs_rhs = std::abs(rhs_value);
@@ -1228,7 +1228,10 @@ int64_t CompiledIntModConstraint::ComputeViolationWhenEnforced(
                      abs_target + (abs_mod - abs_rhs),
                      (abs_rhs + 1) + std::abs((abs_mod - 1) - abs_target)});
   } else {
-    return std::abs(target_value) + std::abs(rhs_value);
+    // Different signs.
+    // We use the sum of the absolute value to have a better gradient.
+    // We could also use the min of target_move and the expr_move.
+    return std::abs(target_value) + std::abs(expr_value);
   }
 }
 

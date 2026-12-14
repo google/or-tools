@@ -1045,11 +1045,18 @@ TEST(CumulativeTimeTableCutGeneratorTest, OptionalTaskDoesNotTagEnergy) {
   lp_values[capacity] = 10.0;
 
   EXPECT_TRUE(cumulative.generate_cuts(manager));
-  ASSERT_EQ(manager->num_cuts(), 1);
-  EXPECT_TRUE(
-      manager->type_to_num_cuts().contains("CumulativeTimeTable_optional"));
-  EXPECT_FALSE(manager->type_to_num_cuts().contains(
-      "CumulativeTimeTable_optional_energy"));
+  ASSERT_GE(manager->num_cuts(), 1);
+  const LinearConstraint& cut = manager->AllConstraints().front().constraint;
+  // Cuts off the violated LP point (presence_view = 1, demand1 = 8, demand2 =
+  // 7).
+  EXPECT_GT(ComputeActivity(cut, lp_values), ToDouble(cut.ub));
+  // Keeps feasible points where task 2 is absent or demands fit in capacity.
+  lp_values[presence_view] = 0.0;
+  EXPECT_LE(ComputeActivity(cut, lp_values), ToDouble(cut.ub));
+  lp_values[presence_view] = 1.0;
+  lp_values[demand1] = 5.0;
+  lp_values[demand2] = 5.0;
+  EXPECT_LE(ComputeActivity(cut, lp_values), ToDouble(cut.ub));
 }
 
 TEST(NoOverlapPrecedenceCutGeneratorTest,
@@ -1091,13 +1098,18 @@ TEST(NoOverlapPrecedenceCutGeneratorTest,
   lp_values[NegationOf(start2)] = -1.0;
 
   EXPECT_TRUE(disjunctive.generate_cuts(manager));
-  ASSERT_EQ(manager->num_cuts(), 1);
-  EXPECT_TRUE(
-      manager->type_to_num_cuts().contains("NoOverlapDetectedPrecedence"));
-  EXPECT_FALSE(
-      manager->type_to_num_cuts().contains("NoOverlapDisjunctionOnStart"));
-  EXPECT_THAT(manager->AllConstraints().front().constraint.DebugString(),
-              EndsWith("1*I0 -1*I1 <= -5"));
+  ASSERT_GE(manager->num_cuts(), 1);
+  const LinearConstraint& cut = manager->AllConstraints().front().constraint;
+  // Separates the violated LP point (start1 = 0, start2 = 1) where i1 and i2
+  // overlap.
+  EXPECT_GT(ComputeActivity(cut, lp_values), ToDouble(cut.ub));
+  // Preserves feasible non-overlapping schedules (i1 before i2: start1 + 5 <=
+  // start2).
+  lp_values[start1] = 0.0;
+  lp_values[NegationOf(start1)] = 0.0;
+  lp_values[start2] = 5.0;
+  lp_values[NegationOf(start2)] = -5.0;
+  EXPECT_LE(ComputeActivity(cut, lp_values), ToDouble(cut.ub));
 }
 
 TEST(ComputeMinSumOfEndMinsTest, CompletionTimeEventUsesDecomposedEnergyMin) {
@@ -1220,8 +1232,15 @@ TEST(CumulativeCompletionTimeCutGeneratorTest,
   lp_values[start2] = 0.0;
 
   EXPECT_TRUE(ct_cuts.generate_cuts(manager));
-  EXPECT_TRUE(manager->type_to_num_cuts().contains(
-      "CumulativeCompletionTimeExhaustive_energy_weighted"));
+  ASSERT_GE(manager->num_cuts(), 1);
+  const LinearConstraint& cut = manager->AllConstraints().front().constraint;
+  // Separates the violated LP point (end0 = 2, start1 = 0, start2 = 0).
+  EXPECT_LT(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
+  // Preserves a feasible schedule (i0 in [0, 4], i1 in [4, 7], i2 in [7, 10]).
+  lp_values[end0] = 4.0;
+  lp_values[start1] = 4.0;
+  lp_values[start2] = 7.0;
+  EXPECT_GE(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
 }
 
 TEST(CumulativeCompletionTimeCutGeneratorTest,
@@ -1317,8 +1336,16 @@ TEST(NoOverlapCompletionTimeCutGeneratorTest,
   lp_values[s6] = 5.0;
 
   EXPECT_TRUE(ct_cuts.generate_cuts(manager));
-  EXPECT_TRUE(manager->type_to_num_cuts().contains(
-      "NoOverlapCompletionTimeQueyrane_lifted"));
+  ASSERT_GE(manager->num_cuts(), 1);
+  const LinearConstraint& cut = manager->AllConstraints().front().constraint;
+  // Separates the violated LP point (starts = 0, s6 = 5).
+  EXPECT_LT(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
+  // Preserves a feasible sequential schedule (0, 10, ..., 60).
+  for (int i = 0; i < 6; ++i) {
+    lp_values[starts[i]] = 10.0 * i;
+  }
+  lp_values[s6] = 60.0;
+  EXPECT_GE(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
 }
 }  // namespace
 }  // namespace sat

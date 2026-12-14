@@ -151,7 +151,6 @@ struct AffineExpr {
   // Evaluates `var * coeff + offset` against `solution`.
   int64_t ValueAt(absl::Span<const int64_t> solution) const {
     if (is_constant()) return offset;
-    DCHECK_GE(var, 0);
     DCHECK_LT(var, solution.size());
     return solution[var] * coeff + offset;
   }
@@ -668,6 +667,20 @@ constexpr absl::string_view ConstraintCaseName(
   }
   return "kUnknown";
 }
+
+// Canonicalizes the arc order and node numbering of a circuit or routes arc
+// list `(tails, heads, literals)`. Arcs are sorted by `(literal, tail, head)`.
+// Nodes are renumbered in order of first appearance (starting from arcs with
+// unique non-`true_lit` literals, then wave-by-wave across duplicate or
+// `true_lit` arcs). When `keep_node_zero_index` is true (for routes), node 0
+// is kept fixed at 0. Returns true if the arc list was modified. When
+// `old_node_index_to_new` is non-null, it is populated with the node mapping.
+bool CanonicalizeGraphArcsAndNodes(
+    google::protobuf::RepeatedField<int32_t>* tails,
+    google::protobuf::RepeatedField<int32_t>* heads,
+    google::protobuf::RepeatedField<int32_t>* literals,
+    bool keep_node_zero_index, int true_lit = std::numeric_limits<int>::max(),
+    absl::flat_hash_map<int, int>* old_node_index_to_new = nullptr);
 
 }  // namespace sat
 }  // namespace operations_research

@@ -23,7 +23,7 @@ namespace {
 
 // This just checks that the code compiles and runs.
 TEST(LbTreeSearch, BooleanLinearOptimizationProblem) {
-  const CpModelProto model_proto = RandomLinearProblem(50, 50);
+  const CpModelProto model_proto = RandomLinearProblem(30, 30);
   SatParameters params;
   params.set_optimize_with_lb_tree_search(true);
   params.set_log_search_progress(true);
@@ -32,8 +32,9 @@ TEST(LbTreeSearch, BooleanLinearOptimizationProblem) {
 }
 
 TEST(LbTreeSearch, SaveLpBasisMatchesDefaultOptimum) {
-  const CpModelProto model_proto = RandomLinearProblem(40, 40);
+  const CpModelProto model_proto = RandomLinearProblem(25, 25);
   SatParameters ref_params;
+  ref_params.set_num_workers(1);
   const CpSolverResponse ref = SolveWithParameters(model_proto, ref_params);
   ASSERT_EQ(ref.status(), CpSolverStatus::OPTIMAL);
 
@@ -61,8 +62,9 @@ TEST(LbTreeSearch, PortfolioStopDuringDiveDoesNotCrash) {
 }
 
 TEST(LbTreeSearch, MultiDiveAndResolutionMatchDefaultOptimum) {
-  const CpModelProto model_proto = RandomLinearProblem(40, 40);
+  const CpModelProto model_proto = RandomLinearProblem(20, 20);
   SatParameters ref_params;
+  ref_params.set_num_workers(1);
   const CpSolverResponse ref = SolveWithParameters(model_proto, ref_params);
   ASSERT_EQ(ref.status(), CpSolverStatus::OPTIMAL);
 

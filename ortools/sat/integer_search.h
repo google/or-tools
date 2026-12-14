@@ -26,8 +26,10 @@
 #include <stdint.h>
 
 #include <functional>
+#include <utility>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/types/span.h"
 #include "ortools/sat/clause.h"
 #include "ortools/sat/cp_model.pb.h"
@@ -157,8 +159,31 @@ IntegerLiteral GreaterOrEqualToMiddleValue(IntegerVariable var,
 IntegerLiteral SplitAroundGivenValue(IntegerVariable var, IntegerValue value,
                                      Model* model);
 
+// The state of SplitAtLowerBoundWithGalloping(): for each variable, the bound
+// of its last decision, and the estimated number of consecutive such decisions
+// that were refuted.
+struct GallopingBranchingState {
+  absl::flat_hash_map<IntegerVariable, std::pair<IntegerValue, int>>
+      var_to_last_target;
+};
+
+// Returns `var <= lb + 2^k - 1`, where lb is the current lower bound of var
+// and k estimates the number of consecutive previous decisions returned by
+// this function for var that were refuted: we assume that such a decision was
+// refuted if the lower bound of var is now above its bound. The decision never
+// goes beyond the middle of the domain, so that a chain of refuted decisions
+// only takes O(log(domain size)) decisions to fix var.
+IntegerLiteral SplitAtLowerBoundWithGalloping(IntegerVariable var,
+                                              Model* model);
+
 // Returns decision corresponding to var <= round(lp_value). If the variable
 // does not appear in the LP, this method returns an invalid literal.
+//
+// If the current domain of var has at least
+// lp_branching_halving_min_domain_size values, we instead branch on the bound
+// if the LP value is at a bound (with SplitAtLowerBoundWithGalloping() on var
+// or its negation), and otherwise split the domain in two halves and return
+// the decision keeping the half that contains the LP value.
 IntegerLiteral SplitAroundLpValue(IntegerVariable var, Model* model);
 
 // Returns decision corresponding to var <= best_solution[var]. If no solution
@@ -336,6 +361,9 @@ class IntegerSearchHelper {
   Inprocessing* inprocessing_;
 
   bool must_process_conflict_ = false;
+  // Start at 99 so the root LP relaxation is recorded right before the first
+  // branching decision of a worker, then every 100 decisions thereafter.
+  int64_t num_decisions_since_last_lp_record_ = 99;
 };
 
 }  // namespace sat

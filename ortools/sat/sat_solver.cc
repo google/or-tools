@@ -761,6 +761,7 @@ bool SatSolver::ReapplyAssumptionsIfNeeded() {
 
   DCHECK(PropagationIsDone());
   while (CurrentDecisionLevel() == 0 && !assumptions_.empty()) {
+    if (time_limit_->LimitReached()) return true;
     // When assumptions_ is not empty, the first "decision" actually contains
     // multiple ones, and we should never use its literal.
     CHECK_EQ(trail_->CurrentDecisionLevel(), 0);
@@ -908,7 +909,8 @@ bool SatSolver::ProcessCurrentConflict(
   // sets are disjoint.
   decision_policy_->BumpVariableActivities(learned_conflict_);
   decision_policy_->BumpVariableActivities(reason_used_to_infer_the_conflict_);
-  if (parameters_->also_bump_variables_in_conflict_reasons()) {
+  if (parameters_->also_bump_variables_in_conflict_reasons() &&
+      !time_limit_->LimitReached()) {
     ComputeUnionOfReasons(learned_conflict_, &extra_reason_literals_);
     decision_policy_->BumpVariableActivities(extra_reason_literals_);
   }
@@ -1047,7 +1049,7 @@ bool SatSolver::ProcessCurrentConflict(
   // MinimizeConflict() even if the binary implication graph is empty.
   binary_implication_graph_->ClearImpliedLiterals();
   DCHECK(ClauseIsValidUnderDebugAssignment(learned_conflict_));
-  if (!binary_implication_graph_->IsEmpty()) {
+  if (!binary_implication_graph_->IsEmpty() && !time_limit_->LimitReached()) {
     switch (parameters_->binary_minimization_algorithm()) {
       case SatParameters::NO_BINARY_MINIMIZATION:
         break;
@@ -1846,6 +1848,7 @@ SatSolver::Status SatSolver::SolveInternal(TimeLimit* time_limit,
     } else {
       // We need to reapply any assumptions that are not currently applied.
       if (!ReapplyAssumptionsIfNeeded()) return StatusWithLog(UnsatStatus());
+      if (time_limit_->LimitReached()) return StatusWithLog(LIMIT_REACHED);
 
       // At a leaf?
       if (trail_->Index() == num_variables_.value()) {
@@ -2838,13 +2841,11 @@ void SatSolver::ComputePBConflict(int max_trail_index,
   std::vector<Coefficient> sum_for_le_level(backjump_level + 2, Coefficient(0));
   std::vector<Coefficient> max_coeff_for_ge_level(backjump_level + 2,
                                                   Coefficient(0));
-  int size = 0;
   Coefficient max_sum(0);
   for (BooleanVariable var : conflict->PossibleNonZeros()) {
     const Coefficient coeff = conflict->GetCoefficient(var);
     if (coeff == 0) continue;
     max_sum += coeff;
-    ++size;
     if (!trail_->Assignment().VariableIsAssigned(var) ||
         AssignmentLevel(var) > backjump_level) {
       max_coeff_for_ge_level[backjump_level + 1] =
@@ -2888,6 +2889,7 @@ void SatSolver::ComputePBConflict(int max_trail_index,
 void SatSolver::MinimizeConflict(std::vector<Literal>* conflict,
                                  std::vector<ClausePtr>* proof) {
   SCOPED_TIME_STAT(&stats_);
+  if (time_limit_->LimitReached()) return;
 
   const int old_size = conflict->size();
   switch (parameters_->minimization_algorithm()) {
@@ -2924,12 +2926,14 @@ void SatSolver::MinimizeConflictSimple(std::vector<Literal>* conflict,
   // Note that is_marked_ is already initialized and that we can start at 1
   // since the first literal of the conflict is the 1-UIP literal.
   int index = 1;
+  TimeLimitCheckEveryNCalls time_limit_check(64, time_limit_);
   const RecycledVarLock literals_lock(tmp_literals_guard_);
   tmp_literals_.clear();
   for (int i = 1; i < conflict->size(); ++i) {
     const BooleanVariable var = (*conflict)[i].Variable();
     bool can_be_removed = false;
-    if (AssignmentLevel(var) != current_level) {
+    if (AssignmentLevel(var) != current_level &&
+        !time_limit_check.LimitReached()) {
       // It is important not to call Reason(var) when it can be avoided.
       const absl::Span<const Literal> reason = trail_->Reason(var);
       if (!reason.empty()) {
@@ -3025,7 +3029,7 @@ void SatSolver::MinimizeConflictRecursively(std::vector<Literal>* conflict,
   // can be inferred by some other variables in the conflict. Note that we can
   // skip the first position since this is the 1-UIP.
   int index = 1;
-  TimeLimitCheckEveryNCalls time_limit_check(100, time_limit_);
+  TimeLimitCheckEveryNCalls time_limit_check(64, time_limit_);
 
   const RecycledVarLock literals_lock(tmp_literals_guard_);
   std::vector<Literal>& removed_literals = tmp_literals_;
@@ -3124,6 +3128,7 @@ bool SatSolver::CanBeInferredFromConflictVariables(BooleanVariable variable) {
   }
 
   // Then we start the DFS.
+  TimeLimitCheckEveryNCalls time_limit_check(64, time_limit_);
   while (!variable_to_process_.empty()) {
     const BooleanVariable current_var = variable_to_process_.back();
     if (current_var == dfs_stack_.back()) {
@@ -3143,6 +3148,8 @@ bool SatSolver::CanBeInferredFromConflictVariables(BooleanVariable variable) {
       variable_to_process_.pop_back();
       continue;
     }
+
+    if (time_limit_check.LimitReached()) break;
 
     // This case will never be encountered since we abort right away as soon
     // as an independent variable is found.

@@ -20,6 +20,10 @@
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
 #include "ortools/base/strong_vector.h"
+#include "ortools/sat/cp_model.pb.h"
+#include "ortools/sat/cp_model_loader.h"
+#include "ortools/sat/cp_model_mapping.h"
+#include "ortools/sat/cp_model_solver_helpers.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/linear_constraint.h"
@@ -202,6 +206,296 @@ TEST(ImpliedBoundsTest, NoEqualityDetection) {
   ib->Add(literal, IntegerLiteral::GreaterOrEqual(var, IntegerValue(6)));
 
   EXPECT_TRUE(ib->GetImpliedValues(literal).empty());
+}
+
+TEST(ImpliedBoundsTest, ClearAndDisableImpliedValues) {
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_use_implied_bounds(true);
+
+  const Literal literal(model.Add(NewBooleanVariable()), true);
+  const IntegerVariable var(model.Add(NewIntegerVariable(0, 100)));
+
+  auto* ib = model.GetOrCreate<ImpliedBounds>();
+  EXPECT_TRUE(ib->Add(literal, IntegerLiteral::LowerOrEqual(var, 0)));
+  EXPECT_THAT(ib->GetImpliedValues(literal),
+              UnorderedElementsAre(Pair(var, IntegerValue(0))));
+
+  ib->ClearAndDisableImpliedValues();
+  EXPECT_TRUE(ib->GetImpliedValues(literal).empty());
+
+  const Literal literal2(model.Add(NewBooleanVariable()), true);
+  EXPECT_TRUE(ib->Add(literal2, IntegerLiteral::GreaterOrEqual(var, 100)));
+  EXPECT_TRUE(ib->GetImpliedValues(literal2).empty());
+  ib->AddLiteralImpliesVarEqValue(literal2, var, IntegerValue(50));
+  EXPECT_TRUE(ib->GetImpliedValues(literal2).empty());
+
+  // Bounds and level-zero deductions still work after disabling implied values.
+  EXPECT_EQ(ib->GetImpliedBounds(literal2, var).first, IntegerValue(100));
+  EXPECT_TRUE(
+      ib->Add(literal2.Negated(), IntegerLiteral::GreaterOrEqual(var, 20)));
+  EXPECT_EQ(model.GetOrCreate<IntegerTrail>()->LevelZeroLowerBound(var),
+            IntegerValue(20));
+}
+
+TEST(ImpliedBoundsTest, ClearAndDisable) {
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_use_implied_bounds(true);
+  params->set_linearization_level(1);
+  params->set_cut_level(1);
+
+  const Literal literal(model.Add(NewBooleanVariable()), true);
+  model.GetOrCreate<IntegerEncoder>()->AssociateToIntegerLiteral(
+      literal, IntegerLiteral::GreaterOrEqual(
+                   IntegerVariable(model.Add(NewIntegerVariable(0, 1))), 1));
+  const IntegerVariable var(model.Add(NewIntegerVariable(0, 100)));
+
+  auto* ib = model.GetOrCreate<ImpliedBounds>();
+  EXPECT_TRUE(ib->IsCollectingImpliedValues());
+  EXPECT_TRUE(ib->Add(literal, IntegerLiteral::GreaterOrEqual(var, 100)));
+  EXPECT_FALSE(ib->GetModelImpliedBounds().empty());
+  EXPECT_FALSE(ib->GetImpliedValues(literal).empty());
+  EXPECT_TRUE(ib->HasImpliedBounds(var));
+
+  ib->ClearAndDisable();
+  EXPECT_FALSE(ib->IsCollectingImpliedValues());
+  EXPECT_TRUE(ib->GetModelImpliedBounds().empty());
+  EXPECT_TRUE(ib->GetImpliedValues(literal).empty());
+  EXPECT_FALSE(ib->HasImpliedBounds(var));
+  EXPECT_TRUE(ib->GetImpliedBounds(var).empty());
+
+  // Subsequent Add() and ProcessIntegerTrail() calls are ignored.
+  const Literal literal2(model.Add(NewBooleanVariable()), true);
+  EXPECT_TRUE(ib->Add(literal2, IntegerLiteral::GreaterOrEqual(var, 50)));
+  EXPECT_TRUE(ib->GetModelImpliedBounds().empty());
+  EXPECT_EQ(ib->GetImpliedBounds(literal2, var).first, kMinIntegerValue);
+
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  EXPECT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(literal2));
+  EXPECT_TRUE(sat_solver->Propagate());
+  EXPECT_TRUE(model.GetOrCreate<IntegerTrail>()->Enqueue(
+      IntegerLiteral::GreaterOrEqual(var, IntegerValue(25)),
+      {literal2.Negated()}, {}));
+  EXPECT_TRUE(ib->ProcessIntegerTrail(literal2));
+  EXPECT_TRUE(ib->GetModelImpliedBounds().empty());
+}
+
+TEST(ImpliedBoundsTest, TightensAndIgnoresWeakerImpliedBound) {
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_use_implied_bounds(true);
+
+  const Literal literal(model.Add(NewBooleanVariable()), true);
+  const IntegerVariable var(model.Add(NewIntegerVariable(0, 100)));
+  auto* ib = model.GetOrCreate<ImpliedBounds>();
+
+  EXPECT_TRUE(ib->Add(literal, IntegerLiteral::GreaterOrEqual(var, 10)));
+  EXPECT_EQ(ib->GetImpliedBounds(literal, var).first, IntegerValue(10));
+
+  // A weaker implied bound must not overwrite the tighter one.
+  EXPECT_TRUE(ib->Add(literal, IntegerLiteral::GreaterOrEqual(var, 5)));
+  EXPECT_EQ(ib->GetImpliedBounds(literal, var).first, IntegerValue(10));
+
+  // A tighter implied bound replaces the previous one.
+  EXPECT_TRUE(ib->Add(literal, IntegerLiteral::GreaterOrEqual(var, 20)));
+  EXPECT_EQ(ib->GetImpliedBounds(literal, var).first, IntegerValue(20));
+}
+
+TEST(ImpliedBoundsTest, ExtractElementEncodingUsesImpliedValuesAndReleases) {
+  CpModelProto model_proto;
+  // Variable 0: x in [0, 10].
+  auto* x_proto = model_proto.add_variables();
+  x_proto->add_domain(0);
+  x_proto->add_domain(10);
+  // Variables 1, 2, 3: Booleans b0, b1, b2.
+  for (int i = 0; i < 3; ++i) {
+    auto* b_proto = model_proto.add_variables();
+    b_proto->add_domain(0);
+    b_proto->add_domain(1);
+  }
+
+  // Place an unenforced non-candidate constraint before the exactly_one so
+  // candidate detection must scan past it.
+  {
+    auto* lin = model_proto.add_constraints()->mutable_linear();
+    lin->add_vars(0);
+    lin->add_coeffs(1);
+    lin->add_domain(0);
+    lin->add_domain(10);
+  }
+
+  // Enforced equalities: b_i => (x == values[i]).
+  const int values[3] = {2, 5, 9};
+  for (int i = 0; i < 3; ++i) {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(i + 1);
+    auto* lin = ct->mutable_linear();
+    lin->add_vars(0);
+    lin->add_coeffs(1);
+    lin->add_domain(values[i]);
+    lin->add_domain(values[i]);
+  }
+
+  // Unenforced exactly_one(b0, b1, b2) triggers ExtractElementEncoding().
+  auto* exo = model_proto.add_constraints()->mutable_exactly_one();
+  exo->add_literals(1);
+  exo->add_literals(2);
+  exo->add_literals(3);
+
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_use_implied_bounds(true);
+  LoadVariables(model_proto, /*view_all_booleans_as_integers=*/false, &model);
+  ExtractEncoding(model_proto, &model);
+  ExtractElementEncoding(model_proto, &model);
+
+  auto* mapping = model.GetOrCreate<CpModelMapping>();
+  const IntegerVariable x = mapping->Integer(0);
+  const auto& encodings = model.GetOrCreate<ElementEncodings>()->Get(x);
+  ASSERT_EQ(encodings.size(), 1);
+  EXPECT_THAT(encodings.begin()->second,
+              UnorderedElementsAre(
+                  ValueLiteralPair{IntegerValue(2), mapping->Literal(1)},
+                  ValueLiteralPair{IntegerValue(5), mapping->Literal(2)},
+                  ValueLiteralPair{IntegerValue(9), mapping->Literal(3)}));
+
+  // Implied values are cleared and disabled once ExtractElementEncoding() ends.
+  auto* ib = model.GetOrCreate<ImpliedBounds>();
+  EXPECT_TRUE(ib->GetImpliedValues(mapping->Literal(1)).empty());
+  EXPECT_TRUE(ib->GetImpliedValues(mapping->Literal(2)).empty());
+  EXPECT_TRUE(ib->GetImpliedValues(mapping->Literal(3)).empty());
+}
+
+TEST(ImpliedBoundsTest, LoadCpModelDisablesImpliedBoundsAtLinearizationLevel0) {
+  // Model with an unenforced exactly_one encoding x in {2, 5, 9} and a
+  // bool_or(b0, b1, b2) that triggers GreaterThanAtLeastOneOfDetector.
+  auto build_model = [](bool with_exactly_one) {
+    CpModelProto model_proto;
+    auto* x_proto = model_proto.add_variables();
+    x_proto->add_domain(0);
+    x_proto->add_domain(10);
+    for (int i = 0; i < 3; ++i) {
+      auto* b_proto = model_proto.add_variables();
+      b_proto->add_domain(0);
+      b_proto->add_domain(1);
+    }
+    const int values[3] = {2, 5, 9};
+    for (int i = 0; i < 3; ++i) {
+      auto* ct = model_proto.add_constraints();
+      ct->add_enforcement_literal(i + 1);
+      auto* lin = ct->mutable_linear();
+      lin->add_vars(0);
+      lin->add_coeffs(1);
+      lin->add_domain(values[i]);
+      lin->add_domain(with_exactly_one ? values[i] : 10);
+    }
+    if (with_exactly_one) {
+      auto* exo = model_proto.add_constraints()->mutable_exactly_one();
+      exo->add_literals(1);
+      exo->add_literals(2);
+      exo->add_literals(3);
+    } else {
+      auto* clause = model_proto.add_constraints()->mutable_bool_or();
+      clause->add_literals(1);
+      clause->add_literals(2);
+      clause->add_literals(3);
+    }
+    return model_proto;
+  };
+
+  // With linearization_level == 0 and no element encoding candidates:
+  // GreaterThanAtLeastOneOfDetector still deduces x >= 2 before ImpliedBounds
+  // is cleared and disabled.
+  {
+    const CpModelProto model_proto = build_model(/*with_exactly_one=*/false);
+    Model model;
+    auto* params = model.GetOrCreate<SatParameters>();
+    params->set_linearization_level(0);
+    params->set_cp_model_probing_level(2);
+    LoadCpModel(model_proto, &model);
+
+    const auto* mapping = model.GetOrCreate<CpModelMapping>();
+    const IntegerVariable x = mapping->Integer(0);
+    EXPECT_EQ(model.GetOrCreate<IntegerTrail>()->LevelZeroLowerBound(x),
+              IntegerValue(2));
+    auto* ib = model.GetOrCreate<ImpliedBounds>();
+    EXPECT_TRUE(ib->GetModelImpliedBounds().empty());
+    EXPECT_TRUE(ib->Add(mapping->Literal(1),
+                        IntegerLiteral::GreaterOrEqual(x, IntegerValue(7))));
+    EXPECT_TRUE(ib->GetModelImpliedBounds().empty());
+  }
+
+  // With linearization_level == 0 and an exactly_one constraint:
+  // ExtractElementEncoding() still extracts the encoding before ImpliedBounds
+  // is cleared and disabled.
+  {
+    const CpModelProto model_proto = build_model(/*with_exactly_one=*/true);
+    Model model;
+    auto* params = model.GetOrCreate<SatParameters>();
+    params->set_linearization_level(0);
+    params->set_cp_model_probing_level(2);
+    LoadCpModel(model_proto, &model);
+
+    const auto* mapping = model.GetOrCreate<CpModelMapping>();
+    const IntegerVariable x = mapping->Integer(0);
+    EXPECT_EQ(model.GetOrCreate<ElementEncodings>()->Get(x).size(), 1);
+    auto* ib = model.GetOrCreate<ImpliedBounds>();
+    EXPECT_TRUE(ib->GetModelImpliedBounds().empty());
+    EXPECT_TRUE(ib->Add(mapping->Literal(1),
+                        IntegerLiteral::GreaterOrEqual(x, IntegerValue(7))));
+    EXPECT_TRUE(ib->GetModelImpliedBounds().empty());
+  }
+
+  // With linearization_level > 0, ImpliedBounds remains active after loading.
+  {
+    const CpModelProto model_proto = build_model(/*with_exactly_one=*/false);
+    Model model;
+    auto* params = model.GetOrCreate<SatParameters>();
+    params->set_linearization_level(1);
+    params->set_cp_model_probing_level(2);
+    LoadCpModel(model_proto, &model);
+
+    auto* ib = model.GetOrCreate<ImpliedBounds>();
+    EXPECT_FALSE(ib->GetModelImpliedBounds().empty());
+  }
+}
+
+TEST(ImpliedBoundsTest, ExtractEncodingSkipsImpliedValuesWithoutCandidate) {
+  CpModelProto model_proto;
+  auto* x_proto = model_proto.add_variables();
+  x_proto->add_domain(0);
+  x_proto->add_domain(10);
+  for (int i = 0; i < 3; ++i) {
+    auto* b_proto = model_proto.add_variables();
+    b_proto->add_domain(0);
+    b_proto->add_domain(1);
+  }
+
+  // Enforced equality: b0 => (x == 5).
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(1);
+    auto* lin = ct->mutable_linear();
+    lin->add_vars(0);
+    lin->add_coeffs(1);
+    lin->add_domain(5);
+    lin->add_domain(5);
+  }
+  // An enforced exactly_one is not an element-encoding candidate.
+  {
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(3);
+    auto* exo = ct->mutable_exactly_one();
+    exo->add_literals(1);
+    exo->add_literals(2);
+  }
+
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_use_implied_bounds(true);
+  LoadVariables(model_proto, /*view_all_booleans_as_integers=*/false, &model);
+  ExtractEncoding(model_proto, &model);
+
+  auto* mapping = model.GetOrCreate<CpModelMapping>();
+  auto* ib = model.GetOrCreate<ImpliedBounds>();
+  EXPECT_TRUE(ib->GetImpliedValues(mapping->Literal(1)).empty());
 }
 
 TEST(DetectLinearEncodingOfProductsTest, MatchingElementEncodings) {

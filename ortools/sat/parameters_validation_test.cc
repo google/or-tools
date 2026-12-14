@@ -200,6 +200,53 @@ TEST(ValidateParameters, LbTreeSearchParameters) {
   }
 }
 
+TEST(ValidateParameters, CutRoundsAtLevelZero) {
+  {
+    SatParameters params;
+    params.set_min_cut_rounds_at_level_zero(-1);
+    EXPECT_THAT(ValidateParameters(params),
+                AllOf(HasSubstr("min_cut_rounds_at_level_zero"),
+                      HasSubstr("non-negative")));
+  }
+  {
+    SatParameters params;
+    params.set_max_cut_rounds_at_level_zero(-1);
+    EXPECT_THAT(ValidateParameters(params),
+                AllOf(HasSubstr("max_cut_rounds_at_level_zero"),
+                      HasSubstr("non-negative")));
+  }
+  {
+    SatParameters params;
+    params.set_min_cut_rounds_at_level_zero(0);
+    params.set_max_cut_rounds_at_level_zero(0);
+    EXPECT_THAT(ValidateParameters(params), IsEmpty());
+  }
+}
+
+TEST(ValidateParameters, MipMaxObjectiveActivityExponent) {
+  {
+    SatParameters params;
+    params.set_mip_max_objective_activity_exponent(0);
+    EXPECT_THAT(ValidateParameters(params),
+                AllOf(HasSubstr("mip_max_objective_activity_exponent"),
+                      HasSubstr("[1,60]")));
+  }
+  {
+    SatParameters params;
+    params.set_mip_max_objective_activity_exponent(61);
+    EXPECT_THAT(ValidateParameters(params),
+                AllOf(HasSubstr("mip_max_objective_activity_exponent"),
+                      HasSubstr("[1,60]")));
+  }
+  {
+    SatParameters params;
+    params.set_mip_max_objective_activity_exponent(1);
+    EXPECT_THAT(ValidateParameters(params), IsEmpty());
+    params.set_mip_max_objective_activity_exponent(60);
+    EXPECT_THAT(ValidateParameters(params), IsEmpty());
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
