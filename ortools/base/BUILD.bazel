@@ -25,6 +25,7 @@ filegroup(
 or_cc_library(
     name = "accurate_sum",
     hdrs = ["accurate_sum.h"],
+    deps = ["@abseil-cpp//absl/types:span"],
 )
 
 or_cc_test(
