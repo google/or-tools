@@ -207,6 +207,9 @@ class MPModelProtoWrapper {
   // The wrapped model.
   const MipModelProto& proto() const { return model_; }
 
+  // Resets the wrapper to an empty model, releasing its backing memory.
+  void Clear() { model_ = MipModelProto(); }
+
  private:
   MPModelProtoWrapper() = default;
 
