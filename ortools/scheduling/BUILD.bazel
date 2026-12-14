@@ -73,9 +73,10 @@ or_cc_test(
         ":rcpsp_cc_proto",
         ":rcpsp_parser",
         "//ortools/base:gmock_main",
-        "//ortools/base:path",
+        "//ortools/util:data_path_resolver",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:string_view",
     ],
 )
@@ -129,9 +130,10 @@ or_cc_test(
         ":jobshop_scheduling_cc_proto",
         ":jobshop_scheduling_parser",
         "//ortools/base:gmock_main",
-        "//ortools/base:path",
+        "//ortools/util:data_path_resolver",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:string_view",
     ],
 )
