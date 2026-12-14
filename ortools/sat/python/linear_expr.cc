@@ -13,9 +13,11 @@
 
 #include "ortools/sat/python/linear_expr.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,7 +27,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/string_view.h"
-#include "absl/types/span.h"
+#include "absl/synchronization/mutex.h"
 #include "ortools/base/types.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_utils.h"
@@ -36,7 +38,73 @@ namespace operations_research {
 namespace sat {
 namespace python {
 
+namespace {
+
+template <typename CoeffT, typename VisitorT, typename ProcessFn>
+bool CanonicalizeWeightedSum(
+    std::vector<std::shared_ptr<IntVar>>& vars, std::vector<CoeffT>& coeffs,
+    std::vector<std::shared_ptr<LinearExpr>>& unflattened_exprs, CoeffT offset,
+    ProcessFn&& process_visitor) {
+  if (unflattened_exprs.empty()) {
+    const int n = vars.size();
+    if (n > 1) {
+      std::vector<int> order(n);
+      std::iota(order.begin(), order.end(), 0);
+      std::sort(order.begin(), order.end(), [&](int a, int b) {
+        return vars[a]->index() < vars[b]->index();
+      });
+      std::vector<std::shared_ptr<IntVar>> new_vars;
+      std::vector<CoeffT> new_coeffs;
+      new_vars.reserve(n);
+      new_coeffs.reserve(n);
+      for (const int idx : order) {
+        const CoeffT c = coeffs[idx];
+        if (c == CoeffT{0}) continue;
+        if (!new_vars.empty() &&
+            new_vars.back()->index() == vars[idx]->index()) {
+          new_coeffs.back() += c;
+          if (new_coeffs.back() == CoeffT{0}) {
+            new_vars.pop_back();
+            new_coeffs.pop_back();
+          }
+        } else {
+          new_vars.push_back(std::move(vars[idx]));
+          new_coeffs.push_back(c);
+        }
+      }
+      vars = std::move(new_vars);
+      coeffs = std::move(new_coeffs);
+    } else if (n == 1 && coeffs[0] == CoeffT{0}) {
+      vars.clear();
+      coeffs.clear();
+    }
+    return true;
+  }
+  VisitorT lin;
+  for (int i = 0; i < vars.size(); ++i) {
+    lin.AddVarCoeff(vars[i], coeffs[i]);
+  }
+  lin.AddConstant(offset);
+  for (const auto& e : unflattened_exprs) {
+    lin.AddToProcess(e, CoeffT{1});
+  }
+  if (!process_visitor(lin)) return false;
+  unflattened_exprs.clear();
+  return true;
+}
+
+}  // namespace
+
 bool LinearExpr::IsInteger() {
+  if (IsFloatType()) return false;
+  switch (kind()) {
+    case ExprKind::kIntVar:
+    case ExprKind::kNotBoolVar:
+    case ExprKind::kIntConstant:
+      return true;
+    default:
+      break;
+  }
   IntExprVisitor lin;
   lin.AddToProcess(shared_from_this(), 1);
   return lin.ProcessAll();
@@ -44,6 +112,10 @@ bool LinearExpr::IsInteger() {
 
 std::shared_ptr<LinearExpr> LinearExpr::TermInt(
     std::shared_ptr<LinearExpr> expr, int64_t coeff) {
+  if (expr->IsFloatType()) {
+    return std::make_shared<FloatAffine>(std::move(expr),
+                                         static_cast<double>(coeff), 0.0);
+  }
   return std::make_shared<IntAffine>(std::move(expr), coeff, 0);
 }
 
@@ -55,13 +127,18 @@ std::shared_ptr<LinearExpr> LinearExpr::TermFloat(
 std::shared_ptr<LinearExpr> LinearExpr::AffineInt(
     std::shared_ptr<LinearExpr> expr, int64_t coeff, int64_t offset) {
   if (coeff == 1 && offset == 0) return expr;
-  return std::make_shared<IntAffine>(expr, coeff, offset);
+  if (expr->IsFloatType()) {
+    return std::make_shared<FloatAffine>(std::move(expr),
+                                         static_cast<double>(coeff),
+                                         static_cast<double>(offset));
+  }
+  return std::make_shared<IntAffine>(std::move(expr), coeff, offset);
 }
 
 std::shared_ptr<LinearExpr> LinearExpr::AffineFloat(
     std::shared_ptr<LinearExpr> expr, double coeff, double offset) {
   if (coeff == 1.0 && offset == 0.0) return expr;
-  return std::make_shared<FloatAffine>(expr, coeff, offset);
+  return std::make_shared<FloatAffine>(std::move(expr), coeff, offset);
 }
 
 std::shared_ptr<LinearExpr> LinearExpr::ConstantInt(int64_t value) {
@@ -73,14 +150,15 @@ std::shared_ptr<LinearExpr> LinearExpr::ConstantFloat(double value) {
 }
 
 std::shared_ptr<LinearExpr> LinearExpr::Add(std::shared_ptr<LinearExpr> other) {
-  std::vector<std::shared_ptr<LinearExpr>> exprs;
-  exprs.push_back(shared_from_this());
-  exprs.push_back(std::move(other));
-  return std::make_shared<SumArray>(std::move(exprs));
+  return IntWeightedSum::CreateSum(shared_from_this(), std::move(other));
 }
 
 std::shared_ptr<LinearExpr> LinearExpr::AddInt(int64_t cst) {
   if (cst == 0) return shared_from_this();
+  if (IsFloatType()) {
+    return std::make_shared<FloatAffine>(shared_from_this(), 1.0,
+                                         static_cast<double>(cst));
+  }
   return std::make_shared<IntAffine>(shared_from_this(), 1, cst);
 }
 
@@ -91,14 +169,15 @@ std::shared_ptr<LinearExpr> LinearExpr::AddFloat(double cst) {
 
 std::shared_ptr<LinearExpr> LinearExpr::Sub(
     const std::shared_ptr<LinearExpr>& other) {
-  std::vector<std::shared_ptr<LinearExpr>> exprs;
-  exprs.push_back(shared_from_this());
-  exprs.push_back(other->MulInt(-1));
-  return std::make_shared<SumArray>(std::move(exprs));
+  return IntWeightedSum::CreateSub(shared_from_this(), other);
 }
 
 std::shared_ptr<LinearExpr> LinearExpr::SubInt(int64_t cst) {
   if (cst == 0) return shared_from_this();
+  if (IsFloatType()) {
+    return std::make_shared<FloatAffine>(shared_from_this(), 1.0,
+                                         static_cast<double>(-cst));
+  }
   return std::make_shared<IntAffine>(shared_from_this(), 1, -cst);
 }
 
@@ -109,14 +188,14 @@ std::shared_ptr<LinearExpr> LinearExpr::SubFloat(double cst) {
 
 std::shared_ptr<LinearExpr> LinearExpr::RSub(
     std::shared_ptr<LinearExpr> other) {
-  std::vector<std::shared_ptr<LinearExpr>> exprs;
-  exprs.push_back(shared_from_this());
-  exprs.push_back(std::move(other));
-  const std::vector<int64_t> coeffs = {-1, 1};
-  return std::make_shared<IntWeightedSum>(exprs, coeffs, 0);
+  return IntWeightedSum::CreateSub(std::move(other), shared_from_this());
 }
 
 std::shared_ptr<LinearExpr> LinearExpr::RSubInt(int64_t cst) {
+  if (IsFloatType()) {
+    return std::make_shared<FloatAffine>(shared_from_this(), -1.0,
+                                         static_cast<double>(cst));
+  }
   return std::make_shared<IntAffine>(shared_from_this(), -1, cst);
 }
 
@@ -127,6 +206,10 @@ std::shared_ptr<LinearExpr> LinearExpr::RSubFloat(double cst) {
 std::shared_ptr<LinearExpr> LinearExpr::MulInt(int64_t cst) {
   if (cst == 0) return std::make_shared<IntConstant>(0);
   if (cst == 1) return shared_from_this();
+  if (IsFloatType()) {
+    return std::make_shared<FloatAffine>(shared_from_this(),
+                                         static_cast<double>(cst), 0.0);
+  }
   return std::make_shared<IntAffine>(shared_from_this(), cst, 0);
 }
 
@@ -137,6 +220,9 @@ std::shared_ptr<LinearExpr> LinearExpr::MulFloat(double cst) {
 }
 
 std::shared_ptr<LinearExpr> LinearExpr::Neg() {
+  if (IsFloatType()) {
+    return std::make_shared<FloatAffine>(shared_from_this(), -1.0, 0.0);
+  }
   return std::make_shared<IntAffine>(shared_from_this(), -1, 0);
 }
 
@@ -185,20 +271,186 @@ double FloatExprVisitor::Evaluate(const CpSolverResponse& solution) {
   return offset_;
 }
 
-FlatFloatExpr::FlatFloatExpr(const std::shared_ptr<LinearExpr>& expr) {
+FloatWeightedSum::FloatWeightedSum(const std::shared_ptr<LinearExpr>& expr) {
+  if (expr->kind() == ExprKind::kFloatWeightedSum) {
+    const auto* flat = static_cast<const FloatWeightedSum*>(expr.get());
+    flat->Canonicalize();
+    vars_ = flat->vars_;
+    coeffs_ = flat->coeffs_;
+    offset_ = flat->offset_;
+    is_canonical_ = true;
+    return;
+  }
   FloatExprVisitor lin;
   lin.AddToProcess(expr, 1.0);
   offset_ = lin.Process(&vars_, &coeffs_);
+  is_canonical_ = true;
 }
 
-void FlatFloatExpr::VisitAsFloat(FloatExprVisitor& lin, double c) {
+FloatWeightedSum::FloatWeightedSum(
+    std::vector<std::shared_ptr<IntVar>> vars, std::vector<double> coeffs,
+    std::vector<std::shared_ptr<LinearExpr>> unflattened_exprs, double offset,
+    bool is_canonical)
+    : is_canonical_(is_canonical),
+      vars_(std::move(vars)),
+      coeffs_(std::move(coeffs)),
+      unflattened_exprs_(std::move(unflattened_exprs)),
+      offset_(offset) {}
+
+void FloatWeightedSum::Canonicalize() const {
+  absl::MutexLock lock(canonicalize_mutex_);
+  if (is_canonical_) return;
+  is_canonical_ = CanonicalizeWeightedSum<double, FloatExprVisitor>(
+      vars_, coeffs_, unflattened_exprs_, offset_, [&](FloatExprVisitor& lin) {
+        offset_ = lin.Process(&vars_, &coeffs_);
+        return true;
+      });
+}
+
+void FloatWeightedSum::AddVarCoeffInPlace(std::shared_ptr<IntVar> var,
+                                          double coeff) {
+  DCHECK_NE(coeff, 0.0);
+  if (is_canonical_ && !vars_.empty()) {
+    const int prev_index = vars_.back()->index();
+    const int cur_index = var->index();
+    if (cur_index == prev_index) {
+      coeffs_.back() += coeff;
+      if (coeffs_.back() == 0.0) {
+        vars_.pop_back();
+        coeffs_.pop_back();
+      }
+      return;
+    }
+    if (cur_index < prev_index) {
+      is_canonical_ = false;
+    }
+  }
+  vars_.push_back(std::move(var));
+  coeffs_.push_back(coeff);
+}
+
+void FloatWeightedSum::AddScaledExprInPlace(std::shared_ptr<LinearExpr> expr,
+                                            double scale) {
+  switch (expr->kind()) {
+    case ExprKind::kIntVar:
+      AddVarCoeffInPlace(std::static_pointer_cast<IntVar>(std::move(expr)),
+                         scale);
+      return;
+    case ExprKind::kNotBoolVar: {
+      const auto* not_var = static_cast<const NotBooleanVariable*>(expr.get());
+      AddVarCoeffInPlace(std::make_shared<IntVar>(not_var->model_proto(),
+                                                  not_var->var_index()),
+                         -scale);
+      offset_ += scale;
+      return;
+    }
+    case ExprKind::kIntConstant:
+      offset_ += static_cast<double>(
+                     static_cast<const IntConstant*>(expr.get())->value()) *
+                 scale;
+      return;
+    case ExprKind::kFloatConstant:
+      offset_ += static_cast<const FloatConstant*>(expr.get())->value() * scale;
+      return;
+    case ExprKind::kIntAffine: {
+      const auto* aff = static_cast<const IntAffine*>(expr.get());
+      const double c = static_cast<double>(aff->coefficient()) * scale;
+      if (c == 0.0) {
+        offset_ += static_cast<double>(aff->offset()) * scale;
+        return;
+      }
+      std::shared_ptr<LinearExpr> inner = aff->expression();
+      if (inner->kind() == ExprKind::kIntVar) {
+        AddVarCoeffInPlace(std::static_pointer_cast<IntVar>(std::move(inner)),
+                           c);
+        offset_ += static_cast<double>(aff->offset()) * scale;
+        return;
+      }
+      if (inner->kind() == ExprKind::kNotBoolVar) {
+        const auto* not_var =
+            static_cast<const NotBooleanVariable*>(inner.get());
+        AddVarCoeffInPlace(std::make_shared<IntVar>(not_var->model_proto(),
+                                                    not_var->var_index()),
+                           -c);
+        offset_ += c + static_cast<double>(aff->offset()) * scale;
+        return;
+      }
+      unflattened_exprs_.push_back(scale == 1.0 ? std::move(expr)
+                                                : expr->MulFloat(scale));
+      is_canonical_ = false;
+      return;
+    }
+    case ExprKind::kFloatAffine: {
+      const auto* aff = static_cast<const FloatAffine*>(expr.get());
+      const double c = aff->coefficient() * scale;
+      if (c == 0.0) {
+        offset_ += aff->offset() * scale;
+        return;
+      }
+      std::shared_ptr<LinearExpr> inner = aff->expression();
+      if (inner->kind() == ExprKind::kIntVar) {
+        AddVarCoeffInPlace(std::static_pointer_cast<IntVar>(std::move(inner)),
+                           c);
+        offset_ += aff->offset() * scale;
+        return;
+      }
+      if (inner->kind() == ExprKind::kNotBoolVar) {
+        const auto* not_var =
+            static_cast<const NotBooleanVariable*>(inner.get());
+        AddVarCoeffInPlace(std::make_shared<IntVar>(not_var->model_proto(),
+                                                    not_var->var_index()),
+                           -c);
+        offset_ += c + aff->offset() * scale;
+        return;
+      }
+      unflattened_exprs_.push_back(scale == 1.0 ? std::move(expr)
+                                                : expr->MulFloat(scale));
+      is_canonical_ = false;
+      return;
+    }
+    default:
+      unflattened_exprs_.push_back(scale == 1.0 ? std::move(expr)
+                                                : expr->MulFloat(scale));
+      is_canonical_ = false;
+      return;
+  }
+}
+
+std::shared_ptr<LinearExpr> FloatWeightedSum::AddInPlace(
+    std::shared_ptr<LinearExpr> expr) {
+  AddScaledExprInPlace(std::move(expr), 1.0);
+  return shared_from_this();
+}
+
+std::shared_ptr<LinearExpr> FloatWeightedSum::SubInPlace(
+    std::shared_ptr<LinearExpr> expr) {
+  AddScaledExprInPlace(std::move(expr), -1.0);
+  return shared_from_this();
+}
+
+std::shared_ptr<LinearExpr> FloatWeightedSum::AddIntInPlace(int64_t cst) {
+  offset_ += static_cast<double>(cst);
+  return shared_from_this();
+}
+
+std::shared_ptr<LinearExpr> FloatWeightedSum::AddFloatInPlace(double cst) {
+  offset_ += cst;
+  return shared_from_this();
+}
+
+void FloatWeightedSum::VisitAsFloat(FloatExprVisitor& lin, double c) {
+  absl::MutexLock lock(canonicalize_mutex_);
   for (int i = 0; i < vars_.size(); ++i) {
     lin.AddVarCoeff(vars_[i], coeffs_[i] * c);
+  }
+  for (const auto& e : unflattened_exprs_) {
+    lin.AddToProcess(e, c);
   }
   lin.AddConstant(offset_ * c);
 }
 
-std::string FlatFloatExpr::ToString() const {
+std::string FloatWeightedSum::ToString() const {
+  Canonicalize();
   if (vars_.empty()) {
     return absl::StrCat(RoundTripDoubleFormat(offset_));
   }
@@ -248,9 +500,10 @@ std::string FlatFloatExpr::ToString() const {
   return s;
 }
 
-std::string FlatFloatExpr::DebugString() const {
+std::string FloatWeightedSum::DebugString() const {
+  Canonicalize();
   return absl::StrCat(
-      "FlatFloatExpr([",
+      "FloatWeightedSum([",
       absl::StrJoin(vars_, ", ",
                     [](std::string* out, const std::shared_ptr<LinearExpr>& e) {
                       absl::StrAppend(out, e->DebugString());
@@ -263,14 +516,216 @@ std::string FlatFloatExpr::DebugString() const {
       "], ", RoundTripDoubleFormat(offset_), ")");
 }
 
-FlatIntExpr::FlatIntExpr(const std::shared_ptr<LinearExpr>& expr) {
+IntWeightedSum::IntWeightedSum(const std::shared_ptr<LinearExpr>& expr) {
+  if (expr->kind() == ExprKind::kIntWeightedSum) {
+    const auto* flat = static_cast<const IntWeightedSum*>(expr.get());
+    flat->Canonicalize();
+    ok_ = flat->ok_;
+    vars_ = flat->vars_;
+    coeffs_ = flat->coeffs_;
+    offset_ = flat->offset_;
+    is_canonical_ = true;
+    return;
+  }
   IntExprVisitor lin;
   lin.AddToProcess(expr, 1);
   ok_ = lin.Process(&vars_, &coeffs_, &offset_);
+  is_canonical_ = true;
 }
 
-std::string FlatIntExpr::ToString() const {
-  if (vars_.empty()) {
+std::shared_ptr<LinearExpr> IntWeightedSum::CreateSum(
+    std::shared_ptr<LinearExpr> lhs, std::shared_ptr<LinearExpr> rhs) {
+  if (lhs->IsFloatType() || rhs->IsFloatType()) {
+    auto res = std::make_shared<FloatWeightedSum>();
+    res->AddInPlace(std::move(lhs));
+    res->AddInPlace(std::move(rhs));
+    return res;
+  }
+  auto res = std::make_shared<IntWeightedSum>();
+  res->AddInPlace(std::move(lhs));
+  return res->AddInPlace(std::move(rhs));
+}
+
+std::shared_ptr<LinearExpr> IntWeightedSum::CreateSub(
+    std::shared_ptr<LinearExpr> lhs, std::shared_ptr<LinearExpr> rhs) {
+  if (lhs->IsFloatType() || rhs->IsFloatType()) {
+    auto res = std::make_shared<FloatWeightedSum>();
+    res->AddInPlace(std::move(lhs));
+    res->SubInPlace(std::move(rhs));
+    return res;
+  }
+  auto res = std::make_shared<IntWeightedSum>();
+  res->AddInPlace(std::move(lhs));
+  return res->SubInPlace(std::move(rhs));
+}
+
+bool IntWeightedSum::Canonicalize() const {
+  absl::MutexLock lock(canonicalize_mutex_);
+  if (!ok_) return false;
+  if (is_canonical_) return true;
+  ok_ = CanonicalizeWeightedSum<int64_t, IntExprVisitor>(
+      vars_, coeffs_, unflattened_exprs_, offset_, [&](IntExprVisitor& lin) {
+        return lin.Process(&vars_, &coeffs_, &offset_);
+      });
+  is_canonical_ = ok_;
+  return ok_;
+}
+
+void IntWeightedSum::AddVarCoeffInPlace(std::shared_ptr<IntVar> var,
+                                        int64_t coeff) {
+  if (coeff == 0) return;
+  if (is_canonical_ && !vars_.empty()) {
+    const int prev_index = vars_.back()->index();
+    const int cur_index = var->index();
+    if (cur_index == prev_index) {
+      coeffs_.back() += coeff;
+      if (coeffs_.back() == 0) {
+        vars_.pop_back();
+        coeffs_.pop_back();
+      }
+      return;
+    }
+    if (cur_index < prev_index) {
+      is_canonical_ = false;
+    }
+  }
+  vars_.push_back(std::move(var));
+  coeffs_.push_back(coeff);
+}
+
+void IntWeightedSum::AddScaledExprInPlace(std::shared_ptr<LinearExpr> expr,
+                                          int64_t scale) {
+  switch (expr->kind()) {
+    case ExprKind::kIntVar:
+      AddVarCoeffInPlace(std::static_pointer_cast<IntVar>(std::move(expr)),
+                         scale);
+      return;
+    case ExprKind::kNotBoolVar: {
+      const auto* not_var = static_cast<const NotBooleanVariable*>(expr.get());
+      AddVarCoeffInPlace(std::make_shared<IntVar>(not_var->model_proto(),
+                                                  not_var->var_index()),
+                         -scale);
+      offset_ += scale;
+      return;
+    }
+    case ExprKind::kIntConstant:
+      offset_ += static_cast<const IntConstant*>(expr.get())->value() * scale;
+      return;
+    case ExprKind::kIntAffine: {
+      const auto* aff = static_cast<const IntAffine*>(expr.get());
+      const int64_t c = aff->coefficient() * scale;
+      std::shared_ptr<LinearExpr> inner = aff->expression();
+      if (c == 0) {
+        if (inner->kind() == ExprKind::kIntVar ||
+            inner->kind() == ExprKind::kNotBoolVar ||
+            inner->kind() == ExprKind::kIntConstant) {
+          offset_ += aff->offset() * scale;
+          return;
+        }
+        unflattened_exprs_.push_back(scale == 1 ? std::move(expr)
+                                                : expr->MulInt(scale));
+        is_canonical_ = false;
+        return;
+      }
+      if (inner->kind() == ExprKind::kIntVar) {
+        AddVarCoeffInPlace(std::static_pointer_cast<IntVar>(std::move(inner)),
+                           c);
+        offset_ += aff->offset() * scale;
+        return;
+      }
+      if (inner->kind() == ExprKind::kNotBoolVar) {
+        const auto* not_var =
+            static_cast<const NotBooleanVariable*>(inner.get());
+        AddVarCoeffInPlace(std::make_shared<IntVar>(not_var->model_proto(),
+                                                    not_var->var_index()),
+                           -c);
+        offset_ += c + aff->offset() * scale;
+        return;
+      }
+      unflattened_exprs_.push_back(scale == 1 ? std::move(expr)
+                                              : expr->MulInt(scale));
+      is_canonical_ = false;
+      return;
+    }
+    default:
+      unflattened_exprs_.push_back(scale == 1 ? std::move(expr)
+                                              : expr->MulInt(scale));
+      is_canonical_ = false;
+      return;
+  }
+}
+
+std::shared_ptr<FloatWeightedSum> IntWeightedSum::PromoteToFloatInPlace(
+    double extra_offset) {
+  std::vector<double> float_coeffs;
+  float_coeffs.reserve(coeffs_.size());
+  for (const int64_t c : coeffs_) {
+    float_coeffs.push_back(static_cast<double>(c));
+  }
+  const double total_offset = static_cast<double>(offset_) + extra_offset;
+  const bool canonical = is_canonical_;
+  coeffs_.clear();
+  offset_ = 0;
+  return std::make_shared<FloatWeightedSum>(
+      std::move(vars_), std::move(float_coeffs), std::move(unflattened_exprs_),
+      total_offset, canonical);
+}
+
+std::shared_ptr<LinearExpr> IntWeightedSum::AddInPlace(
+    std::shared_ptr<LinearExpr> expr) {
+  if (expr->IsFloatType()) {
+    return PromoteToFloatInPlace(0.0)->AddInPlace(std::move(expr));
+  }
+  AddScaledExprInPlace(std::move(expr), 1);
+  return shared_from_this();
+}
+
+std::shared_ptr<LinearExpr> IntWeightedSum::SubInPlace(
+    std::shared_ptr<LinearExpr> expr) {
+  if (expr->IsFloatType()) {
+    return PromoteToFloatInPlace(0.0)->SubInPlace(std::move(expr));
+  }
+  AddScaledExprInPlace(std::move(expr), -1);
+  return shared_from_this();
+}
+
+std::shared_ptr<LinearExpr> IntWeightedSum::AddIntInPlace(int64_t cst) {
+  offset_ += cst;
+  return shared_from_this();
+}
+
+std::shared_ptr<LinearExpr> IntWeightedSum::AddFloatInPlace(double cst) {
+  if (cst == 0.0) return shared_from_this();
+  return PromoteToFloatInPlace(cst);
+}
+
+void IntWeightedSum::VisitAsFloat(FloatExprVisitor& lin, double c) {
+  absl::MutexLock lock(canonicalize_mutex_);
+  for (int i = 0; i < vars_.size(); ++i) {
+    lin.AddVarCoeff(vars_[i], coeffs_[i] * c);
+  }
+  for (const auto& e : unflattened_exprs_) {
+    lin.AddToProcess(e, c);
+  }
+  lin.AddConstant(offset_ * c);
+}
+
+bool IntWeightedSum::VisitAsInt(IntExprVisitor& lin, int64_t c) {
+  absl::MutexLock lock(canonicalize_mutex_);
+  if (!ok_) return false;
+  for (int i = 0; i < vars_.size(); ++i) {
+    lin.AddVarCoeff(vars_[i], coeffs_[i] * c);
+  }
+  for (const auto& e : unflattened_exprs_) {
+    lin.AddToProcess(e, c);
+  }
+  lin.AddConstant(offset_ * c);
+  return true;
+}
+
+std::string IntWeightedSum::ToString() const {
+  Canonicalize();
+  if (vars_.empty() && unflattened_exprs_.empty()) {
     return absl::StrCat(offset_);
   }
 
@@ -299,260 +754,12 @@ std::string FlatIntExpr::ToString() const {
       }
     }
   }
-  // If there are no terms, just print the offset.
-  if (first_printed) {
-    return absl::StrCat(offset_);
-  }
-
-  // If there is an offset, print it.
-  if (offset_ != 0) {
-    if (offset_ > 0) {
-      absl::StrAppend(&s, " + ", offset_);
-    } else {
-      absl::StrAppend(&s, " - ", -offset_);
-    }
-  }
-  absl::StrAppend(&s, ")");
-  return s;
-}
-
-std::string FlatIntExpr::DebugString() const {
-  return absl::StrCat(
-      "FlatIntExpr([",
-      absl::StrJoin(vars_, ", ",
-                    [](std::string* out, const std::shared_ptr<IntVar>& var) {
-                      absl::StrAppend(out, var->DebugString());
-                    }),
-      "], [", absl::StrJoin(coeffs_, ", "), "], ", offset_, ")");
-}
-
-void FloatConstant::VisitAsFloat(FloatExprVisitor& lin, double c) {
-  lin.AddConstant(value_ * c);
-}
-
-std::string FloatConstant::ToString() const { return absl::StrCat(value_); }
-
-std::string FloatConstant::DebugString() const {
-  return absl::StrCat("FloatConstant(", RoundTripDoubleFormat(value_), ")");
-}
-
-SumArray::SumArray(std::vector<std::shared_ptr<LinearExpr>> exprs,
-                   int64_t int_offset, double double_offset)
-    : exprs_(std::move(exprs)),
-      int_offset_(int_offset),
-      double_offset_(double_offset) {
-  DCHECK_GE(exprs_.size(), 2);
-}
-
-std::shared_ptr<LinearExpr> SumArray::AddInPlace(
-    std::shared_ptr<LinearExpr> expr) {
-  exprs_.push_back(std::move(expr));
-  return shared_from_this();
-}
-
-std::shared_ptr<LinearExpr> SumArray::AddIntInPlace(int64_t cst) {
-  int_offset_ += cst;
-  return shared_from_this();
-}
-
-std::shared_ptr<LinearExpr> SumArray::AddFloatInPlace(double cst) {
-  double_offset_ += cst;
-  return shared_from_this();
-}
-
-bool SumArray::VisitAsInt(IntExprVisitor& lin, int64_t c) {
-  if (double_offset_ != 0.0) return false;
-  for (int i = 0; i < exprs_.size(); ++i) {
-    lin.AddToProcess(exprs_[i], c);
-  }
-  lin.AddConstant(int_offset_ * c);
-  return true;
-}
-
-void SumArray::VisitAsFloat(FloatExprVisitor& lin, double c) {
-  for (int i = 0; i < exprs_.size(); ++i) {
-    lin.AddToProcess(exprs_[i], c);
-  }
-  if (int_offset_ != 0) {
-    lin.AddConstant(int_offset_ * c);
-  }
-  if (double_offset_ != 0.0) {
-    lin.AddConstant(double_offset_ * c);
-  }
-}
-
-std::string SumArray::ToString() const {
-  DCHECK(!exprs_.empty());
-
-  std::string s = "(";
-  for (int i = 0; i < exprs_.size(); ++i) {
-    if (i > 0) {
-      absl::StrAppend(&s, " + ");
-    }
-    absl::StrAppend(&s, exprs_[i]->ToString());
-  }
-  if (double_offset_ != 0.0) {
-    if (double_offset_ > 0.0) {
-      absl::StrAppend(&s, " + ", double_offset_);
-    } else {
-      absl::StrAppend(&s, " - ", -double_offset_);
-    }
-  }
-  if (int_offset_ != 0) {
-    if (int_offset_ > 0) {
-      absl::StrAppend(&s, " + ", int_offset_);
-    } else {
-      absl::StrAppend(&s, " - ", -int_offset_);
-    }
-  }
-  absl::StrAppend(&s, ")");
-  return s;
-}
-
-std::string SumArray::DebugString() const {
-  std::string s = absl::StrCat(
-      "SumArray(", absl::StrJoin(exprs_, ", ",
-                                 [](std::string* out,
-                                    const std::shared_ptr<LinearExpr>& expr) {
-                                   absl::StrAppend(out, expr->DebugString());
-                                 }));
-  if (int_offset_ != 0) {
-    absl::StrAppend(&s, ", int_offset=", int_offset_);
-  }
-  if (double_offset_ != 0.0) {
-    absl::StrAppend(&s,
-                    ", double_offset=", RoundTripDoubleFormat(double_offset_));
-  }
-  absl::StrAppend(&s, ")");
-  return s;
-}
-
-FloatWeightedSum::FloatWeightedSum(
-    absl::Span<const std::shared_ptr<LinearExpr>> exprs,
-    absl::Span<const double> coeffs, double offset)
-    : exprs_(exprs.begin(), exprs.end()),
-      coeffs_(coeffs.begin(), coeffs.end()),
-      offset_(offset) {
-  DCHECK_GE(exprs_.size(), 2);
-}
-
-void FloatWeightedSum::VisitAsFloat(FloatExprVisitor& lin, double c) {
-  for (int i = 0; i < exprs_.size(); ++i) {
-    lin.AddToProcess(exprs_[i], coeffs_[i] * c);
-  }
-  lin.AddConstant(offset_ * c);
-}
-
-std::string FloatWeightedSum::ToString() const {
-  std::string s = "(";
-  bool first_printed = true;
-  for (int i = 0; i < exprs_.size(); ++i) {
-    if (coeffs_[i] == 0.0) continue;
+  for (const auto& e : unflattened_exprs_) {
     if (first_printed) {
       first_printed = false;
-      if (coeffs_[i] == 1.0) {
-        absl::StrAppend(&s, exprs_[i]->ToString());
-      } else if (coeffs_[i] == -1.0) {
-        absl::StrAppend(&s, "-", exprs_[i]->ToString());
-      } else {
-        absl::StrAppend(&s, RoundTripDoubleFormat(coeffs_[i]), " * ",
-                        exprs_[i]->ToString());
-      }
+      absl::StrAppend(&s, e->ToString());
     } else {
-      if (coeffs_[i] == 1.0) {
-        absl::StrAppend(&s, " + ", exprs_[i]->ToString());
-      } else if (coeffs_[i] == -1.0) {
-        absl::StrAppend(&s, " - ", exprs_[i]->ToString());
-      } else if (coeffs_[i] > 0.0) {
-        absl::StrAppend(&s, " + ", RoundTripDoubleFormat(coeffs_[i]), " * ",
-                        exprs_[i]->ToString());
-      } else {
-        absl::StrAppend(&s, " - ", RoundTripDoubleFormat(-coeffs_[i]), " * ",
-                        exprs_[i]->ToString());
-      }
-    }
-  }
-  // If there are no terms, just print the offset.
-  if (first_printed) {
-    return absl::StrCat(RoundTripDoubleFormat(offset_));
-  }
-
-  // If there is an offset, print it.
-  if (offset_ != 0.0) {
-    if (offset_ > 0.0) {
-      absl::StrAppend(&s, " + ", RoundTripDoubleFormat(offset_));
-    } else {
-      absl::StrAppend(&s, " - ", RoundTripDoubleFormat(-offset_));
-    }
-  }
-  absl::StrAppend(&s, ")");
-  return s;
-}
-
-std::string FloatWeightedSum::DebugString() const {
-  return absl::StrCat(
-      "FloatWeightedSum([",
-      absl::StrJoin(exprs_, ", ",
-                    [](std::string* out, const std::shared_ptr<LinearExpr>& e) {
-                      absl::StrAppend(out, e->DebugString());
-                    }),
-      "], [",
-      absl::StrJoin(coeffs_, ", ",
-                    [](std::string* out, double coeff) {
-                      absl::StrAppend(out, RoundTripDoubleFormat(coeff));
-                    }),
-      RoundTripDoubleFormat(offset_), ")");
-}
-
-IntWeightedSum::IntWeightedSum(
-    absl::Span<const std::shared_ptr<LinearExpr>> exprs,
-    absl::Span<const int64_t> coeffs, int64_t offset)
-    : exprs_(exprs.begin(), exprs.end()),
-      coeffs_(coeffs.begin(), coeffs.end()),
-      offset_(offset) {}
-
-void IntWeightedSum::VisitAsFloat(FloatExprVisitor& lin, double c) {
-  for (int i = 0; i < exprs_.size(); ++i) {
-    lin.AddToProcess(exprs_[i], coeffs_[i] * c);
-  }
-  lin.AddConstant(offset_ * c);
-}
-
-bool IntWeightedSum::VisitAsInt(IntExprVisitor& lin, int64_t c) {
-  for (int i = 0; i < exprs_.size(); ++i) {
-    lin.AddToProcess(exprs_[i], coeffs_[i] * c);
-  }
-  lin.AddConstant(offset_ * c);
-  return true;
-}
-
-std::string IntWeightedSum::ToString() const {
-  if (exprs_.empty()) {
-    return absl::StrCat(offset_);
-  }
-  std::string s = "(";
-  bool first_printed = true;
-  for (int i = 0; i < exprs_.size(); ++i) {
-    if (coeffs_[i] == 0) continue;
-    if (first_printed) {
-      first_printed = false;
-      if (coeffs_[i] == 1) {
-        absl::StrAppend(&s, exprs_[i]->ToString());
-      } else if (coeffs_[i] == -1) {
-        absl::StrAppend(&s, "-", exprs_[i]->ToString());
-      } else {
-        absl::StrAppend(&s, coeffs_[i], " * ", exprs_[i]->ToString());
-      }
-    } else {
-      if (coeffs_[i] == 1) {
-        absl::StrAppend(&s, " + ", exprs_[i]->ToString());
-      } else if (coeffs_[i] == -1) {
-        absl::StrAppend(&s, " - ", exprs_[i]->ToString());
-      } else if (coeffs_[i] > 1) {
-        absl::StrAppend(&s, " + ", coeffs_[i], " * ", exprs_[i]->ToString());
-      } else {
-        absl::StrAppend(&s, " - ", -coeffs_[i], " * ", exprs_[i]->ToString());
-      }
+      absl::StrAppend(&s, " + ", e->ToString());
     }
   }
   // If there are no terms, just print the offset.
@@ -573,14 +780,38 @@ std::string IntWeightedSum::ToString() const {
 }
 
 std::string IntWeightedSum::DebugString() const {
+  if (Canonicalize()) {
+    return absl::StrCat(
+        "IntWeightedSum([",
+        absl::StrJoin(vars_, ", ",
+                      [](std::string* out, const std::shared_ptr<IntVar>& var) {
+                        absl::StrAppend(out, var->DebugString());
+                      }),
+        "], [", absl::StrJoin(coeffs_, ", "), "], ", offset_, ")");
+  }
   return absl::StrCat(
       "IntWeightedSum([",
+      absl::StrJoin(vars_, ", ",
+                    [](std::string* out, const std::shared_ptr<IntVar>& var) {
+                      absl::StrAppend(out, var->DebugString());
+                    }),
+      "], [", absl::StrJoin(coeffs_, ", "), "], unflattened=[",
       absl::StrJoin(
-          exprs_, ", ",
+          unflattened_exprs_, ", ",
           [](std::string* out, const std::shared_ptr<LinearExpr>& expr) {
             absl::StrAppend(out, expr->DebugString());
           }),
-      "], [", absl::StrJoin(coeffs_, ", "), "], ", offset_, ")");
+      "], ", offset_, ")");
+}
+
+void FloatConstant::VisitAsFloat(FloatExprVisitor& lin, double c) {
+  lin.AddConstant(value_ * c);
+}
+
+std::string FloatConstant::ToString() const { return absl::StrCat(value_); }
+
+std::string FloatConstant::DebugString() const {
+  return absl::StrCat("FloatConstant(", RoundTripDoubleFormat(value_), ")");
 }
 
 FloatAffine::FloatAffine(std::shared_ptr<LinearExpr> expr, double coeff,
@@ -613,6 +844,34 @@ std::string FloatAffine::ToString() const {
 std::string FloatAffine::DebugString() const {
   return absl::StrCat("FloatAffine(expr=", expr_->DebugString(),
                       ", coeff=", coeff_, ", offset=", offset_, ")");
+}
+
+std::shared_ptr<LinearExpr> FloatAffine::AddInt(int64_t cst) {
+  if (cst == 0) return shared_from_this();
+  return LinearExpr::AffineFloat(expr_, coeff_,
+                                 offset_ + static_cast<double>(cst));
+}
+
+std::shared_ptr<LinearExpr> FloatAffine::SubInt(int64_t cst) {
+  if (cst == 0) return shared_from_this();
+  return LinearExpr::AffineFloat(expr_, coeff_,
+                                 offset_ - static_cast<double>(cst));
+}
+
+std::shared_ptr<LinearExpr> FloatAffine::RSubInt(int64_t cst) {
+  return LinearExpr::AffineFloat(expr_, -coeff_,
+                                 static_cast<double>(cst) - offset_);
+}
+
+std::shared_ptr<LinearExpr> FloatAffine::MulInt(int64_t cst) {
+  if (cst == 0) return std::make_shared<IntConstant>(0);
+  if (cst == 1) return shared_from_this();
+  const double d = static_cast<double>(cst);
+  return LinearExpr::AffineFloat(expr_, coeff_ * d, offset_ * d);
+}
+
+std::shared_ptr<LinearExpr> FloatAffine::Neg() {
+  return LinearExpr::AffineFloat(expr_, -coeff_, -offset_);
 }
 
 IntAffine::IntAffine(std::shared_ptr<LinearExpr> expr, int64_t coeff,
@@ -939,6 +1198,17 @@ std::string NotBooleanVariable::DebugString() const {
 BoundedLinearExpression::BoundedLinearExpression(
     const std::shared_ptr<LinearExpr>& expr, const Domain& bounds)
     : bounds_(bounds) {
+  if (expr->kind() == LinearExpr::ExprKind::kIntWeightedSum) {
+    const auto* flat = static_cast<const IntWeightedSum*>(expr.get());
+    flat->Canonicalize();
+    ok_ = flat->ok();
+    if (ok_) {
+      vars_ = flat->vars();
+      coeffs_ = flat->coeffs();
+      offset_ = flat->offset();
+    }
+    return;
+  }
   IntExprVisitor lin;
   lin.AddToProcess(expr, 1);
   ok_ = lin.Process(&vars_, &coeffs_, &offset_);

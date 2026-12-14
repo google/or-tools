@@ -86,11 +86,10 @@ or_cc_library(
         "//ortools/util:fp_roundtrip_conv",
         "//ortools/util:sorted_interval_list",
         "@abseil-cpp//absl/container:btree",
-        "@abseil-cpp//absl/container:fixed_array",
         "@abseil-cpp//absl/hash",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings",
-        "@abseil-cpp//absl/types:span",
+        "@abseil-cpp//absl/synchronization",
     ],
 )
 

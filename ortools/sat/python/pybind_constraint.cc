@@ -261,6 +261,26 @@ void LinearExprToProto(const py::handle& arg, int64_t multiplier,
   proto->Clear();
   if (py::isinstance<LinearExpr>(arg)) {
     std::shared_ptr<LinearExpr> expr = arg.cast<std::shared_ptr<LinearExpr>>();
+    if (expr->kind() == LinearExpr::ExprKind::kIntWeightedSum) {
+      const auto* flat = static_cast<const IntWeightedSum*>(expr.get());
+      if (!flat->ok()) {
+        ThrowError(PyExc_ValueError,
+                   absl::StrCat("Failed to convert integer linear expression: ",
+                                expr->DebugString()));
+      }
+      const auto& vars = flat->vars();
+      const auto& coeffs = flat->coeffs();
+      proto->mutable_vars()->Reserve(vars.size());
+      for (const auto& var : vars) {
+        proto->add_vars(var->index());
+      }
+      proto->mutable_coeffs()->Reserve(coeffs.size());
+      for (const int64_t coeff : coeffs) {
+        proto->add_coeffs(coeff * multiplier);
+      }
+      proto->set_offset(flat->offset() * multiplier);
+      return;
+    }
     IntExprVisitor visitor;
     visitor.AddToProcess(expr, multiplier);
     std::vector<std::shared_ptr<IntVar>> vars;
@@ -564,13 +584,15 @@ std::shared_ptr<LinearExpr> RebuildFromLinearExpressionProto(
         std::make_shared<IntVar>(model_proto, proto.vars(0)), proto.coeffs(0),
         proto.offset());
   } else {
-    std::vector<std::shared_ptr<LinearExpr>> vars;
-    vars.reserve(proto.vars_size());
-    for (const int var : proto.vars()) {
-      vars.push_back(std::make_shared<IntVar>(model_proto, var));
+    auto result = std::make_shared<IntWeightedSum>();
+    result->Reserve(proto.vars_size());
+    result->AddIntInPlace(proto.offset());
+    for (int i = 0; i < proto.vars_size(); ++i) {
+      result->AddVarCoeffInPlace(
+          std::make_shared<IntVar>(model_proto, proto.vars(i)),
+          proto.coeffs(i));
     }
-    return std::make_shared<IntWeightedSum>(vars, proto.coeffs(),
-                                            proto.offset());
+    return result;
   }
 }
 

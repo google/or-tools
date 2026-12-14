@@ -21,18 +21,17 @@
 #include <vector>
 
 #include "absl/container/btree_map.h"
-#include "absl/container/fixed_array.h"
 #include "absl/log/check.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
-#include "absl/types/span.h"
+#include "absl/synchronization/mutex.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/util/sorted_interval_list.h"
 
 namespace operations_research::sat::python {
 
 class BoundedLinearExpression;
-class FlatFloatExpr;
+class FloatWeightedSum;
 class FloatExprVisitor;
 class LinearExpr;
 class IntExprVisitor;
@@ -77,7 +76,20 @@ class NotBooleanVariable;
  */
 class LinearExpr : public std::enable_shared_from_this<LinearExpr> {
  public:
+  enum class ExprKind : uint8_t {
+    kIntVar,
+    kNotBoolVar,
+    kIntConstant,
+    kFloatConstant,
+    kIntAffine,
+    kFloatAffine,
+    kIntWeightedSum,
+    kFloatWeightedSum,
+  };
+
   virtual ~LinearExpr() = default;
+  virtual ExprKind kind() const = 0;
+  virtual bool IsFloatType() const { return false; }
   virtual void VisitAsFloat(FloatExprVisitor& /*lin*/, double /*c*/) = 0;
   virtual bool VisitAsInt(IntExprVisitor& /*lin*/, int64_t /*c*/) = 0;
   bool IsInteger();
@@ -189,17 +201,55 @@ class FloatExprVisitor {
  * products of variables and coefficients plus an offset. It can be used to
  * cache complex expressions as parsing them is only done once.
  */
-class FlatFloatExpr : public LinearExpr {
+class FloatWeightedSum : public LinearExpr {
  public:
+  FloatWeightedSum() = default;
   /// Builds a flattened floating point linear expression from the given
   /// expression.
-  explicit FlatFloatExpr(const std::shared_ptr<LinearExpr>& expr);
+  explicit FloatWeightedSum(const std::shared_ptr<LinearExpr>& expr);
+  /// Builds a FloatWeightedSum directly from components (used when promoting a
+  /// IntWeightedSum or building from LinearExpr.sum()).
+  FloatWeightedSum(std::vector<std::shared_ptr<IntVar>> vars,
+                   std::vector<double> coeffs,
+                   std::vector<std::shared_ptr<LinearExpr>> unflattened_exprs,
+                   double offset, bool is_canonical);
+
+  ExprKind kind() const override { return ExprKind::kFloatWeightedSum; }
+  bool IsFloatType() const override { return true; }
+
   /// Returns the array of variables of the flattened expression.
-  const std::vector<std::shared_ptr<IntVar>>& vars() const { return vars_; }
+  const std::vector<std::shared_ptr<IntVar>>& vars() const {
+    Canonicalize();
+    return vars_;
+  }
   /// Returns the array of coefficients of the flattened expression.
-  const std::vector<double>& coeffs() const { return coeffs_; }
+  const std::vector<double>& coeffs() const {
+    Canonicalize();
+    return coeffs_;
+  }
   /// Returns the offset of the flattened expression.
-  double offset() const { return offset_; }
+  double offset() const {
+    Canonicalize();
+    return offset_;
+  }
+
+  /// Ensures vars_, coeffs_, and offset_ are in canonical form (sorted by var
+  /// index, deduplicated, no zero coefficients, and no unflattened sub-exprs).
+  void Canonicalize() const;
+
+  void Reserve(int capacity) {
+    vars_.reserve(capacity);
+    coeffs_.reserve(capacity);
+  }
+
+  // In-place modifications. Precondition: caller verified exclusive ownership
+  // (both C++ shared_ptr use_count == 1 and Python refcount).
+  std::shared_ptr<LinearExpr> AddInPlace(std::shared_ptr<LinearExpr> expr);
+  std::shared_ptr<LinearExpr> SubInPlace(std::shared_ptr<LinearExpr> expr);
+  std::shared_ptr<LinearExpr> AddIntInPlace(int64_t cst);
+  std::shared_ptr<LinearExpr> AddFloatInPlace(double cst);
+  void AddVarCoeffInPlace(std::shared_ptr<IntVar> var, double coeff);
+  void AddScaledExprInPlace(std::shared_ptr<LinearExpr> expr, double scale);
 
   void VisitAsFloat(FloatExprVisitor& lin, double c) override;
   std::string ToString() const override;
@@ -209,9 +259,12 @@ class FlatFloatExpr : public LinearExpr {
   }
 
  private:
-  std::vector<std::shared_ptr<IntVar>> vars_;
-  std::vector<double> coeffs_;
-  double offset_ = 0;
+  mutable absl::Mutex canonicalize_mutex_;
+  mutable bool is_canonical_ = true;
+  mutable std::vector<std::shared_ptr<IntVar>> vars_;
+  mutable std::vector<double> coeffs_;
+  mutable std::vector<std::shared_ptr<LinearExpr>> unflattened_exprs_;
+  mutable double offset_ = 0.0;
 };
 
 /// A visitor class to process an integer linear expression.
@@ -239,100 +292,59 @@ class IntExprVisitor {
  * products of variables and coefficients plus an offset. It can be used to
  * cache complex expressions as parsing them is only done once.
  */
-class FlatIntExpr : public LinearExpr {
- public:
-  /// Builds a flattened integer linear expression from the given
-  /// expression.
-  explicit FlatIntExpr(const std::shared_ptr<LinearExpr>& expr);
-  /// Returns the array of variables of the flattened expression.
-  const std::vector<std::shared_ptr<IntVar>>& vars() const { return vars_; }
-  /// Returns the array of coefficients of the flattened expression.
-  const std::vector<int64_t>& coeffs() const { return coeffs_; }
-  /// Returns the offset of the flattened expression.
-  int64_t offset() const { return offset_; }
-  /// Returns true if the expression is integer.
-  bool ok() const { return ok_; }
-
-  void VisitAsFloat(FloatExprVisitor& lin, double c) override {
-    for (int i = 0; i < vars_.size(); ++i) {
-      lin.AddVarCoeff(vars_[i], coeffs_[i] * c);
-    }
-    lin.AddConstant(offset_ * c);
-  }
-
-  bool VisitAsInt(IntExprVisitor& lin, int64_t c) override {
-    for (int i = 0; i < vars_.size(); ++i) {
-      lin.AddVarCoeff(vars_[i], coeffs_[i] * c);
-    }
-    lin.AddConstant(offset_ * c);
-    return true;
-  }
-
-  std::string ToString() const override;
-  std::string DebugString() const override;
-
- private:
-  std::vector<std::shared_ptr<IntVar>> vars_;
-  std::vector<int64_t> coeffs_;
-  int64_t offset_ = 0;
-  bool ok_ = true;
-};
-
-/**
- * A class to hold a sum of linear expressions, and optional integer and
- * double offsets.
- */
-class SumArray : public LinearExpr {
- public:
-  explicit SumArray(std::vector<std::shared_ptr<LinearExpr>> exprs,
-                    int64_t int_offset = 0, double double_offset = 0.0);
-  ~SumArray() override = default;
-
-  void VisitAsFloat(FloatExprVisitor& lin, double c) override;
-  bool VisitAsInt(IntExprVisitor& lin, int64_t c) override;
-  std::string ToString() const override;
-  std::string DebugString() const override;
-
-  std::shared_ptr<LinearExpr> AddInPlace(std::shared_ptr<LinearExpr> expr);
-  std::shared_ptr<LinearExpr> AddIntInPlace(int64_t cst);
-  std::shared_ptr<LinearExpr> AddFloatInPlace(double cst);
-  int num_exprs() const { return exprs_.size(); }
-  int64_t int_offset() const { return int_offset_; }
-  double double_offset() const { return double_offset_; }
-
- private:
-  std::vector<std::shared_ptr<LinearExpr>> exprs_;
-  int64_t int_offset_;
-  double double_offset_;
-};
-
-/// A class to hold a weighted sum of floating point linear expressions.
-class FloatWeightedSum : public LinearExpr {
- public:
-  FloatWeightedSum(absl::Span<const std::shared_ptr<LinearExpr>> exprs,
-                   absl::Span<const double> coeffs, double offset);
-  ~FloatWeightedSum() override = default;
-
-  void VisitAsFloat(FloatExprVisitor& lin, double c) override;
-  std::string ToString() const override;
-  std::string DebugString() const override;
-
-  bool VisitAsInt(IntExprVisitor& /*lin*/, int64_t /*c*/) override {
-    return false;
-  }
-
- private:
-  const absl::FixedArray<std::shared_ptr<LinearExpr>, 2> exprs_;
-  const absl::FixedArray<double, 2> coeffs_;
-  double offset_;
-};
-
-/// A class to hold a weighted sum of integer linear expressions.
 class IntWeightedSum : public LinearExpr {
  public:
-  IntWeightedSum(absl::Span<const std::shared_ptr<LinearExpr>> exprs,
-                 absl::Span<const int64_t> coeffs, int64_t offset);
-  ~IntWeightedSum() override = default;
+  IntWeightedSum() = default;
+  /// Builds a flattened integer linear expression from the given
+  /// expression.
+  explicit IntWeightedSum(const std::shared_ptr<LinearExpr>& expr);
+  /// Creates a sum `lhs + rhs` (returns FloatWeightedSum if either operand is a
+  /// float expression, otherwise IntWeightedSum) in O(1).
+  static std::shared_ptr<LinearExpr> CreateSum(std::shared_ptr<LinearExpr> lhs,
+                                               std::shared_ptr<LinearExpr> rhs);
+  /// Creates a difference `lhs - rhs` (returns FloatWeightedSum if either
+  /// operand is a float expression, otherwise IntWeightedSum) in O(1).
+  static std::shared_ptr<LinearExpr> CreateSub(std::shared_ptr<LinearExpr> lhs,
+                                               std::shared_ptr<LinearExpr> rhs);
+
+  ExprKind kind() const override { return ExprKind::kIntWeightedSum; }
+
+  /// Returns the array of variables of the flattened expression.
+  const std::vector<std::shared_ptr<IntVar>>& vars() const {
+    Canonicalize();
+    return vars_;
+  }
+  /// Returns the array of coefficients of the flattened expression.
+  const std::vector<int64_t>& coeffs() const {
+    Canonicalize();
+    return coeffs_;
+  }
+  /// Returns the offset of the flattened expression.
+  int64_t offset() const {
+    Canonicalize();
+    return offset_;
+  }
+  /// Returns true if the expression is integer.
+  bool ok() const { return Canonicalize(); }
+
+  /// Ensures vars_, coeffs_, and offset_ are in canonical form (sorted by var
+  /// index, deduplicated, no zero coefficients, and no unflattened sub-exprs).
+  /// Returns true if the expression is a valid integer linear expression.
+  bool Canonicalize() const;
+
+  void Reserve(int capacity) {
+    vars_.reserve(capacity);
+    coeffs_.reserve(capacity);
+  }
+
+  // In-place modifications. Precondition: caller verified exclusive ownership
+  // (both C++ shared_ptr use_count == 1 and Python refcount).
+  std::shared_ptr<LinearExpr> AddInPlace(std::shared_ptr<LinearExpr> expr);
+  std::shared_ptr<LinearExpr> SubInPlace(std::shared_ptr<LinearExpr> expr);
+  std::shared_ptr<LinearExpr> AddIntInPlace(int64_t cst);
+  std::shared_ptr<LinearExpr> AddFloatInPlace(double cst);
+  void AddVarCoeffInPlace(std::shared_ptr<IntVar> var, int64_t coeff);
+  void AddScaledExprInPlace(std::shared_ptr<LinearExpr> expr, int64_t scale);
 
   void VisitAsFloat(FloatExprVisitor& lin, double c) override;
   bool VisitAsInt(IntExprVisitor& lin, int64_t c) override;
@@ -341,9 +353,15 @@ class IntWeightedSum : public LinearExpr {
   std::string DebugString() const override;
 
  private:
-  const absl::FixedArray<std::shared_ptr<LinearExpr>, 2> exprs_;
-  const absl::FixedArray<int64_t, 2> coeffs_;
-  int64_t offset_;
+  std::shared_ptr<FloatWeightedSum> PromoteToFloatInPlace(double extra_offset);
+
+  mutable absl::Mutex canonicalize_mutex_;
+  mutable bool is_canonical_ = true;
+  mutable std::vector<std::shared_ptr<IntVar>> vars_;
+  mutable std::vector<int64_t> coeffs_;
+  mutable std::vector<std::shared_ptr<LinearExpr>> unflattened_exprs_;
+  mutable int64_t offset_ = 0;
+  mutable bool ok_ = true;
 };
 
 /// A class to hold linear_expr * a = b (a and b are floating point numbers).
@@ -352,6 +370,8 @@ class FloatAffine : public LinearExpr {
   FloatAffine(std::shared_ptr<LinearExpr> expr, double coeff, double offset);
   ~FloatAffine() override = default;
 
+  ExprKind kind() const override { return ExprKind::kFloatAffine; }
+  bool IsFloatType() const override { return true; }
   void VisitAsFloat(FloatExprVisitor& lin, double c) override;
   bool VisitAsInt(IntExprVisitor& /*lin*/, int64_t /*c*/) override {
     return false;
@@ -362,6 +382,12 @@ class FloatAffine : public LinearExpr {
   std::shared_ptr<LinearExpr> expression() const { return expr_; }
   double coefficient() const { return coeff_; }
   double offset() const { return offset_; }
+
+  std::shared_ptr<LinearExpr> AddInt(int64_t cst) override;
+  std::shared_ptr<LinearExpr> SubInt(int64_t cst) override;
+  std::shared_ptr<LinearExpr> RSubInt(int64_t cst) override;
+  std::shared_ptr<LinearExpr> MulInt(int64_t cst) override;
+  std::shared_ptr<LinearExpr> Neg() override;
 
  private:
   std::shared_ptr<LinearExpr> expr_;
@@ -375,6 +401,7 @@ class IntAffine : public LinearExpr {
   IntAffine(std::shared_ptr<LinearExpr> expr, int64_t coeff, int64_t offset);
   ~IntAffine() override = default;
 
+  ExprKind kind() const override { return ExprKind::kIntAffine; }
   bool VisitAsInt(IntExprVisitor& lin, int64_t c) override;
   void VisitAsFloat(FloatExprVisitor& lin, double c) override;
 
@@ -406,6 +433,10 @@ class FloatConstant : public LinearExpr {
   explicit FloatConstant(double value) : value_(value) {}
   ~FloatConstant() override = default;
 
+  ExprKind kind() const override { return ExprKind::kFloatConstant; }
+  bool IsFloatType() const override { return true; }
+  double value() const { return value_; }
+
   void VisitAsFloat(FloatExprVisitor& lin, double c) override;
   bool VisitAsInt(IntExprVisitor& /*lin*/, int64_t /*c*/) override {
     return false;
@@ -422,6 +453,9 @@ class IntConstant : public LinearExpr {
  public:
   explicit IntConstant(int64_t value) : value_(value) {}
   ~IntConstant() override = default;
+
+  ExprKind kind() const override { return ExprKind::kIntConstant; }
+  int64_t value() const { return value_; }
 
   void VisitAsFloat(FloatExprVisitor& lin, double c) override {
     lin.AddConstant(value_ * c);
@@ -519,6 +553,8 @@ class IntVar : public Literal {
 
   ~IntVar() override = default;
 
+  ExprKind kind() const override { return ExprKind::kIntVar; }
+
   /// Returns the index of the variable in the model.
   int index() const override { return index_; }
 
@@ -586,6 +622,10 @@ class NotBooleanVariable : public Literal {
                               int var_index)
       : model_proto_(model_proto), var_index_(var_index) {}
   ~NotBooleanVariable() override = default;
+
+  ExprKind kind() const override { return ExprKind::kNotBoolVar; }
+  int var_index() const { return var_index_; }
+  std::shared_ptr<CpModelProto> model_proto() const { return model_proto_; }
 
   /// Returns the index of the current literal.
   int index() const override;
