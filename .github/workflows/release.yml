@@ -360,7 +360,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [amd64] # arm64
+        platform: [
+          { runner: "ubuntu-latest",    arch: "amd64" },
+          { runner: "ubuntu-24.04-arm", arch: "arm64" },
+        ]
         distro: [manylinux, musllinux]
         python: [
           310,
@@ -370,18 +373,18 @@ jobs:
           314,
           315,
         ]
-    name: Python(${{matrix.arch}}•${{matrix.distro}}•cp${{matrix.python}})
-    runs-on: ubuntu-latest
+    name: Python(${{matrix.platform.arch}}•${{matrix.distro}}•cp${{matrix.python}})
+    runs-on: ${{matrix.platform.runner}}
     steps:
     - uses: actions/checkout@v7
     - name: Build Whl
       run: >
         make --directory=tools/docker
-        python_${{matrix.arch}}_${{matrix.distro}}_cp${{matrix.python}}_build
+        python_${{matrix.platform.arch}}_${{matrix.distro}}_cp${{matrix.python}}_build
     - name: Export Whl
       run: >
         make --directory=tools/docker
-        python_${{matrix.arch}}_${{matrix.distro}}_cp${{matrix.python}}_export
+        python_${{matrix.platform.arch}}_${{matrix.distro}}_cp${{matrix.python}}_export
     - name: Check Export dir
       run: ls -R tools/docker/export
     - name: Upload Tarball Artifact
