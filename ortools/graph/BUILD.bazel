@@ -960,7 +960,7 @@ or_cc_test(
         ":flow_problem_cc_proto",
         ":max_flow",
         "//ortools/base:gmock_main",
-        "//ortools/base:path",
+        "//ortools/util:data_path_resolver",
         "//ortools/util:file_util",
         "@abseil-cpp//absl/log:check",
         "@protobuf",
