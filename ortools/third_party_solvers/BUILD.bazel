@@ -23,6 +23,7 @@ or_cc_library(
         "//conditions:default": [],
     }),
     deps = [
+        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings:string_view",
     ],

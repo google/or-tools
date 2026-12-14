@@ -16,7 +16,9 @@
 
 #include <functional>
 #include <string>
+#include <utility>
 
+#include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/strings/string_view.h"
 
@@ -99,19 +101,27 @@ class DynamicLibrary {
 
   template <typename Ret, typename... Args>
   struct TypeParser<Ret(Args...)> {
+    struct UncheckedCallable {
+      Ret (*fn)(Args...);
+
+      ABSL_ATTRIBUTE_NO_SANITIZE_CFI Ret operator()(Args... args) const {
+        return fn(std::forward<Args>(args)...);
+      }
+    };
+
 #if defined(_MSC_VER) || defined(__MINGW32__) || defined(__MINGW64__)
     // Windows: take a FARPROC as argument.
     static std::function<Ret(Args...)> CreateFunction(
         const FARPROC function_address) {
-      return std::function<Ret(Args...)>(
-          reinterpret_cast<Ret (*)(Args...)>(function_address));
+      return UncheckedCallable{
+          reinterpret_cast<Ret (*)(Args...)>(function_address)};
     }
 #else
     // Not Windows: take a void* as argument.
     static std::function<Ret(Args...)> CreateFunction(
         const void* function_address) {
-      return std::function<Ret(Args...)>(reinterpret_cast<Ret (*)(Args...)>(
-          const_cast<void*>(function_address)));
+      return UncheckedCallable{reinterpret_cast<Ret (*)(Args...)>(
+          const_cast<void*>(function_address))};
     }
 #endif
   };
