@@ -339,6 +339,28 @@ TEST(GetBestScalingOfDoublesToInt64Test, MaxSum) {
               WithinAbsoluteOrRelativeTolerances(error, 1e-10, 1e-10));
 }
 
+TEST(GetBestScalingOfDoublesToInt64Test, MaxSumAboveDoubleExactInt) {
+  constexpr int64_t kMaxLimit = std::numeric_limits<int64_t>::max() / 2;
+  double scale = 0.0;
+  double error = 0.0;
+
+  // static_cast<double>(kMaxLimit) rounds up to 2^62; make sure scaling stays
+  // <= kMaxLimit (2^62 - 1) instead of picking 2^62.
+  GetBestScalingOfDoublesToInt64({1.0}, kMaxLimit, &scale, &error);
+  EXPECT_EQ(scale, std::ldexp(1.0, 61));
+  EXPECT_EQ(error, 0.0);
+
+  // 1.5 * 2^61 = 3 * 2^60 <= kMaxLimit.
+  GetBestScalingOfDoublesToInt64({1.5}, kMaxLimit, &scale, &error);
+  EXPECT_EQ(scale, std::ldexp(1.0, 61));
+  EXPECT_EQ(error, 0.0);
+
+  // The bounded overload also caps individual scaled coefficients to <= 2^53.
+  const double bounded_scale = GetBestScalingOfDoublesToInt64(
+      /*input=*/{1.0}, /*lb=*/{0.0}, /*ub=*/{1.0}, kMaxLimit);
+  EXPECT_EQ(bounded_scale, std::ldexp(1.0, 53));
+}
+
 void CheckNoError(absl::Span<const double> input, double scale) {
   for (double x : input) {
     EXPECT_EQ(std::round(x * scale) / scale, x);

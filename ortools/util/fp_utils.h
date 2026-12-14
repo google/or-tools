@@ -230,8 +230,11 @@ void GetBestScalingOfDoublesToInt64(absl::Span<const double> input,
 // Returns the scaling factor like above replacing condition b with:
 //  b1.  The sum over i of min(0, round(factor * c[i] * x[i])) >= -max_sum
 //  b2.  The sum over i of max(0, round(factor * c[i] * x[i])) <= max_sum,
+//  b3.  For all i, |round(factor * c[i])| <= min(max_sum, 2^53) so every
+//       scaled integer coefficient converts losslessly to double,
 // for any possible values of the x[i] such that x[i] is in [lb[i], ub[i]]. Note
-// that b above is equivalent to take lb[i] = -1 and ub[i] = 1 for each i.
+// that b above is equivalent to take lb[i] = -1 and ub[i] = 1 for each i
+// (without the 2^53 coefficient cap).
 double GetBestScalingOfDoublesToInt64(absl::Span<const double> input,
                                       absl::Span<const double> lb,
                                       absl::Span<const double> ub,
