@@ -66,10 +66,12 @@ CpModelProto = cmh.CpModelProto
 CpSolverResponse = cmh.CpSolverResponse
 CpSolverStatus = cmh.CpSolverStatus
 Domain = sorted_interval_list.Domain
-FlatFloatExpr = cmh.FlatFloatExpr
-FlatIntExpr = cmh.FlatIntExpr
+FlatFloatExpr = cmh.FloatWeightedSum
+FlatIntExpr = cmh.IntWeightedSum
+FloatWeightedSum = cmh.FloatWeightedSum
 IntervalVar = cmh.IntervalVar
 IntVar = cmh.IntVar
+IntWeightedSum = cmh.IntWeightedSum
 LinearExpr = cmh.LinearExpr
 NotBooleanVariable = cmh.NotBooleanVariable
 SatParameters = cmh.SatParameters
@@ -1573,7 +1575,7 @@ class CpModel(cmh.CpBaseModel):
             self.model_proto.objective.scaling_factor = 1.0
         elif isinstance(obj, LinearExpr):
             if obj.is_integer():
-                int_obj = cmh.FlatIntExpr(obj)
+                int_obj = cmh.IntWeightedSum(obj)
                 for var in int_obj.vars:
                     self.model_proto.objective.vars.append(var.index)
                 if maximize:
@@ -1586,7 +1588,7 @@ class CpModel(cmh.CpBaseModel):
                     self.model_proto.objective.offset = int_obj.offset
                     self.model_proto.objective.coeffs.extend(int_obj.coeffs)
             else:
-                float_obj = cmh.FlatFloatExpr(obj)
+                float_obj = cmh.FloatWeightedSum(obj)
                 for var in float_obj.vars:
                     self.model_proto.floating_point_objective.vars.append(var.index)
                 self.model_proto.floating_point_objective.coeffs.extend(

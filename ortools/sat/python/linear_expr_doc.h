@@ -77,86 +77,25 @@ static const char *mkd_doc_operations_research_sat_python_BoundedLinearExpressio
 
 static const char *mkd_doc_operations_research_sat_python_BoundedLinearExpression_vars_2 = R"doc()doc";
 
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr =
-R"doc(A flattened and optimized floating point linear expression.
-
-It flattens the linear expression passed to the constructor to a sum
-of products of variables and coefficients plus an offset. It can be
-used to cache complex expressions as parsing them is only done once.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr_2 =
-R"doc(A flattened and optimized floating point linear expression.
-
-It flattens the linear expression passed to the constructor to a sum
-of products of variables and coefficients plus an offset. It can be
-used to cache complex expressions as parsing them is only done once.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr_DebugString = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr_FlatFloatExpr =
-R"doc(Builds a flattened floating point linear expression from the given
-expression.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr_ToString = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr_VisitAsFloat = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr_VisitAsInt = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr_coeffs = R"doc(Returns the array of coefficients of the flattened expression.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr_coeffs_2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr_offset = R"doc(Returns the offset of the flattened expression.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr_offset_2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr_vars = R"doc(Returns the array of variables of the flattened expression.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatFloatExpr_vars_2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr =
-R"doc(A flattened and optimized integer linear expression.
-
-It flattens the linear expression passed to the constructor to a sum
-of products of variables and coefficients plus an offset. It can be
-used to cache complex expressions as parsing them is only done once.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_DebugString = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_FlatIntExpr =
-R"doc(Builds a flattened integer linear expression from the given
-expression.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_ToString = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_VisitAsFloat = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_VisitAsInt = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_coeffs = R"doc(Returns the array of coefficients of the flattened expression.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_coeffs_2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_offset = R"doc(Returns the offset of the flattened expression.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_offset_2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_ok = R"doc(Returns true if the expression is integer.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_ok_2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_vars = R"doc(Returns the array of variables of the flattened expression.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_FlatIntExpr_vars_2 = R"doc()doc";
-
 static const char *mkd_doc_operations_research_sat_python_FloatAffine =
 R"doc(A class to hold linear_expr * a = b (a and b are floating point
 numbers).)doc";
 
+static const char *mkd_doc_operations_research_sat_python_FloatAffine_AddInt = R"doc()doc";
+
 static const char *mkd_doc_operations_research_sat_python_FloatAffine_DebugString = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_FloatAffine_FloatAffine = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatAffine_IsFloatType = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatAffine_MulInt = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatAffine_Neg = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatAffine_RSubInt = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatAffine_SubInt = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_FloatAffine_ToString = R"doc()doc";
 
@@ -172,6 +111,8 @@ static const char *mkd_doc_operations_research_sat_python_FloatAffine_expr = R"d
 
 static const char *mkd_doc_operations_research_sat_python_FloatAffine_expression = R"doc()doc";
 
+static const char *mkd_doc_operations_research_sat_python_FloatAffine_kind = R"doc()doc";
+
 static const char *mkd_doc_operations_research_sat_python_FloatAffine_offset = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_FloatAffine_offset_2 = R"doc()doc";
@@ -182,13 +123,19 @@ static const char *mkd_doc_operations_research_sat_python_FloatConstant_DebugStr
 
 static const char *mkd_doc_operations_research_sat_python_FloatConstant_FloatConstant = R"doc()doc";
 
+static const char *mkd_doc_operations_research_sat_python_FloatConstant_IsFloatType = R"doc()doc";
+
 static const char *mkd_doc_operations_research_sat_python_FloatConstant_ToString = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_FloatConstant_VisitAsFloat = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_FloatConstant_VisitAsInt = R"doc()doc";
 
+static const char *mkd_doc_operations_research_sat_python_FloatConstant_kind = R"doc()doc";
+
 static const char *mkd_doc_operations_research_sat_python_FloatConstant_value = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatConstant_value_2 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_FloatExprVisitor = R"doc(A visitor class to process a floating point linear expression.)doc";
 
@@ -212,11 +159,52 @@ static const char *mkd_doc_operations_research_sat_python_FloatExprVisitor_offse
 
 static const char *mkd_doc_operations_research_sat_python_FloatExprVisitor_to_process = R"doc()doc";
 
-static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum = R"doc(A class to hold a weighted sum of floating point linear expressions.)doc";
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum =
+R"doc(A flattened and optimized floating point linear expression.
+
+It flattens the linear expression passed to the constructor to a sum
+of products of variables and coefficients plus an offset. It can be
+used to cache complex expressions as parsing them is only done once.)doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_2 =
+R"doc(A flattened and optimized floating point linear expression.
+
+It flattens the linear expression passed to the constructor to a sum
+of products of variables and coefficients plus an offset. It can be
+used to cache complex expressions as parsing them is only done once.)doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_AddFloatInPlace = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_AddInPlace = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_AddIntInPlace = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_AddScaledExprInPlace = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_AddVarCoeffInPlace = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_Canonicalize =
+R"doc(Ensures vars_, coeffs_, and offset_ are in canonical form (sorted by
+var index, deduplicated, no zero coefficients, and no unflattened sub-
+exprs).)doc";
 
 static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_DebugString = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_FloatWeightedSum = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_FloatWeightedSum_2 =
+R"doc(Builds a flattened floating point linear expression from the given
+expression.)doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_FloatWeightedSum_3 =
+R"doc(Builds a FloatWeightedSum directly from components (used when
+promoting a IntWeightedSum or building from LinearExpr.sum()).)doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_IsFloatType = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_Reserve = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_SubInPlace = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_ToString = R"doc()doc";
 
@@ -224,11 +212,25 @@ static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_Visit
 
 static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_VisitAsInt = R"doc()doc";
 
-static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_coeffs = R"doc()doc";
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_canonicalize_mutex = R"doc()doc";
 
-static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_exprs = R"doc()doc";
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_coeffs = R"doc(Returns the array of coefficients of the flattened expression.)doc";
 
-static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_offset = R"doc()doc";
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_coeffs_2 = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_is_canonical = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_kind = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_offset = R"doc(Returns the offset of the flattened expression.)doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_offset_2 = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_unflattened_exprs = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_vars = R"doc(Returns the array of variables of the flattened expression.)doc";
+
+static const char *mkd_doc_operations_research_sat_python_FloatWeightedSum_vars_2 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_IntAffine = R"doc(A class to hold linear_expr * a = b (a and b are integers).)doc";
 
@@ -260,6 +262,8 @@ static const char *mkd_doc_operations_research_sat_python_IntAffine_expr = R"doc
 
 static const char *mkd_doc_operations_research_sat_python_IntAffine_expression = R"doc(Returns the linear expression.)doc";
 
+static const char *mkd_doc_operations_research_sat_python_IntAffine_kind = R"doc()doc";
+
 static const char *mkd_doc_operations_research_sat_python_IntAffine_offset = R"doc(Returns the offset.)doc";
 
 static const char *mkd_doc_operations_research_sat_python_IntAffine_offset_2 = R"doc()doc";
@@ -276,7 +280,11 @@ static const char *mkd_doc_operations_research_sat_python_IntConstant_VisitAsFlo
 
 static const char *mkd_doc_operations_research_sat_python_IntConstant_VisitAsInt = R"doc()doc";
 
+static const char *mkd_doc_operations_research_sat_python_IntConstant_kind = R"doc()doc";
+
 static const char *mkd_doc_operations_research_sat_python_IntConstant_value = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntConstant_value_2 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_IntExprVisitor = R"doc(A visitor class to process an integer linear expression.)doc";
 
@@ -358,6 +366,8 @@ static const char *mkd_doc_operations_research_sat_python_IntVar_is_boolean = R"
 
 static const char *mkd_doc_operations_research_sat_python_IntVar_is_fixed = R"doc(Returns true if the variable is fixed.)doc";
 
+static const char *mkd_doc_operations_research_sat_python_IntVar_kind = R"doc()doc";
+
 static const char *mkd_doc_operations_research_sat_python_IntVar_model_proto = R"doc(Returns the model proto.)doc";
 
 static const char *mkd_doc_operations_research_sat_python_IntVar_model_proto_2 = R"doc()doc";
@@ -370,11 +380,50 @@ static const char *mkd_doc_operations_research_sat_python_IntVar_operator_lt = R
 
 static const char *mkd_doc_operations_research_sat_python_IntVar_proto = R"doc(Returns the proto of the variable.)doc";
 
-static const char *mkd_doc_operations_research_sat_python_IntWeightedSum = R"doc(A class to hold a weighted sum of integer linear expressions.)doc";
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum =
+R"doc(A flattened and optimized integer linear expression.
+
+It flattens the linear expression passed to the constructor to a sum
+of products of variables and coefficients plus an offset. It can be
+used to cache complex expressions as parsing them is only done once.)doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_AddFloatInPlace = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_AddInPlace = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_AddIntInPlace = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_AddScaledExprInPlace = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_AddVarCoeffInPlace = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_Canonicalize =
+R"doc(Ensures vars_, coeffs_, and offset_ are in canonical form (sorted by
+var index, deduplicated, no zero coefficients, and no unflattened sub-
+exprs). Returns true if the expression is a valid integer linear
+expression.)doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_CreateSub =
+R"doc(Creates a difference `lhs - rhs` (returns FloatWeightedSum if either
+operand is a float expression, otherwise IntWeightedSum) in O(1).)doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_CreateSum =
+R"doc(Creates a sum `lhs + rhs` (returns FloatWeightedSum if either operand
+is a float expression, otherwise IntWeightedSum) in O(1).)doc";
 
 static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_DebugString = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_IntWeightedSum = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_IntWeightedSum_2 =
+R"doc(Builds a flattened integer linear expression from the given
+expression.)doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_PromoteToFloatInPlace = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_Reserve = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_SubInPlace = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_ToString = R"doc()doc";
 
@@ -382,11 +431,29 @@ static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_VisitAs
 
 static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_VisitAsInt = R"doc()doc";
 
-static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_coeffs = R"doc()doc";
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_canonicalize_mutex = R"doc()doc";
 
-static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_exprs = R"doc()doc";
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_coeffs = R"doc(Returns the array of coefficients of the flattened expression.)doc";
 
-static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_offset = R"doc()doc";
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_coeffs_2 = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_is_canonical = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_kind = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_offset = R"doc(Returns the offset of the flattened expression.)doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_offset_2 = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_ok = R"doc(Returns true if the expression is integer.)doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_ok_2 = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_unflattened_exprs = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_vars = R"doc(Returns the array of variables of the flattened expression.)doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntWeightedSum_vars_2 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_LinearExpr =
 R"doc(A class to hold an integer or floating point linear expression.
@@ -519,6 +586,24 @@ static const char *mkd_doc_operations_research_sat_python_LinearExpr_Eq = R"doc(
 
 static const char *mkd_doc_operations_research_sat_python_LinearExpr_EqCst = R"doc(Returns (this) == (rhs).)doc";
 
+static const char *mkd_doc_operations_research_sat_python_LinearExpr_ExprKind = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_LinearExpr_ExprKind_kFloatAffine = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_LinearExpr_ExprKind_kFloatConstant = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_LinearExpr_ExprKind_kFloatWeightedSum = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_LinearExpr_ExprKind_kIntAffine = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_LinearExpr_ExprKind_kIntConstant = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_LinearExpr_ExprKind_kIntVar = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_LinearExpr_ExprKind_kIntWeightedSum = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_LinearExpr_ExprKind_kNotBoolVar = R"doc()doc";
+
 static const char *mkd_doc_operations_research_sat_python_LinearExpr_Ge = R"doc(Returns (this) >= (rhs).)doc";
 
 static const char *mkd_doc_operations_research_sat_python_LinearExpr_GeCst = R"doc(Returns (this) >= (rhs).)doc";
@@ -526,6 +611,8 @@ static const char *mkd_doc_operations_research_sat_python_LinearExpr_GeCst = R"d
 static const char *mkd_doc_operations_research_sat_python_LinearExpr_Gt = R"doc(Returns (this) > (rhs).)doc";
 
 static const char *mkd_doc_operations_research_sat_python_LinearExpr_GtCst = R"doc(Returns (this) > (rhs).)doc";
+
+static const char *mkd_doc_operations_research_sat_python_LinearExpr_IsFloatType = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_LinearExpr_IsInteger = R"doc()doc";
 
@@ -568,6 +655,8 @@ static const char *mkd_doc_operations_research_sat_python_LinearExpr_ToString = 
 static const char *mkd_doc_operations_research_sat_python_LinearExpr_VisitAsFloat = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_LinearExpr_VisitAsInt = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_LinearExpr_kind = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_Literal =
 R"doc(A class to hold a Boolean literal.
@@ -630,7 +719,11 @@ static const char *mkd_doc_operations_research_sat_python_NotBooleanVariable_Vis
 
 static const char *mkd_doc_operations_research_sat_python_NotBooleanVariable_index = R"doc(Returns the index of the current literal.)doc";
 
+static const char *mkd_doc_operations_research_sat_python_NotBooleanVariable_kind = R"doc()doc";
+
 static const char *mkd_doc_operations_research_sat_python_NotBooleanVariable_model_proto = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_NotBooleanVariable_model_proto_2 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_NotBooleanVariable_negated =
 R"doc(Returns the negation of the current literal, that is the original
@@ -638,37 +731,7 @@ Boolean variable.)doc";
 
 static const char *mkd_doc_operations_research_sat_python_NotBooleanVariable_var_index = R"doc()doc";
 
-static const char *mkd_doc_operations_research_sat_python_SumArray =
-R"doc(A class to hold a sum of linear expressions, and optional integer and
-double offsets.)doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_AddFloatInPlace = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_AddInPlace = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_AddIntInPlace = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_DebugString = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_SumArray = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_ToString = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_VisitAsFloat = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_VisitAsInt = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_double_offset = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_double_offset_2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_exprs = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_int_offset = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_int_offset_2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_sat_python_SumArray_num_exprs = R"doc()doc";
+static const char *mkd_doc_operations_research_sat_python_NotBooleanVariable_var_index_2 = R"doc()doc";
 
 #if defined(__GNUG__)
 #pragma GCC diagnostic pop

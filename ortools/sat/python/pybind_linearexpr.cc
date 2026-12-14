@@ -101,6 +101,7 @@ std::shared_ptr<LinearExpr> SumArguments(const py::args& expressions) {
     ProcessExprArg(
         arg,
         [&](std::shared_ptr<LinearExpr> expr) {
+          if (expr->IsFloatType()) has_floats = true;
           linear_exprs.push_back(std::move(expr));
         },
         [&](int64_t value) { int_offset += value; },
@@ -153,9 +154,21 @@ std::shared_ptr<LinearExpr> SumArguments(const py::args& expressions) {
     }
   } else {
     if (has_floats) {
-      return std::make_shared<SumArray>(linear_exprs, 0, float_offset);
+      auto result = std::make_shared<FloatWeightedSum>();
+      result->Reserve(linear_exprs.size());
+      result->AddFloatInPlace(float_offset);
+      for (auto& expr : linear_exprs) {
+        result->AddInPlace(std::move(expr));
+      }
+      return result;
     } else {
-      return std::make_shared<SumArray>(linear_exprs, int_offset, 0.0);
+      auto result = std::make_shared<IntWeightedSum>();
+      result->Reserve(linear_exprs.size());
+      result->AddIntInPlace(int_offset);
+      for (auto& expr : linear_exprs) {
+        result->AddInPlace(std::move(expr));
+      }
+      return result;
     }
   }
 }
@@ -291,7 +304,12 @@ std::shared_ptr<LinearExpr> WeightedSumArguments(
     // --- Parse Expression ---
     const py::handle expr_obj = expressions[i];
     if (py::isinstance<LinearExpr>(expr_obj)) {
-      linear_exprs.push_back(expr_obj.cast<std::shared_ptr<LinearExpr>>());
+      std::shared_ptr<LinearExpr> expr =
+          expr_obj.cast<std::shared_ptr<LinearExpr>>();
+      if (expr->IsFloatType()) {
+        has_floats = true;
+      }
+      linear_exprs.push_back(std::move(expr));
       if (c_is_float) {
         float_coeffs.push_back(c_float);
       } else {
@@ -361,11 +379,22 @@ std::shared_ptr<LinearExpr> WeightedSumArguments(
     }
   } else {
     if (has_floats) {
-      return std::make_shared<FloatWeightedSum>(linear_exprs, float_coeffs,
-                                                float_offset);
+      auto result = std::make_shared<FloatWeightedSum>();
+      result->Reserve(linear_exprs.size());
+      result->AddFloatInPlace(float_offset);
+      for (int i = 0; i < linear_exprs.size(); ++i) {
+        result->AddScaledExprInPlace(std::move(linear_exprs[i]),
+                                     float_coeffs[i]);
+      }
+      return result;
     } else {
-      return std::make_shared<IntWeightedSum>(linear_exprs, int_coeffs,
-                                              int_offset);
+      auto result = std::make_shared<IntWeightedSum>();
+      result->Reserve(linear_exprs.size());
+      result->AddIntInPlace(int_offset);
+      for (int i = 0; i < linear_exprs.size(); ++i) {
+        result->AddScaledExprInPlace(std::move(linear_exprs[i]), int_coeffs[i]);
+      }
+      return result;
     }
   }
 }
@@ -488,6 +517,165 @@ py::object ReturnExpr(py::handle self, const LinearExpr& expr,
     return py::reinterpret_borrow<py::object>(self);
   }
   return py::cast(result);
+}
+
+template <typename ExprType, typename PyClass>
+void BindInPlaceArithmetic(PyClass& cls) {
+  cls.def(
+         "__add__",
+         [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+           auto& expr = self.cast<ExprType&>();
+           auto result = IsFree(self, expr) ? expr.AddInPlace(std::move(other))
+                                            : expr.Add(std::move(other));
+           return ReturnExpr(self, expr, std::move(result));
+         },
+         py::arg("other").none(false),
+         DOC(operations_research, sat, python, LinearExpr, Add))
+      .def(
+          "__add__",
+          [](py::handle self, int64_t cst) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result =
+                IsFree(self, expr) ? expr.AddIntInPlace(cst) : expr.AddInt(cst);
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("cst"),
+          DOC(operations_research, sat, python, LinearExpr, AddInt))
+      .def(
+          "__add__",
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result = IsFree(self, expr) ? expr.AddFloatInPlace(cst)
+                                             : expr.AddFloat(cst);
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("cst"),
+          DOC(operations_research, sat, python, LinearExpr, AddFloat))
+      .def(
+          "__radd__",
+          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result = IsFree(self, expr) ? expr.AddInPlace(std::move(other))
+                                             : expr.Add(std::move(other));
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("other").none(false),
+          DOC(operations_research, sat, python, LinearExpr, Add))
+      .def(
+          "__radd__",
+          [](py::handle self, int64_t cst) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result =
+                IsFree(self, expr) ? expr.AddIntInPlace(cst) : expr.AddInt(cst);
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("cst"),
+          DOC(operations_research, sat, python, LinearExpr, AddInt))
+      .def(
+          "__radd__",
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result = IsFree(self, expr) ? expr.AddFloatInPlace(cst)
+                                             : expr.AddFloat(cst);
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("cst"),
+          DOC(operations_research, sat, python, LinearExpr, AddFloat))
+      .def(
+          "__iadd__",
+          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.AddInPlace(std::move(other))
+                              : expr.Add(std::move(other));
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("other").none(false),
+          DOC(operations_research, sat, python, LinearExpr, Add))
+      .def(
+          "__iadd__",
+          [](py::handle self, int64_t cst) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result = IsFreeForInPlace(self, expr) ? expr.AddIntInPlace(cst)
+                                                       : expr.AddInt(cst);
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("cst"),
+          DOC(operations_research, sat, python, LinearExpr, AddInt))
+      .def(
+          "__iadd__",
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.AddFloatInPlace(cst)
+                              : expr.AddFloat(cst);
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("cst"),
+          DOC(operations_research, sat, python, LinearExpr, AddFloat))
+      .def(
+          "__sub__",
+          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result = IsFree(self, expr) ? expr.SubInPlace(std::move(other))
+                                             : expr.Sub(std::move(other));
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("other").none(false),
+          DOC(operations_research, sat, python, LinearExpr, Sub))
+      .def(
+          "__sub__",
+          [](py::handle self, int64_t cst) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result = IsFree(self, expr) ? expr.AddIntInPlace(-cst)
+                                             : expr.SubInt(cst);
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("cst"),
+          DOC(operations_research, sat, python, LinearExpr, SubInt))
+      .def(
+          "__sub__",
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result = IsFree(self, expr) ? expr.AddFloatInPlace(-cst)
+                                             : expr.SubFloat(cst);
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("cst"),
+          DOC(operations_research, sat, python, LinearExpr, SubFloat))
+      .def(
+          "__isub__",
+          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.SubInPlace(std::move(other))
+                              : expr.Sub(std::move(other));
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("other").none(false),
+          DOC(operations_research, sat, python, LinearExpr, Sub))
+      .def(
+          "__isub__",
+          [](py::handle self, int64_t cst) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.AddIntInPlace(-cst)
+                              : expr.SubInt(cst);
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("cst"),
+          DOC(operations_research, sat, python, LinearExpr, SubInt))
+      .def(
+          "__isub__",
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<ExprType&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.AddFloatInPlace(-cst)
+                              : expr.SubFloat(cst);
+            return ReturnExpr(self, expr, std::move(result));
+          },
+          py::arg("cst"),
+          DOC(operations_research, sat, python, LinearExpr, SubFloat));
 }
 
 }  // namespace
@@ -749,174 +937,17 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
       });
 
   // Expose Internal classes, mostly for testing.
-  py::class_<FlatFloatExpr, std::shared_ptr<FlatFloatExpr>, LinearExpr>(
-      m, "FlatFloatExpr", DOC(operations_research, sat, python, FlatFloatExpr))
-      .def(py::init<std::shared_ptr<LinearExpr>>())
-      .def_property_readonly("vars", &FlatFloatExpr::vars)
-      .def_property_readonly("coeffs", &FlatFloatExpr::coeffs)
-      .def_property_readonly("offset", &FlatFloatExpr::offset);
-
-  py::class_<SumArray, std::shared_ptr<SumArray>, LinearExpr>(
-      m, "SumArray", DOC(operations_research, sat, python, SumArray))
-      .def(
-          py::init<std::vector<std::shared_ptr<LinearExpr>>, int64_t, double>())
-      .def(
-          "__add__",
-          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFree(self, expr) ? expr.AddInPlace(std::move(other))
-                                             : expr.Add(std::move(other));
-            return ReturnExpr(self, expr, result);
-          },
-          py::arg("other").none(false),
-          DOC(operations_research, sat, python, LinearExpr, Add))
-      .def(
-          "__add__",
-          [](py::handle self, int64_t cst) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result =
-                IsFree(self, expr) ? expr.AddIntInPlace(cst) : expr.AddInt(cst);
-            return ReturnExpr(self, expr, result);
-          },
-          DOC(operations_research, sat, python, LinearExpr, AddInt))
-      .def(
-          "__add__",
-          [](py::handle self, double cst) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFree(self, expr) ? expr.AddFloatInPlace(cst)
-                                             : expr.AddFloat(cst);
-            return ReturnExpr(self, expr, result);
-          },
-          py::arg("other").none(false),
-          DOC(operations_research, sat, python, LinearExpr, AddFloat))
-      .def(
-          "__radd__",
-          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFree(self, expr) ? expr.AddInPlace(std::move(other))
-                                             : expr.Add(std::move(other));
-            return ReturnExpr(self, expr, result);
-          },
-          py::arg("other").none(false),
-          DOC(operations_research, sat, python, LinearExpr, Add))
-      .def(
-          "__radd__",
-          [](py::handle self, int64_t cst) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result =
-                IsFree(self, expr) ? expr.AddIntInPlace(cst) : expr.AddInt(cst);
-            return ReturnExpr(self, expr, result);
-          },
-          py::arg("cst"),
-          DOC(operations_research, sat, python, LinearExpr, AddInt))
-      .def(
-          "__radd__",
-          [](py::handle self, double cst) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFree(self, expr) ? expr.AddFloatInPlace(cst)
-                                             : expr.AddFloat(cst);
-            return ReturnExpr(self, expr, result);
-          },
-          py::arg("cst"),
-          DOC(operations_research, sat, python, LinearExpr, AddFloat))
-      .def(
-          "__iadd__",
-          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFreeForInPlace(self, expr)
-                              ? expr.AddInPlace(std::move(other))
-                              : expr.Add(std::move(other));
-            return ReturnExpr(self, expr, result);
-          },
-          py::arg("other").none(false),
-          DOC(operations_research, sat, python, LinearExpr, Add))
-      .def(
-          "__iadd__",
-          [](py::handle self, int64_t cst) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFreeForInPlace(self, expr) ? expr.AddIntInPlace(cst)
-                                                       : expr.AddInt(cst);
-            return ReturnExpr(self, expr, result);
-          },
-          DOC(operations_research, sat, python, LinearExpr, AddInt))
-      .def(
-          "__iadd__",
-          [](py::handle self, double cst) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFreeForInPlace(self, expr)
-                              ? expr.AddFloatInPlace(cst)
-                              : expr.AddFloat(cst);
-            return ReturnExpr(self, expr, result);
-          },
-          py::arg("other").none(false),
-          DOC(operations_research, sat, python, LinearExpr, AddFloat))
-      .def(
-          "__sub__",
-          [](py::handle self,
-             const std::shared_ptr<LinearExpr>& other) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFree(self, expr) ? expr.AddInPlace(other->Neg())
-                                             : expr.Sub(other);
-            return ReturnExpr(self, expr, result);
-          },
-          py::arg("other").none(false),
-          DOC(operations_research, sat, python, LinearExpr, Sub))
-      .def(
-          "__sub__",
-          [](py::handle self, int64_t cst) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFree(self, expr) ? expr.AddIntInPlace(-cst)
-                                             : expr.SubInt(cst);
-            return ReturnExpr(self, expr, result);
-          },
-          py::arg("cst"),
-          DOC(operations_research, sat, python, LinearExpr, SubInt))
-      .def(
-          "__sub__",
-          [](py::handle self, double cst) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFree(self, expr) ? expr.AddFloatInPlace(-cst)
-                                             : expr.SubFloat(cst);
-            return ReturnExpr(self, expr, result);
-          },
-          py::arg("cst"),
-          DOC(operations_research, sat, python, LinearExpr, SubFloat))
-      .def(
-          "__isub__",
-          [](py::handle self,
-             const std::shared_ptr<LinearExpr>& other) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFreeForInPlace(self, expr)
-                              ? expr.AddInPlace(other->Neg())
-                              : expr.Sub(other);
-            return ReturnExpr(self, expr, result);
-          },
-          py::arg("other").none(false),
-          DOC(operations_research, sat, python, LinearExpr, Sub))
-      .def(
-          "__isub__",
-          [](py::handle self, int64_t cst) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFreeForInPlace(self, expr)
-                              ? expr.AddIntInPlace(-cst)
-                              : expr.SubInt(cst);
-            return ReturnExpr(self, expr, result);
-          },
-          DOC(operations_research, sat, python, LinearExpr, SubInt))
-      .def(
-          "__isub__",
-          [](py::handle self, double cst) -> py::object {
-            auto& expr = self.cast<SumArray&>();
-            auto result = IsFreeForInPlace(self, expr)
-                              ? expr.AddFloatInPlace(-cst)
-                              : expr.SubFloat(cst);
-            return ReturnExpr(self, expr, result);
-          },
-          py::arg("other").none(false),
-          DOC(operations_research, sat, python, LinearExpr, SubFloat))
-      .def_property_readonly("num_exprs", &SumArray::num_exprs)
-      .def_property_readonly("int_offset", &SumArray::int_offset)
-      .def_property_readonly("double_offset", &SumArray::double_offset);
+  auto float_weighted_sum_cls =
+      py::class_<FloatWeightedSum, std::shared_ptr<FloatWeightedSum>,
+                 LinearExpr>(
+          m, "FloatWeightedSum",
+          DOC(operations_research, sat, python, FloatWeightedSum))
+          .def(py::init<std::shared_ptr<LinearExpr>>())
+          .def_property_readonly("vars", &FloatWeightedSum::vars)
+          .def_property_readonly("coeffs", &FloatWeightedSum::coeffs)
+          .def_property_readonly("offset", &FloatWeightedSum::offset);
+  BindInPlaceArithmetic<FloatWeightedSum>(float_weighted_sum_cls);
+  m.attr("FlatFloatExpr") = float_weighted_sum_cls;
 
   py::class_<FloatAffine, std::shared_ptr<FloatAffine>, LinearExpr>(
       m, "FloatAffine", DOC(operations_research, sat, python, FloatAffine))
@@ -935,23 +966,28 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
       .def_property_readonly("offset", &IntAffine::offset,
                              "Returns the offset.");
 
-  py::class_<FlatIntExpr, std::shared_ptr<FlatIntExpr>, LinearExpr>(
-      m, "FlatIntExpr", DOC(operations_research, sat, python, FlatIntExpr))
-      .def(py::init([](const std::shared_ptr<LinearExpr>& expr) {
-        FlatIntExpr* result = new FlatIntExpr(expr);
-        if (!result->ok()) {
-          ThrowError(PyExc_TypeError,
-                     absl::StrCat("Tried to build a FlatIntExpr from a linear "
-                                  "expression with "
-                                  "floating point coefficients or constants:  ",
-                                  expr->DebugString()));
-        }
-        return result;
-      }))
-      .def_property_readonly("vars", &FlatIntExpr::vars)
-      .def_property_readonly("coeffs", &FlatIntExpr::coeffs)
-      .def_property_readonly("offset", &FlatIntExpr::offset)
-      .def_property_readonly("ok", &FlatIntExpr::ok);
+  auto int_weighted_sum_cls =
+      py::class_<IntWeightedSum, std::shared_ptr<IntWeightedSum>, LinearExpr>(
+          m, "IntWeightedSum",
+          DOC(operations_research, sat, python, IntWeightedSum))
+          .def(py::init([](const std::shared_ptr<LinearExpr>& expr) {
+            auto result = std::make_shared<IntWeightedSum>(expr);
+            if (!result->ok()) {
+              ThrowError(
+                  PyExc_TypeError,
+                  absl::StrCat("Tried to build an IntWeightedSum from a linear "
+                               "expression with "
+                               "floating point coefficients or constants:  ",
+                               expr->DebugString()));
+            }
+            return result;
+          }))
+          .def_property_readonly("vars", &IntWeightedSum::vars)
+          .def_property_readonly("coeffs", &IntWeightedSum::coeffs)
+          .def_property_readonly("offset", &IntWeightedSum::offset)
+          .def_property_readonly("ok", &IntWeightedSum::ok);
+  BindInPlaceArithmetic<IntWeightedSum>(int_weighted_sum_cls);
+  m.attr("FlatIntExpr") = int_weighted_sum_cls;
 
   py::class_<Literal, std::shared_ptr<Literal>, LinearExpr>(
       m, "Literal", DOC(operations_research, sat, python, Literal))

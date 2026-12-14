@@ -273,7 +273,7 @@ class CpModelHelperTest(absltest.TestCase):
         self.assertEqual(str(e5), "(x - 1)")
         e6 = x - 2 * y
         self.assertTrue(e6.is_integer())
-        self.assertEqual(str(e6), "(x + (-2 * y))")
+        self.assertEqual(str(e6), "(x - 2 * y)")
         z = cmh.IntVar(model).with_name("z")
         z.domain = sorted_interval_list.Domain.from_values([0, 1])
         e7 = -z
@@ -294,7 +294,7 @@ class CpModelHelperTest(absltest.TestCase):
         self.assertEqual(str(e11), "(x + 2 * y + 3 * z - 5)")
 
         e12 = x - y - 2 * z
-        self.assertEqual(str(e12), "(x + (-y) + (-2 * z))")
+        self.assertEqual(str(e12), "(x - y - 2 * z)")
 
     def test_float_lin_expr(self):
         model = cmh.CpModelProto()
@@ -320,10 +320,10 @@ class CpModelHelperTest(absltest.TestCase):
         self.assertEqual(str(e5), "(x - 1.1)")
         e6 = x + 2.4 * y
         self.assertFalse(e6.is_integer())
-        self.assertEqual(str(e6), "(x + (2.4 * y))")
+        self.assertEqual(str(e6), "(x + 2.4 * y)")
         e7 = x - 2.4 * y
         self.assertFalse(e7.is_integer())
-        self.assertEqual(str(e7), "(x + (-(2.4 * y)))")
+        self.assertEqual(str(e7), "(x - 2.4 * y)")
 
         z = cmh.IntVar(model).with_name("z")
         e8 = cmh.LinearExpr.sum([x, y, z, -2])

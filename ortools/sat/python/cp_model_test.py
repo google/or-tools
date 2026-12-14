@@ -257,7 +257,7 @@ class CpModelTest(absltest.TestCase):
         y = model.NewIntVar(0, 2, "y")
         z = model.NewIntVar(0, 3, "z")
         expr = x - y - 2 * z
-        self.assertEqual(str(expr), "(x + (-y) + (-2 * z))")
+        self.assertEqual(str(expr), "(x - y - 2 * z)")
 
     def test_equality_overload(self) -> None:
         model = cp_model.CpModel()
@@ -664,31 +664,31 @@ class CpModelTest(absltest.TestCase):
         x = [model.new_int_var(0, 2, f"x{i}") for i in range(5)]
         s1 = cp_model.LinearExpr.sum(x)
         self.assertTrue(s1.is_integer())
-        flat_s1 = cp_model.FlatIntExpr(s1)
+        flat_s1 = cp_model.IntWeightedSum(s1)
         self.assertLen(flat_s1.vars, 5)
         self.assertEqual(0, flat_s1.offset)
 
         s2 = cp_model.LinearExpr.sum(x[0], x[2], x[4])
         self.assertTrue(s2.is_integer())
-        flat_s2 = cp_model.FlatIntExpr(s2)
+        flat_s2 = cp_model.IntWeightedSum(s2)
         self.assertLen(flat_s2.vars, 3)
         self.assertEqual(0, flat_s2.offset)
 
         s3 = cp_model.LinearExpr.sum(x[0], x[2], 2, x[4], -4)
         self.assertTrue(s3.is_integer())
-        flat_s3 = cp_model.FlatIntExpr(s3)
+        flat_s3 = cp_model.IntWeightedSum(s3)
         self.assertLen(flat_s3.vars, 3)
         self.assertEqual(-2, flat_s3.offset)
 
         s4 = cp_model.LinearExpr.sum(x[0], x[2], 2.5)
         self.assertFalse(s4.is_integer())
-        flat_s4 = cp_model.FlatFloatExpr(s4)
+        flat_s4 = cp_model.FloatWeightedSum(s4)
         self.assertLen(flat_s4.vars, 2)
         self.assertEqual(2.5, flat_s4.offset)
 
         s5 = cp_model.LinearExpr.sum(x[0], x[2], 2, 1.5)
         self.assertFalse(s5.is_integer())
-        flat_s5 = cp_model.FlatFloatExpr(s5)
+        flat_s5 = cp_model.FloatWeightedSum(s5)
         self.assertLen(flat_s5.vars, 2)
         self.assertEqual(3.5, flat_s5.offset)
         self.assertEqual(str(s5), "(x0 + x2 + 3.5)")
@@ -696,19 +696,19 @@ class CpModelTest(absltest.TestCase):
         s5b = cp_model.LinearExpr.sum(x[0], x[2], 2, -2.5)
         self.assertFalse(s5b.is_integer())
         self.assertEqual(str(s5b), "(x0 + x2 - 0.5)")
-        flat_s5b = cp_model.FlatFloatExpr(s5b)
+        flat_s5b = cp_model.FloatWeightedSum(s5b)
         self.assertLen(flat_s5b.vars, 2)
         self.assertEqual(-0.5, flat_s5b.offset)
 
         s6 = cp_model.LinearExpr.sum(x[0], x[2], np.int8(-1), np.int64(-4))
         self.assertTrue(s6.is_integer())
-        flat_s6 = cp_model.FlatIntExpr(s6)
+        flat_s6 = cp_model.IntWeightedSum(s6)
         self.assertLen(flat_s6.vars, 2)
         self.assertEqual(-5, flat_s6.offset)
 
         s7 = cp_model.LinearExpr.sum(x[0], x[2], np.float64(2.0), np.float32(1.5))
         self.assertFalse(s7.is_integer())
-        flat_s7 = cp_model.FlatFloatExpr(s7)
+        flat_s7 = cp_model.FloatWeightedSum(s7)
         self.assertLen(flat_s7.vars, 2)
         self.assertEqual(3.5, flat_s7.offset)
 
@@ -738,23 +738,22 @@ class CpModelTest(absltest.TestCase):
         self.assertEqual(s11, x[0])
 
         s12 = cp_model.LinearExpr.sum(x[0], -x[2], -3)
-        self.assertEqual(str(s12), "(x0 + (-x2) - 3)")
+        self.assertEqual(str(s12), "(x0 - x2 - 3)")
         self.assertEqual(
             repr(s12),
-            "SumArray(x0(0..2), IntAffine(expr=x2(0..2), coeff=-1, offset=0),"
-            " int_offset=-3)",
+            "IntWeightedSum([x0(0..2), x2(0..2)], [1, -1], -3)",
         )
-        flat_int_s12 = cp_model.FlatIntExpr(s12)
+        flat_int_s12 = cp_model.IntWeightedSum(s12)
         self.assertEqual(str(flat_int_s12), "(x0 - x2 - 3)")
         self.assertEqual(
             repr(flat_int_s12),
-            "FlatIntExpr([x0(0..2), x2(0..2)], [1, -1], -3)",
+            "IntWeightedSum([x0(0..2), x2(0..2)], [1, -1], -3)",
         )
-        flat_float_s12 = cp_model.FlatFloatExpr(s12)
+        flat_float_s12 = cp_model.FloatWeightedSum(s12)
         self.assertEqual(str(flat_float_s12), "(x0 - x2 - 3)")
         self.assertEqual(
             repr(flat_float_s12),
-            "FlatFloatExpr([x0(0..2), x2(0..2)], [1, -1], -3)",
+            "FloatWeightedSum([x0(0..2), x2(0..2)], [1, -1], -3)",
         )
 
         s13 = cp_model.LinearExpr.sum(2)
@@ -800,31 +799,31 @@ class CpModelTest(absltest.TestCase):
 
         s1 = cp_model.LinearExpr.weighted_sum(x, c)
         self.assertTrue(s1.is_integer())
-        flat_s1 = cp_model.FlatIntExpr(s1)
+        flat_s1 = cp_model.IntWeightedSum(s1)
         self.assertLen(flat_s1.vars, 4)
         self.assertEqual(0, flat_s1.offset)
 
         s2 = cp_model.LinearExpr.weighted_sum(x, float_c)
         self.assertFalse(s2.is_integer())
-        flat_s2 = cp_model.FlatFloatExpr(s2)
+        flat_s2 = cp_model.FloatWeightedSum(s2)
         self.assertLen(flat_s2.vars, 4)
         self.assertEqual(0, flat_s2.offset)
 
         s3 = cp_model.LinearExpr.weighted_sum(x + [2], c + [-1])
         self.assertTrue(s3.is_integer())
-        flat_s3 = cp_model.FlatIntExpr(s3)
+        flat_s3 = cp_model.IntWeightedSum(s3)
         self.assertLen(flat_s3.vars, 4)
         self.assertEqual(-2, flat_s3.offset)
 
         s4 = cp_model.LinearExpr.weighted_sum(x + [2], float_c + [-1.0])
         self.assertFalse(s4.is_integer())
-        flat_s4 = cp_model.FlatFloatExpr(s4)
+        flat_s4 = cp_model.FloatWeightedSum(s4)
         self.assertLen(flat_s4.vars, 4)
         self.assertEqual(-2, flat_s4.offset)
 
         s5 = cp_model.LinearExpr.weighted_sum(x + [np.int16(2)], c + [-1])
         self.assertTrue(s5.is_integer())
-        flat_s5 = cp_model.FlatIntExpr(s5)
+        flat_s5 = cp_model.IntWeightedSum(s5)
         self.assertLen(flat_s5.vars, 4)
         self.assertEqual(-2, flat_s5.offset)
 
@@ -1493,7 +1492,7 @@ class CpModelTest(absltest.TestCase):
         proto.vars.append(y.index)
         proto.coeffs.append(2)
         expr1 = cmh.rebuild_from_linear_expression_proto(proto, model.proto)
-        canonical_expr1 = cmh.FlatIntExpr(expr1)
+        canonical_expr1 = cmh.IntWeightedSum(expr1)
         self.assertEqual(canonical_expr1.vars[0], x)
         self.assertEqual(canonical_expr1.vars[1], y)
         self.assertEqual(canonical_expr1.coeffs[0], 1)
@@ -1504,7 +1503,7 @@ class CpModelTest(absltest.TestCase):
 
         proto.offset = 2
         expr2 = cmh.rebuild_from_linear_expression_proto(proto, model.proto)
-        canonical_expr2 = cmh.FlatIntExpr(expr2)
+        canonical_expr2 = cmh.IntWeightedSum(expr2)
         self.assertEqual(canonical_expr2.vars[0], x)
         self.assertEqual(canonical_expr2.vars[1], y)
         self.assertEqual(canonical_expr2.coeffs[0], 1)
@@ -1622,7 +1621,7 @@ class CpModelTest(absltest.TestCase):
         y = model.new_int_var(0, 4, "y")
         self.assertEqual(
             str(cp_model.LinearExpr.weighted_sum([x, y + 1, 2], [1, -2, 3])),
-            "(x - 2 * (y + 1) + 6)",
+            "(x - 2 * y + 4)",
         )
         self.assertEqual(str(cp_model.LinearExpr.term(x, 3)), "(3 * x)")
         self.assertEqual(str(x != y), "(x - y) != 0")
@@ -1631,20 +1630,20 @@ class CpModelTest(absltest.TestCase):
             str(cp_model.BoundedLinearExpression(x, cp_model.Domain(0, 10))),
         )
         e1 = 2 * cp_model.LinearExpr.sum([x, y])
-        flat_e1 = cmh.FlatIntExpr(e1)
+        flat_e1 = cmh.IntWeightedSum(e1)
         self.assertEqual(str(e1), "(2 * (x + y))")
         self.assertEqual(flat_e1.vars, [x, y])
         self.assertEqual(flat_e1.coeffs, [2, 2])
         self.assertEqual(flat_e1.offset, 0)
-        repeat_flat_e1 = cmh.FlatIntExpr(flat_e1 + 3)
+        repeat_flat_e1 = cmh.IntWeightedSum(flat_e1 + 3)
         self.assertEqual(repeat_flat_e1.vars, [x, y])
         self.assertEqual(repeat_flat_e1.coeffs, [2, 2])
         self.assertEqual(repeat_flat_e1.offset, 3)
-        float_flat_e1 = cmh.FlatFloatExpr(flat_e1)
+        float_flat_e1 = cmh.FloatWeightedSum(flat_e1)
         self.assertEqual(float_flat_e1.vars, [x, y])
         self.assertEqual(float_flat_e1.coeffs, [2.0, 2.0])
         self.assertEqual(float_flat_e1.offset, 0.0)
-        repeat_float_flat_e1 = cmh.FlatFloatExpr(float_flat_e1 - 2.5)
+        repeat_float_flat_e1 = cmh.FloatWeightedSum(float_flat_e1 - 2.5)
         self.assertEqual(repeat_float_flat_e1.vars, [x, y])
         self.assertEqual(repeat_float_flat_e1.coeffs, [2.0, 2.0])
         self.assertEqual(repeat_float_flat_e1.offset, -2.5)
@@ -1673,10 +1672,10 @@ class CpModelTest(absltest.TestCase):
         self.assertEqual(
             repr(x + 1.5), "FloatAffine(expr=x(0..4), coeff=1, offset=1.5)"
         )
-        self.assertEqual(repr(x + y), "SumArray(x(0..4), y(0..3))")
+        self.assertEqual(repr(x + y), "IntWeightedSum([x(0..4), y(0..3)], [1, 1], 0)")
         self.assertEqual(
             repr(cp_model.LinearExpr.sum([x, y, z])),
-            "SumArray(x(0..4), y(0..3), z(0..3))",
+            "IntWeightedSum([x(0..4), y(0..3), z(0..3)], [1, 1, 1], 0)",
         )
         self.assertEqual(
             repr(cp_model.LinearExpr.weighted_sum([x, y, 2], [1, 2, 3])),
@@ -2335,7 +2334,7 @@ class CpModelTest(absltest.TestCase):
         s1 = pd.Series([x, y], index=[1, 2])
         self.assertEqual(str(s1.sum()), "(foo + bar)")
         s2 = pd.Series([1, -1], index=[1, 2])
-        self.assertEqual(str(s1.dot(s2)), "(foo + (-bar))")
+        self.assertEqual(str(s1.dot(s2)), "(foo - bar)")
 
         s3 = pd.Series([x], index=[1])
         self.assertIs(s3.sum(), x)
@@ -2345,7 +2344,7 @@ class CpModelTest(absltest.TestCase):
         s5 = pd.Series([x, y, z], index=[1, 2, 3])
         self.assertEqual(str(s5.sum()), "(foo + bar + baz)")
         s6 = pd.Series([1, -2, 1], index=[1, 2, 3])
-        self.assertEqual(str(s5.dot(s6)), "(foo + (-2 * bar) + baz)")
+        self.assertEqual(str(s5.dot(s6)), "(foo - 2 * bar + baz)")
 
     def test_issue4376_sat_model(self) -> None:
         letters: str = "BCFLMRT"
@@ -2672,10 +2671,9 @@ TRFM"""
         x = [model.new_int_var(0, 10, f"x{i}") for i in range(5)]
         y = [model.new_int_var(0, 10, f"y{i}") for i in range(5)]
         e1 = sum(x)
-        self.assertIsInstance(e1, cmh.SumArray)
-        self.assertEqual(e1.int_offset, 0)
-        self.assertEqual(e1.double_offset, 0)
-        self.assertEqual(e1.num_exprs, 5)
+        self.assertIsInstance(e1, cmh.IntWeightedSum)
+        self.assertEqual(e1.offset, 0)
+        self.assertLen(e1.vars, 5)
         e1_str = str(e1)
         _ = e1 + y[0]
         _ = sum(y) + e1
@@ -2683,18 +2681,128 @@ TRFM"""
 
         e2 = sum(x) - 2 - y[0] - 0.1
         e2_str = str(e2)
-        self.assertIsInstance(e2, cmh.SumArray)
-        self.assertEqual(e2.int_offset, -2)
-        self.assertEqual(e2.double_offset, -0.1)
-        self.assertEqual(e2.num_exprs, 6)
+        self.assertIsInstance(e2, cmh.FloatWeightedSum)
+        self.assertAlmostEqual(e2.offset, -2.1)
+        self.assertLen(e2.vars, 6)
         _ = e2 + 2.5
         self.assertEqual(str(e2), e2_str)
 
         e3 = 1.2 + sum(x) + 0.3
-        self.assertIsInstance(e3, cmh.SumArray)
-        self.assertEqual(e3.int_offset, 0)
-        self.assertEqual(e3.double_offset, 1.5)
-        self.assertEqual(e3.num_exprs, 5)
+        self.assertIsInstance(e3, cmh.FloatWeightedSum)
+        self.assertAlmostEqual(e3.offset, 1.5)
+        self.assertLen(e3.vars, 5)
+
+    def test_large_reversed_sum_and_non_inplace_loop(self) -> None:
+        """Stress-tests non-quadratic behavior for out-of-order and non-in-place sums.
+
+        Verifies that (1) sum(reversed(x)) with descending variable indices does not
+        degrade to O(n^2) insertion sorting, and (2) `s = s + v` in a loop (where
+        `s` is bound so `IsFree(s)` is false) does not copy the expression O(n)
+        times.
+        """
+        model = cp_model.CpModel()
+        num_vars = 50000
+        x = [model.new_int_var(0, 10, f"x{i}") for i in range(num_vars)]
+        model.add(sum(reversed(x)) == 10)
+        s = x[0] + x[1]
+        for v in x[2:]:
+            s = s + v
+        model.add(s == 10)
+
+        self.assertLen(model.proto.constraints, 2)
+        for ct in model.proto.constraints:
+            self.assertLen(ct.linear.vars, num_vars)
+            self.assertEqual(ct.linear.vars[0], 0)
+            self.assertEqual(ct.linear.vars[num_vars - 1], num_vars - 1)
+            self.assertEqual(ct.linear.coeffs[0], 1)
+            self.assertEqual(ct.linear.coeffs[num_vars - 1], 1)
+            self.assertEqual(list(ct.linear.domain), [10, 10])
+
+    def test_nested_affine_offset(self) -> None:
+        model = cp_model.CpModel()
+        x = model.new_int_var(0, 10, "x")
+        y = model.new_int_var(0, 10, "y")
+        z = model.new_int_var(0, 10, "z")
+
+        e_int_add = x + (2 * (y + z) + 5)
+        self.assertEqual(str(e_int_add), "(x + 2 * y + 2 * z + 5)")
+        self.assertEqual(e_int_add.offset, 5)
+
+        e_int_sub = x - (2 * (y + z) + 5)
+        self.assertEqual(str(e_int_sub), "(x - 2 * y - 2 * z - 5)")
+        self.assertEqual(e_int_sub.offset, -5)
+
+        e_float_of_int_aff = (x + 0.5) + (2 * (y + z) + 5)
+        self.assertEqual(str(e_float_of_int_aff), "(x + 2 * y + 2 * z + 5.5)")
+        self.assertAlmostEqual(e_float_of_int_aff.offset, 5.5)
+
+        e_float_aff = x + (2.5 * (y + z) + 1.5)
+        self.assertEqual(str(e_float_aff), "(x + 2.5 * y + 2.5 * z + 1.5)")
+        self.assertAlmostEqual(e_float_aff.offset, 1.5)
+
+        e_float_aff_sub = x - (2.5 * (y + z) + 1.5)
+        self.assertEqual(str(e_float_aff_sub), "(x - 2.5 * y - 2.5 * z - 1.5)")
+        self.assertAlmostEqual(e_float_aff_sub.offset, -1.5)
+
+    def test_float_weighted_sum_with_int_affine(self) -> None:
+        model = cp_model.CpModel()
+        x = model.new_int_var(0, 10, "x")
+        y = model.new_int_var(0, 10, "y")
+        b = model.new_bool_var("b")
+
+        e_zero_int = (x + 0.5) + cmh.IntAffine(y, 0, 5)
+        self.assertIsInstance(e_zero_int, cmh.FloatWeightedSum)
+        self.assertEqual([v.index for v in e_zero_int.vars], [x.index])
+        self.assertEqual(e_zero_int.coeffs, [1.0])
+        self.assertAlmostEqual(e_zero_int.offset, 5.5)
+
+        e_int_var_aff = (x + 0.5) + (2 * y + 3)
+        self.assertIsInstance(e_int_var_aff, cmh.FloatWeightedSum)
+        self.assertEqual([v.index for v in e_int_var_aff.vars], [x.index, y.index])
+        self.assertEqual(e_int_var_aff.coeffs, [1.0, 2.0])
+        self.assertAlmostEqual(e_int_var_aff.offset, 3.5)
+
+        e_not_bool_aff = (x + 0.5) + (2 * ~b + 3)
+        self.assertIsInstance(e_not_bool_aff, cmh.FloatWeightedSum)
+        self.assertEqual([v.index for v in e_not_bool_aff.vars], [x.index, b.index])
+        self.assertEqual(e_not_bool_aff.coeffs, [1.0, -2.0])
+        self.assertAlmostEqual(e_not_bool_aff.offset, 5.5)
+
+        e_zero_float = (x + 0.5) + cmh.FloatAffine(y, 0.0, 2.5)
+        self.assertIsInstance(e_zero_float, cmh.FloatWeightedSum)
+        self.assertEqual([v.index for v in e_zero_float.vars], [x.index])
+        self.assertEqual(e_zero_float.coeffs, [1.0])
+        self.assertAlmostEqual(e_zero_float.offset, 3.0)
+
+    def test_int_weighted_sum_in_linear_expr_to_proto(self) -> None:
+        model = cp_model.CpModel()
+        x = model.new_int_var(0, 10, "x")
+        y = model.new_int_var(0, 10, "y")
+        t = model.new_int_var(0, 100, "t")
+
+        # Canonical IntWeightedSum with multiplier = 1 (add_max_equality).
+        expr_canon = 2 * x + 3 * y + 5
+        self.assertIsInstance(expr_canon, cmh.IntWeightedSum)
+        ct_max = model.add_max_equality(t, [expr_canon, x])
+        lin_max = ct_max.proto.lin_max
+        self.assertEqual(list(lin_max.exprs[0].vars), [x.index, y.index])
+        self.assertEqual(list(lin_max.exprs[0].coeffs), [2, 3])
+        self.assertEqual(lin_max.exprs[0].offset, 5)
+
+        # Non-canonical (reversed) IntWeightedSum with multiplier = -1
+        # (add_min_equality negates expressions into lin_max).
+        expr_rev = 3 * y + 2 * x + 5
+        self.assertIsInstance(expr_rev, cmh.IntWeightedSum)
+        ct_min = model.add_min_equality(t, [expr_rev, x])
+        lin_min = ct_min.proto.lin_max
+        self.assertEqual(list(lin_min.exprs[0].vars), [x.index, y.index])
+        self.assertEqual(list(lin_min.exprs[0].coeffs), [-2, -3])
+        self.assertEqual(lin_min.exprs[0].offset, -5)
+
+        # Invalid IntWeightedSum containing a float expression raises ValueError.
+        invalid = x + cmh.IntAffine(cp_model.LinearExpr.constant(1.5), 1, 0)
+        with self.assertRaises(ValueError):
+            model.add_max_equality(t, [invalid, x])
 
     def test_iadd_does_not_mutate_shared_expressions(self) -> None:
         model = cp_model.CpModel()
@@ -2704,56 +2812,80 @@ TRFM"""
         expr1 = x[0] + x[1]
         expr2 = x[2] + x[3]
         expr = expr1 + expr2
-        expr_str = str(cp_model.FlatIntExpr(expr))
+        expr_str = str(cp_model.IntWeightedSum(expr))
         expr1 += 3 * x[4]
-        self.assertEqual(str(cp_model.FlatIntExpr(expr)), expr_str)
-        self.assertEqual(str(cp_model.FlatIntExpr(expr1)), "(x0 + x1 + 3 * x4)")
+        self.assertEqual(str(cp_model.IntWeightedSum(expr)), expr_str)
+        self.assertEqual(str(cp_model.IntWeightedSum(expr1)), "(x0 + x1 + 3 * x4)")
 
         # Same for -= and float +=.
         expr3 = expr1 + x[2]
-        expr3_str = str(cp_model.FlatIntExpr(expr3))
+        expr3_str = str(cp_model.IntWeightedSum(expr3))
         expr1 -= 2 * x[4]
-        self.assertEqual(str(cp_model.FlatIntExpr(expr3)), expr3_str)
-        self.assertEqual(str(cp_model.FlatIntExpr(expr1)), "(x0 + x1 + x4)")
+        self.assertEqual(str(cp_model.IntWeightedSum(expr3)), expr3_str)
+        self.assertEqual(str(cp_model.IntWeightedSum(expr1)), "(x0 + x1 + x4)")
 
         expr4 = expr1 + x[3]
-        expr4_str = str(cp_model.FlatIntExpr(expr4))
+        expr4_str = str(cp_model.IntWeightedSum(expr4))
         expr1 += 1.5
-        self.assertEqual(str(cp_model.FlatIntExpr(expr4)), expr4_str)
-        self.assertEqual(str(cp_model.FlatFloatExpr(expr1)), "(x0 + x1 + x4 + 1.5)")
+        self.assertEqual(str(cp_model.IntWeightedSum(expr4)), expr4_str)
+        self.assertEqual(str(cp_model.FloatWeightedSum(expr1)), "(x0 + x1 + x4 + 1.5)")
 
         # Non-in-place addition on a named variable must not mutate it.
         base = x[0] + x[1]
         derived = base + x[2]
         self.assertIsNot(derived, base)
-        self.assertEqual(str(cp_model.FlatIntExpr(base)), "(x0 + x1)")
-        self.assertEqual(str(cp_model.FlatIntExpr(derived)), "(x0 + x1 + x2)")
+        self.assertEqual(str(cp_model.IntWeightedSum(base)), "(x0 + x1)")
+        self.assertEqual(str(cp_model.IntWeightedSum(derived)), "(x0 + x1 + x2)")
 
         # Python aliasing: alias and a point to the same PyObject.
         a = x[0] + x[1]
         alias = a
         a += 3 * x[2]
         self.assertIsNot(a, alias)
-        self.assertEqual(str(cp_model.FlatIntExpr(alias)), "(x0 + x1)")
-        self.assertEqual(str(cp_model.FlatIntExpr(a)), "(x0 + x1 + 3 * x2)")
+        self.assertEqual(str(cp_model.IntWeightedSum(alias)), "(x0 + x1)")
+        self.assertEqual(str(cp_model.IntWeightedSum(a)), "(x0 + x1 + 3 * x2)")
 
         # Container aliasing.
         arr = [x[0] + x[1]]
         arr_id = id(arr[0])
         arr[0] += x[2]
         self.assertEqual(id(arr[0]), arr_id)
-        self.assertEqual(str(cp_model.FlatIntExpr(arr[0])), "(x0 + x1 + x2)")
+        self.assertEqual(str(cp_model.IntWeightedSum(arr[0])), "(x0 + x1 + x2)")
         arr_alias = arr[0]
         arr[0] += x[3]
-        self.assertEqual(str(cp_model.FlatIntExpr(arr_alias)), "(x0 + x1 + x2)")
-        self.assertEqual(str(cp_model.FlatIntExpr(arr[0])), "(x0 + x1 + x2 + x3)")
+        self.assertEqual(str(cp_model.IntWeightedSum(arr_alias)), "(x0 + x1 + x2)")
+        self.assertEqual(str(cp_model.IntWeightedSum(arr[0])), "(x0 + x1 + x2 + x3)")
 
         # Exclusive ownership: += mutates in place.
         exclusive = x[0] + x[1]
         exclusive_id = id(exclusive)
         exclusive += 3 * x[2]
         self.assertEqual(id(exclusive), exclusive_id)
-        self.assertEqual(str(cp_model.FlatIntExpr(exclusive)), "(x0 + x1 + 3 * x2)")
+        self.assertEqual(str(cp_model.IntWeightedSum(exclusive)), "(x0 + x1 + 3 * x2)")
+
+    def test_invalid_float_inside_int_weighted_sum(self) -> None:
+        model = cp_model.CpModel()
+        x = model.new_int_var(0, 10, "x")
+        invalid = (x + 5) + cmh.IntAffine(cp_model.LinearExpr.constant(1.5), 1, 0)
+        self.assertIsInstance(invalid, cmh.IntWeightedSum)
+        self.assertFalse(invalid.ok)
+        # str() and repr() must include the unflattened offending expression.
+        self.assertIn("FloatConstant(1.5)", repr(invalid))
+        self.assertIn("1.5", str(invalid))
+        # Failed integer canonicalization must preserve terms for float evaluation.
+        as_float = cmh.FloatWeightedSum(invalid)
+        self.assertEqual(str(as_float), "(x + 6.5)")
+        self.assertAlmostEqual(as_float.offset, 6.5)
+        self.assertEqual(str(cmh.FloatWeightedSum(invalid + 0.5)), "(x + 7)")
+        with self.assertRaises(TypeError):
+            model.add(invalid == 0)
+
+        # Zero-coeff IntAffine wrapping a float expression must also be rejected.
+        zero_coeff_invalid = x + cmh.IntAffine(cp_model.LinearExpr.constant(1.5), 0, 5)
+        self.assertIsInstance(zero_coeff_invalid, cmh.IntWeightedSum)
+        self.assertFalse(zero_coeff_invalid.ok)
+        with self.assertRaises(TypeError):
+            model.add(zero_coeff_invalid == 0)
 
     def test_sum_in_for_loop(self) -> None:
         model = cp_model.CpModel()
@@ -2806,7 +2938,7 @@ TRFM"""
         expr2 = expr2 + ac_flow_0_10
         expr2 = expr2 + ac_flow_0_11
 
-        self.assertEqual(str(cmh.FlatIntExpr(expr1)), str(cmh.FlatIntExpr(expr2)))
+        self.assertEqual(str(cmh.IntWeightedSum(expr1)), str(cmh.IntWeightedSum(expr2)))
 
     def test_large_isub(self):
         model = cp_model.CpModel()
@@ -2828,7 +2960,7 @@ TRFM"""
         expr2 = expr2 - ac_flow_0_10
         expr2 = expr2 - ac_flow_0_11
 
-        self.assertEqual(str(cmh.FlatIntExpr(expr1)), str(cmh.FlatIntExpr(expr2)))
+        self.assertEqual(str(cmh.IntWeightedSum(expr1)), str(cmh.IntWeightedSum(expr2)))
 
     def test_radd(self):
         model = cp_model.CpModel()
