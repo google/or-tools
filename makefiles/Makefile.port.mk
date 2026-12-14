@@ -125,7 +125,7 @@ ifneq ($(PLATFORM),WIN64)
     else
       JAVA_HOME ?= $(shell /usr/libexec/java_home)
     endif
-    MAC_MIN_VERSION = 10.15
+    MAC_MIN_VERSION = 13.3
     MAC_VERSION = -mmacosx-version-min=$(MAC_MIN_VERSION)
     CXX ?= clang++
     L = dylib
