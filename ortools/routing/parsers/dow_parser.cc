@@ -14,41 +14,34 @@
 #include "ortools/routing/parsers/dow_parser.h"
 
 #include <cstdint>
-#include <string>
 #include <vector>
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
+#include "absl/status/status_macros.h"
 #include "absl/strings/numbers.h"
-#include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
-#include "ortools/base/filesystem.h"
-#include "ortools/base/options.h"
 #include "ortools/routing/parsers/capacity_planning.pb.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 
 namespace operations_research::routing {
 ::absl::Status ReadFile(absl::string_view file_name,
                         CapacityPlanningInstance* request) {
-  if (!file::Exists(file_name, file::Defaults()).ok()) {
-    return absl::NotFoundError(absl::StrCat(file_name, " not found"));
-  }
   int line_num = 0;
   int num_nodes = 0;
   int num_arcs = 0;
   int num_commodities = 0;
   int arc_num = 0;
   int commodity_num = 0;
-  for (const std::string& line :
-       FileLines(file_name, FileLineIterator::REMOVE_INLINE_CR)) {
+  ABSL_RETURN_IF_ERROR(ForEachLine(file_name, [&](absl::string_view line) {
     if (line == "MULTIGEN.DAT:") {
       CHECK_EQ(line_num, 0);
       ++line_num;
-      continue;
+      return;
     }
-    const std::vector<std::string> fields =
+    const std::vector<absl::string_view> fields =
         absl::StrSplit(line, absl::ByAnyChar(" \t"), absl::SkipEmpty());
     if (fields.size() == 3) {
       if (line_num == 1) {  // Sizes.
@@ -98,7 +91,7 @@ namespace operations_research::routing {
       request->mutable_topology()->add_fixed_cost(fixed_cost);
     }
     ++line_num;
-  }
+  }));
   CHECK_EQ(commodity_num, num_commodities);
   return absl::OkStatus();
 }

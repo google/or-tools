@@ -197,10 +197,12 @@ or_cc_library(
     hdrs = ["pdtsp_parser.h"],
     visibility = ["//visibility:public"],
     deps = [
-        "//ortools/base:gzipfile",
         "//ortools/base:mathutil",
-        "//ortools/util:filelineiter",
+        "//ortools/util:line_reader",
+        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
     ],
 )
@@ -217,6 +219,8 @@ or_cc_test(
         ":pdtsp_parser",
         "//ortools/base:gmock_main",
         "//ortools/util:data_path_resolver",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
     ],
 )
 
@@ -370,11 +374,11 @@ or_cc_library(
     hdrs = ["dow_parser.h"],
     deps = [
         ":capacity_planning_cc_proto",
-        "//ortools/base:file",
-        "//ortools/util:filelineiter",
+        "//ortools/util:line_reader",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/strings",
     ],
 )

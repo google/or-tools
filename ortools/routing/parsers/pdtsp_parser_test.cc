@@ -17,18 +17,25 @@
 #include <functional>
 #include <string>
 
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "gtest/gtest.h"
+#include "ortools/base/gmock.h"
 #include "ortools/util/data_path_resolver.h"
 
 namespace operations_research::routing {
 namespace {
+
+using ::absl_testing::StatusIs;
+
 TEST(PdTspParserTest, LoadDataSet) {
   for (const std::string& data : {"ortools/routing/parsers/testdata/"
                                   "pdtsp_prob10b.txt",
                                   "ortools/routing/parsers/testdata/"
                                   "pdtsp_prob10b.txt.gz"}) {
-    PdTspParser parser;
-    EXPECT_TRUE(parser.LoadFile(ortools::GetDataDependencyFilepath(data)));
+    ASSERT_OK_AND_ASSIGN(
+        const PdTspParser parser,
+        PdTspParser::LoadFile(ortools::GetDataDependencyFilepath(data)));
     EXPECT_EQ(0, parser.depot());
     EXPECT_EQ(21, parser.Size());
     EXPECT_FALSE(parser.IsPickup(0));   // depot
@@ -42,5 +49,11 @@ TEST(PdTspParserTest, LoadDataSet) {
     EXPECT_EQ(557, distances(1, 20));
   }
 }
+
+TEST(PdTspParserTest, LoadNonExistentFile) {
+  EXPECT_THAT(PdTspParser::LoadFile("nonexistent_pdtsp_file.txt"),
+              StatusIs(absl::StatusCode::kNotFound));
+}
+
 }  // namespace
 }  // namespace operations_research::routing
