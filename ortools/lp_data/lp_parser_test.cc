@@ -22,6 +22,7 @@
 #include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
 #include "ortools/lp_data/lp_data.h"
@@ -32,6 +33,8 @@ namespace glop {
 namespace {
 
 using ::absl::StatusOr;
+using ::operations_research::glop_internal::LpParsedTerm;
+using ::operations_research::glop_internal::LpParserCallback;
 using ::testing::ElementsAreArray;
 
 struct ExplicitConstraint {
@@ -567,6 +570,630 @@ TEST(ParseConstraintTest, ParseFailures) {
     SCOPED_TRACE(invalid_constraint);
     EXPECT_FALSE(ParseConstraint(invalid_constraint).ok());
   }
+}
+
+// Verifies successful CPLEX LP parsing and model equivalence.
+void CplexParserSuccess(const absl::string_view model,
+                        const ExplicitLinearProgram& explicit_lp) {
+  LinearProgram lp;
+  ASSERT_TRUE(ParseCplexLp(model, &lp));
+  const ColIndex num_cols(explicit_lp.objective.coeffs.size());
+  const RowIndex num_rows(explicit_lp.constraints.size());
+  EXPECT_EQ(explicit_lp.objective.maximization, lp.IsMaximizationProblem());
+  EXPECT_THAT(lp.objective_coefficients(),
+              testing::ContainerEq(explicit_lp.objective.coeffs));
+  EXPECT_EQ(explicit_lp.objective.offset, lp.objective_offset());
+  EXPECT_THAT(lp.variable_lower_bounds(),
+              testing::ContainerEq(explicit_lp.variables.lb));
+  EXPECT_THAT(lp.variable_upper_bounds(),
+              testing::ContainerEq(explicit_lp.variables.ub));
+  if (!explicit_lp.variables.is_integer.empty()) {
+    for (ColIndex col(0); col < num_cols; ++col) {
+      EXPECT_EQ(explicit_lp.variables.is_integer[col],
+                lp.IsVariableInteger(col));
+    }
+  }
+  for (RowIndex row(0); row < num_rows; ++row) {
+    EXPECT_EQ(explicit_lp.constraints[row].lb,
+              lp.constraint_lower_bounds()[row]);
+    EXPECT_EQ(explicit_lp.constraints[row].ub,
+              lp.constraint_upper_bounds()[row]);
+    for (ColIndex col(0); col < num_cols; ++col) {
+      EXPECT_EQ(explicit_lp.constraints[row].coeffs[col],
+                lp.GetSparseMatrix().column(col).LookUpCoefficient(row));
+    }
+  }
+}
+
+TEST(CplexLpParserTest, ParsesSimpleCplexProblem) {
+  CplexParserSuccess(R"(
+      Minimize
+        obj: 3.1 x + 4.5 y
+      Subject To
+        c1: x + y <= 10
+      Bounds
+        0 <= x <= 5
+        y >= -1.5
+      End)",
+                     {{{0.0, -1.5}, {5.0, kInfinity}},
+                      {!kMax, {3.1, 4.5}, 0.0},
+                      {{-kInfinity, {1.0, 1.0}, 10.0}}});
+}
+
+TEST(CplexLpParserTest, ParsesCaseInsensitiveAndComments) {
+  CplexParserSuccess(R"(
+      \ This is a comment at start
+      MINIMIZE
+        obj: -2.3 x + 1e-1 y
+      SUBJECT TO
+        c1: -1.2 x + y >= -5
+      bounds
+        x free
+        y <= 2.5
+      generals
+        x
+      end)",
+                     {{{-kInfinity, 0.0}, {kInfinity, 2.5}, {true, false}},
+                      {!kMax, {-2.3, 0.1}, 0.0},
+                      {{-5.0, {-1.2, 1.0}, kInfinity}}});
+}
+
+TEST(CplexLpParserTest, ParsesBinaryVariables) {
+  CplexParserSuccess(R"(
+      max
+        x + 2 y
+      st
+        c1: x + y == 1
+      binaries
+        x y
+      end)",
+                     {{{0.0, 0.0}, {1.0, 1.0}, {true, true}},
+                      {kMax, {1.0, 2.0}, 0.0},
+                      {{1.0, {1.0, 1.0}, 1.0}}});
+}
+
+TEST(CplexLpParserTest, ParsesExplicitMultiplicationAndCommas) {
+  CplexParserSuccess(R"(
+      Minimize
+        obj: 2.5 * x + 3.0 * y
+      Subject To
+        c1: 1.5 * x + 2.0 * y <= 10
+      Bounds
+        0 <= x <= 5
+        0 <= y <= 5
+      Generals
+        x, y
+      End)",
+                     {{{0.0, 0.0}, {5.0, 5.0}, {true, true}},
+                      {!kMax, {2.5, 3.0}, 0.0},
+                      {{-kInfinity, {1.5, 2.0}, 10.0}}});
+}
+
+TEST(CplexLpParserTest, RejectsReservedKeywordsAsVariableOrConstraintNames) {
+  LinearProgram lp;
+
+  // Objective label named with reserved keyword.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        bounds: x + y
+      End)",
+                            &lp));
+
+  // Variable named 'bounds' in objective.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: bounds + x
+      End)",
+                            &lp));
+
+  // Variable named 'free' in objective.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: free + x
+      End)",
+                            &lp));
+
+  // Variable named 'inf' in objective.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: inf + x
+      End)",
+                            &lp));
+
+  // Variable named 'infinity' in objective.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: infinity + x
+      End)",
+                            &lp));
+
+  // Constraint named 'min'.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Subject To
+        min: x <= 5
+      End)",
+                            &lp));
+
+  // Constraint named 'binary'.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Subject To
+        binary: x <= 5
+      End)",
+                            &lp));
+
+  // Variable in constraint expression named 'free'.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Subject To
+        c1: free + x <= 5
+      End)",
+                            &lp));
+
+  // Indicator variable named 'bin'.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Subject To
+        c1: bin = 1 -> x <= 5
+      End)",
+                            &lp));
+
+  // Variable named 'free' in bounds section.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        free <= 5
+      End)",
+                            &lp));
+
+  // Variable named 'end' in bounds section.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        0 <= end <= 1
+      End)",
+                            &lp));
+
+  // Variable named 'bounds' in bounds section.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        0 <= bounds <= 1
+      End)",
+                            &lp));
+
+  // Variable named 'infinity' in generals section.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Generals
+        infinity
+      End)",
+                            &lp));
+
+  // Variable named 'inf' in generals section.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Generals
+        inf
+      End)",
+                            &lp));
+
+  // Variable named 'free' in binaries section.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Binaries
+        free
+      End)",
+                            &lp));
+
+  // Variable named 'free' in semi-continuous section.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Semi-continuous
+        free
+      End)",
+                            &lp));
+}
+
+TEST(CplexLpParserTest, RejectsUnsupportedSingleCharOperators) {
+  LinearProgram lp;
+
+  // Caret operator in objective.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x ^ 2
+      End)",
+                            &lp));
+
+  // Bracket operators in objective.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: [ x * y ]
+      End)",
+                            &lp));
+
+  // Slash operator in objective.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x / 2
+      End)",
+                            &lp));
+}
+
+TEST(CplexLpParserTest, RejectsMalformedObjective) {
+  LinearProgram lp;
+
+  // Duplicate variable in objective.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x + x
+      End)",
+                            &lp));
+
+  // Consecutive multiplication operators.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: 2 * * x
+      End)",
+                            &lp));
+
+  // Operator without operand.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: * x
+      End)",
+                            &lp));
+
+  // Operator without term.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: +
+      Subject To
+        c1: x <= 1
+      End)",
+                            &lp));
+}
+
+TEST(CplexLpParserTest, RejectsMalformedConstraints) {
+  LinearProgram lp;
+
+  // Missing relation and RHS bound.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Subject To
+        c1: x + y
+      End)",
+                            &lp));
+
+  // Missing term after plus in constraint.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Subject To
+        c1: x + <= 10
+      End)",
+                            &lp));
+
+  // Missing RHS bound value.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Subject To
+        c1: x + y <=
+      End)",
+                            &lp));
+
+  // Duplicate variable in constraint.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Subject To
+        c1: x + x <= 10
+      End)",
+                            &lp));
+
+  // Invalid indicator activation value (only 0 or 1 allowed).
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Subject To
+        c1: b = 2 -> x <= 5
+      End)",
+                            &lp));
+
+  // Missing arrow in indicator constraint.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Subject To
+        c1: b = 1 x <= 5
+      End)",
+                            &lp));
+}
+
+TEST(CplexLpParserTest, RejectsMalformedBounds) {
+  LinearProgram lp;
+
+  // Missing variable between bounds.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        0 <= <= 5
+      End)",
+                            &lp));
+
+  // Non-numeric bound value.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        x <= abc
+      End)",
+                            &lp));
+
+  // Inverted range bounds (lower > upper).
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        5 <= x <= 0
+      End)",
+                            &lp));
+}
+
+TEST(CplexLpParserTest, RejectsMalformedVariableLists) {
+  LinearProgram lp;
+
+  // Numeric literal in generals section.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Generals
+        123
+      End)",
+                            &lp));
+
+  // Numeric literal in binaries section.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Binaries
+        123
+      End)",
+                            &lp));
+
+  // Numeric literal in semi-continuous section.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Semi-continuous
+        123
+      End)",
+                            &lp));
+}
+
+// Mock callback for testing CPLEX LP callbacks and MIP extensions.
+class MockLpParserCallback : public LpParserCallback {
+ public:
+  void OnObjectiveDirection(bool /*is_maximize*/) override {}
+  void OnObjectiveOffset(double /*offset*/) override {}
+  void OnObjectiveTerm(absl::string_view /*var*/, double /*coeff*/) override {}
+  void OnConstraint(absl::string_view /*name*/,
+                    absl::Span<const LpParsedTerm> /*terms*/,
+                    double /*lower_bound*/, double /*upper_bound*/) override {}
+  void OnVariableBounds(absl::string_view /*var*/, double /*lb*/,
+                        double /*ub*/) override {}
+  void OnVariableInteger(absl::string_view /*var*/) override {}
+  void OnVariableBinary(absl::string_view /*var*/) override {}
+
+  void OnVariableSemiContinuous(const absl::string_view var) override {
+    semi_continuous_vars_.push_back(std::string(var));
+  }
+
+  void OnSosConstraint(const absl::string_view name, const bool is_type_2,
+                       const absl::Span<const SosMember> members) override {
+    sos_name_ = std::string(name);
+    is_type_2_ = is_type_2;
+    for (const SosMember& member : members) {
+      members_.push_back(member);
+    }
+  }
+
+  std::vector<std::string> semi_continuous_vars_;
+  std::string sos_name_;
+  bool is_type_2_ = false;
+  std::vector<SosMember> members_;
+};
+
+TEST(CplexLpParserTest, ParsesSemiContinuousAndSos) {
+  MockLpParserCallback callback;
+  EXPECT_TRUE(ParseCplexLp(R"(
+      Maximize
+        obj: x + 2 y
+      Subject To
+        c1: x + y <= 10
+      Semi-continuous
+        x y
+      SOS
+        set1: S1 :: x:10 y:13
+      End)",
+                           &callback));
+  EXPECT_THAT(callback.semi_continuous_vars_, testing::ElementsAre("x", "y"));
+  EXPECT_EQ(callback.sos_name_, "set1");
+  EXPECT_FALSE(callback.is_type_2_);
+  ASSERT_EQ(callback.members_.size(), 2);
+  EXPECT_EQ(callback.members_[0].variable_name, "x");
+  EXPECT_DOUBLE_EQ(callback.members_[0].weight, 10.0);
+  EXPECT_EQ(callback.members_[1].variable_name, "y");
+  EXPECT_DOUBLE_EQ(callback.members_[1].weight, 13.0);
+}
+
+TEST(CplexLpParserTest, ParsesUnhyphenatedSemiContinuous) {
+  MockLpParserCallback callback;
+  EXPECT_TRUE(ParseCplexLp(R"(
+      Maximize
+        obj: x + 2 y
+      Subject To
+        c1: x + y <= 10
+      Semicontinuous
+        x y
+      End)",
+                           &callback));
+  EXPECT_THAT(callback.semi_continuous_vars_, testing::ElementsAre("x", "y"));
+}
+
+TEST(CplexLpParserTest, RejectsReservedKeywordsInSosConstraints) {
+  MockLpParserCallback callback;
+
+  // SOS constraint label named with reserved keyword.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Maximize
+        obj: x
+      Subject To
+        c1: x <= 10
+      SOS
+        min: S1 :: x:10
+      End)",
+                            &callback));
+
+  // SOS member variable named with reserved keyword.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Maximize
+        obj: x
+      Subject To
+        c1: x <= 10
+      SOS
+        set1: S1 :: free:10
+      End)",
+                            &callback));
+
+  // SOS member variable named 'bound'.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Maximize
+        obj: x
+      Subject To
+        c1: x <= 10
+      SOS
+        set1: S1 :: bound:10
+      End)",
+                            &callback));
+}
+
+TEST(CplexLpParserTest, RejectsMalformedSosConstraints) {
+  MockLpParserCallback callback;
+
+  // Invalid SOS type (only S1 and S2 allowed).
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Maximize
+        obj: x
+      Subject To
+        c1: x <= 10
+      SOS
+        s1: S3 :: x:10
+      End)",
+                            &callback));
+
+  // Missing double colon.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Maximize
+        obj: x
+      Subject To
+        c1: x <= 10
+      SOS
+        s1: S1 : x:10
+      End)",
+                            &callback));
+
+  // Missing weight colon.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Maximize
+        obj: x
+      Subject To
+        c1: x <= 10
+      SOS
+        s1: S1 :: x 10
+      End)",
+                            &callback));
+
+  // Non-numeric member weight.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Maximize
+        obj: x
+      Subject To
+        c1: x <= 10
+      SOS
+        s1: S1 :: x:abc
+      End)",
+                            &callback));
+}
+
+TEST(CplexLpParserTest, RejectsUnsupportedFeatures) {
+  LinearProgram lp;
+
+  // General constraints
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Maximize
+        obj: x
+      Subject To
+        c1: x <= 5
+      General Constraints
+        gc0: y = MAX ( x, z )
+      End)",
+                            &lp));
+
+  // Piecewise-linear objective (PWLObj)
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Maximize
+        obj: x
+      Subject To
+        c1: x <= 5
+      PWLObj
+        x: (1, 1) (2, 2)
+      End)",
+                            &lp));
+
+  // Multi-objectives
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize multi-objectives
+        OBJ0: Priority=2 Weight=1 AbsTol=0 RelTol=0
+          3.1 x + 4.5 y
+      End)",
+                            &lp));
+
+  // User cuts
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Maximize
+        obj: x
+      Subject To
+        c1: x <= 5
+      User cuts
+        c2: x <= 3
+      End)",
+                            &lp));
+
+  // Scenario
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Maximize
+        obj: x
+      Subject To
+        c1: x <= 5
+      Scenario scenario1
+      End)",
+                            &lp));
 }
 
 }  // namespace

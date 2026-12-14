@@ -369,10 +369,21 @@ class CompactSparseMatrix {
   // function has been called, Reset() must be called before calling any of the
   // Add*() functions below.
   void Reset(RowIndex num_rows);
+  void Reserve(ColIndex col_capacity, EntryIndex entry_capacity) {
+    starts_.reserve(col_capacity + 1);
+    rows_.reserve(entry_capacity);
+    coefficients_.reserve(entry_capacity);
+  }
 
   // Api to add columns one at the time.
-  void AddEntryToCurrentColumn(RowIndex row, Fractional coeff);
-  void CloseCurrentColumn();
+  void AddEntryToCurrentColumn(RowIndex row, Fractional coeff) {
+    rows_.push_back(row);
+    coefficients_.push_back(coeff);
+  }
+  void CloseCurrentColumn() {
+    starts_.push_back(rows_.size());
+    ++num_cols_;
+  }
 
   // Adds a dense column to the CompactSparseMatrix (only the non-zero will be
   // actually stored). This work in O(input.size()) and returns the index of the

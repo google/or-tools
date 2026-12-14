@@ -579,17 +579,6 @@ void TriangularMatrix::Reset(RowIndex num_rows, ColIndex col_capacity) {
   starts_[ColIndex(0)] = 0;
 }
 
-void CompactSparseMatrix::AddEntryToCurrentColumn(RowIndex row,
-                                                  Fractional coeff) {
-  rows_.push_back(row);
-  coefficients_.push_back(coeff);
-}
-
-void CompactSparseMatrix::CloseCurrentColumn() {
-  starts_.push_back(rows_.size());
-  ++num_cols_;
-}
-
 ColIndex CompactSparseMatrix::AddDenseColumn(const DenseColumn& dense_column) {
   return AddDenseColumnPrefix(dense_column.const_view(), RowIndex(0));
 }
@@ -730,10 +719,14 @@ void TriangularMatrix::AddAndNormalizeTriangularColumn(
 void TriangularMatrix::AddTriangularColumnWithGivenDiagonalEntry(
     const SparseColumn& column, RowIndex diagonal_row,
     Fractional diagonal_value) {
-  for (SparseColumn::Entry e : column) {
-    DCHECK_NE(e.row(), diagonal_row);
-    rows_.push_back(e.row());
-    coefficients_.push_back(e.coefficient());
+  const int n = column.num_entries().value();
+  if (n > 0) {
+    DCHECK(std::none_of(
+        column.index_data(), column.index_data() + n,
+        [diagonal_row](RowIndex row) { return row == diagonal_row; }));
+    rows_.insert(rows_.end(), column.index_data(), column.index_data() + n);
+    coefficients_.insert(coefficients_.end(), column.coefficient_data(),
+                         column.coefficient_data() + n);
   }
   CloseCurrentColumn(diagonal_value);
 }

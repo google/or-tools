@@ -36,6 +36,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "absl/log/check.h"  // for CHECK*
 #include "absl/strings/str_format.h"
@@ -272,6 +273,9 @@ class SparseVector {
     DCHECK(CheckNoDuplicates());
     return EntryIndex(num_entries_);
   }
+
+  const Index* index_data() const { return index_; }
+  const Fractional* coefficient_data() const { return coefficient_; }
 
   // Returns the first entry's index and coefficient; note that 'first' doesn't
   // mean 'entry with the smallest index'.

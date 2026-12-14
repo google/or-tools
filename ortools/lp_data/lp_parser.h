@@ -77,8 +77,10 @@
 #include <string>
 #include <vector>
 
+#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/lp_data/lp_data.h"
 #include "ortools/lp_data/lp_types.h"
@@ -88,7 +90,89 @@ namespace operations_research {
 // This calls ParseLp() under the hood. See below.
 absl::StatusOr<MPModelProto> ModelProtoFromLpFormat(absl::string_view model);
 
+namespace glop_internal {
+
+struct LpParsedTerm {
+  std::string variable_name;
+  double coefficient;
+};
+
+// Interface for receiving callbacks from the LP file format parsers.
+class LpParserCallback {
+ public:
+  virtual ~LpParserCallback() = default;
+
+  // Called when the optimization direction is parsed.
+  virtual void OnObjectiveDirection(bool is_maximize) = 0;
+
+  // Called when the objective constant offset is parsed.
+  virtual void OnObjectiveOffset(double offset) = 0;
+
+  // Called for each term parsed in the objective function.
+  virtual void OnObjectiveTerm(absl::string_view var, double coeff) = 0;
+
+  virtual void OnConstraint(absl::string_view name,
+                            absl::Span<const LpParsedTerm> terms,
+                            double lower_bound, double upper_bound) = 0;
+
+  // Called when an indicator constraint is parsed.
+  virtual void OnIndicatorConstraint(absl::string_view name,
+                                     absl::string_view indicator_var,
+                                     bool activate_on_zero,
+                                     absl::Span<const LpParsedTerm> terms,
+                                     double lower_bound, double upper_bound) {}
+
+  // Called when a variable's bounds are explicitly defined.
+  virtual void OnVariableBounds(absl::string_view var, double lb,
+                                double ub) = 0;
+
+  // Called when a variable is classified as a general integer.
+  virtual void OnVariableInteger(absl::string_view var) = 0;
+
+  // Called when a variable is classified as binary.
+  virtual void OnVariableBinary(absl::string_view var) = 0;
+
+  // Called when a variable is classified as semi-continuous.
+  virtual void OnVariableSemiContinuous(absl::string_view var) {}
+
+  struct SosMember {
+    std::string variable_name;
+    double weight;
+  };
+
+  // Called when an SOS constraint is parsed.
+  virtual void OnSosConstraint(absl::string_view name, bool is_type_2,
+                               absl::Span<const SosMember> members) {}
+
+  // Called when a general constraint section or statement is parsed.
+  virtual void OnGeneralConstraint() {}
+
+  // Called when a piecewise-linear objective section is parsed.
+  virtual void OnPiecewiseLinearObjective() {}
+
+  // Called when a multi-objective sub-header or section is parsed.
+  virtual void OnMultiObjective() {}
+
+  // Called when a user cut section is parsed.
+  virtual void OnUserCut() {}
+
+  // Called when a scenario section is parsed.
+  virtual void OnScenario() {}
+
+  // Returns the status of the callback.
+  virtual absl::Status status() const { return absl::OkStatus(); }
+};
+
+}  // namespace glop_internal
+
 namespace glop {
+
+// Parses CPLEX LP format model and triggers LpParserCallback events.
+[[nodiscard]] bool ParseCplexLp(absl::string_view model,
+                                glop_internal::LpParserCallback* callback);
+
+// Like ParseCplexLp, but builds a glop::LinearProgram directly.
+[[nodiscard]] bool ParseCplexLp(absl::string_view model, LinearProgram* lp);
 
 // Like ModelProtoFromLpFormat(), but outputs a glop::LinearProgram.
 [[nodiscard]] bool ParseLp(absl::string_view model, LinearProgram* lp);
