@@ -17,11 +17,12 @@
 
 #include "absl/status/status.h"
 #include "absl/status/status_matchers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
-#include "ortools/base/path.h"
 #include "ortools/scheduling/jobshop_scheduling.pb.h"
+#include "ortools/util/data_path_resolver.h"
 
 namespace operations_research {
 namespace scheduling {
@@ -31,9 +32,8 @@ namespace {
 using ::absl_testing::StatusIs;
 
 std::string GetPath(absl::string_view filename) {
-  constexpr absl::string_view kTestDataDir =
-      "_main/ortools/scheduling/testdata/";
-  return file::JoinPath(::testing::SrcDir(), kTestDataDir, filename);
+  return ortools::GetDataDependencyFilepath(
+      absl::StrCat("ortools/scheduling/testdata/", filename));
 }
 
 TEST(RcpspParserTest, Jssp) {
