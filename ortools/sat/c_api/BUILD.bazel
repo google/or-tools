@@ -25,6 +25,7 @@ or_cc_library(
         "//ortools/sat:model",
         "//ortools/sat:sat_parameters_cc_proto",
         "//ortools/sat:util",
+        "//ortools/util:logging",
         "@abseil-cpp//absl/log:check",
     ],
 )

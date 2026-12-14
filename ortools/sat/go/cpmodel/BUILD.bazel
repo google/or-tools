@@ -18,6 +18,7 @@ go_library(
     srcs = [
         "cp_model.go",
         "cp_solver.go",
+        "cp_solver_callback.go",
         "domain.go",
     ],
     cdeps = ["//ortools/sat/c_api:cp_solver_c"],

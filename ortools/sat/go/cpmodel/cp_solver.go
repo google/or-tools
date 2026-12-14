@@ -14,7 +14,9 @@
 package cpmodel
 
 import (
+	"context"
 	"fmt"
+	"runtime/cgo"
 	"sync"
 	"unsafe"
 
@@ -28,6 +30,16 @@ import (
 #include <stdlib.h> // for free
 #include <stdint.h>
 #include "ortools/sat/c_api/cp_solver_c.h"
+
+extern void goCpSolverLogCallback(uintptr_t user_data, char* message, int message_len);
+
+static void callGoLogCallback(void* user_data, const char* message, int message_len) {
+  goCpSolverLogCallback((uintptr_t)user_data, (char*)message, message_len);
+}
+
+static void setGoLogCallback(void* cenv, uintptr_t handle) {
+  SolveCpSetLogCallback(cenv, callGoLogCallback, (void*)handle);
+}
 */
 import "C"
 
@@ -70,13 +82,60 @@ func SolveCpModelWithParameters(input *cmpb.CpModelProto, params *sppb.SatParame
 	return res, nil
 }
 
+// SolveOptions configures optional runtime hooks for SolveCpModelWithOptions.
+type SolveOptions struct {
+	// LogCallback receives each solver log message when
+	// SatParameters.LogSearchProgress is enabled. Invocations are serialized.
+	// Callers that do not also want stdout output should set
+	// SatParameters.LogToStdout to false.
+	LogCallback func(string)
+}
+
 // SolveCpModelInterruptibleWithParameters solves a CP Model with the given input proto
 // and parameters and returns a CPSolverResponse. The solve can be interrupted by calling
 // the `stopSearch`.
 func SolveCpModelInterruptibleWithParameters(input *cmpb.CpModelProto, params *sppb.SatParameters, interrupt <-chan struct{}) (*cmpb.CpSolverResponse, error) {
-	// Create the environment for interrupting solves.
+	ctx := context.Background()
+	if interrupt != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		select {
+		case <-interrupt:
+			cancel()
+		default:
+			done := make(chan struct{})
+			defer close(done)
+			go func() {
+				select {
+				case <-interrupt:
+					cancel()
+				case <-done:
+				}
+			}()
+		}
+	}
+	return SolveCpModelWithOptions(ctx, input, params, SolveOptions{})
+}
+
+// SolveCpModelWithOptions solves a CP Model with the given context, input
+// proto, parameters, and runtime options. Cancelling ctx stops the search.
+func SolveCpModelWithOptions(ctx context.Context, input *cmpb.CpModelProto, params *sppb.SatParameters, opts SolveOptions) (*cmpb.CpSolverResponse, error) {
+	var logHandle cgo.Handle
+	if opts.LogCallback != nil {
+		logHandle = cgo.NewHandle(&logCallbackState{fn: opts.LogCallback})
+		// Delete logHandle after env.delete() destroys the C++ Model so no
+		// callback can fire after the handle is invalidated.
+		defer logHandle.Delete()
+	}
+
+	// Create the environment for interrupting solves and registering callbacks.
 	env := newEnvWrapper()
 	defer env.delete()
+
+	if opts.LogCallback != nil {
+		C.setGoLogCallback(env.ptr, C.uintptr_t(logHandle))
+	}
 
 	// Transform `input` into bytes.
 	bReq, err := proto.Marshal(input)
@@ -94,25 +153,29 @@ func SolveCpModelInterruptibleWithParameters(input *cmpb.CpModelProto, params *s
 	cParams := C.CBytes(bParams)
 	defer C.free(cParams)
 
-	solveDone := make(chan struct{})
-	defer close(solveDone)
-	// Wait for either to solve to finish or the solve to be interrupted.
-	go func() {
-		select {
-		case <-interrupt:
-			env.stopSearch()
-		case <-solveDone:
-		}
-	}()
+	if ctx != nil {
+		if ch := ctx.Done(); ch != nil {
+			solveDone := make(chan struct{})
+			defer close(solveDone)
+			// Wait for either the solve to finish or the context to be cancelled.
+			go func() {
+				select {
+				case <-ch:
+					env.stopSearch()
+				case <-solveDone:
+				}
+			}()
 
-	// We want to make sure we stop the search before we call the solver. We can't trust the
-	// scheduler to execute the previous goroutine immediately, even calling
-	// `runtime.Gosched()` (the unit test failed 3 out of 1000 times when doing
-	// so).
-	select {
-	case <-interrupt:
-		env.stopSearch()
-	default:
+			// We want to make sure we stop the search before we call the solver.
+			// We can't trust the scheduler to execute the previous goroutine
+			// immediately, even calling `runtime.Gosched()` (the unit test failed
+			// 3 out of 1000 times when doing so).
+			select {
+			case <-ch:
+				env.stopSearch()
+			default:
+			}
+		}
 	}
 
 	var cRes unsafe.Pointer

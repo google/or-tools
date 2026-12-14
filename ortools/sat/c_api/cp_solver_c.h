@@ -28,6 +28,13 @@ void SolveCpModelWithParameters(const void* creq, int creq_len,
 void* SolveCpNewEnv();
 void SolveCpDestroyEnv(void* cenv);
 void SolveCpStopSearch(void* cenv);
+typedef void (*SolveCpLogCallback)(void* user_data, const char* message,
+                                   int message_len);
+// Sets (or clears, if `callback` is NULL) the info logging callback on `cenv`
+// that receives solver log messages when `log_search_progress` is enabled in
+// `SatParameters`.
+void SolveCpSetLogCallback(void* cenv, SolveCpLogCallback callback,
+                           void* user_data);
 // Allows for interruptible solves. Solves can be interrupted by calling
 // `SolveCpStopSolve` with the `cenv` argument.
 void SolveCpInterruptible(void* cenv, const void* creq, int creq_len,
