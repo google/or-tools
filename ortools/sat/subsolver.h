@@ -67,7 +67,8 @@ class SubSolver {
   //
   // This is only called by the main thread in a sequential fashion.
   // Important: This is only called when there is currently no task from that
-  // SubSolver in flight.
+  // SubSolver in flight. Once this returns true, the SubSolver's destructor
+  // may be executed concurrently on a worker thread in NonDeterministicLoop().
   virtual bool IsDone() { return false; }
 
   // Returns true iff GenerateTask() can be called.

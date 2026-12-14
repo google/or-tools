@@ -771,12 +771,13 @@ class IntegerTrail final : public SatPropagator {
   // reason is better? how to decide and what to do in this case? To think about
   // it. Currently we simply don't do anything.
   [[nodiscard]] bool Enqueue(IntegerLiteral i_lit) {
-    return EnqueueInternal(i_lit, false, {}, {});
+    return EnqueueInternal(i_lit, /*lazy_reason=*/nullptr, {}, {});
   }
   [[nodiscard]] bool Enqueue(IntegerLiteral i_lit,
                              absl::Span<const Literal> literal_reason,
                              absl::Span<const IntegerLiteral> integer_reason) {
-    return EnqueueInternal(i_lit, false, literal_reason, integer_reason);
+    return EnqueueInternal(i_lit, /*lazy_reason=*/nullptr, literal_reason,
+                           integer_reason);
   }
 
   // Enqueue new information about a variable bound. It has the same behavior
@@ -815,8 +816,8 @@ class IntegerTrail final : public SatPropagator {
                              absl::Span<const Literal> literal_reason,
                              absl::Span<const IntegerLiteral> integer_reason,
                              int trail_index_with_same_reason) {
-    return EnqueueInternal(i_lit, false, literal_reason, integer_reason,
-                           trail_index_with_same_reason);
+    return EnqueueInternal(i_lit, /*lazy_reason=*/nullptr, literal_reason,
+                           integer_reason, trail_index_with_same_reason);
   }
 
   // Lazy reason API.
@@ -834,15 +835,9 @@ class IntegerTrail final : public SatPropagator {
     if (i_lit.bound <= var_lbs_[i_lit.var]) return true;
     const int trail_index = std::min(trail_index_with_same_linear_reason,
                                      static_cast<int>(integer_trail_.size()));
-    lazy_reasons_.push_back(
-        LazyReasonEntry{explainer, propagation_slack, i_lit, id, trail_index});
-    if (integer_search_levels_.empty()) {
-      const bool result = EnqueueInternal(i_lit, true, {}, {});
-      lazy_reasons_.pop_back();
-      return result;
-    }
-    CHECK_LT(lazy_reasons_.size(), kint32max);
-    return EnqueueInternal(i_lit, true, {}, {});
+    const LazyReasonEntry lazy_reason{explainer, propagation_slack, i_lit, id,
+                                      trail_index};
+    return EnqueueInternal(i_lit, &lazy_reason, {}, {});
   }
 
   int NumLazyReasons() const { return lazy_reasons_.size(); }
@@ -1110,21 +1105,27 @@ class IntegerTrail final : public SatPropagator {
   // Called by the Enqueue() functions that detected a conflict. This does some
   // common conflict initialization that must terminate by a call to
   // MergeReasonIntoInternal(conflict) where conflict is the returned vector.
+  struct LazyReasonEntry;
+
   std::vector<Literal>* InitializeConflict(
-      IntegerLiteral integer_literal, bool use_lazy_reason,
+      const LazyReasonEntry* lazy_reason,
       absl::Span<const Literal> literals_reason,
       absl::Span<const IntegerLiteral> bounds_reason);
 
   // Internal implementation of the different public Enqueue() functions.
+  // When `lazy_reason` is non-null, it is only appended to `lazy_reasons_` if
+  // an entry at a positive decision level actually references it.
   [[nodiscard]] bool EnqueueInternal(
-      IntegerLiteral i_lit, bool use_lazy_reason,
+      IntegerLiteral i_lit, const LazyReasonEntry* lazy_reason,
       absl::Span<const Literal> literal_reason,
       absl::Span<const IntegerLiteral> integer_reason,
       int trail_index_with_same_reason = kint32max);
 
   // Internal implementation of the EnqueueLiteral() functions.
+  // A negative `lazy_reason_index` references an already-appended entry in
+  // `lazy_reasons_`; zero indicates a non-lazy reason.
   [[nodiscard]] bool EnqueueLiteralInternal(
-      Literal literal, bool use_lazy_reason,
+      Literal literal, ReasonIndex lazy_reason_index,
       absl::Span<const Literal> literal_reason,
       absl::Span<const IntegerLiteral> integer_reason);
 
@@ -1147,6 +1148,7 @@ class IntegerTrail final : public SatPropagator {
   //
   // TODO(user): Not really robust, try to find a better way.
   void ComputeLazyReasonIfNeeded(ReasonIndex index) const;
+  void ComputeLazyReason(const LazyReasonEntry& entry) const;
 
   // Helper function to return the "dependencies" of a bound assignment.
   // All the TrailEntries at these indices are part of the reason for this

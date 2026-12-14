@@ -16,11 +16,16 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "absl/algorithm/container.h"
+#include "absl/random/distributions.h"
+#include "absl/random/random.h"
 #include "absl/synchronization/notification.h"
 #include "absl/time/clock.h"
 #include "absl/time/time.h"
@@ -84,55 +89,67 @@ struct ViolationLsTestContext {
   std::shared_ptr<SharedLsStates> states;
 };
 
-// Observe the state used by the task even when task cleanup clears state_.
-LsState* RunTaskAndFindRestartedState(
-    const std::function<void()>& task,
-    const std::vector<LsState*>& initial_states) {
-  std::vector<int64_t> num_restarts;
-  for (LsState* state : initial_states) {
-    num_restarts.push_back(state->num_restarts);
-  }
-  task();
-  LsState* restarted_state = nullptr;
-  for (int i = 0; i < initial_states.size(); ++i) {
-    if (initial_states[i]->num_restarts == num_restarts[i]) continue;
-    EXPECT_EQ(initial_states[i]->num_restarts, num_restarts[i] + 1);
-    EXPECT_EQ(restarted_state, nullptr);
-    restarted_state = initial_states[i];
-  }
-  EXPECT_NE(restarted_state, nullptr);
-  return restarted_state;
-}
-
-TEST(ViolationLsSolverTest, InterleavedTasksIgnoreExecutionOrder) {
-  for (const bool reverse : {false, true}) {
-    SCOPED_TRACE(reverse);
+TEST(ViolationLsSolverTest, InterleavedBatchesAreDeterministicFuzzTest) {
+  auto run_batches = [](const CpModelProto& proto, uint64_t seed,
+                        uint64_t shuffle_seed) {
     ViolationLsTestContext context;
-    std::vector<LsState*> initial_states;
-    for (int i = 0; i < 8; ++i) {
-      initial_states.push_back(context.states->GetNextState());
+    context.proto = proto;
+    context.params.set_random_seed(static_cast<int>(seed));
+    context.params.set_feasibility_jump_batch_dtime(1e-3);
+    if (proto.has_objective()) {
+      context.response->InitializeObjective(proto);
     }
-    for (LsState* state : initial_states) context.states->Release(state);
+    SharedBoundsManager shared_bounds(proto);
+    SharedClausesManager shared_clauses(/*always_synchronize=*/false);
+    std::vector<std::unique_ptr<ViolationLsSolver>> workers;
+    for (int w = 0; w < 4; ++w) {
+      SatParameters worker_params = context.params;
+      worker_params.set_random_seed(static_cast<int>(seed + w));
+      workers.push_back(std::make_unique<ViolationLsSolver>(
+          "test", /*find_first_solution=*/true,
+          /*improve_solutions=*/(w > 0), proto, worker_params, context.states,
+          context.time_limit, context.response, &shared_bounds, &shared_clauses,
+          context.hints, context.stats));
+    }
 
-    // The next two Luby terms are different: 1 and 2.
-    context.states->ConfigureNextLubyRestart(initial_states.back());
-    auto first = context.MakeSolver();
-    auto second = context.MakeSolver();
-    std::array<std::function<void()>, 2> tasks = {first->GenerateTask(0),
-                                                  second->GenerateTask(1)};
-    std::array<LsState*, 2> assigned_states;
-    for (const int index : {reverse ? 1 : 0, reverse ? 0 : 1}) {
-      assigned_states[index] =
-          RunTaskAndFindRestartedState(tasks[index], initial_states);
+    int64_t task_id = 0;
+    for (int b = 0; b < 8; ++b) {
+      std::vector<std::function<void()>> tasks;
+      for (const auto& worker : workers) {
+        if (worker->TaskIsAvailable()) {
+          tasks.push_back(worker->GenerateTask(task_id++));
+        }
+      }
+      std::seed_seq seq{shuffle_seed, static_cast<uint64_t>(b)};
+      absl::BitGen rng(seq);
+      absl::c_shuffle(tasks, rng);
+      for (const auto& task : tasks) {
+        task();
+      }
+      for (const auto& worker : workers) {
+        worker->Synchronize();
+      }
+      context.response->Synchronize();
+      shared_bounds.Synchronize();
+      shared_clauses.Synchronize();
     }
-    ASSERT_NE(assigned_states[0], nullptr);
-    ASSERT_NE(assigned_states[1], nullptr);
-    EXPECT_EQ(assigned_states[0], initial_states[0]);
-    EXPECT_EQ(assigned_states[1], initial_states[1]);
-    EXPECT_EQ(assigned_states[0]->num_batches_before_change, 1);
-    EXPECT_EQ(assigned_states[1]->num_batches_before_change, 2);
-    first->Synchronize();
-    second->Synchronize();
+    return context.states->FingerprintState();
+  };
+
+  absl::BitGen bit_gen;
+  for (int i = 0; i < 100; ++i) {
+    const uint64_t seed = absl::Uniform<uint64_t>(bit_gen);
+    const uint64_t shuffle_seed_1 = absl::Uniform<uint64_t>(bit_gen);
+    const uint64_t shuffle_seed_2 = absl::Uniform<uint64_t>(bit_gen);
+    const int num_vars = 10 + (i % 10);
+    const CpModelProto proto = (i % 2 == 0)
+                                   ? RandomLinearProblem(num_vars, 6 + (i % 8))
+                                   : Random3SatProblem(num_vars);
+    EXPECT_EQ(run_batches(proto, seed, shuffle_seed_1),
+              run_batches(proto, seed, shuffle_seed_2))
+        << "problem=" << i << " seed=" << seed
+        << " shuffle_seed_1=" << shuffle_seed_1
+        << " shuffle_seed_2=" << shuffle_seed_2;
   }
 }
 
@@ -162,113 +179,6 @@ TEST(ViolationLsSolverTest, InterleavedStatesStayReservedUntilSynchronize) {
   first->Synchronize();
   second->Synchronize();
   for (LsState* state : busy_states) context.states->Release(state);
-}
-
-TEST(ViolationLsSolverTest, InterleavedIncumbentResetsIgnoreExecutionOrder) {
-  for (const bool reverse : {false, true}) {
-    SCOPED_TRACE(reverse);
-    ViolationLsTestContext context;
-    auto* objective = context.proto.mutable_objective();
-    objective->add_vars(0);
-    objective->add_coeffs(1);
-    objective->add_domain(0);
-    objective->add_domain(1);
-    context.response->InitializeObjective(context.proto);
-    context.response->NewSolution(std::vector<int64_t>{1}, "initial");
-    context.response->Synchronize();
-
-    std::vector<LsState*> initial_states;
-    for (int i = 0; i < 8; ++i) {
-      initial_states.push_back(context.states->GetNextState());
-    }
-    for (LsState* state : initial_states) context.states->Release(state);
-    // Only the second state needs to reset the shared Luby counter.
-    initial_states[0]->last_solution_rank = 1;
-    initial_states[0]->num_solutions_imported = 1;
-    context.states->ConfigureNextLubyRestart(initial_states.back());
-    context.states->ConfigureNextLubyRestart(initial_states.back());
-
-    auto first = context.MakeSolver(/*improve_solutions=*/true);
-    auto second = context.MakeSolver(/*improve_solutions=*/true);
-    std::array<std::function<void()>, 2> tasks = {first->GenerateTask(0),
-                                                  second->GenerateTask(1)};
-    std::array<LsState*, 2> assigned_states;
-    for (const int index : {reverse ? 1 : 0, reverse ? 0 : 1}) {
-      assigned_states[index] =
-          RunTaskAndFindRestartedState(tasks[index], initial_states);
-    }
-    LsState* first_state = assigned_states[0];
-    LsState* second_state = assigned_states[1];
-    ASSERT_NE(first_state, nullptr);
-    ASSERT_NE(second_state, nullptr);
-    EXPECT_EQ(first_state, initial_states[0]);
-    EXPECT_EQ(second_state, initial_states[1]);
-    EXPECT_EQ(first_state->num_batches_before_change, 2);
-    EXPECT_EQ(second_state->num_batches_before_change, 1);
-    EXPECT_EQ(first_state->num_solutions_imported, 2);
-    EXPECT_EQ(second_state->num_solutions_imported, 1);
-    first->Synchronize();
-    second->Synchronize();
-  }
-}
-
-TEST(ViolationLsSolverTest,
-     InterleavedPreIncumbentStatesTransitionDeterministically) {
-  for (const bool reverse : {false, true}) {
-    SCOPED_TRACE(reverse);
-    ViolationLsTestContext context;
-    auto* objective = context.proto.mutable_objective();
-    objective->add_vars(0);
-    objective->add_coeffs(1);
-    objective->add_domain(0);
-    objective->add_domain(1);
-    // Keep pre-incumbent search infeasible until we inject an incumbent.
-    auto* y = context.proto.add_variables();
-    y->add_domain(0);
-    y->add_domain(1);
-    auto first = context.MakeSolver(/*improve_solutions=*/true);
-    auto second = context.MakeSolver(/*improve_solutions=*/true);
-
-    context.response->InitializeObjective(context.proto);
-    std::vector<LsState*> initial_states;
-    for (int i = 0; i < 8; ++i) {
-      initial_states.push_back(context.states->GetNextState());
-    }
-    for (LsState* state : initial_states) context.states->Release(state);
-
-    // Simulate initial_states[1] having run pre-incumbent batches with
-    // remaining Luby budget, while initial_states[0] already imported the
-    // first incumbent and reached the end of its Luby budget.
-    initial_states[0]->last_solution_rank = 1;
-    initial_states[0]->num_solutions_imported = 1;
-    initial_states[0]->num_restarts = 1;
-    initial_states[0]->num_batches_before_change = 0;
-    initial_states[1]->num_restarts = 1;
-    initial_states[1]->num_batches_before_change = 4;
-    initial_states[1]->options.use_objective = true;
-    context.states->ConfigureNextLubyRestart(initial_states.back());
-    context.states->ConfigureNextLubyRestart(initial_states.back());
-
-    context.response->NewSolution(std::vector<int64_t>{1, 0}, "initial");
-    context.response->Synchronize();
-
-    std::array<std::function<void()>, 2> tasks = {first->GenerateTask(0),
-                                                  second->GenerateTask(1)};
-    std::array<LsState*, 2> assigned_states;
-    for (const int index : {reverse ? 1 : 0, reverse ? 0 : 1}) {
-      assigned_states[index] =
-          RunTaskAndFindRestartedState(tasks[index], initial_states);
-    }
-    ASSERT_EQ(assigned_states[0], initial_states[0]);
-    ASSERT_EQ(assigned_states[1], initial_states[1]);
-    EXPECT_EQ(assigned_states[0]->num_batches_before_change, 2);
-    EXPECT_EQ(assigned_states[1]->num_batches_before_change, 1);
-    EXPECT_EQ(assigned_states[0]->num_solutions_imported, 2);
-    EXPECT_EQ(assigned_states[1]->num_solutions_imported, 1);
-    EXPECT_FALSE(assigned_states[1]->options.use_objective);
-    first->Synchronize();
-    second->Synchronize();
-  }
 }
 
 TEST(ViolationLsSolverTest,
@@ -334,23 +244,23 @@ TEST(ViolationLsSolverTest,
     // stays rate-limited at ten variables and shares the same state pool.
     shared_bounds.ReportPotentialNewBounds("sat", {2, 3}, {4, 4}, {4, 4});
     shared_bounds.Synchronize();
+    bool saw_staggered = false;
     for (int batch = 4; batch < 14; ++batch) {
       const auto states = run_batch(batch);
       ASSERT_NE(states[0], nullptr);
       ASSERT_NE(states[1], nullptr);
       EXPECT_NE(states[0], states[1]);
       EXPECT_EQ(states[0]->solution.size(), 8);
-      ASSERT_NE(states[0]->move, nullptr);
-      EXPECT_EQ(states[0]->move->NumVariables(), 8);
-      EXPECT_EQ(states[1]->solution.size(), 10);
-      ASSERT_NE(states[1]->move, nullptr);
-      EXPECT_EQ(states[1]->move->NumVariables(), 10);
+      if (states[1]->solution.size() == 10) saw_staggered = true;
       for (const LsState* state : states) {
+        ASSERT_NE(state->move, nullptr);
+        EXPECT_EQ(state->solution.size(), state->move->NumVariables());
         ASSERT_EQ(state->input_solution.size(), 10);
         EXPECT_EQ(state->input_solution[2], 4);
         EXPECT_EQ(state->input_solution[3], 4);
       }
     }
+    EXPECT_TRUE(saw_staggered);
 
     // Leave only a compacted state available to a fresh, uninitialized worker.
     // Cancellation before ImportState() must not reverse-map that state using
@@ -759,6 +669,137 @@ TEST(ViolationLsSolverTest, RestartsFromNearFeasiblePoolBeforeFirstSolution) {
   EXPECT_TRUE(started_from_pool);
   EXPECT_GT(near_feasible.num_queried(), 0);
   EXPECT_FALSE(shared_response.HasFeasibleSolution());
+}
+
+TEST(ViolationLsSolverTest, RestartsFromLpSolutionsBeforeFirstSolution) {
+  // x + y == 5 and x - y == 2 have no integer solution, so the solver keeps
+  // restarting and never leaves the first solution phase.
+  CpModelProto model_proto;
+  for (int i = 0; i < 2; ++i) {
+    auto* var = model_proto.add_variables();
+    var->add_domain(0);
+    var->add_domain(10);
+  }
+  model_proto.mutable_objective()->add_vars(0);
+  model_proto.mutable_objective()->add_coeffs(1);
+  for (const int y_coeff : {1, -1}) {
+    auto* ct = model_proto.add_constraints()->mutable_linear();
+    ct->add_vars(0);
+    ct->add_coeffs(1);
+    ct->add_vars(1);
+    ct->add_coeffs(y_coeff);
+    const int rhs = y_coeff == 1 ? 5 : 2;
+    ct->add_domain(rhs);
+    ct->add_domain(rhs);
+  }
+
+  Model model;
+  SatParameters params;
+  params.set_feasibility_jump_restart_factor(1);
+  params.set_feasibility_jump_batch_dtime(1e-4);
+  *model.GetOrCreate<SatParameters>() = params;
+
+  auto* shared_time_limit = model.GetOrCreate<ModelSharedTimeLimit>();
+  SharedResponseManager shared_response(&model);
+  SharedBoundsManager shared_bounds(model_proto);
+  SharedClausesManager shared_clauses(/*always_synchronize=*/true);
+  SharedLsSolutionRepository shared_hints;
+  SharedStatTables stat_tables;
+  auto ls_states = std::make_shared<SharedLsStates>("ls", params, &stat_tables);
+
+  SharedLPSolutionRepository lp_solutions(/*num_solutions_to_keep=*/4);
+  lp_solutions.MaybeSetContinuousVariables({false, true});
+  lp_solutions.NewLPSolution({3.4, std::numeric_limits<double>::infinity()});
+  lp_solutions.Synchronize();
+
+  ViolationLsSolver solver("ls", /*find_first_solution=*/true,
+                           /*improve_solutions=*/false, model_proto, params,
+                           ls_states, shared_time_limit, &shared_response,
+                           &shared_bounds, &shared_clauses, &shared_hints,
+                           &stat_tables, /*active_constraints=*/nullptr,
+                           /*near_feasible=*/nullptr, &lp_solutions);
+
+  bool started_from_lp_round = false;
+  bool started_from_lp_rand = false;
+  for (int t = 0; t < 128; ++t) {
+    auto task = solver.GenerateTask(t);
+    LsState* state = ViolationLsSolverTestPeer::State(solver);
+    ASSERT_NE(state, nullptr);
+    task();
+    if (state->start_info == "lp_round") started_from_lp_round = true;
+    if (state->start_info == "lp_rand") started_from_lp_rand = true;
+  }
+  EXPECT_TRUE(started_from_lp_round);
+  EXPECT_TRUE(started_from_lp_rand);
+  EXPECT_GT(lp_solutions.num_queried(), 0);
+  EXPECT_FALSE(shared_response.HasFeasibleSolution());
+}
+
+TEST(ViolationLsSolverTest, SkipsLpSolutionsOnSatOrPureIntegerModels) {
+  auto run_case = [](bool with_objective, bool with_continuous) {
+    CpModelProto model_proto;
+    for (int i = 0; i < 2; ++i) {
+      auto* var = model_proto.add_variables();
+      var->add_domain(0);
+      var->add_domain(10);
+    }
+    if (with_objective) {
+      model_proto.mutable_objective()->add_vars(0);
+      model_proto.mutable_objective()->add_coeffs(1);
+    }
+    for (const int y_coeff : {1, -1}) {
+      auto* ct = model_proto.add_constraints()->mutable_linear();
+      ct->add_vars(0);
+      ct->add_coeffs(1);
+      ct->add_vars(1);
+      ct->add_coeffs(y_coeff);
+      const int rhs = y_coeff == 1 ? 5 : 2;
+      ct->add_domain(rhs);
+      ct->add_domain(rhs);
+    }
+
+    Model model;
+    SatParameters params;
+    params.set_feasibility_jump_restart_factor(1);
+    params.set_feasibility_jump_batch_dtime(1e-4);
+    *model.GetOrCreate<SatParameters>() = params;
+
+    auto* shared_time_limit = model.GetOrCreate<ModelSharedTimeLimit>();
+    SharedResponseManager shared_response(&model);
+    SharedBoundsManager shared_bounds(model_proto);
+    SharedClausesManager shared_clauses(/*always_synchronize=*/true);
+    SharedLsSolutionRepository shared_hints;
+    SharedStatTables stat_tables;
+    auto ls_states =
+        std::make_shared<SharedLsStates>("ls", params, &stat_tables);
+
+    SharedLPSolutionRepository lp_solutions(/*num_solutions_to_keep=*/4);
+    if (with_continuous) {
+      lp_solutions.MaybeSetContinuousVariables({false, true});
+    }
+    lp_solutions.NewLPSolution({3.4, 1.6});
+    lp_solutions.Synchronize();
+
+    ViolationLsSolver solver("ls", /*find_first_solution=*/true,
+                             /*improve_solutions=*/false, model_proto, params,
+                             ls_states, shared_time_limit, &shared_response,
+                             &shared_bounds, &shared_clauses, &shared_hints,
+                             &stat_tables, /*active_constraints=*/nullptr,
+                             /*near_feasible=*/nullptr, &lp_solutions);
+
+    for (int t = 0; t < 64; ++t) {
+      auto task = solver.GenerateTask(t);
+      LsState* state = ViolationLsSolverTestPeer::State(solver);
+      ASSERT_NE(state, nullptr);
+      task();
+      EXPECT_NE(state->start_info, "lp_round");
+      EXPECT_NE(state->start_info, "lp_rand");
+    }
+    EXPECT_EQ(lp_solutions.num_queried(), 0);
+  };
+
+  run_case(/*with_objective=*/false, /*with_continuous=*/true);
+  run_case(/*with_objective=*/true, /*with_continuous=*/false);
 }
 
 TEST(ViolationLsSolverTest, StopsMidBatchWhenTimeLimitIsStopped) {

@@ -83,20 +83,23 @@ class ScatteredIntegerVector {
                                    absl::Span<const IntegerValue> coeffs,
                                    IntegerValue max_coeff_magnitude);
 
+  // Converts the vector to "sum terms <= upper_bound", dividing the
+  // coefficients and upper_bound by the GCD of the coefficients in 128-bit
+  // arithmetic.
+  //
   // This is not const only because non_zeros is sorted. Note that sorting the
   // non-zeros makes the result deterministic whether or not we were in sparse
   // mode.
   //
   // TODO(user): Ideally we should convert to IntegerVariable as late as
   // possible. Prefer to use GetTerms().
-  LinearConstraint ConvertToLinearConstraint(
+  LinearLE128 ConvertToLinearLE128(
       absl::Span<const IntegerVariable> col_to_integer_variable,
-      IntegerValue upper_bound,
+      absl::int128 upper_bound,
       std::optional<std::pair<IntegerVariable, IntegerValue>> extra_term =
           std::nullopt);
 
-  // Converts the vector to "sum terms <= upper_bound", dividing by the GCD of
-  // the coefficients in 128-bit arithmetic before narrowing the upper bound to
+  // Same as ConvertToLinearLE128(), but narrows the reduced upper bound to
   // IntegerValue. Returns false if the reduced upper bound does not fit in
   // (kMinIntegerValue, kMaxIntegerValue).
   bool ConvertToLinearConstraint(
@@ -116,6 +119,7 @@ class ScatteredIntegerVector {
   IntegerValue operator[](glop::ColIndex col) const {
     return dense_vector_[col];
   }
+  const IntegerValue* dense_data() const { return dense_vector_.data(); }
 
   bool IsSparse() const { return is_sparse_; }
   int num_non_zeros() const {
@@ -123,11 +127,6 @@ class ScatteredIntegerVector {
   }
 
  private:
-  void PopulateLinearConstraintTerms(
-      absl::Span<const IntegerVariable> col_to_integer_variable,
-      std::optional<std::pair<IntegerVariable, IntegerValue>> extra_term,
-      LinearConstraint* result);
-
   // If is_sparse is true we maintain the non_zeros positions and bool vector
   // of dense_vector_. Otherwise we don't. Note that we automatically switch
   // from sparse to dense as needed.
@@ -332,7 +331,8 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   bool AddCutFromConstraints(
       absl::string_view name,
       absl::Span<const std::pair<glop::RowIndex, IntegerValue>>
-          integer_multipliers);
+          integer_multipliers,
+      TopNCuts* cut_pool = nullptr);
 
   // Expands `cut` (substituting LP slack variables `>= first_slack` via
   // `tmp_slack_rows_`), divides by GCD, and writes the resulting constraint to
@@ -347,7 +347,7 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   // Second half of AddCutFromConstraints().
   bool PostprocessAndAddCut(const std::string& name, const std::string& info,
                             IntegerVariable first_slack, const CutData& cut,
-                            int max_cut_size = 0);
+                            int max_cut_size = 0, TopNCuts* cut_pool = nullptr);
 
   // DEBUG only. Logs the cut, its generator and the base constraint when the
   // cut is violated by the loaded debug solution.
@@ -379,7 +379,7 @@ class LinearProgrammingConstraint : public PropagatorInterface,
 
   // Called by PropagateExactLpReason() and PropagateExactDualRay() to finish
   // propagation.
-  bool PropagateLpConstraint(LinearConstraint ct);
+  bool PropagateLpConstraint(LinearLE128 ct);
 
   // Returns true if the "optimal constraints" kept for the current branch (the
   // LP explanations, see `PropagateLpConstraint()`) use too much memory, in
@@ -390,14 +390,16 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   // and sets num_cols to the number of non-fixed columns in the LP.
   int64_t CalculateDegeneracy(int64_t* num_cols = nullptr);
 
-  // From a set of row multipliers (at CP scale), make them integer by
-  // multiplying them by a power of two, rounding them, and dividing by their
-  // gcd. When take_objective_into_account is true, returns the integer
-  // multiplier to use for the objective. This will always be non-negative, but
-  // can be zero. Otherwise returns 0.
+  // Scales a set of LP row multipliers (at CP scale) to integers by multiplying
+  // by a power of two 2^shift, rounding to nearest, and dividing by their GCD.
+  // When take_objective_into_account is true, returns the non-negative integer
+  // multiplier for the objective (can be zero); otherwise returns 0.
   //
-  // Note that this will lose some precision, but our subsequent computation
-  // will still be exact as it will work for any set of multipliers.
+  // Uses outward-rounded IEEE-754 bounds to guarantee that the resulting
+  // integer multipliers cannot overflow int64_t coefficients or absl::int128
+  // RHS in ComputeNewLinearConstraint<false>() or
+  // AddLinearExpressionMultiple<false>(). On scaling failure, leaves output
+  // empty and returns 0.
   IntegerValue ScaleMultipliers(
       absl::Span<const std::pair<glop::RowIndex, double>> lp_multipliers,
       bool take_objective_into_account,
@@ -405,13 +407,6 @@ class LinearProgrammingConstraint : public PropagatorInterface,
 
   void IgnoreTrivialConstraintMultipliers(
       std::vector<std::pair<glop::RowIndex, double>>* lp_multipliers);
-
-  // Can we have an overflow if we scale each coefficient with
-  // std::round(std::ldexp(coeff, power)) ?
-  bool ScalingCanOverflow(
-      int power, bool take_objective_into_account,
-      absl::Span<const std::pair<glop::RowIndex, double>> multipliers,
-      int64_t overflow_cap) const;
 
   // Computes from an integer linear combination of the integer rows of the LP a
   // new constraint of the form "sum terms <= upper_bound". All computations are
@@ -434,7 +429,7 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   void AdjustNewLinearConstraint(
       absl::Span<const std::pair<glop::RowIndex, IntegerValue>>
           integer_multipliers,
-      ScatteredIntegerVector* scattered_vector, IntegerValue* upper_bound,
+      ScatteredIntegerVector* scattered_vector, absl::int128* upper_bound,
       glop::ColIndex fixed_col = glop::kInvalidCol) const;
 
   // Converts a dense representation of a linear constraint to a sparse one
@@ -446,7 +441,7 @@ class LinearProgrammingConstraint : public PropagatorInterface,
 
   // Compute the implied lower bound of the given linear expression using the
   // current variable bounds.
-  absl::int128 GetImpliedLowerBound(const LinearConstraint& terms) const;
+  absl::int128 GetImpliedLowerBound(const LinearLE128& terms) const;
 
   // Fills the deductions vector with reduced cost deductions that can be made
   // from the current state of the LP solver. The given delta should be the
@@ -553,6 +548,7 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   util_intops::StrongVector<glop::RowIndex, LinearConstraintInternal>
       integer_lp_;
   util_intops::StrongVector<glop::RowIndex, IntegerValue> infinity_norms_;
+  util_intops::StrongVector<glop::RowIndex, int64_t> row_max_step_;
 
   // Underlying LP solver API.
   glop::GlopParameters simplex_params_;
@@ -577,10 +573,24 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   std::vector<glop::RowIndex> tmp_slack_rows_;
   std::vector<std::pair<glop::ColIndex, IntegerValue>> tmp_terms_;
 
-  // Used by ScaleMultipliers().
+  // Used by ScaleMultipliers(). Holds outward-rounded upper bounds on a sum of
+  // exact terms (`scaled`, multiplied by 2^shift) and the L1 sum (`unscaled`,
+  // 2x the 0.5-per-term rounding-error bound) of rounded row terms.
+  struct ScaleBound {
+    double scaled = 0.0;
+    double unscaled = 0.0;
+
+    bool IsFinite() const;
+    void AddObjectiveTerm(int64_t abs_value);
+    void AddRowTerm(double abs_mult, int64_t abs_value);
+    void AddRowTermUb(double abs_mult, double abs_value_ub);
+    int MaxShift(double cap) const;
+  };
   std::vector<std::pair<glop::RowIndex, double>> tmp_lp_multipliers_;
   std::vector<std::pair<glop::RowIndex, double>> tmp_cg_multipliers_;
   std::vector<std::pair<glop::RowIndex, IntegerValue>> tmp_integer_multipliers_;
+  mutable std::vector<ScaleBound> tmp_col_scale_bounds_;
+  mutable std::vector<int> tmp_touched_cols_;
 
   // Used by AdjustNewLinearConstraint().
   struct AdjustKink {
@@ -597,7 +607,7 @@ class LinearProgrammingConstraint : public PropagatorInterface,
                        absl::Span<const std::pair<glop::RowIndex, IntegerValue>>
                            integer_multipliers,
                        ScatteredIntegerVector* scattered_vector,
-                       IntegerValue* upper_bound,
+                       absl::int128* upper_bound,
                        bool* blocked_by_sign_change) const;
   mutable std::vector<AdjustKink> tmp_kinks_;
   mutable std::vector<ColBounds> tmp_col_bounds_;
@@ -759,6 +769,13 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   double last_root_level_deterministic_duration_ = 0.0;
   double last_root_level_deterministic_time_ = 0.0;
 
+  // Adaptive throttling for non-root LP calls when there is no objective and
+  // LP infeasibility (DUAL_UNBOUNDED) rarely occurs.
+  int64_t num_non_root_lp_solves_ = 0;
+  int64_t num_non_root_dual_unbounded_ = 0;
+  int64_t non_root_lp_skip_period_ = 1;
+  int64_t non_root_lp_skip_counter_ = 0;
+
   // Fills the lp solution/reduced costs of the variables substituted by the
   // constraint manager (see LinearConstraintManager::GetSubstitution()). Such
   // columns are empty in the LP, so their values are not meaningful.
@@ -773,6 +790,7 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   std::vector<bool> is_continuous_col_;
   int num_continuous_cols_ = 0;
   SharedIncompleteSolutionManager* incomplete_solutions_ = nullptr;
+  SharedNearFeasibleSolutionRepository* near_feasible_ = nullptr;
   int num_pushed_incomplete_solutions_ = 0;
   int num_infeasible_continuous_rounding_ = 0;
   std::optional<size_t> last_incomplete_solution_hash_;

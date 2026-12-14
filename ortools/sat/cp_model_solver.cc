@@ -66,15 +66,11 @@
 #include "ortools/sat/combine_solutions.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_checker.h"
-#include "ortools/sat/cp_model_copy.h"
 #include "ortools/sat/cp_model_lns.h"
 #include "ortools/sat/cp_model_mapping.h"
-#include "ortools/sat/cp_model_postsolve.h"
-#include "ortools/sat/cp_model_presolve.h"
 #include "ortools/sat/cp_model_search.h"
 #include "ortools/sat/cp_model_solver_helpers.h"
 #include "ortools/sat/cp_model_solver_logging.h"
-#include "ortools/sat/cp_model_symmetries.h"
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/diffn_util.h"
 #include "ortools/sat/feasibility_pump.h"
@@ -85,7 +81,12 @@
 #include "ortools/sat/lrat_proof_handler.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/parameters_validation.h"
-#include "ortools/sat/presolve_context.h"
+#include "ortools/sat/presolve/cp_model_copy.h"
+#include "ortools/sat/presolve/cp_model_postsolve.h"
+#include "ortools/sat/presolve/cp_model_presolve.h"
+#include "ortools/sat/presolve/cp_model_symmetries.h"
+#include "ortools/sat/presolve/presolve_context.h"
+#include "ortools/sat/presolve/solution_crush.h"
 #include "ortools/sat/primary_variables.h"
 #include "ortools/sat/routing_cuts.h"
 #include "ortools/sat/sat_inprocessing.h"
@@ -95,7 +96,6 @@
 #include "ortools/sat/sat_status.h"
 #include "ortools/sat/scheduling_local_search.h"
 #include "ortools/sat/shaving_solver.h"
-#include "ortools/sat/solution_crush.h"
 #include "ortools/sat/stat_tables.h"
 #include "ortools/sat/subsolver.h"
 #include "ortools/sat/synchronization.h"
@@ -2010,7 +2010,7 @@ class LnsSolver : public SubSolver {
     }
 
     // Copy and simplify the constraints from the initial model.
-    if (!ignored_constraints.empty()) {
+    if (ignored_constraints.empty()) {
       if (const CopyStatus status =
               copier.ImportAndSimplifyConstraints(helper_->ModelProto());
           !status.ok()) {
@@ -2570,7 +2570,7 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
           shared->model_proto, local_params, states, shared->time_limit,
           shared->response, shared->bounds.get(), shared->clauses.get(),
           shared->ls_hints, shared->stat_tables, active_constraints,
-          shared->near_feasible));
+          shared->near_feasible, shared->lp_solutions.get()));
     }
   };
   add_ls_subsolvers(num_ls_default, "ls", /*linearization_level=*/0);

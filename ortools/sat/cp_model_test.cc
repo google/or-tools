@@ -1243,12 +1243,12 @@ TEST(CpModelTest, TestNoOverlap) {
   NoOverlapConstraint ct = cp_model.AddNoOverlap({x, y});
   ct.AddInterval(z);
   const CpModelProto expected_model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
     constraints {
       interval {
         start { vars: 0 coeffs: 1 }
@@ -1270,7 +1270,7 @@ TEST(CpModelTest, TestNoOverlap) {
         size { offset: 5 }
       }
     }
-    constraints { no_overlap { intervals: 0 intervals: 1 intervals: 2 } })pb");
+    constraints { no_overlap { intervals: [ 0, 1, 2 ] } })pb");
   EXPECT_THAT(cp_model.Proto(), EqualsProto(expected_model));
 }
 
@@ -1298,15 +1298,15 @@ TEST(CpModelTest, TestNoOverlap2D) {
   ct.AddRectangle(z, t);
 
   const CpModelProto expected_model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 5 domain: 5 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 5, 5 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
     constraints {
       interval {
         start { vars: 0 coeffs: 1 }
@@ -1337,10 +1337,8 @@ TEST(CpModelTest, TestNoOverlap2D) {
     }
     constraints {
       no_overlap_2d {
-        x_intervals: 0
-        x_intervals: 2
-        y_intervals: 1
-        y_intervals: 3
+        x_intervals: [ 0, 2 ]
+        y_intervals: [ 1, 3 ]
       }
     })pb");
   EXPECT_THAT(cp_model.Proto(), EqualsProto(expected_model));
@@ -1362,12 +1360,12 @@ TEST(CpModelTest, TestCumulative) {
   cumul.AddDemand(y, 8);
 
   const CpModelProto expected_model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 0 domain: 20 }
-    variables { domain: 5 domain: 10 }
-    variables { domain: 5 domain: 10 }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 5, 10 ] }
+    variables { domain: [ 5, 10 ] }
     constraints {
       interval {
         start { vars: 0 coeffs: 1 }
@@ -1385,8 +1383,7 @@ TEST(CpModelTest, TestCumulative) {
     constraints {
       cumulative {
         capacity { vars: 4 coeffs: 1 }
-        intervals: 0
-        intervals: 1
+        intervals: [ 0, 1 ]
         demands { vars: 5 coeffs: 1 }
         demands { offset: 8 }
       }
@@ -1869,11 +1866,26 @@ TEST(CpModelTest, TestSearchStrategy) {
                                DecisionStrategyProto::CHOOSE_FIRST,
                                DecisionStrategyProto::SELECT_MAX_VALUE);
   const CpModelProto expected_model = ParseTestProto(R"pb(
-    variables { name: "i1" domain: 0 domain: 2 }
-    variables { name: "i2" domain: 0 domain: 2 }
-    variables { name: "i3" domain: 0 domain: 2 }
-    variables { name: "b1" domain: 0 domain: 1 }
-    variables { name: "b2" domain: 0 domain: 1 }
+    variables {
+      name: "i1"
+      domain: [ 0, 2 ]
+    }
+    variables {
+      name: "i2"
+      domain: [ 0, 2 ]
+    }
+    variables {
+      name: "i3"
+      domain: [ 0, 2 ]
+    }
+    variables {
+      name: "b1"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "b2"
+      domain: [ 0, 1 ]
+    }
     search_strategy {
       exprs { vars: 1 coeffs: 1 }
       exprs { vars: 0 coeffs: 1 }

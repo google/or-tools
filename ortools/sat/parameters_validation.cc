@@ -127,6 +127,7 @@ std::string ValidateParameters(const SatParameters& params) {
   // TODO(user): Consider using annotations directly in the proto for these
   // validations. It is however not open sourced.
   TEST_IN_RANGE(mip_max_activity_exponent, 1, 62);
+  TEST_IN_RANGE(mip_max_objective_activity_exponent, 1, 60);
   TEST_IN_RANGE(mip_max_bound, 0, 1e17);
   TEST_IN_RANGE(solution_pool_size, 1, kint32max);
 
@@ -170,6 +171,8 @@ std::string ValidateParameters(const SatParameters& params) {
                         ") must be <= 'mip_wanted_precision' (",
                         params.mip_wanted_precision(), ")");
   }
+  TEST_NON_NEGATIVE(min_cut_rounds_at_level_zero);
+  TEST_NON_NEGATIVE(max_cut_rounds_at_level_zero);
   TEST_NON_NEGATIVE(new_constraints_batch_size);
   TEST_NON_NEGATIVE(presolve_probing_deterministic_time_limit);
   TEST_NON_NEGATIVE(probing_deterministic_time_limit);

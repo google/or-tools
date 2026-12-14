@@ -37,8 +37,8 @@
 #include "ortools/base/types.h"
 #include "ortools/sat/constraint_violation.h"
 #include "ortools/sat/cp_model.pb.h"
-#include "ortools/sat/cp_model_copy.h"
 #include "ortools/sat/integer_base.h"
+#include "ortools/sat/presolve/cp_model_copy.h"
 #include "ortools/sat/restart.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/scheduling_model.h"
@@ -355,6 +355,10 @@ class SharedLsStates {
     name_to_num_restarts_[stat_name]++;
   }
 
+  // Returns a hash of the values and weights of all states in the shared pool.
+  // Exposed for determinism testing; all states must be released first.
+  int64_t FingerprintState() const;
+
  private:
   void CreateNewState() {
     const int index = states_.size();
@@ -404,7 +408,8 @@ class ViolationLsSolver : public SubSolver {
       SharedBoundsManager* shared_bounds, SharedClausesManager* shared_clauses,
       SharedLsSolutionRepository* shared_hints, SharedStatTables* stat_tables,
       std::function<bool(int)> active_constraints = nullptr,
-      SharedNearFeasibleSolutionRepository* near_feasible = nullptr)
+      SharedNearFeasibleSolutionRepository* near_feasible = nullptr,
+      SharedLPSolutionRepository* lp_solutions = nullptr)
       : SubSolver(name, SubSolver::INCOMPLETE),
         find_first_solution_(find_first_solution),
         improve_solutions_(improve_solutions),
@@ -417,6 +422,7 @@ class ViolationLsSolver : public SubSolver {
         shared_response_(shared_response),
         shared_hints_(shared_hints),
         near_feasible_(near_feasible),
+        lp_solutions_(lp_solutions),
         stat_tables_(stat_tables),
         random_engine_(params_),
         random_(random_engine_.bit_gen_ref()) {
@@ -451,6 +457,9 @@ class ViolationLsSolver : public SubSolver {
   friend class ViolationLsSolverTestPeer;
 
   void ImportState();
+
+  // Accounts the deterministic time of the last task (in this subsolver and in
+  // the shared time limit), and releases its state.
   void FinishTask();
   bool ShouldImportNewSolution();
   bool ShouldStop();
@@ -553,6 +562,7 @@ class ViolationLsSolver : public SubSolver {
   SharedResponseManager* const shared_response_;
   SharedLsSolutionRepository* const shared_hints_;
   SharedNearFeasibleSolutionRepository* const near_feasible_;
+  SharedLPSolutionRepository* const lp_solutions_;
   SharedStatTables* const stat_tables_;
 
   // We don't have a local Model* here, so we need to keep the underlying memory

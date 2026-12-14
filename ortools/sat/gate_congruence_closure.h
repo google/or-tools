@@ -136,6 +136,9 @@ class GateCongruenceClosure {
   // ExtractAndGatesAndFillShortTruthTables() then ExtractShortGates().
   void StructureExtraction(ScopedTimeLogger& logger);
 
+  // Releases per-round gate and temporary binary clause storage.
+  void ReleaseGatesMemory();
+
   // Recovers "target_literal = and(literals)" from the model.
   //
   // The current algo is pretty basic: For all clauses, look for literals that

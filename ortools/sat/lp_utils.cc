@@ -4407,8 +4407,8 @@ bool ScaleAndSetObjective(const SatParameters& params,
   }
 
   // These are the parameters used for scaling the objective.
-  const int64_t max_absolute_activity = int64_t{1}
-                                        << params.mip_max_activity_exponent();
+  const int64_t max_absolute_activity =
+      int64_t{1} << params.mip_max_objective_activity_exponent();
   const double wanted_precision =
       std::max(params.mip_wanted_precision(), params.absolute_gap_limit());
 
@@ -4434,15 +4434,16 @@ bool ScaleAndSetObjective(const SatParameters& params,
              "[Scaling] Objective scaling factor: ", scaling_factor / gcd);
 
   if (scaled_sum_error / scaling_factor > wanted_precision) {
-    SOLVER_LOG(logger,
-               "[Scaling] Warning: the worst-case absolute error is greater "
-               "than the wanted precision (",
-               wanted_precision,
-               "). Try to increase mip_max_activity_exponent (default = ",
-               params.mip_max_activity_exponent(),
-               ") or reduce your variable ranges and/or objective "
-               "coefficient. We will continue the solve, but the final "
-               "objective value might be off.");
+    SOLVER_LOG(
+        logger,
+        "[Scaling] Warning: the worst-case absolute error is greater "
+        "than the wanted precision (",
+        wanted_precision,
+        "). Try to increase mip_max_objective_activity_exponent (currently ",
+        params.mip_max_objective_activity_exponent(),
+        ") or reduce your variable ranges and/or objective "
+        "coefficient. We will continue the solve, but the final "
+        "objective value might be off.");
   }
 
   const int64_t mult = maximize ? -1 : 1;

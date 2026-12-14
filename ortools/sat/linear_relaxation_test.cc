@@ -28,6 +28,7 @@
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/intervals.h"
 #include "ortools/sat/linear_constraint.h"
+#include "ortools/sat/linear_constraint_manager.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_parameters.pb.h"
@@ -422,6 +423,31 @@ TEST(TryToLinearizeConstraint, EnforcedLinMaxLevel2) {
             "-1*I2 -1*I3 7*I4 <= 7");
 }
 
+testing::AssertionResult ConstraintSatisfied(const LinearConstraint& ct,
+                                             const ModelLpValues& lp_values) {
+  const double act = ComputeActivity(ct, lp_values);
+  if (act < ToDouble(ct.lb) - 1e-6 || act > ToDouble(ct.ub) + 1e-6) {
+    return testing::AssertionFailure()
+           << "Constraint violated: " << ct.DebugString()
+           << " (activity=" << act << ")";
+  }
+  return testing::AssertionSuccess();
+}
+
+testing::AssertionResult AllConstraintsSatisfied(
+    absl::Span<const LinearConstraint> cts, const ModelLpValues& lp_values) {
+  for (const LinearConstraint& ct : cts) {
+    testing::AssertionResult res = ConstraintSatisfied(ct, lp_values);
+    if (!res) return res;
+  }
+  return testing::AssertionSuccess();
+}
+
+void SetLpVar(IntegerVariable var, double val, ModelLpValues* lp_values) {
+  (*lp_values)[var] = val;
+  (*lp_values)[NegationOf(var)] = -val;
+}
+
 TEST(TryToLinearizeConstraint, LinMaxSmall) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 5 ] }
@@ -438,22 +464,60 @@ TEST(TryToLinearizeConstraint, LinMaxSmall) {
 
   Model model;
   LoadVariables(initial_model, true, &model);
+  auto* mapping = model.GetOrCreate<CpModelMapping>();
+  const IntegerVariable num_vars_before =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
 
   LinearRelaxation relaxation;
   TryToLinearizeConstraint(initial_model, initial_model.constraints(0),
                            /*linearization_level=*/2, &model, &relaxation);
 
-  // Take into account the constraints added by the cut generator.
-  ASSERT_EQ(relaxation.linear_constraints.size(), 5);
-  EXPECT_EQ(relaxation.linear_constraints[0].DebugString(), "1*I0 -1*I2 <= 0");
-  EXPECT_EQ(relaxation.linear_constraints[1].DebugString(), "1*I1 -1*I2 <= 0");
-  EXPECT_EQ(relaxation.linear_constraints[2].DebugString(),
-            "1 <= 1*I3 1*I4 <= 1");
-  EXPECT_EQ(relaxation.linear_constraints[3].DebugString(),
-            "-1*I0 1*I2 7*I3 <= 7");
-  EXPECT_EQ(relaxation.linear_constraints[4].DebugString(),
-            "-1*I1 1*I2 -6*I3 <= 0");
+  const IntegerVariable num_vars_after =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+  ASSERT_EQ(num_vars_after.value() - num_vars_before.value(), 4);
+  const IntegerVariable z0 = num_vars_before;
+  const IntegerVariable z1 = num_vars_before + 2;
+
   EXPECT_EQ(relaxation.cut_generators.size(), 1);
+  ASSERT_GE(relaxation.linear_constraints.size(), 3);
+
+  ModelLpValues lp_values;
+  lp_values.assign(num_vars_after.value(), 0.0);
+
+  // Valid point: x2 = max(x0, x1) = 5 (second branch active).
+  SetLpVar(mapping->Integer(0), 2.0, &lp_values);
+  SetLpVar(mapping->Integer(1), 5.0, &lp_values);
+  SetLpVar(mapping->Integer(2), 5.0, &lp_values);
+  SetLpVar(z0, 0.0, &lp_values);
+  SetLpVar(z1, 1.0, &lp_values);
+  EXPECT_TRUE(
+      AllConstraintsSatisfied(relaxation.linear_constraints, lp_values));
+
+  // Valid point: x2 = max(x0, x1) = 5 (first branch active).
+  SetLpVar(mapping->Integer(0), 5.0, &lp_values);
+  SetLpVar(mapping->Integer(1), 3.0, &lp_values);
+  SetLpVar(mapping->Integer(2), 5.0, &lp_values);
+  SetLpVar(z0, 1.0, &lp_values);
+  SetLpVar(z1, 0.0, &lp_values);
+  EXPECT_TRUE(
+      AllConstraintsSatisfied(relaxation.linear_constraints, lp_values));
+
+  // Invalid point: x2 < max(x0, x1).
+  SetLpVar(mapping->Integer(2), 4.0, &lp_values);
+  EXPECT_FALSE(
+      AllConstraintsSatisfied(relaxation.linear_constraints, lp_values));
+
+  // Invalid point: x2 > expr_0 when z0 = 1 (upper-bound violation).
+  SetLpVar(mapping->Integer(2), 6.0, &lp_values);
+  EXPECT_FALSE(
+      AllConstraintsSatisfied(relaxation.linear_constraints, lp_values));
+
+  // Invalid point: z0 + z1 != 1.
+  SetLpVar(mapping->Integer(2), 5.0, &lp_values);
+  SetLpVar(z0, 0.0, &lp_values);
+  SetLpVar(z1, 0.0, &lp_values);
+  EXPECT_FALSE(
+      AllConstraintsSatisfied(relaxation.linear_constraints, lp_values));
 }
 
 TEST(TryToLinearizeConstraint, LinMaxNegativeAndOffsetTarget) {
@@ -472,15 +536,82 @@ TEST(TryToLinearizeConstraint, LinMaxNegativeAndOffsetTarget) {
 
   Model model;
   LoadVariables(initial_model, true, &model);
+  auto* mapping = model.GetOrCreate<CpModelMapping>();
+  const IntegerVariable num_vars_before =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
 
   LinearRelaxation relaxation;
   TryToLinearizeConstraint(initial_model, initial_model.constraints(0),
                            /*linearization_level=*/2, &model, &relaxation);
 
-  ASSERT_EQ(relaxation.linear_constraints.size(), 5);
-  EXPECT_EQ(relaxation.linear_constraints[2].DebugString(),
-            "1 <= 1*I3 1*I4 <= 1");
-  EXPECT_EQ(relaxation.cut_generators.size(), 1);
+  const IntegerVariable num_vars_after =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+  ASSERT_EQ(num_vars_after.value() - num_vars_before.value(), 4);
+  const IntegerVariable z0 = num_vars_before;
+  const IntegerVariable z1 = num_vars_before + 2;
+
+  ASSERT_EQ(relaxation.cut_generators.size(), 1);
+  ASSERT_GE(relaxation.linear_constraints.size(), 3);
+
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.assign(num_vars_after.value(), 0.0);
+
+  auto set_valid_point_1 = [&]() {
+    // Valid point 1: x0=0, x1=5 => max(1, -3) = 1 => -x2+3 = 1 => x2=2.
+    SetLpVar(mapping->Integer(0), 0.0, &lp_values);
+    SetLpVar(mapping->Integer(1), 5.0, &lp_values);
+    SetLpVar(mapping->Integer(2), 2.0, &lp_values);
+    SetLpVar(z0, 1.0, &lp_values);
+    SetLpVar(z1, 0.0, &lp_values);
+  };
+  auto set_valid_point_2 = [&]() {
+    // Valid point 2: x0=4, x1=0 => max(-3, 2) = 2 => -x2+3 = 2 => x2=1.
+    SetLpVar(mapping->Integer(0), 4.0, &lp_values);
+    SetLpVar(mapping->Integer(1), 0.0, &lp_values);
+    SetLpVar(mapping->Integer(2), 1.0, &lp_values);
+    SetLpVar(z0, 0.0, &lp_values);
+    SetLpVar(z1, 1.0, &lp_values);
+  };
+
+  set_valid_point_1();
+  EXPECT_TRUE(
+      AllConstraintsSatisfied(relaxation.linear_constraints, lp_values));
+
+  set_valid_point_2();
+  EXPECT_TRUE(
+      AllConstraintsSatisfied(relaxation.linear_constraints, lp_values));
+
+  // Invalid point: upper-bound violation (-x2+3 = 2 > 1 when z0 = 1).
+  set_valid_point_1();
+  SetLpVar(mapping->Integer(2), 1.0, &lp_values);
+  EXPECT_FALSE(
+      AllConstraintsSatisfied(relaxation.linear_constraints, lp_values));
+
+  // Invalid point: z0 + z1 != 1.
+  set_valid_point_1();
+  SetLpVar(z0, 0.0, &lp_values);
+  SetLpVar(z1, 0.0, &lp_values);
+  EXPECT_FALSE(
+      AllConstraintsSatisfied(relaxation.linear_constraints, lp_values));
+
+  // Violated LP point: x0=0, x1=7, x2=1 (-x2+3 = 2 > max(1, -5) = 1).
+  SetLpVar(mapping->Integer(0), 0.0, &lp_values);
+  SetLpVar(mapping->Integer(1), 7.0, &lp_values);
+  SetLpVar(mapping->Integer(2), 1.0, &lp_values);
+  SetLpVar(z0, 0.5, &lp_values);
+  SetLpVar(z1, 0.5, &lp_values);
+  LinearConstraintManager* manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  EXPECT_TRUE(relaxation.cut_generators[0].generate_cuts(manager));
+  ASSERT_GE(manager->num_cuts(), 1);
+  const LinearConstraint& cut = manager->AllConstraints().front().constraint;
+  EXPECT_FALSE(ConstraintSatisfied(cut, lp_values));
+
+  // Verify the generated cut is valid on both integer points.
+  set_valid_point_1();
+  EXPECT_TRUE(ConstraintSatisfied(cut, lp_values));
+  set_valid_point_2();
+  EXPECT_TRUE(ConstraintSatisfied(cut, lp_values));
 }
 
 TEST(TryToLinearizeConstraint, IntSquare) {
@@ -1245,8 +1376,7 @@ TEST(AppendLinearConstraintRelaxation, BoundsNotTight) {
     variables { domain: [ 0, 1 ] }
     variables { domain: [ 0, 1 ] }
     constraints {
-      enforcement_literal: 1
-      enforcement_literal: 3
+      enforcement_literal: [ 1, 3 ]
       linear {
         vars: [ 0, 2 ]
         coeffs: [ 1, 1 ]

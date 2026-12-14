@@ -448,6 +448,27 @@ void ExtractEncoding(const CpModelProto& model_proto, Model* m) {
   auto* implied_bounds = m->GetOrCreate<ImpliedBounds>();
   auto* detector = m->GetOrCreate<ProductDetector>();
 
+  // `ImpliedBounds::GetImpliedValues()` is only consumed by
+  // `ExtractElementEncoding()` on unenforced exactly_one, circuit, and routes
+  // constraints. Skip populating it when none are present.
+  bool has_element_encoding_candidate = false;
+  for (const ConstraintProto& ct : model_proto.constraints()) {
+    if (!ct.enforcement_literal().empty()) continue;
+    switch (ct.constraint_case()) {
+      case ConstraintProto::kExactlyOne:
+      case ConstraintProto::kCircuit:
+      case ConstraintProto::kRoutes:
+        has_element_encoding_candidate = true;
+        break;
+      default:
+        break;
+    }
+    if (has_element_encoding_candidate) break;
+  }
+  if (!has_element_encoding_candidate) {
+    implied_bounds->ClearAndDisableImpliedValues();
+  }
+
   // Detection of literals equivalent to (i_var >= bound). We also collect
   // all the half-reified parts and we will sort the vector for detection of the
   // equivalence.
@@ -465,8 +486,14 @@ void ExtractEncoding(const CpModelProto& model_proto, Model* m) {
   };
   std::vector<InequalityDetectionHelper> inequalities;
 
+  // These loops can be long on large models, and they are run by each worker
+  // before it can check the time limit. Aborting early is safe: constraints
+  // not marked as already loaded will just be loaded normally.
+  TimeLimitCheckEveryNCalls time_limit_check(1000, time_limit);
+
   // Loop over all constraints and fill var_to_equalities and inequalities.
   for (const ConstraintProto& ct : model_proto.constraints()) {
+    if (time_limit_check.LimitReached()) return;
     if (ct.constraint_case() != ConstraintProto::ConstraintCase::kLinear) {
       continue;
     }
@@ -590,6 +617,7 @@ void ExtractEncoding(const CpModelProto& model_proto, Model* m) {
   // Encode the half-inequalities.
   int num_half_inequalities = 0;
   for (const auto inequality : inequalities) {
+    if (time_limit_check.LimitReached()) return;
     if (mapping->ConstraintIsAlreadyLoaded(inequality.ct)) continue;
     AddImplication(inequality.literal,
                    encoder->GetOrCreateAssociatedLiteral(inequality.i_lit), m);
@@ -888,6 +916,9 @@ void ExtractElementEncoding(const CpModelProto& model_proto, Model* m) {
     }
   }
 
+  // `ImpliedBounds::GetImpliedValues()` is no longer read after this point.
+  implied_bounds->ClearAndDisableImpliedValues();
+
   if (num_element_encoded > 0) {
     SOLVER_LOG(logger,
                "[Encoding] num_element_encodings: ", num_element_encoded);
@@ -1079,13 +1110,28 @@ void DetectContinuousVariables(const CpModelProto& model_proto, Model* m) {
     for (const int lit : ct.enforcement_literal()) {
       only_in_linear[PositiveRef(lit)] = false;
     }
-    if (ct.constraint_case() != ConstraintProto::kLinear) {
-      for (const int var : UsedVariables(ct)) {
-        only_in_linear[PositiveRef(var)] = false;
-      }
-    } else {
+    if (ct.constraint_case() == ConstraintProto::kLinear) {
       for (const int ref : ct.linear().vars()) {
         in_any_linear[PositiveRef(ref)] = true;
+      }
+    } else if (ct.constraint_case() == ConstraintProto::kInterval) {
+      // Fixed-size shifted intervals `[x + o, x + o + s]` (e.g., extracted from
+      // big-M disjunctions by DetectNoOverlapConstraints) are purely linear /
+      // disjunctive in `x` and preserve its continuous-like semantics.
+      const IntervalConstraintProto& iv = ct.interval();
+      const bool is_fixed_size_shifted =
+          iv.size().vars().empty() && iv.start().vars_size() == 1 &&
+          iv.end().vars_size() == 1 && iv.start().vars(0) == iv.end().vars(0) &&
+          std::abs(iv.start().coeffs(0)) == 1 &&
+          iv.start().coeffs(0) == iv.end().coeffs(0);
+      if (!is_fixed_size_shifted) {
+        for (const int var : UsedVariables(ct)) {
+          only_in_linear[PositiveRef(var)] = false;
+        }
+      }
+    } else {
+      for (const int var : UsedVariables(ct)) {
+        only_in_linear[PositiveRef(var)] = false;
       }
     }
   }

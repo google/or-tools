@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <string>
@@ -268,6 +269,14 @@ std::string ValidateLinearExpression(
       return absl::StrCat("Invalid negated variable in linear expression: ",
                           ProtobufShortDebugString(expr));
     }
+  }
+  // Non-affine expressions are expanded by ModelCopy into a defining linear
+  // constraint `-y + sum (a_i / gcd) * x_i == 0`, which can double the
+  // LinearOverflowChecker span. Require the tighter kint64max / 4 limit so the
+  // defining constraint is guaranteed to satisfy PossibleIntegerOverflow() with
+  // kint64max / 2.
+  if (expr.vars_size() >= 2) {
+    limit = std::min(limit, kint64max / 4);
   }
   if (PossibleIntegerOverflow(model, expr.vars(), expr.coeffs(), expr.offset(),
                               implied_domain, limit)) {
@@ -1219,8 +1228,14 @@ bool LinearOverflowChecker::AddTerm(int64_t coeff, int64_t min_domain,
                                     int64_t max_domain) {
   const auto contributions = TermContributions(coeff, min_domain, max_domain);
   if (!contributions.has_value()) return false;
-  sum_min = CapAdd(sum_min, contributions->first);
-  sum_max = CapAdd(sum_max, contributions->second);
+  if (AddIntoOverflow(contributions->first, &sum_min)) {
+    sum_min = std::numeric_limits<int64_t>::min();
+    return false;
+  }
+  if (AddIntoOverflow(contributions->second, &sum_max)) {
+    sum_max = std::numeric_limits<int64_t>::max();
+    return false;
+  }
   return SumsAreValid();
 }
 

@@ -21,6 +21,7 @@
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_solver.h"
+#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {
@@ -198,6 +199,27 @@ TEST(StampingSimplifierTest, BasicSimplification) {
   EXPECT_EQ(all_clauses[1]->AsSpan(), Literals({+1, -6, +8, +9}));
   EXPECT_EQ(all_clauses[2]->AsSpan(), Literals({-3, +8, +9}));
   EXPECT_EQ(all_clauses[3]->AsSpan(), Literals({}));
+}
+
+TEST(StampingSimplifierTest, RespectsTimeLimit) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* clause_manager = model.GetOrCreate<ClauseManager>();
+  auto* implication_graph = model.GetOrCreate<BinaryImplicationGraph>();
+  auto* simplifier = model.GetOrCreate<StampingSimplifier>();
+  auto* time_limit = model.GetOrCreate<TimeLimit>();
+
+  sat_solver->SetNumVariables(100);
+  implication_graph->AddImplication(Literal(+1), Literal(+2));
+  implication_graph->AddImplication(Literal(+2), Literal(+7));
+  EXPECT_TRUE(clause_manager->AddClause(Literals({+1, +7, +8, +9})));
+
+  time_limit->ChangeDeterministicLimit(0.0);
+  EXPECT_TRUE(simplifier->DoOneRound(/*log_info=*/false));
+
+  const auto all_clauses = clause_manager->AllClausesInCreationOrder();
+  ASSERT_EQ(all_clauses.size(), 1);
+  EXPECT_EQ(all_clauses[0]->AsSpan(), Literals({+1, +7, +8, +9}));
 }
 
 TEST(BlockedClauseSimplifierTest, BasicSimplification) {

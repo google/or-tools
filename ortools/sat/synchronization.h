@@ -25,6 +25,7 @@
 #include <memory>
 #include <numeric>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1111,6 +1112,10 @@ class SharedLinear2Bounds {
       return vars[0] == o.vars[0] && vars[1] == o.vars[1] &&
              coeffs[0] == o.coeffs[0] && coeffs[1] == o.coeffs[1];
     }
+    bool operator<(const Key& o) const {
+      return std::tie(vars[0], vars[1], coeffs[0], coeffs[1]) <
+             std::tie(o.vars[0], o.vars[1], o.coeffs[0], o.coeffs[1]);
+    }
 
     template <typename H>
     friend H AbslHashValue(H h, const Key& k) {
@@ -1134,10 +1139,23 @@ class SharedLinear2Bounds {
   // once the bounds it exported.
   int RegisterNewImportId(std::string_view name);
 
+  // Must be called when an importer will not call NewlyUpdatedBounds()
+  // anymore (e.g. when its worker is done), so that we can forget the updates
+  // read by all the other importers.
+  void UnregisterImportId(int import_id);
+
   // Returns the linear2 and their bounds.
-  // We only return changes since the last call with the same id.
+  // We only return changes since the last call with the same id. The first
+  // call returns all the bounds, sorted by key.
   std::vector<std::pair<Key, std::pair<IntegerValue, IntegerValue>>>
   NewlyUpdatedBounds(int import_id);
+
+  // The number of updates kept for the importers that did not read them yet.
+  // This is mainly exposed to check that this memory is reclaimed.
+  int NumUnreadUpdates() {
+    absl::MutexLock mutex_lock(mutex_);
+    return newly_updated_keys_.size();
+  }
 
   // This is not filled by NewlyUpdatedBounds() because we want to track the
   // bounds that were not already known by the worker at the time of the import,
@@ -1157,16 +1175,20 @@ class SharedLinear2Bounds {
       ABSL_GUARDED_BY(mutex_);
 
   // Ever-growing list of updated positions in shared_bounds_.
-  // Note that we do reduce it in MaybeCompressNewlyUpdateKeys(), but that
-  // requires all registered workers to have at least imported some bounds.
+  // Note that we do reduce it in MaybeCompressNewlyUpdateKeys(), once all the
+  // active importers have read at least half of it.
   //
   // TODO(user): use indirect addressing so that newly_updated_keys_ can just
   // deal with indices, and it is a bit tighter memory-wise? We also avoid
   // hash-lookups on NewlyUpdatedBounds(). But since this is only called at
   // level zero on new bounds, I don't think we care.
-  std::vector<Key> newly_updated_keys_;
+  std::vector<Key> newly_updated_keys_ ABSL_GUARDED_BY(mutex_);
 
-  // For import.
+  // For import. The index is the position in newly_updated_keys_ of the first
+  // key not yet read, or kReadAllBounds before the first import, or
+  // kUnregistered after UnregisterImportId().
+  static constexpr int kReadAllBounds = -1;
+  static constexpr int kUnregistered = -2;
   std::vector<std::string> import_id_to_name_ ABSL_GUARDED_BY(mutex_);
   std::vector<int> import_id_to_index_ ABSL_GUARDED_BY(mutex_);
   std::vector<int> import_id_to_num_imported_ ABSL_GUARDED_BY(mutex_);

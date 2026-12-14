@@ -226,9 +226,9 @@ TEST(CoreBasedOptimizerTest, ExportsSmallDepthZeroCoreClause) {
 
   bool exported_core_clause = false;
   model.GetOrCreate<ClauseManager>()->SetAddClauseCallback(
-      [&exported_core_clause, l0, l1, l2](int lbd, ClausePtr /*ptr*/,
+      [&exported_core_clause, l0, l1, l2](int /*lbd*/, ClausePtr ptr,
                                           absl::Span<const Literal> literals) {
-        if (lbd == -1 && literals.size() == 3) {
+        if (ptr == kNullClausePtr && literals.size() == 3) {
           std::vector<Literal> sorted(literals.begin(), literals.end());
           std::vector<Literal> expected = {l0, l1, l2};
           std::sort(sorted.begin(), sorted.end());

@@ -33,7 +33,7 @@ The optimization model description and related utilities:
     Tools to validate cp_model.proto and test a solution feasibility.
 *   [cp_model_solver.h](/ortools/sat/cp_model_solver.h):
     The solver API.
-*   [cp_model_presolve.h](/ortools/sat/cp_model_presolve.h):
+*   [cp_model_presolve.h](/ortools/sat/presolve/cp_model_presolve.h):
     Presolve a cp_model.proto by applying simple rules to simplify a subsequent
     solve.
 

@@ -42,7 +42,7 @@
 #include "ortools/sat/linear_relaxation.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/optimization.h"
-#include "ortools/sat/presolve_util.h"
+#include "ortools/sat/presolve/presolve_util.h"
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"

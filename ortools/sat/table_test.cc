@@ -125,25 +125,28 @@ TEST(TableConstraintTest, EmptyOrTrivialSemantics) {
 
 TEST(TableConstraintTest, EnumerationAndEncoding) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables {
-      name: "X1"
-      domain: [ 0, 4 ]
+    variables { domain: [ 0, 4 ] }  # X1
+    variables { domain: [ 0, 4 ] }  # X3
+    variables { domain: [ 0, 4 ] }  # X2
+    variables { domain: [ 0, 4 ] }  # X4
+    constraints {
+      table {
+        vars: [ 0, 2 ]
+        values: [ 0, 1 ]
+      }
     }
-    variables {
-      name: "X3"
-      domain: [ 0, 4 ]
+    constraints {
+      table {
+        vars: [ 1, 3 ]
+        values: [ 4, 0 ]
+      }
     }
-    variables {
-      name: "X2"
-      domain: [ 0, 4 ]
+    constraints {
+      table {
+        vars: [ 2, 1 ]
+        values: [ 1, 4 ]
+      }
     }
-    variables {
-      name: "X4"
-      domain: [ 0, 4 ]
-    }
-    constraints { table { vars: 0 vars: 2 values: 0 values: 1 } }
-    constraints { table { vars: 1 vars: 3 values: 4 values: 0 } }
-    constraints { table { vars: 2 vars: 1 values: 1 values: 4 } }
   )pb");
 
   Model model;
@@ -164,14 +167,8 @@ TEST(TableConstraintTest, EnumerationAndEncoding) {
 
 TEST(TableConstraintTest, EnumerationAndEncodingTwoVars) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
-    variables {
-      name: "X1"
-      domain: [ 0, 4 ]
-    }
-    variables {
-      name: "X3"
-      domain: [ 0, 4 ]
-    }
+    variables { domain: [ 0, 4 ] }  # X1
+    variables { domain: [ 0, 4 ] }  # X3
     constraints {
       table {
         vars: [ 0, 1 ]
@@ -340,7 +337,12 @@ TEST(TableConstraintTest, UnsatTable) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
     variables { domain: [ 0, 4 ] }
     variables { domain: [ 5, 9 ] }
-    constraints { table { vars: 0 vars: 1 values: 3 values: 3 } }
+    constraints {
+      table {
+        vars: [ 0, 1 ]
+        values: [ 3, 3 ]
+      }
+    }
   )pb");
 
   Model model;
@@ -413,31 +415,16 @@ TEST(AutomatonTest, TestAutomaton) {
   automaton.AddTransition(1, 3, 1L);
   automaton.AddTransition(2, 3, 0L);
   const CpModelProto expected_model = ParseTestProto(R"pb(
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
-    variables { domain: 0 domain: 1 }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
     constraints {
       automaton {
         final_states: 3
-        transition_tail: 0
-        transition_tail: 0
-        transition_tail: 1
-        transition_tail: 2
-        transition_tail: 1
-        transition_tail: 2
-        transition_head: 1
-        transition_head: 2
-        transition_head: 1
-        transition_head: 2
-        transition_head: 3
-        transition_head: 3
-        transition_label: 0
-        transition_label: 1
-        transition_label: 0
-        transition_label: 1
-        transition_label: 1
-        transition_label: 0
+        transition_tail: [ 0, 0, 1, 2, 1, 2 ]
+        transition_head: [ 1, 2, 1, 2, 3, 3 ]
+        transition_label: [ 0, 1, 0, 1, 1, 0 ]
         exprs { vars: 0 coeffs: 1 }
         exprs { vars: 1 coeffs: 1 }
         exprs { vars: 2 coeffs: 1 }

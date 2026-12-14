@@ -406,6 +406,18 @@ bool LinearConstraintManager::MaybeRemoveSomeInactiveConstraints(
   {
     DeterministicTimer<{.scale = 2.1e-08, .offset = 1.7e-06}> timer(
         time_limit_, num_rows.value());
+    int64_t model_terms = 0;
+    int num_model_rows = 0;
+    for (int i = 0; i < num_rows; ++i) {
+      const ConstraintInfo& info = constraint_infos_[lp_constraints_[i]];
+      if (!info.is_deletable) {
+        model_terms += info.constraint.num_terms;
+        ++num_model_rows;
+      }
+    }
+    const int baseline_terms =
+        num_model_rows > 0 ? std::max<int>(50, model_terms / num_model_rows)
+                           : 50;
     for (int i = 0; i < num_rows; ++i) {
       const ConstraintIndex constraint_index = lp_constraints_[i];
       if (constraint_infos_[constraint_index].constraint.num_terms == 0) {
@@ -427,10 +439,19 @@ bool LinearConstraintManager::MaybeRemoveSomeInactiveConstraints(
       const glop::VariableStatus row_status =
           solution_state->statuses[num_cols + glop::ColIndex(i)];
       if (row_status == glop::VariableStatus::BASIC) {
-        constraint_infos_[constraint_index].inactive_count++;
-        if (constraint_infos_[constraint_index].inactive_count >
-            sat_parameters_.max_consecutive_inactive_count()) {
-          constraint_infos_[constraint_index].is_in_lp = false;
+        ConstraintInfo& info = constraint_infos_[constraint_index];
+        info.inactive_count++;
+        int max_inactive = sat_parameters_.max_consecutive_inactive_count();
+        if (info.is_deletable) {
+          const int num_terms = info.constraint.num_terms;
+          const int cut_limit =
+              num_terms <= baseline_terms
+                  ? 25
+                  : std::max(5, 25 * baseline_terms / num_terms);
+          max_inactive = std::min(max_inactive, cut_limit);
+        }
+        if (info.inactive_count > max_inactive) {
+          info.is_in_lp = false;
           continue;  // Remove it.
         }
       } else {
@@ -587,8 +608,9 @@ void LinearConstraintManager::ComputeObjectiveParallelism(
 
 // Same as Add(), but logs some information about the newly added constraint.
 // Cuts are also handled slightly differently than normal constraints.
-bool LinearConstraintManager::AddCut(LinearConstraint ct, std::string type_name,
-                                     std::string extra_info) {
+bool LinearConstraintManager::AddCut(LinearConstraint ct,
+                                     const std::string& type_name,
+                                     const std::string& extra_info) {
   ++num_add_cut_calls_;
   if (ct.num_terms == 0) return false;
   DivideByGCD(&ct);
@@ -1212,8 +1234,15 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
           constraint_infos_[i].objective_parallelism = 0.0;
         }
 
-        const double score = violation / constraint_infos_[i].l2_norm +
-                             constraint_infos_[i].objective_parallelism;
+        const double efficacy = violation / constraint_infos_[i].l2_norm;
+        double score =
+            efficacy * (1.0 + constraint_infos_[i].objective_parallelism);
+        if (constraint_infos_[i].is_deletable) {
+          score /=
+              std::sqrt(1.0 + static_cast<double>(
+                                  constraint_infos_[i].constraint.num_terms) /
+                                  50.0);
+        }
         new_constraints_by_score.push_back({i, score});
 
         if (constraint_infos_[i].is_deletable) {
@@ -1389,11 +1418,12 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
       double best_score = 0.0;
       ConstraintIndex best_candidate = kInvalidConstraintIndex;
       for (int j = 0; j < new_constraints_by_score.size(); ++j) {
-        // Checks the time limit, and returns if the lp has changed.
-        if (time_limit_check.LimitReached()) {
-          timer.Advance(prod_entries);
-          return current_lp_is_changed_;
-        }
+        // Checks the time limit. Note that we cannot return right away since
+        // the constraints added so far must be reflected in the solution
+        // state and in num_new_constraints. Since LimitReached() stays true,
+        // the next iteration of the outer loop will find no candidate and
+        // abort the addition loop.
+        if (time_limit_check.LimitReached()) break;
 
         const ConstraintIndex new_index = new_constraints_by_score[j].first;
         if (constraint_infos_[new_index].is_in_lp) continue;
@@ -1420,8 +1450,8 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
 
         // TODO(user): Experiment with different weights or different
         // functions for computing score.
-        const double score =
-            orthogonality_score[j] + new_constraints_by_score[j].second;
+        const double score = new_constraints_by_score[j].second *
+                             (0.5 + 0.5 * orthogonality_score[j]);
         CHECK_GE(score, 0.0);
         if (score > best_score || best_candidate == kInvalidConstraintIndex) {
           best_score = score;
@@ -1492,11 +1522,19 @@ bool LinearConstraintManager::DebugCheckConstraint(const LinearConstraint& cut,
   return debug_solution->CheckCut(cut, only_check_ub);
 }
 
+bool LinearConstraintManager::DebugCheckConstraint(const LinearLE128& cut) {
+  const DebugSolution* debug_solution = model_->Get<DebugSolution>();
+  if (debug_solution == nullptr) {
+    return true;
+  }
+  return debug_solution->CheckCut(cut);
+}
+
 void LinearConstraintManager::CacheReducedCostsInfo() {
   if (reduced_costs_is_cached_) return;
   reduced_costs_is_cached_ = true;
 
-  const absl::int128 ub = reduced_cost_constraint_.ub.value();
+  const absl::int128 ub = reduced_cost_constraint_.ub;
   absl::int128 level_zero_lb = 0;
   for (int i = 0; i < reduced_cost_constraint_.num_terms; ++i) {
     IntegerVariable var = reduced_cost_constraint_.vars[i];
@@ -1525,19 +1563,79 @@ void LinearConstraintManager::CacheReducedCostsInfo() {
   }
 }
 
-void TopNCuts::AddCut(
+bool LinearConstraintManager::SkipOrTightenExisting(
+    const LinearConstraint& ct) {
+  if (ct.num_terms == 0) return true;
+  if (PossibleOverflow(integer_trail_, ct)) return true;
+  const bool negate = ct.coeffs[0] < 0;
+  size_t key = 0;
+  for (int i = 0; i < ct.num_terms; ++i) {
+    key = util_hash::Hash(ct.vars[i].value(), key);
+    const IntegerValue coeff = negate ? -ct.coeffs[i] : ct.coeffs[i];
+    key = util_hash::Hash(coeff.value(), key);
+  }
+  const auto it = equiv_constraints_.find(key);
+  if (it == equiv_constraints_.end()) return false;
+  ConstraintInfo& info = constraint_infos_[it->second];
+  LinearConstraint& existing = info.constraint;
+  if (existing.num_terms != ct.num_terms) return false;
+  for (int i = 0; i < ct.num_terms; ++i) {
+    if (existing.vars[i] != ct.vars[i]) return false;
+    const IntegerValue coeff = negate ? -ct.coeffs[i] : ct.coeffs[i];
+    if (existing.coeffs[i] != coeff) return false;
+  }
+  const IntegerValue lb =
+      negate ? (ct.ub == kMaxIntegerValue ? kMinIntegerValue : -ct.ub) : ct.lb;
+  const IntegerValue ub =
+      negate ? (ct.lb == kMinIntegerValue ? kMaxIntegerValue : -ct.lb) : ct.ub;
+  bool tightened = false;
+  if (lb > existing.lb) {
+    tightened = true;
+    if (info.is_in_lp) current_lp_is_changed_ = true;
+    existing.lb = lb;
+  }
+  if (ub < existing.ub) {
+    tightened = true;
+    if (info.is_in_lp) current_lp_is_changed_ = true;
+    existing.ub = ub;
+  }
+  if (tightened) {
+    ++num_merged_constraints_;
+    FillDerivedFields(&info);
+  }
+  return true;
+}
+
+bool TopNCuts::AddCut(
     LinearConstraint ct, absl::string_view name,
     const util_intops::StrongVector<IntegerVariable, double>& lp_solution) {
-  if (ct.num_terms == 0) return;
+  if (ct.num_terms == 0) return false;
   const double normalized_violation = ct.NormalizedViolation(lp_solution);
+  if (normalized_violation < 1e-4) return false;
+
+  DivideByGCD(&ct);
+  MakeAllVariablesPositive(&ct);
+  size_t hash = 0;
+  for (int i = 0; i < ct.num_terms; ++i) {
+    hash = util_hash::Hash(ct.vars[i].value(), hash);
+    hash = util_hash::Hash(ct.coeffs[i].value(), hash);
+  }
+  auto [it, inserted] =
+      seen_lhs_best_efficacy_.emplace(hash, normalized_violation);
+  if (!inserted) {
+    if (normalized_violation <= it->second + 1e-9) return false;
+    it->second = normalized_violation;
+  }
+
   cuts_.Add({std::string(name), std::move(ct)}, normalized_violation);
+  return true;
 }
 
 void TopNCuts::TransferToManager(LinearConstraintManager* manager) {
   for (CutCandidate& candidate : *cuts_.MutableUnorderedElements()) {
     manager->AddCut(std::move(candidate.cut), candidate.name);
   }
-  cuts_.Clear();
+  Clear();
 }
 
 }  // namespace sat

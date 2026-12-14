@@ -34,6 +34,7 @@
 #include "ortools/sat/cp_model_loader.h"
 #include "ortools/sat/cp_model_mapping.h"
 #include "ortools/sat/cp_model_solver.h"
+#include "ortools/sat/cuts.h"
 #include "ortools/sat/implied_bounds.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
@@ -168,6 +169,21 @@ TEST(ScatteredIntegerVectorTest,
   EXPECT_EQ(ct.ub, IntegerValue(-5));
   EXPECT_FALSE(v.ConvertToLinearConstraint(
       vars, absl::int128(kMaxIntegerValue.value()), &ct));
+
+  // ConvertToLinearLE128 retains full 128-bit upper bounds after GCD reduction
+  // even when they exceed kMaxIntegerValue.
+  v.ClearAndResize(2);
+  ASSERT_TRUE(v.Add(glop::ColIndex(0), IntegerValue(4)));
+  const absl::int128 huge_ub =
+      absl::int128(4) * absl::int128(kMaxIntegerValue.value()) + 101;
+  const LinearLE128 le = v.ConvertToLinearLE128(
+      vars, huge_ub, std::make_pair(IntegerVariable(2), IntegerValue(-4)));
+  ASSERT_EQ(le.num_terms, 2);
+  EXPECT_EQ(le.vars[0], IntegerVariable(0));
+  EXPECT_EQ(le.coeffs[0], IntegerValue(1));
+  EXPECT_EQ(le.vars[1], IntegerVariable(2));
+  EXPECT_EQ(le.coeffs[1], IntegerValue(-1));
+  EXPECT_EQ(le.ub, absl::int128(kMaxIntegerValue.value()) + 25);
 }
 
 // TODO(user): Check that SAT solutions respect linear equations.
@@ -700,12 +716,14 @@ TEST(LinearProgrammingConstraintTest,
   m.TakeOwnership(lp);
 
   // Bounds exceed 2^53 (~9.0e15), where IEEE-754 double loses unit precision:
-  // 3y >= 3x - u1 - 29'999'999'999'999'987 >= 3*(10^16 + 1) - 1 - (3*10^16-13)
-  //     = 15 => y >= 5, and z >= 2 => obj = y + z >= 7.
-  LinearConstraintBuilder ct0(IntegerValue(-29'999'999'999'999'987LL),
+  // 5y >= 5x - u1 - 49'999'999'999'999'979 >= 5*(10^16 + 1) - 1 - (5*10^16-21)
+  //     = 25 => y >= 5, and z >= 2 => obj = y + z >= 7.
+  // Using 5 (where IEEE-754 double(1/5) rounds up) keeps a negative residual
+  // coefficient on y so both obj >= 7 and y >= 5 are propagated.
+  LinearConstraintBuilder ct0(IntegerValue(-49'999'999'999'999'979LL),
                               IntegerValue(100));
-  ct0.AddTerm(x, IntegerValue(-3));
-  ct0.AddTerm(y, IntegerValue(3));
+  ct0.AddTerm(x, IntegerValue(-5));
+  ct0.AddTerm(y, IntegerValue(5));
   ct0.AddTerm(u1, IntegerValue(1));
   lp->AddLinearConstraint(ct0.Build());
 
@@ -893,22 +911,20 @@ TEST(LinearProgrammingConstraintTest,
       new LinearProgrammingConstraint(&m, {y, w, u});
   m.TakeOwnership(lp);
 
-  // Optimal LP solution for min(y + w) s.t. -3072*y + 3072*w + u >= 2 is
-  // u = 1, y = 0, w = 1/3072 with dual 1/3072 = (1/3) * 2^-10. Because
-  // IEEE-754 double(1/3) rounds strictly down, at scale 2^62 we get the exact
-  // odd 53-bit integer double(1/3072) * 2^62 = 1501199875790165 (gcd = 1, so
-  // obj_scale = 2^62) and 2^62 + 3072 * 1501199875790165 = 2^63 - 1024 <
-  // kMaxIntegerValue. Merging +obj_scale on y (from NegationOf(y)) into
-  // sv[y] = 2^63 - 1024 overflows int64_t and aborts cleanly (returning true
-  // without propagating the conflict y + w <= -y).
+  // Optimal LP solution for min(w) s.t. -10752*y + 3072*w + u >= 2 is u = 1,
+  // y = 0, w = 1/3072 with dual 1/3072 = (1/3) * 2^-10. At obj_scale = 2^61,
+  // col y has scaled coefficient 10752 / 3072 = 3.5, so sv[y] ≈ 3.5 * 2^61
+  // fits below kMaxIntegerValue, while merging +obj_scale = 2^61 on y (from
+  // NegationOf(y)) into sv[y] gives ~4.5 * 2^61 > kMaxIntegerValue,
+  // overflowing int64_t and aborting cleanly (returning true without
+  // propagating the conflict w <= -y).
   constexpr IntegerValue kTrivialUb(100'000'000'000'000LL);
   LinearConstraintBuilder ct0(IntegerValue(2), kTrivialUb);
-  ct0.AddTerm(y, IntegerValue(-3072));
+  ct0.AddTerm(y, IntegerValue(-10752));
   ct0.AddTerm(w, IntegerValue(3072));
   ct0.AddTerm(u, IntegerValue(1));
   lp->AddLinearConstraint(ct0.Build());
 
-  lp->SetObjectiveCoefficient(y, IntegerValue(1));
   lp->SetObjectiveCoefficient(w, IntegerValue(1));
   lp->SetMainObjectiveVariable(NegationOf(y));
 
@@ -949,12 +965,12 @@ TEST(LinearProgrammingConstraintTest,
     m.TakeOwnership(lp);
 
     // Minimize 100*(z0 + z1 + z2). At the LP optimum x0 = x1 = 2^48,
-    // z0 + z1 + z2 = 11/8 (objective 137.5), and s = 45056 / 12289. Without
-    // cuts, any positive integer combination of both rows has RHS >= 10 * 2^60
-    // - 11 * 2^12 > kint64max, so exact LP propagation stays at 0. Eliminating
-    // s sums both rows with RHS > kint64max; accumulating the RHS in
-    // absl::int128 lets variable shifting and MIR rounding derive the cut
-    // z0 + z1 + z2 >= 2, raising the root bound to 200 with zero cut overflows.
+    // z0 + z1 + z2 = 11/8 (objective 137.5), and s = 45056 / 12289. Any
+    // positive integer combination of both rows has RHS >= 10 * 2^60 - 11 *
+    // 2^12 > kint64max. Keeping the RHS in absl::int128 lets exact LP
+    // propagation prove ceil(137.5) = 138 without cuts, and lets MIR rounding
+    // derive the cut z0 + z1 + z2 >= 2, raising the root bound to 200 with zero
+    // cut overflows.
     LinearConstraintBuilder ct0(kMinIntegerValue,
                                 IntegerValue(kBigCoeff * kShift));
     ct0.AddTerm(x0, IntegerValue(kBigCoeff));
@@ -986,12 +1002,116 @@ TEST(LinearProgrammingConstraintTest,
   };
 
   const RootResult no_cuts = solve_root_lb(/*cut_level=*/0);
-  EXPECT_EQ(no_cuts.lower_bound, IntegerValue(0));
+  EXPECT_EQ(no_cuts.lower_bound, IntegerValue(138));
   EXPECT_EQ(no_cuts.num_cut_overflows, 0);
 
   const RootResult with_cuts = solve_root_lb(/*cut_level=*/1);
   EXPECT_EQ(with_cuts.lower_bound, IntegerValue(200));
   EXPECT_EQ(with_cuts.num_cut_overflows, 0);
+}
+
+TEST(LinearProgrammingConstraintTest, ExactLpReasonHandlesInt128Rhs) {
+  Model m;
+  m.Add(NewSatParameters("add_lp_constraints_lazily:false,cut_level:0"));
+
+  constexpr int64_t kBigShift = 100'000'000'000'000'000LL;  // 10^17.
+  const IntegerVariable x0 =
+      m.Add(NewIntegerVariable(kBigShift, kBigShift + 10));
+  const IntegerVariable y = m.Add(NewIntegerVariable(0, 1000));
+  const IntegerVariable z = m.Add(NewIntegerVariable(0, 1000));
+  const IntegerVariable w = m.Add(NewIntegerVariable(-1000, 1000));
+  const IntegerVariable obj =
+      m.Add(NewIntegerVariable(-30 * kBigShift, 30 * kBigShift));
+
+  LinearProgrammingConstraint* lp =
+      new LinearProgrammingConstraint(&m, {x0, y, z, w});
+  m.TakeOwnership(lp);
+
+  // Optimal duals are (1/11, 1/13) with x0 = kBigShift + 10 and obj =
+  // -20*x0 + y + z >= -20*(kBigShift + 10) + 210 = -20*kBigShift + 10.
+  // The unscaled RHS is ~10^17 so any obj_scale > ~90 makes the final signed
+  // RHS exceed int64_t; keeping the RHS in absl::int128 allows high scaling
+  // precision so the residual on w does not degrade the bound.
+  LinearConstraintBuilder ct0(IntegerValue(-11 * kBigShift + 1100),
+                              kMaxIntegerValue);
+  ct0.AddTerm(x0, IntegerValue(-11));
+  ct0.AddTerm(y, IntegerValue(11));
+  ct0.AddTerm(w, IntegerValue(1'100'000));
+  lp->AddLinearConstraint(ct0.Build());
+
+  LinearConstraintBuilder ct1(IntegerValue(1300), kMaxIntegerValue);
+  ct1.AddTerm(z, IntegerValue(13));
+  ct1.AddTerm(w, IntegerValue(-1'300'000));
+  lp->AddLinearConstraint(ct1.Build());
+
+  lp->SetObjectiveCoefficient(x0, IntegerValue(-20));
+  lp->SetObjectiveCoefficient(y, IntegerValue(1));
+  lp->SetObjectiveCoefficient(z, IntegerValue(1));
+  lp->SetMainObjectiveVariable(obj);
+
+  lp->RegisterWith(&m);
+  EXPECT_TRUE(lp->Propagate());
+  EXPECT_EQ(m.GetOrCreate<IntegerTrail>()->LowerBound(obj),
+            IntegerValue(-20 * kBigShift + 10));
+}
+
+TEST(LinearProgrammingConstraintTest, ScaleMultipliersUsesPerColumnBound) {
+  Model m;
+  m.Add(NewSatParameters("add_lp_constraints_lazily:false,cut_level:0"));
+
+  constexpr int kNumDisjoint = 500;
+  constexpr int64_t kBigCoeff = 100'000'000'000'000LL;  // 10^14.
+  std::vector<IntegerVariable> lp_vars;
+  std::vector<IntegerVariable> a_vars;
+  std::vector<IntegerVariable> y_vars;
+  for (int i = 0; i < kNumDisjoint; ++i) {
+    a_vars.push_back(m.Add(NewIntegerVariable(0, 1)));
+    y_vars.push_back(m.Add(NewIntegerVariable(0, 10)));
+    lp_vars.push_back(a_vars.back());
+    lp_vars.push_back(y_vars.back());
+  }
+  const IntegerVariable y_w = m.Add(NewIntegerVariable(0, 1000));
+  const IntegerVariable z_w = m.Add(NewIntegerVariable(0, 1000));
+  const IntegerVariable w = m.Add(NewIntegerVariable(-100, 100));
+  lp_vars.push_back(y_w);
+  lp_vars.push_back(z_w);
+  lp_vars.push_back(w);
+  const IntegerVariable obj = m.Add(NewIntegerVariable(0, 10'000));
+
+  LinearProgrammingConstraint* lp =
+      new LinearProgrammingConstraint(&m, lp_vars);
+  m.TakeOwnership(lp);
+
+  // Each of the 500 active rows puts kBigCoeff on a disjoint variable a_i,
+  // forcing a_i = 0, y_i = 1 with dual 1/11. A global row-norm sum would cap
+  // obj_scale <= 2^10 (losing ~97 points to the residual on w), whereas the
+  // per-column bound allows obj_scale ~ 2^19 and recovers the exact bound 700.
+  for (int i = 0; i < kNumDisjoint; ++i) {
+    LinearConstraintBuilder ct(IntegerValue(11), kMaxIntegerValue);
+    ct.AddTerm(a_vars[i], IntegerValue(-kBigCoeff));
+    ct.AddTerm(y_vars[i], IntegerValue(11));
+    lp->AddLinearConstraint(ct.Build());
+    lp->SetObjectiveCoefficient(y_vars[i], IntegerValue(1));
+  }
+
+  LinearConstraintBuilder ct_w0(IntegerValue(1100), kMaxIntegerValue);
+  ct_w0.AddTerm(y_w, IntegerValue(11));
+  ct_w0.AddTerm(w, IntegerValue(11'000));
+  lp->AddLinearConstraint(ct_w0.Build());
+
+  LinearConstraintBuilder ct_w1(IntegerValue(1300), kMaxIntegerValue);
+  ct_w1.AddTerm(z_w, IntegerValue(13));
+  ct_w1.AddTerm(w, IntegerValue(-13'000));
+  lp->AddLinearConstraint(ct_w1.Build());
+
+  lp->SetObjectiveCoefficient(y_w, IntegerValue(1));
+  lp->SetObjectiveCoefficient(z_w, IntegerValue(1));
+  lp->SetMainObjectiveVariable(obj);
+
+  lp->RegisterWith(&m);
+  EXPECT_TRUE(lp->Propagate());
+  EXPECT_EQ(m.GetOrCreate<IntegerTrail>()->LowerBound(obj),
+            IntegerValue(kNumDisjoint + 200));
 }
 
 TEST(LinearProgrammingConstraintTest,
@@ -1488,6 +1608,69 @@ TEST(LinearProgrammingConstraintTest,
   EXPECT_NEAR(lp->GetSolutionValue(x1), 1.5, 1e-6);
   EXPECT_NEAR(lp->GetSolutionValue(x2), 0.0, 1e-6);
   EXPECT_TRUE(response_manager->HasFeasibleSolution());
+}
+
+TEST(LinearProgrammingConstraintTest, DynamicVsFixedRootCutRounds) {
+  auto count_rounds = [](int min_rounds, int max_rounds) {
+    Model m;
+    auto* params = m.GetOrCreate<SatParameters>();
+    params->set_add_lp_constraints_lazily(false);
+    params->set_linearization_level(10);
+    params->set_cut_level(1);
+    params->set_min_cut_rounds_at_level_zero(min_rounds);
+    params->set_max_cut_rounds_at_level_zero(max_rounds);
+    params->set_add_mir_cuts(false);
+    params->set_add_cg_cuts(false);
+    params->set_add_zero_half_cuts(false);
+    params->set_add_flow_path_cuts(false);
+    params->set_add_objective_cut(false);
+
+    const IntegerVariable x = m.Add(NewIntegerVariable(0, 10));
+    std::vector<IntegerVariable> lp_vars = {x};
+    std::vector<IntegerVariable> ys;
+    std::vector<IntegerVariable> zs;
+    for (int i = 0; i < 10; ++i) {
+      ys.push_back(m.Add(NewIntegerVariable(0, 10)));
+      zs.push_back(m.Add(NewIntegerVariable(0, 10)));
+      lp_vars.push_back(ys.back());
+      lp_vars.push_back(zs.back());
+    }
+    const IntegerVariable obj = m.Add(NewIntegerVariable(0, 100));
+
+    LinearProgrammingConstraint* lp =
+        new LinearProgrammingConstraint(&m, lp_vars);
+    m.TakeOwnership(lp);
+    lp->SetObjectiveCoefficient(x, IntegerValue(1));
+    lp->SetMainObjectiveVariable(obj);
+
+    // Emit a new violated 2-variable cut each round that does not improve the
+    // objective (min x = 0 stays unchanged).
+    int num_calls = 0;
+    CutGenerator generator;
+    generator.vars = lp_vars;
+    generator.generate_cuts = [&](LinearConstraintManager* manager) {
+      const int idx = num_calls++;
+      if (idx < ys.size()) {
+        LinearConstraintBuilder ct(IntegerValue(1), kMaxIntegerValue);
+        ct.AddTerm(ys[idx], IntegerValue(1));
+        ct.AddTerm(zs[idx], IntegerValue(1));
+        manager->AddCut(ct.Build(), "test_stall_cut");
+      }
+      return true;
+    };
+    lp->AddCutGenerator(std::move(generator));
+    lp->RegisterWith(&m);
+
+    EXPECT_TRUE(lp->Propagate());
+    return num_calls;
+  };
+
+  // Fixed rounds (min == max): runs all 5 rounds despite zero objective gain.
+  EXPECT_EQ(count_rounds(/*min_rounds=*/5, /*max_rounds=*/5), 5);
+  // Fixed 1 round (min == max == 1): runs exactly 1 round.
+  EXPECT_EQ(count_rounds(/*min_rounds=*/1, /*max_rounds=*/1), 1);
+  // Dynamic rounds (min < max): stops early after 2 initial stall rounds.
+  EXPECT_EQ(count_rounds(/*min_rounds=*/1, /*max_rounds=*/10), 2);
 }
 
 }  // namespace

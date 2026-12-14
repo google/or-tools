@@ -451,6 +451,73 @@ TEST(IntegerTrailTest, LazyReasonConflictAtLevelZeroCallsExplainer) {
   EXPECT_EQ(p->NumLazyReasons(), 0);
 }
 
+TEST(IntegerTrailTest, LazyReasonNotAppendedOnConflictOrPropagationLoopAbort) {
+  Model model;
+  IntegerTrail* p = model.GetOrCreate<IntegerTrail>();
+  IntegerVariable a =
+      p->AddIntegerVariable(IntegerValue(0), IntegerValue(1'000'000));
+  Trail* trail = model.GetOrCreate<Trail>();
+  trail->Resize(10);
+
+  trail->EnqueueSearchDecision(Literal(+1));
+  ASSERT_TRUE(p->Propagate(trail));
+
+  // Conflict at a positive decision level explains without appending to
+  // `lazy_reasons_`.
+  LazyReasonForTest mock;
+  EXPECT_FALSE(p->EnqueueWithLazyReason(
+      IntegerLiteral::GreaterOrEqual(a, IntegerValue(1'000'001)), 0, 0, &mock));
+  EXPECT_TRUE(mock.called);
+  EXPECT_EQ(p->NumLazyReasons(), 0);
+
+  // Trigger propagation-loop detection at level 1.
+  for (int bound = 1; !p->InPropagationLoop(); ++bound) {
+    ASSERT_TRUE(p->Enqueue(IntegerLiteral::GreaterOrEqual(a, bound),
+                           {Literal(-1)}, {}));
+  }
+  ASSERT_TRUE(p->InPropagationLoop());
+  const IntegerValue lb_before = p->LowerBound(a);
+  EXPECT_EQ(p->NumLazyReasons(), 0);
+
+  // Small pushes are aborted by InPropagationLoop() and must not append to
+  // `lazy_reasons_`.
+  mock.called = false;
+  for (int i = 1; i <= 100; ++i) {
+    EXPECT_TRUE(p->EnqueueWithLazyReason(
+        IntegerLiteral::GreaterOrEqual(a, lb_before + i), 0, 0, &mock));
+  }
+  EXPECT_EQ(p->LowerBound(a), lb_before);
+  EXPECT_EQ(p->NumLazyReasons(), 0);
+  EXPECT_FALSE(mock.called);
+}
+
+TEST(IntegerTrailTest,
+     LazyReasonSharedBetweenAssociatedLiteralAndIntegerTrailEntry) {
+  Model model;
+  auto* p = model.GetOrCreate<IntegerTrail>();
+  auto* encoder = model.GetOrCreate<IntegerEncoder>();
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* trail = model.GetOrCreate<Trail>();
+
+  const IntegerVariable a = p->AddIntegerVariable(0, 100);
+  const Literal decision(model.Add(NewBooleanVariable()), true);
+  const Literal ge_10 = encoder->GetOrCreateAssociatedLiteral(
+      IntegerLiteral::GreaterOrEqual(a, 10));
+  ASSERT_TRUE(sat_solver->Propagate());
+
+  EXPECT_NE(sat_solver->EnqueueDecisionAndBackjumpOnConflict(decision),
+            kUnsatTrailIndex);
+
+  // Pushing a >= 20 enqueues associated literal `ge_10` AND `a >= 20` on the
+  // integer trail, sharing a single entry in `lazy_reasons_`.
+  LazyReasonForTest mock;
+  ASSERT_TRUE(p->EnqueueWithLazyReason(IntegerLiteral::GreaterOrEqual(a, 20), 0,
+                                       0, &mock));
+  EXPECT_TRUE(trail->Assignment().LiteralIsTrue(ge_10));
+  EXPECT_EQ(p->LowerBound(a), IntegerValue(20));
+  EXPECT_EQ(p->NumLazyReasons(), 1);
+}
+
 TEST(IntegerTrailTest, LiteralAndBoundReason) {
   Model model;
   IntegerTrail* p = model.GetOrCreate<IntegerTrail>();
@@ -1574,6 +1641,31 @@ TEST(GenericLiteralWatcherTest,
     EXPECT_EQ(inc_propagator.num_full_propagates(), initial_full_calls);
     EXPECT_THAT(inc_propagator.seen_watch_indices(), ElementsAre(7, 13));
   }
+}
+
+TEST(GenericLiteralWatcherTest,
+     TimeLimitReachedSkipsPropagatorsAtPositiveLevel) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  auto* watcher = model.GetOrCreate<GenericLiteralWatcher>();
+  auto* time_limit = model.GetOrCreate<TimeLimit>();
+
+  RecordingIncrementalPropagator inc_propagator;
+  const int inc_id = watcher->Register(&inc_propagator);
+  const Literal lit(model.Add(NewBooleanVariable()), true);
+  watcher->WatchLiteral(lit, inc_id, /*watch_index=*/5);
+
+  ASSERT_TRUE(sat_solver->Propagate());
+  const int initial_full_calls = inc_propagator.num_full_propagates();
+
+  time_limit->ChangeDeterministicLimit(0.0);
+  EXPECT_NE(sat_solver->EnqueueDecisionAndBackjumpOnConflict(lit),
+            kUnsatTrailIndex);
+  EXPECT_TRUE(sat_solver->PropagationIsDone());
+  EXPECT_TRUE(integer_trail->CurrentBranchHadAnIncompletePropagation());
+  EXPECT_EQ(inc_propagator.num_full_propagates(), initial_full_calls);
+  EXPECT_TRUE(inc_propagator.seen_watch_indices().empty());
 }
 
 }  // namespace

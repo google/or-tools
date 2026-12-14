@@ -292,8 +292,14 @@ class LinearConstraintManager {
   //
   // Returns true if a new cut was added and false if this cut is not
   // efficacious or if it is a duplicate of an already existing one.
-  bool AddCut(LinearConstraint ct, std::string type_name,
-              std::string extra_info = "");
+  bool AddCut(LinearConstraint ct, const std::string& type_name,
+              const std::string& extra_info = "");
+
+  // Returns true if `ct` is empty, would overflow, or has an LHS already
+  // present in the manager (assuming `ct` has sorted positive variables and is
+  // GCD-divided). As a side effect, if an equivalent LHS is present and `ct`
+  // has tighter bounds, updates the existing constraint's bounds in place.
+  bool SkipOrTightenExisting(const LinearConstraint& ct);
 
   // These must be level zero bounds.
   bool UpdateConstraintLb(glop::RowIndex index_in_lp, IntegerValue new_lb);
@@ -372,6 +378,7 @@ class LinearConstraintManager {
   // cut it or not. Returns true if and only if everything is fine and the cut
   // does not violate the loaded solution.
   bool DebugCheckConstraint(const LinearConstraint& cut, bool only_check_ub);
+  bool DebugCheckConstraint(const LinearLE128& cut);
 
   // Getter "ReducedCosts" API for cuts.
   // One needs to call CacheReducedCostsInfo() before accessing this, otherwise
@@ -392,7 +399,7 @@ class LinearConstraintManager {
   // This way if no one uses the information, we don't waste time.
   // See for instance co-1000.mps where this can be slow and we never use
   // the information.
-  void SetReducedCostsAsLinearConstraint(const LinearConstraint& ct) {
+  void SetReducedCostsAsLinearConstraint(const LinearLE128& ct) {
     reduced_costs_gap_ = 0;
     reduced_costs_map_.clear();
     reduced_costs_is_cached_ = false;
@@ -533,7 +540,7 @@ class LinearConstraintManager {
   bool reduced_costs_is_cached_ = false;
   absl::int128 reduced_costs_gap_ = 0;
   absl::flat_hash_map<Literal, IntegerValue> reduced_costs_map_;
-  LinearConstraint reduced_cost_constraint_;
+  LinearLE128 reduced_cost_constraint_;
 
   int64_t num_constraint_updates_ = 0;
   int64_t num_simplifications_ = 0;
@@ -593,15 +600,19 @@ class TopNCuts {
  public:
   explicit TopNCuts(int n) : cuts_(n) {}
 
-  // Adds a cut to the local pool.
-  void AddCut(
+  // Adds a cut to the local pool. Returns true if the cut had sufficient
+  // efficacy and was not dominated by an identical-LHS cut already in the pool.
+  bool AddCut(
       LinearConstraint ct, absl::string_view name,
       const util_intops::StrongVector<IntegerVariable, double>& lp_solution);
 
   // Empty the local pool and add all its contents to the manager.
   void TransferToManager(LinearConstraintManager* manager);
 
-  void Clear() { cuts_.Clear(); }
+  void Clear() {
+    cuts_.Clear();
+    seen_lhs_best_efficacy_.clear();
+  }
 
  private:
   struct CutCandidate {
@@ -609,6 +620,7 @@ class TopNCuts {
     LinearConstraint cut;
   };
   TopN<CutCandidate, double> cuts_;
+  absl::flat_hash_map<size_t, double> seen_lhs_best_efficacy_;
 };
 
 }  // namespace sat

@@ -38,8 +38,8 @@ using ::google::protobuf::contrib::parse_proto::ParseTestProto;
 
 TEST(GetRinsRensNeighborhoodTest, GetRENSNeighborhood) {
   CpModelProto proto = ParseTestProto(R"pb(
-    variables { name: 'x' domain: 0 domain: 10 }
-    variables { name: 'y' domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }  # x
+    variables { domain: [ 0, 10 ] }  # y
     objective {
       vars: [ 0, 1 ]
       coeffs: [ 1, 1 ]
@@ -82,8 +82,8 @@ TEST(GetRinsRensNeighborhoodTest, GetRENSNeighborhood) {
 
 TEST(GetRinsRensNeighborhoodTest, GetRENSNeighborhoodIncomplete) {
   CpModelProto proto = ParseTestProto(R"pb(
-    variables { name: 'x' domain: 0 domain: 10 }
-    variables { name: 'y' domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }  # x
+    variables { domain: [ 0, 10 ] }  # y
     objective {
       vars: [ 0, 1 ]
       coeffs: [ 1, 1 ]
@@ -125,8 +125,8 @@ TEST(GetRinsRensNeighborhoodTest, GetRENSNeighborhoodIncomplete) {
 
 TEST(GetRinsRensNeighborhoodTest, GetRinsRensNeighborhoodLP) {
   const CpModelProto proto = ParseTestProto(R"pb(
-    variables { name: 'x' domain: 0 domain: 10 }
-    variables { name: 'y' domain: 0 domain: 10 }
+    variables { domain: [ 0, 10 ] }  # x
+    variables { domain: [ 0, 10 ] }  # y
     objective {
       vars: [ 0, 1 ]
       coeffs: [ 1, 1 ]
@@ -179,18 +179,9 @@ TEST(GetRinsRensNeighborhoodTest, GetRinsRensNeighborhoodLP) {
 
 TEST(GetRinsRensNeighborhoodTest, GetRENSNeighborhoodSkipsContinuousVariables) {
   const CpModelProto proto = ParseTestProto(R"pb(
-    variables {
-      name: 'y0'
-      domain: [ 0, 1 ]
-    }
-    variables {
-      name: 'y1'
-      domain: [ 0, 1 ]
-    }
-    variables {
-      name: 'x_cont'
-      domain: [ 0, 10000 ]
-    }
+    variables { domain: [ 0, 1 ] }      # y0
+    variables { domain: [ 0, 1 ] }      # y1
+    variables { domain: [ 0, 10000 ] }  # x_cont
   )pb");
 
   Model model;
@@ -259,30 +250,12 @@ TEST(GetRinsRensNeighborhoodTest, GetRENSNeighborhoodSkipsContinuousVariables) {
 
 TEST(DetectContinuousVariablesTest, ClassifiesLinearOnlyLargeDomainVars) {
   const CpModelProto proto = ParseTestProto(R"pb(
-    variables {
-      name: 'y_bin'
-      domain: [ 0, 1 ]
-    }
-    variables {
-      name: 'x_cont'
-      domain: [ 0, 10000 ]
-    }
-    variables {
-      name: 'z_small'
-      domain: [ 0, 50 ]
-    }
-    variables {
-      name: 'w_sparse'
-      domain: [ 0, 0, 10000, 10000 ]
-    }
-    variables {
-      name: 'u_nonlin'
-      domain: [ 0, 10000 ]
-    }
-    variables {
-      name: 'v_nonlin2'
-      domain: [ 0, 10000 ]
-    }
+    variables { domain: [ 0, 1 ] }                # y_bin
+    variables { domain: [ 0, 10000 ] }            # x_cont
+    variables { domain: [ 0, 50 ] }               # z_small
+    variables { domain: [ 0, 0, 10000, 10000 ] }  # w_sparse
+    variables { domain: [ 0, 10000 ] }            # u_nonlin
+    variables { domain: [ 0, 10000 ] }            # v_nonlin2
     constraints {
       linear {
         vars: [ 0, 1, 2, 3 ]
@@ -332,18 +305,9 @@ TEST(DetectContinuousVariablesTest, ClassifiesLinearOnlyLargeDomainVars) {
 TEST(DetectContinuousVariablesTest,
      RejectsLargeDomainIntegerInTightCoveringConstraint) {
   const CpModelProto proto = ParseTestProto(R"pb(
-    variables {
-      name: 'x_cover'
-      domain: [ 0, 1000000 ]
-    }
-    variables {
-      name: 'y_cover'
-      domain: [ 0, 1000000 ]
-    }
-    variables {
-      name: 'z_moderate'
-      domain: [ 0, 500 ]
-    }
+    variables { domain: [ 0, 1000000 ] }  # x_cover
+    variables { domain: [ 0, 1000000 ] }  # y_cover
+    variables { domain: [ 0, 500 ] }      # z_moderate
     constraints {
       linear {
         vars: [ 0, 1 ]
@@ -371,6 +335,60 @@ TEST(DetectContinuousVariablesTest,
   EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(0)));
   EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(1)));
   EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(2)));
+}
+
+TEST(DetectContinuousVariablesTest, PreservesContinuousVarInFixedSizeInterval) {
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables {
+      name: 'x_fixed_size_interval'
+      domain: [ 0, 1000000 ]
+    }
+    variables {
+      name: 'x_var_size_interval'
+      domain: [ 0, 1000000 ]
+    }
+    variables {
+      name: 'size_var'
+      domain: [ 1, 1000000 ]
+    }
+    variables {
+      name: 'end_var'
+      domain: [ 1, 2000000 ]
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+        domain: [ -1000000, 1000000 ]
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 0 coeffs: 1 }
+        size { offset: 5000 }
+        end { vars: 0 coeffs: 1 offset: 5000 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 1 coeffs: 1 }
+        size { vars: 2 coeffs: 1 }
+        end { vars: 3 coeffs: 1 }
+      }
+    }
+    constraints { no_overlap { intervals: [ 1, 2 ] } }
+  )pb");
+
+  Model model;
+  LoadVariables(proto, /*view_all_booleans_as_integers=*/true, &model);
+  DetectContinuousVariables(proto, &model);
+
+  const auto* mapping = model.Get<CpModelMapping>();
+  const auto* continuous = model.Get<ContinuousVariables>();
+  ASSERT_NE(continuous, nullptr);
+  EXPECT_EQ(continuous->num_continuous, 1);
+  EXPECT_TRUE(continuous->IsContinuous(mapping->Integer(0)));
+  EXPECT_FALSE(continuous->IsContinuous(mapping->Integer(1)));
 }
 
 }  // namespace

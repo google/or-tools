@@ -26,7 +26,7 @@
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/linear_constraint.h"
 #include "ortools/sat/model.h"
-#include "ortools/sat/presolve_util.h"
+#include "ortools/sat/presolve/presolve_util.h"
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/scheduling_helpers.h"
 

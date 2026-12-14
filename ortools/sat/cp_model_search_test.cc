@@ -31,6 +31,7 @@
 #include "ortools/sat/cp_model_solver.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/sat_parameters.pb.h"
+#include "ortools/util/logging.h"
 #include "ortools/util/stats.h"
 
 namespace operations_research {
@@ -445,6 +446,37 @@ TEST(SubsolverNameFilterTest, WildcardMatching) {
     EXPECT_TRUE(filter.Keep("quick_restart_no_lp"));
     EXPECT_TRUE(filter.Keep("default_lp"));
   }
+}
+
+TEST(GetFullWorkerParametersTest, SatisfactionModelDiversifiesSharedTreeLp) {
+  CpModelProto model_proto;
+  model_proto.add_variables()->add_domain(0);
+  model_proto.mutable_variables(0)->add_domain(1);
+
+  SatParameters base_params;
+  base_params.set_num_workers(16);
+  base_params.set_linearization_level(2);
+  SolverLogger logger;
+  SubsolverNameFilter filter(base_params);
+
+  const std::vector<SatParameters> workers =
+      GetFullWorkerParameters(model_proto, &logger, &base_params, &filter);
+  int shared_tree_no_lp = 0;
+  int shared_tree_with_lp = 0;
+  for (const SatParameters& p : workers) {
+    if (p.name() == "quick_restart") {
+      EXPECT_EQ(p.linearization_level(), 1);
+    }
+    if (p.use_shared_tree_search()) {
+      if (p.linearization_level() == 0) {
+        ++shared_tree_no_lp;
+      } else {
+        ++shared_tree_with_lp;
+      }
+    }
+  }
+  EXPECT_EQ(shared_tree_no_lp, 2);
+  EXPECT_EQ(shared_tree_with_lp, 2);
 }
 
 }  // namespace

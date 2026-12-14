@@ -1331,8 +1331,17 @@ SatSolver::Status LbTreeSearch::Search(
         if (further_extension.empty()) {
           add_with_dup_removal(new_decisions, new_lb);
 
-          AnalyzeLateObjectiveIncrease(base_level,
-                                       NegateLiterals(new_decisions), new_lb);
+          // Note that we must not call AnalyzeLateObjectiveIncrease() with
+          // NegateLiterals(new_decisions) as the reason here: the candidate
+          // "new_decisions => objective >= new_lb" was derived by
+          // ExtractDecisions(base_level, ...), which drops all the literals
+          // assigned at a level <= base_level from its reason, so it only
+          // holds under the full base_level prefix. GetDecisionsFixing() on
+          // new_decisions alone can return a level < base_level, and bumping
+          // the node there would attach the bound to a too-shallow subtree
+          // and report an invalid objective lower bound. The empty candidate
+          // added below after the loop already bumps the branch at
+          // base_level.
           new_decisions.clear();
           break;
         }

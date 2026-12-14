@@ -217,7 +217,9 @@ bool FeasibilityPump::Solve() {
       !lp_was_initialized || lp_bounds_changed || !has_previous_unsolved_state_;
   if (start_fresh) {
     lp_solution_is_set_ = false;
+    lp_solution_is_integer_ = false;
     integer_solution_is_set_ = false;
+    integer_solution_is_feasible_ = false;
     mixing_factor_ = 1.0;
     seen_rounded_hashes_.clear();
     num_consecutive_cycles_ = 0;
@@ -229,6 +231,7 @@ bool FeasibilityPump::Solve() {
   bool iter_zero_lp_optimal = false;
   int num_iterations_run = 0;
   bool made_progress = false;
+  double min_chunk_fractionality = std::numeric_limits<double>::infinity();
   for (int i = 0; i < max_fp_iterations_; ++i) {
     const double remaining_dtime =
         chunk_dtime_end - time_limit_->GetElapsedDeterministicTime();
@@ -236,6 +239,11 @@ bool FeasibilityPump::Solve() {
     ++num_iterations_run;
     L1DistanceMinimize();
     if (!SolveLp(remaining_dtime)) break;
+    if (lp_solution_is_set_ &&
+        simplex_.GetProblemStatus() != glop::ProblemStatus::DUAL_FEASIBLE) {
+      min_chunk_fractionality =
+          std::min(min_chunk_fractionality, lp_solution_fractionality_);
+    }
     VLOG(3) << "FP iter " << i << " alpha=" << mixing_factor_
             << " max_frac=" << lp_solution_fractionality_
             << " status=" << simplex_.GetProblemStatus();
@@ -243,6 +251,10 @@ bool FeasibilityPump::Solve() {
       iter_zero_lp_optimal =
           simplex_.GetProblemStatus() == glop::ProblemStatus::OPTIMAL;
     }
+    // Decay mixing_factor_ only after SolveLp() produces a usable iterate.
+    // TODO(user): Tune this or expose as parameter.
+    mixing_factor_ *= 0.8;
+    if (mixing_factor_ < 0.05) mixing_factor_ = 0.0;
     if (lp_solution_is_integer_) break;
     if (time_limit_->LimitReached() ||
         time_limit_->GetElapsedDeterministicTime() >= chunk_dtime_end) {
@@ -271,7 +283,7 @@ bool FeasibilityPump::Solve() {
 
     // We don't end this loop if the integer solution is feasible in hope to
     // get a better solution.
-    if (integer_solution_is_feasible_) {
+    if (integer_solution_is_set_ && integer_solution_is_feasible_) {
       made_progress |= MaybePushToRepo();
     }
   }
@@ -299,9 +311,8 @@ bool FeasibilityPump::Solve() {
     const bool learned_conflict =
         sat_solver_->num_failures() > saved_num_failures;
     bool fractionality_improved = false;
-    if (lp_solution_is_set_ &&
-        lp_solution_fractionality_ < best_fractionality_ - 1e-4) {
-      best_fractionality_ = lp_solution_fractionality_;
+    if (min_chunk_fractionality < best_fractionality_ - 1e-4) {
+      best_fractionality_ = min_chunk_fractionality;
       fractionality_improved = true;
     }
     if ((had_feasible_solution &&
@@ -310,17 +321,18 @@ bool FeasibilityPump::Solve() {
          dtime_before_feasible_ >= kMaxDtimeBeforeFeasible)) {
       is_done_ = true;
     } else if (start_fresh && num_iterations_run == 1 &&
-               (iter_zero_lp_optimal ||
-                (lp_solution_is_integer_ && !made_progress)) &&
-               !bounds_changed && !learned_conflict) {
-      // Iter 0 solved the original LP (or returned an integer LP point without
-      // making progress) and exited without modifying SAT/CP state; subsequent
-      // calls would repeat identically.
+               lp_solution_is_integer_ &&
+               (iter_zero_lp_optimal || !made_progress) && !bounds_changed &&
+               !learned_conflict) {
+      // Iter 0 returned an integer LP point (either the original LP optimum or
+      // without making progress) and exited without modifying SAT/CP state;
+      // subsequent calls would repeat identically.
       is_done_ = true;
     } else if (made_progress || bounds_changed || fractionality_improved) {
       num_stalled_calls_ = 0;
       is_done_ = false;
-    } else if (++num_stalled_calls_ >= 20) {
+    } else if (++num_stalled_calls_ >= 20 &&
+               (had_feasible_solution || dtime_before_feasible_ >= 30.0)) {
       is_done_ = true;
     }
   }
@@ -418,26 +430,34 @@ bool FeasibilityPump::TryCompleteContinuousLpSolution() {
   std::vector<int64_t> proto_solution = BuildProtoSolution(col_values);
   const bool feasible =
       CheckAndReportSolution(proto_solution, "feasibility_pump (lp_complete)");
-  int num_violated_rows = 0;
-  if (!feasible && near_feasible_ != nullptr && !proto_solution.empty() &&
-      !shared_response_manager_->HasFeasibleSolution()) {
-    // Hand the assignment over to the violation LS workers, ranked by the
-    // number of LP rows it violates.
-    for (const LinearConstraintInternal& ct : integer_lp_) {
-      IntegerValue activity(0);
-      for (const auto& [col, coeff] : ct.terms) {
-        activity += coeff * IntegerValue(col_values[col.value()]);
-      }
-      if (activity < ct.lb || activity > ct.ub) ++num_violated_rows;
-    }
-    near_feasible_->AddSolution(std::move(proto_solution), num_violated_rows,
-                                "feasibility_pump");
-  }
+  const int num_violated_rows =
+      feasible ? 0
+               : AddToNearFeasibleRepo(col_values, std::move(proto_solution));
   VLOG(2) << "FeasibilityPump continuous completion feasible=" << feasible
           << " (cont_cols=" << completer.num_continuous_cols()
           << ", rows=" << completer.num_lp_constraints()
           << ", violated_rows=" << num_violated_rows << ")";
   return feasible;
+}
+
+int FeasibilityPump::AddToNearFeasibleRepo(
+    absl::Span<const int64_t> col_values, std::vector<int64_t> proto_solution) {
+  if (near_feasible_ == nullptr || proto_solution.empty() ||
+      shared_response_manager_ == nullptr ||
+      shared_response_manager_->HasFeasibleSolution()) {
+    return 0;
+  }
+  int num_violated_rows = 0;
+  for (const LinearConstraintInternal& ct : integer_lp_) {
+    IntegerValue activity(0);
+    for (const auto& [col, coeff] : ct.terms) {
+      activity += coeff * IntegerValue(col_values[col.value()]);
+    }
+    if (activity < ct.lb || activity > ct.ub) ++num_violated_rows;
+  }
+  near_feasible_->AddSolution(std::move(proto_solution), num_violated_rows,
+                              "feasibility_pump");
+  return num_violated_rows;
 }
 
 bool FeasibilityPump::MaybePushToRepo() {
@@ -466,7 +486,7 @@ bool FeasibilityPump::MaybePushToRepo() {
   // Note: lp_solution_is_integer_ only checks non-continuous variables (marked
   // INTEGER in InitializeWorkingLP()).
   // TODO(user): Consider adding solutions that have low fractionality.
-  if (lp_solution_is_integer_) {
+  if (lp_solution_is_set_ && lp_solution_is_integer_) {
     std::vector<int64_t> rounded_cols(integer_variables_.size(), 0);
     for (int c = 0; c < integer_variables_.size(); ++c) {
       const IntegerVariable var = integer_variables_[c];
@@ -481,12 +501,13 @@ bool FeasibilityPump::MaybePushToRepo() {
         shared_response_manager_ != nullptr
             ? shared_response_manager_->GetInnerObjectiveUpperBound()
             : kMaxIntegerValue;
-    const std::vector<int64_t> proto_solution =
-        BuildProtoSolution(rounded_cols);
+    std::vector<int64_t> proto_solution = BuildProtoSolution(rounded_cols);
     bool directly_feasible =
         CheckAndReportSolution(proto_solution, "feasibility_pump");
     if (!directly_feasible && has_continuous_vars) {
       directly_feasible = TryCompleteContinuousLpSolution();
+    } else if (!directly_feasible) {
+      AddToNearFeasibleRepo(rounded_cols, std::move(proto_solution));
     }
     if (directly_feasible && shared_response_manager_ != nullptr) {
       if (!had_solution ||
@@ -512,19 +533,34 @@ bool FeasibilityPump::MaybePushToRepo() {
     }
   }
 
-  if (integer_solution_is_feasible_ && incomplete_solutions_ != nullptr) {
-    // Fill the solution using Integer solution values.
-    tmp_solution_.assign(model_vars_size_, kInfinity);
-    for (int i = 0; i < integer_variables_.size(); ++i) {
-      if (!lp_data_.IsVariableInteger(ColIndex(i))) continue;
-      const IntegerVariable positive_var = integer_variables_[i];
-      const int model_var =
-          mapping_->GetProtoVariableFromIntegerVariable(positive_var);
-      if (model_var >= 0 && model_var < model_vars_size_) {
-        tmp_solution_[model_var] = integer_solution_[i];
-      }
+  if (integer_solution_is_set_ && integer_solution_is_feasible_) {
+    const bool had_solution = shared_response_manager_ != nullptr &&
+                              shared_response_manager_->HasFeasibleSolution();
+    const IntegerValue prev_ub =
+        shared_response_manager_ != nullptr
+            ? shared_response_manager_->GetInnerObjectiveUpperBound()
+            : kMaxIntegerValue;
+    std::vector<int64_t> proto_solution = BuildProtoSolution(integer_solution_);
+    if (CheckAndReportSolution(proto_solution, "feasibility_pump") &&
+        shared_response_manager_ != nullptr &&
+        (!had_solution ||
+         shared_response_manager_->GetInnerObjectiveUpperBound() < prev_ub)) {
+      pushed_new = true;
     }
-    maybe_push_incomplete();
+    if (incomplete_solutions_ != nullptr) {
+      // Fill the solution using Integer solution values.
+      tmp_solution_.assign(model_vars_size_, kInfinity);
+      for (int i = 0; i < integer_variables_.size(); ++i) {
+        if (!lp_data_.IsVariableInteger(ColIndex(i))) continue;
+        const IntegerVariable positive_var = integer_variables_[i];
+        const int model_var =
+            mapping_->GetProtoVariableFromIntegerVariable(positive_var);
+        if (model_var >= 0 && model_var < model_vars_size_) {
+          tmp_solution_[model_var] = integer_solution_[i];
+        }
+      }
+      maybe_push_incomplete();
+    }
   }
   return pushed_new;
 }
@@ -721,12 +757,12 @@ void FeasibilityPump::L1DistanceMinimize() {
   for (ColIndex col(0); col < lp_data_.num_variables(); ++col) {
     lp_data_.SetObjectiveCoefficient(col, new_obj_coeffs[col.value()]);
   }
-  // TODO(user): Tune this or expose as parameter.
-  mixing_factor_ *= 0.8;
-  if (mixing_factor_ < 0.05) mixing_factor_ = 0.0;
 }
 
 bool FeasibilityPump::SolveLp(double dtime_limit) {
+  lp_solution_is_set_ = false;
+  lp_solution_is_integer_ = false;
+  lp_solution_fractionality_ = 0.0;
   const int num_vars = integer_variables_.size();
   VLOG(3) << "LP relaxation: " << lp_data_.GetDimensionString() << ".";
   NestedTimeLimit nested_limit(
@@ -739,27 +775,32 @@ bool FeasibilityPump::SolveLp(double dtime_limit) {
     glop::GlopParameters params;
     params.set_use_dual_simplex(use_dual);
     params.set_max_number_of_iterations(max_iters);
+    params.set_change_status_to_imprecise(false);
     simplex_.SetParameters(params);
+    simplex_state_is_clean_ = false;
     const auto st = simplex_.Solve(lp_data_, nested_limit.GetTimeLimit());
     total_num_simplex_iterations_ += simplex_.GetNumberOfIterations();
     return st;
   };
 
+  const bool was_clean = simplex_state_is_clean_;
   auto status =
       solve_once(/*use_dual=*/!simplex_has_feasible_basis_,
                  /*max_iters=*/simplex_has_feasible_basis_ ? 2000 : 5000);
-  if (!nested_limit.GetTimeLimit().LimitReached() &&
+  if (!was_clean && !nested_limit.GetTimeLimit().LimitReached() &&
       (status.Is<glop::SolveStatus::Abnormal>() ||
        status.Is<glop::SolveStatus::Imprecise>())) {
     VLOG(2) << "The LP solver returned " << status
             << ", resolving from scratch.";
     simplex_.ClearStateForNextSolve();
+    simplex_state_is_clean_ = true;
     simplex_has_feasible_basis_ = false;
     status = solve_once(/*use_dual=*/true, /*max_iters=*/5000);
   }
   if (status.Is<glop::SolveStatus::Abnormal>()) {
     VLOG(2) << "The LP solver encountered an error: " << status;
     simplex_.ClearStateForNextSolve();
+    simplex_state_is_clean_ = true;
     simplex_has_feasible_basis_ = false;
     return false;
   }
@@ -776,33 +817,41 @@ bool FeasibilityPump::SolveLp(double dtime_limit) {
   if (status.Is<glop::SolveStatus::Optimal>() ||
       status.Is<glop::SolveStatus::PrimalFeasible>()) {
     simplex_has_feasible_basis_ = true;
-  } else if (status.Is<glop::SolveStatus::Imprecise>()) {
-    simplex_.ClearStateForNextSolve();
+  } else {
     simplex_has_feasible_basis_ = false;
+    if (status.Is<glop::SolveStatus::Imprecise>()) {
+      simplex_.ClearStateForNextSolve();
+      simplex_state_is_clean_ = true;
+    } else if (!status.Is<glop::SolveStatus::DualFeasible>()) {
+      return false;
+    }
   }
 
-  lp_solution_fractionality_ = 0.0;
-  if (status.Is<glop::SolveStatus::Optimal>() ||
-      status.Is<glop::SolveStatus::DualFeasible>() ||
-      status.Is<glop::SolveStatus::PrimalFeasible>() ||
-      status.Is<glop::SolveStatus::Imprecise>()) {
-    lp_solution_is_set_ = true;
-    for (int i = 0; i < num_vars; i++) {
-      const double value = GetVariableValueAtCpScale(ColIndex(i));
-      lp_solution_[i] = value;
-      if (lp_data_.IsVariableInteger(ColIndex(i))) {
-        lp_solution_fractionality_ = std::max(
-            lp_solution_fractionality_, std::abs(value - std::round(value)));
-      }
+  // Keep DUAL_FEASIBLE iterates for rounding even though a dual-simplex
+  // iterate has no guarantee of being primal-feasible: on large LPs that hit
+  // the iteration limit (e.g., neos-738098, neos6, pizza27i, neos-1067731,
+  // neos-4408804-prosna), PropagationRounding() can often repair them easily
+  // into a feasible solution. Never mark a DUAL_FEASIBLE iterate as
+  // lp_solution_is_integer_, however, because non-basic discrete variables sit
+  // at their bounds and can falsely look integer, which would skip rounding,
+  // push an invalid LP point, and prematurely mark the pump done.
+  lp_solution_is_set_ = true;
+  for (int i = 0; i < num_vars; i++) {
+    const double value = GetVariableValueAtCpScale(ColIndex(i));
+    lp_solution_[i] = value;
+    if (lp_data_.IsVariableInteger(ColIndex(i))) {
+      lp_solution_fractionality_ = std::max(
+          lp_solution_fractionality_, std::abs(value - std::round(value)));
     }
-
-    // Compute the objective value.
-    lp_objective_ = 0;
-    for (const auto& term : integer_objective_) {
-      lp_objective_ += lp_solution_[term.first.value()] * term.second.value();
-    }
-    lp_solution_is_integer_ = lp_solution_fractionality_ < kCpEpsilon;
   }
+
+  // Compute the objective value.
+  lp_objective_ = 0;
+  for (const auto& term : integer_objective_) {
+    lp_objective_ += lp_solution_[term.first.value()] * term.second.value();
+  }
+  lp_solution_is_integer_ = !status.Is<glop::SolveStatus::DualFeasible>() &&
+                            lp_solution_fractionality_ < kCpEpsilon;
   return true;
 }
 

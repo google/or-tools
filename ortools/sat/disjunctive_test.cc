@@ -39,6 +39,7 @@
 #include "ortools/sat/old_precedences_propagator.h"
 #include "ortools/sat/precedences.h"
 #include "ortools/sat/sat_literal.h"
+#include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_trail.h"
 #include "ortools/sat/util.h"

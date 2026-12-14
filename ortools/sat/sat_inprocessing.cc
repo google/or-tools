@@ -239,6 +239,7 @@ bool Inprocessing::InprocessingRound() {
 
   // Store the dtime of the first call (first restart) and wait for the next
   // restart.
+  if (time_limit_->LimitReached()) return true;
   if (first_inprocessing_call_) {
     reference_dtime_ = start_dtime;
     first_inprocessing_call_ = false;
@@ -264,10 +265,11 @@ bool Inprocessing::InprocessingRound() {
     saved_state.push_back({lp, lp->PropagationIsEnabled()});
     lp->EnablePropagation(false);
   }
-  auto cleanup = absl::MakeCleanup([&saved_state]() {
+  auto cleanup = absl::MakeCleanup([&saved_state, this]() {
     for (const auto [lp, old_value] : saved_state) {
       lp->EnablePropagation(old_value);
     }
+    decision_policy_->MaybeEnablePhaseSaving(/*save_phase=*/true);
   });
 
   // We make sure we do not "pollute" the current saved polarities. We will
@@ -282,6 +284,7 @@ bool Inprocessing::InprocessingRound() {
       params_.inprocessing_use_transitive_reduction(), log_round_info));
   RETURN_IF_FALSE(RemoveFixedAndEquivalentVariables(log_round_info));
   RETURN_IF_FALSE(LevelZeroPropagate());
+  if (time_limit_->LimitReached()) return true;
 
   // Probing.
   //
@@ -301,15 +304,19 @@ bool Inprocessing::InprocessingRound() {
     RETURN_IF_FALSE(failed_literal_probing_->DoOneRound(probing_options));
     probing_time += wall_timer.Get() - saved_wtime;
   }
+  if (time_limit_->LimitReached()) return LevelZeroPropagate();
 
   RETURN_IF_FALSE(DetectEquivalencesAndStamp(
       params_.inprocessing_use_transitive_reduction(), log_round_info));
   RETURN_IF_FALSE(RemoveFixedAndEquivalentVariables(log_round_info));
   RETURN_IF_FALSE(LevelZeroPropagate());
+  if (time_limit_->LimitReached()) return true;
 
   RETURN_IF_FALSE(stamping_simplifier_->DoOneRound(log_round_info));
+  if (time_limit_->LimitReached()) return LevelZeroPropagate();
   RETURN_IF_FALSE(RemoveFixedAndEquivalentVariables(log_round_info));
   RETURN_IF_FALSE(LevelZeroPropagate());
+  if (time_limit_->LimitReached()) return true;
 
   if (params_.inprocessing_minimization_dtime() > 0.0) {
     RETURN_IF_FALSE(vivifier_->MinimizeByPropagation(
@@ -317,6 +324,7 @@ bool Inprocessing::InprocessingRound() {
         std::min(params_.inprocessing_minimization_dtime(),
                  time_limit_->GetElapsedDeterministicTime() / 10)));
   }
+  if (time_limit_->LimitReached()) return LevelZeroPropagate();
 
   // TODO(user): Think about the right order in this function.
   if (params_.inprocessing_use_congruence_closure()) {
@@ -324,6 +332,7 @@ bool Inprocessing::InprocessingRound() {
     RETURN_IF_FALSE(implication_graph_->RemoveDuplicatesAndFixedVariables());
     RETURN_IF_FALSE(congruence_closure_->DoOneRound(log_round_info));
   }
+  if (time_limit_->LimitReached()) return LevelZeroPropagate();
 
   RETURN_IF_FALSE(RemoveFixedAndEquivalentVariables(log_round_info));
   RETURN_IF_FALSE(SubsumeAndStrenghtenRound(log_round_info));
@@ -336,6 +345,7 @@ bool Inprocessing::InprocessingRound() {
     RETURN_IF_FALSE(bounded_variable_elimination_->DoOneRound(log_round_info));
   }
   RETURN_IF_FALSE(LevelZeroPropagate());
+  if (time_limit_->LimitReached()) return true;
 
   if (params_.inprocessing_use_sat_sweeping()) {
     auto inner_model_inprocessing = [&](Model* inner_model) {
@@ -373,7 +383,6 @@ bool Inprocessing::InprocessingRound() {
   }
 
   DCHECK_EQ(sat_solver_->CurrentDecisionLevel(), 0);
-  decision_policy_->MaybeEnablePhaseSaving(/*save_phase=*/true);
   return true;
 }
 
@@ -1156,8 +1165,13 @@ bool StampingSimplifier::ProcessClauses() {
   clause_manager_->DeleteRemovedClauses();
   clause_manager_->DetachAllClauses();
   tmp_proof_.clear();
+  int64_t next_time_limit_check_work = 0;
   for (SatClause* const clause :
        clause_manager_->AllMutableClausesInCreationOrder()) {
+    if (work_done_ >= next_time_limit_check_work) {
+      if (time_limit_->LimitReached()) break;
+      next_time_limit_check_work = work_done_ + 100'000;
+    }
     const auto span = clause->AsSpan();
     if (span.empty()) continue;
 

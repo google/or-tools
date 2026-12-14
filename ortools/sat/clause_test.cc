@@ -391,8 +391,8 @@ TEST(BinaryImplicationGraphTest, HeuristicAmoPartitionWithExpandedAmos) {
 
   std::vector<Literal> literals = Literals({+1, +8, +2, +5, +3, +6});
   EXPECT_THAT(graph->HeuristicAmoPartition(&literals),
-              ElementsAre(UnorderedLiteralsAre(+1, +2, +3),
-                          UnorderedLiteralsAre(+5, +6)));
+              testing::UnorderedElementsAre(UnorderedLiteralsAre(+1, +2, +3),
+                                            UnorderedLiteralsAre(+5, +6)));
 }
 
 TEST(BinaryImplicationGraphTest, RandomImpliedLiteral) {

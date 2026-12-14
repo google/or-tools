@@ -43,66 +43,124 @@ TEST(LinearModelTest, DetectFullEncoding) {
     variables { domain: [ 0, 1 ] }
     constraints {
       enforcement_literal: 6
-      linear { vars: 5 coeffs: 1 domain: 0 domain: 0 }
+      linear {
+        vars: 5
+        coeffs: 1
+        domain: [ 0, 0 ]
+      }
     }
     constraints {
       enforcement_literal: -7
-      linear { vars: 5 coeffs: 1 domain: 1 domain: 2 }
+      linear {
+        vars: 5
+        coeffs: 1
+        domain: [ 1, 2 ]
+      }
     }
-    constraints {
-      exactly_one { literals: 7 literals: 8 literals: 9 literals: 10 }
-    }
+    constraints { exactly_one { literals: [ 7, 8, 9, 10 ] } }
     constraints {
       enforcement_literal: 7
-      linear { vars: 0 coeffs: 1 domain: 0 domain: 0 }
+      linear {
+        vars: 0
+        coeffs: 1
+        domain: [ 0, 0 ]
+      }
     }
     constraints {
       enforcement_literal: -8
-      linear { vars: 0 coeffs: 1 domain: 1 domain: 3 }
+      linear {
+        vars: 0
+        coeffs: 1
+        domain: [ 1, 3 ]
+      }
     }
     constraints {
       enforcement_literal: 7
-      linear { vars: 5 coeffs: 1 domain: 1 domain: 1 }
+      linear {
+        vars: 5
+        coeffs: 1
+        domain: [ 1, 1 ]
+      }
     }
     constraints {
       enforcement_literal: -8
-      linear { vars: 5 coeffs: 1 domain: 0 domain: 0 domain: 2 domain: 2 }
+      linear {
+        vars: 5
+        coeffs: 1
+        domain: [ 0, 0, 2, 2 ]
+      }
     }
     constraints {
       enforcement_literal: 8
-      linear { vars: 0 coeffs: 1 domain: 1 domain: 1 }
+      linear {
+        vars: 0
+        coeffs: 1
+        domain: [ 1, 1 ]
+      }
     }
     constraints {
       enforcement_literal: -9
-      linear { vars: 0 coeffs: 1 domain: 0 domain: 0 domain: 2 domain: 3 }
+      linear {
+        vars: 0
+        coeffs: 1
+        domain: [ 0, 0, 2, 3 ]
+      }
     }
     constraints {
       enforcement_literal: 9
-      linear { vars: 0 coeffs: 1 domain: 2 domain: 2 }
+      linear {
+        vars: 0
+        coeffs: 1
+        domain: [ 2, 2 ]
+      }
     }
     constraints {
       enforcement_literal: -10
-      linear { vars: 0 coeffs: 1 domain: 0 domain: 1 domain: 3 domain: 3 }
+      linear {
+        vars: 0
+        coeffs: 1
+        domain: [ 0, 1, 3, 3 ]
+      }
     }
     constraints {
       enforcement_literal: 9
-      linear { vars: 5 coeffs: 1 domain: 2 domain: 2 }
+      linear {
+        vars: 5
+        coeffs: 1
+        domain: [ 2, 2 ]
+      }
     }
     constraints {
       enforcement_literal: -10
-      linear { vars: 5 coeffs: 1 domain: 0 domain: 1 }
+      linear {
+        vars: 5
+        coeffs: 1
+        domain: [ 0, 1 ]
+      }
     }
     constraints {
       enforcement_literal: 10
-      linear { vars: 0 coeffs: 1 domain: 3 domain: 3 }
+      linear {
+        vars: 0
+        coeffs: 1
+        domain: [ 3, 3 ]
+      }
     }
     constraints {
       enforcement_literal: -11
-      linear { vars: 0 coeffs: 1 domain: 0 domain: 2 }
+      linear {
+        vars: 0
+        coeffs: 1
+        domain: [ 0, 2 ]
+      }
     }
-    constraints { exactly_one { literals: -7 literals: 8 literals: 10 } }
+    constraints { exactly_one { literals: [ -7, 8, 10 ] } }
     constraints {
-      linear { vars: 1 vars: 5 coeffs: 1 coeffs: -5 domain: 0 domain: 0 }
+      linear {
+        vars: [ 1, 5 ]
+        coeffs: [ 1, -5 ]
+        domain: [ 0, 0 ]
+      }
     }
   )pb");
 

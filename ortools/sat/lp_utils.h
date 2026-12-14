@@ -662,10 +662,12 @@ bool ConvertCpModelProtoToMPModelProto(const CpModelProto& input,
 // The variables listed in the objective must be already defined in the cp_model
 // proto as this uses the variable bounds to compute a proper scaling.
 //
-// This uses params.mip_wanted_tolerance() and
-// params.mip_max_activity_exponent() to compute the scaling. Note however that
-// if the wanted tolerance is not satisfied this still scales with best effort.
-// You can see in the log the tolerance guaranteed by this automatic scaling.
+// This uses params.mip_wanted_precision() (and params.absolute_gap_limit())
+// together with params.mip_max_objective_activity_exponent() to compute the
+// scaling, while keeping every scaled integer coefficient within [-2^53, 2^53]
+// for exact int64_t -> double conversion. Note however that if the wanted
+// precision is not satisfied this still scales with best effort. You can see in
+// the log the precision guaranteed by this automatic scaling.
 //
 // This will almost always return true except for really bad cases like having
 // infinity in the objective.

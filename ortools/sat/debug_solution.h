@@ -69,6 +69,7 @@ class DebugSolution {
                    absl::Span<const IntegerLiteral> integers) const;
 
   bool CheckCut(const LinearConstraint& cut, bool only_check_ub) const;
+  bool CheckCut(const LinearLE128& cut) const;
 
   const util_intops::StrongVector<IntegerVariable, IntegerValue>&
   IntegerVariableValues() const {

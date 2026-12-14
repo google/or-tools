@@ -589,7 +589,6 @@ void ReduceGates(BinaryCircuit* circuit) {
 
   // TODO(user): optimize / rework ?
   std::vector<int> expanded;
-  int num_changes = 0;
   for (int v = 0; v < num_vars; ++v) {
     if (var_to_gates[v].empty()) continue;
 
@@ -665,7 +664,6 @@ void ReduceGates(BinaryCircuit* circuit) {
         new_type |= values[v] << i;
       }
       if (!skip) {
-        ++num_changes;
         const int new_gate_index = var_to_gates[v][0];
         circuit->gates[new_gate_index].type = new_type;
         circuit->gates[new_gate_index].a = queue[0];
@@ -805,7 +803,6 @@ std::string ToDotFile(const BinaryCircuit& circuit,
     absl::c_make_heap(queue);
 
     // Follow the dependency.
-    int num_expanded = 1;
     std::vector<int> left;
     while (!queue.empty()) {
       const int top = queue.front();
@@ -816,7 +813,6 @@ std::string ToDotFile(const BinaryCircuit& circuit,
       if (out_degree[top] > 1 || top < circuit.num_inputs) {
         left.push_back(top);
       } else {
-        ++num_expanded;
         for (const int before : dependency[top]) {
           CHECK_LT(before, top);
           if (!seen[before]) {
@@ -944,7 +940,6 @@ BinaryCircuit SubcircuitExtractor::Extract(absl::Span<const int> new_outputs) {
   absl::c_make_heap(queue_);
 
   // Follow the dependency to the new inputs.
-  int num_seen = 0;
   std::vector<int> new_inputs;
   std::vector<int> new_dependant_vars;
   while (!queue_.empty()) {
@@ -957,7 +952,6 @@ BinaryCircuit SubcircuitExtractor::Extract(absl::Span<const int> new_outputs) {
       new_dependant_vars.push_back(top);
       for (const int index : dependency_[top]) {
         if (!seen_[index]) {
-          ++num_seen;
           seen_[index] = true;
           queue_.push_back(index);
           absl::c_push_heap(queue_);

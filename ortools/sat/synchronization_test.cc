@@ -40,6 +40,7 @@ using ::google::protobuf::contrib::parse_proto::ParseTestProto;
 using ::testing::ElementsAre;
 using ::testing::EqualsProto;
 using ::testing::IsEmpty;
+using ::testing::Pair;
 
 TEST(SharedSolutionRepository, Api) {
   SharedSolutionRepository<int64_t> repository(3);
@@ -242,6 +243,26 @@ TEST(SharedNearFeasibleSolutionRepository, StopsHandingOutExhaustedSolutions) {
   const auto solution = repository.GetStartingPoint(random);
   ASSERT_NE(solution, nullptr);
   EXPECT_EQ(solution->info, "second");
+}
+
+TEST(SharedNearFeasibleSolutionRepository, PrefersLeastSelectedStartingPoint) {
+  SharedNearFeasibleSolutionRepository repository;
+  random_engine_t random(0);
+
+  repository.AddSolution({1}, /*num_violations=*/1, "older");
+  repository.Synchronize();
+  ASSERT_NE(repository.GetStartingPoint(random), nullptr);
+  ASSERT_NE(repository.GetStartingPoint(random), nullptr);
+
+  // Adding a fresh candidate should cause GetStartingPoint() to pick it until
+  // its selection count catches up to "older".
+  repository.AddSolution({2}, /*num_violations=*/4, "fresh");
+  repository.Synchronize();
+  for (int i = 0; i < 2; ++i) {
+    const auto solution = repository.GetStartingPoint(random);
+    ASSERT_NE(solution, nullptr);
+    EXPECT_EQ(solution->info, "fresh");
+  }
 }
 
 TEST(SharedLPSolutionRepository, NewLPSolution) {
@@ -1079,17 +1100,14 @@ TEST(UniqueClauseStreamTest, ExportsShortestClauses) {
 
 TEST(UniqueClauseStreamTest, DropsClauses) {
   UniqueClauseStream stream;
-  int literals_successfully_added = 0;
   for (int i = 0; i < 256 / 4; ++i) {
-    literals_successfully_added +=
-        4 * stream.Add({i + 1, i + 256, i + 512, -4});
+    stream.Add({i + 1, i + 256, i + 512, -4});
   }
   for (int i = 0; i < UniqueClauseStream::kMaxLiteralsPerBatch / 3; ++i) {
-    literals_successfully_added += 3 * stream.Add({i + 1, i + 256, i + 512});
+    stream.Add({i + 1, i + 256, i + 512});
   }
   for (int i = 0; i < 1024 * 1024 / 5; ++i) {
-    literals_successfully_added +=
-        5 * stream.Add({i + 1, i + 256, i + 512, i + 1024, -2048});
+    stream.Add({i + 1, i + 256, i + 512, i + 1024, -2048});
   }
 
   EXPECT_GT(stream.NumBufferedLiterals(),
@@ -1240,6 +1258,133 @@ TEST(SharedClausesManagerTest, LbdThresholdDecrease) {
   EXPECT_THAT(manager.GetUnseenClauses(1),
               ::testing::SizeIs(2 * kSize4Clauses));
   EXPECT_EQ(stream0.lbd_threshold(), 2);
+}
+
+TEST(SharedLinear2BoundsTest, ImportersSeeAllUpdatesAcrossCompressions) {
+  SharedLinear2Bounds shared;
+  const int id = shared.RegisterNewId("exporter");
+  const int fast = shared.RegisterNewImportId("fast");
+  const int slow = shared.RegisterNewImportId("slow");
+  const auto key = [](int var0, int var1) {
+    SharedLinear2Bounds::Key key;
+    key.vars[0] = var0;
+    key.vars[1] = var1;
+    key.coeffs[0] = 1;
+    key.coeffs[1] = -1;
+    return key;
+  };
+
+  shared.Add(id, key(0, 1), 0, 10);
+  shared.Add(id, key(0, 2), 0, 10);
+  EXPECT_EQ(shared.NewlyUpdatedBounds(fast).size(), 2);
+  EXPECT_EQ(shared.NewlyUpdatedBounds(slow).size(), 2);
+
+  // Both importers read everything, so the next call compresses. The indices
+  // of the importers must stay consistent.
+  shared.Add(id, key(0, 1), 0, 5);
+  const auto fast_bounds = shared.NewlyUpdatedBounds(fast);
+  ASSERT_EQ(fast_bounds.size(), 1);
+  EXPECT_EQ(fast_bounds[0].first, key(0, 1));
+  EXPECT_THAT(fast_bounds[0].second, Pair(IntegerValue(0), IntegerValue(5)));
+  EXPECT_TRUE(shared.NewlyUpdatedBounds(fast).empty());
+
+  shared.Add(id, key(1, 2), 3, 3);
+  EXPECT_EQ(shared.NewlyUpdatedBounds(fast).size(), 1);
+  const auto slow_bounds = shared.NewlyUpdatedBounds(slow);
+  ASSERT_EQ(slow_bounds.size(), 2);
+  EXPECT_EQ(slow_bounds[0].first, key(0, 1));
+  EXPECT_EQ(slow_bounds[1].first, key(1, 2));
+  EXPECT_TRUE(shared.NewlyUpdatedBounds(slow).empty());
+  EXPECT_TRUE(shared.NewlyUpdatedBounds(fast).empty());
+}
+
+TEST(SharedLinear2BoundsTest, LateImporterReadsAllBounds) {
+  SharedLinear2Bounds shared;
+  const int id = shared.RegisterNewId("exporter");
+  const int early = shared.RegisterNewImportId("early");
+  SharedLinear2Bounds::Key key0;
+  key0.vars[0] = 0;
+  key0.vars[1] = 1;
+  key0.coeffs[0] = 1;
+  key0.coeffs[1] = 1;
+  SharedLinear2Bounds::Key key1 = key0;
+  key1.vars[1] = 2;
+  shared.Add(id, key0, 0, 10);
+  shared.Add(id, key1, 0, 10);
+  shared.Add(id, key0, 0, 8);
+  EXPECT_EQ(shared.NewlyUpdatedBounds(early).size(), 2);
+  // This compresses newly_updated_keys_ since the only importer read it all.
+  EXPECT_TRUE(shared.NewlyUpdatedBounds(early).empty());
+
+  // The first import reads all the bounds, sorted by key.
+  const int late = shared.RegisterNewImportId("late");
+  EXPECT_THAT(shared.NewlyUpdatedBounds(late),
+              ElementsAre(Pair(key0, Pair(IntegerValue(0), IntegerValue(8))),
+                          Pair(key1, Pair(IntegerValue(0), IntegerValue(10)))));
+  EXPECT_TRUE(shared.NewlyUpdatedBounds(late).empty());
+}
+
+TEST(SharedLinear2BoundsTest, UnregisteredImporterDoesNotBlockCompression) {
+  SharedLinear2Bounds shared;
+  const int id = shared.RegisterNewId("exporter");
+  const int active = shared.RegisterNewImportId("active");
+  const int done = shared.RegisterNewImportId("done");
+  SharedLinear2Bounds::Key key;
+  key.vars[0] = 0;
+  key.coeffs[0] = 1;
+  key.coeffs[1] = -1;
+  const auto add_new_key = [&](int var1) {
+    key.vars[1] = var1;
+    shared.Add(id, key, IntegerValue(0), IntegerValue(10));
+  };
+  add_new_key(1);
+  EXPECT_EQ(shared.NewlyUpdatedBounds(active).size(), 1);
+  EXPECT_EQ(shared.NewlyUpdatedBounds(done).size(), 1);
+
+  // The second importer stops reading, so the updates are kept for it.
+  for (int var1 = 2; var1 < 6; ++var1) add_new_key(var1);
+  EXPECT_EQ(shared.NewlyUpdatedBounds(active).size(), 4);
+  EXPECT_EQ(shared.NumUnreadUpdates(), 4);
+
+  // Once it is unregistered, they can be forgotten.
+  shared.UnregisterImportId(done);
+  EXPECT_TRUE(shared.NewlyUpdatedBounds(active).empty());
+  EXPECT_EQ(shared.NumUnreadUpdates(), 0);
+}
+
+TEST(SharedLinear2BoundsTest, CompressesOnlyWhenHalfTheUpdatesWereRead) {
+  SharedLinear2Bounds shared;
+  const int id = shared.RegisterNewId("exporter");
+  const int fast = shared.RegisterNewImportId("fast");
+  const int slow = shared.RegisterNewImportId("slow");
+  SharedLinear2Bounds::Key key;
+  key.vars[0] = 0;
+  key.coeffs[0] = 1;
+  key.coeffs[1] = -1;
+  const auto add_new_keys = [&](int begin, int end) {
+    for (int var1 = begin; var1 < end; ++var1) {
+      key.vars[1] = var1;
+      shared.Add(id, key, IntegerValue(0), IntegerValue(10));
+    }
+  };
+  add_new_keys(1, 5);
+  EXPECT_EQ(shared.NewlyUpdatedBounds(fast).size(), 4);
+  EXPECT_EQ(shared.NewlyUpdatedBounds(slow).size(), 4);
+  add_new_keys(5, 9);
+  EXPECT_EQ(shared.NewlyUpdatedBounds(fast).size(), 4);
+  EXPECT_EQ(shared.NewlyUpdatedBounds(slow).size(), 4);
+  EXPECT_EQ(shared.NumUnreadUpdates(), 4);
+
+  // The first 4 of the 10 updates were read by both importers, but this is
+  // less than half of them, so we do not compress yet.
+  add_new_keys(9, 15);
+  EXPECT_EQ(shared.NewlyUpdatedBounds(fast).size(), 6);
+  EXPECT_EQ(shared.NumUnreadUpdates(), 10);
+
+  // Once both importers read everything, all the updates are removed.
+  EXPECT_EQ(shared.NewlyUpdatedBounds(slow).size(), 6);
+  EXPECT_TRUE(shared.NewlyUpdatedBounds(fast).empty());
+  EXPECT_EQ(shared.NumUnreadUpdates(), 0);
 }
 }  // namespace
 }  // namespace sat

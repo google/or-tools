@@ -2133,10 +2133,10 @@ TEST(IntegerRoundingCutTest,
     EXPECT_GT(helper.cut().ComputeViolation(), 1e-3);
   }
 
-  // When a shifted variable has an offset large enough that coeff * |offset|
-  // exceeds kMaxIntegerValue / 4, ComputeMaxSafeUnscaledScaling() must cap
-  // safe_scaling to 1 (falling back to default max_scaling = 60) without
-  // signed-integer overflow.
+  // When a shifted variable has a large offset so that coeff * |offset| exceeds
+  // kMaxIntegerValue / 4, ComputeMaxSafeUnscaledScaling() must bound scaling
+  // using 128-bit arithmetic without signed-integer overflow so conversion
+  // still succeeds.
   {
     constexpr int64_t kHugeShift = int64_t{1} << 53;
     const IntegerVariable huge_shifted =
@@ -2196,6 +2196,45 @@ TEST(CoverCutHelperTest, SingleNodeFlowRejectsCoverNotStrengthenedByF) {
                                IntegerValueVector({1, 1, 10}));
   ASSERT_TRUE(helper.TrySingleNodeFlow(data, /*ib_processor=*/nullptr));
   EXPECT_EQ(GetCutString(helper), "1*I3 1*I4 <= 1");
+}
+
+TEST(CoverCutHelperTest, SingleNodeFlowCappedUnscaledUsesMirScaling) {
+  Model model;
+  const IntegerVariable x0 = model.Add(NewIntegerVariable(0, 1));
+  const IntegerVariable x1 = model.Add(NewIntegerVariable(0, 1));
+  constexpr int64_t kSlackUb = int64_t{1} << 45;
+  const IntegerVariable slack = model.Add(NewIntegerVariable(0, kSlackUb));
+
+  // On 2^38*x0 + 2^38*x1 - 10^6*slack <= 3*2^37 at (0.75, 0.75, 0), the cover
+  // {x0, x1} yields positive_rhs = 2^37 and min_magnitude = 10^6 (strictly
+  // between 1 and positive_rhs). Because 10^6 * kSlackUb overflows int64_t,
+  // ComputeMaxSafeUnscaledScaling() caps max_scaling strictly below
+  // positive_rhs (around 2^15 > scaled_cap = 6000). TrySingleNodeFlow() must
+  // dispatch to the scaled MIR function so that this safe cap is enforced
+  // instead of producing an overflowing unscaled cut.
+  constexpr int64_t kCoverCoeff = int64_t{1} << 38;
+  constexpr int64_t kRhs = (int64_t{1} << 38) + (int64_t{1} << 37);
+  CutData data;
+  ASSERT_TRUE(data.FillFromParallelVectors(
+      IntegerValue(kRhs), {x0, x1, slack},
+      {IntegerValue(kCoverCoeff), IntegerValue(kCoverCoeff),
+       IntegerValue(-1'000'000)},
+      {0.75, 0.75, 0.0}, IntegerValueVector({0, 0, 0}),
+      {IntegerValue(1), IntegerValue(1), IntegerValue(kSlackUb)}));
+
+  CoverCutHelper helper(&model);
+  ASSERT_TRUE(helper.TrySingleNodeFlow(data, /*ib_processor=*/nullptr));
+
+  LinearConstraint converted;
+  CutDataBuilder builder;
+  ASSERT_TRUE(builder.ConvertToLinearConstraint(helper.cut(), &converted));
+  ASSERT_EQ(converted.num_terms, 3);
+  // The strengthened cover coefficients should use the safe capped scaling
+  // (> scaled_cap = 6000 and << positive_rhs = 2^37) and strictly separate
+  // (0.75, 0.75, 0).
+  EXPECT_GT(converted.ub, 6000);
+  EXPECT_LT(converted.ub, int64_t{1} << 20);
+  EXPECT_GT(helper.cut().ComputeViolation(), 0.4);
 }
 
 // Returns a string describing the first integer point of the box [lbs, ubs]
@@ -3142,6 +3181,79 @@ TEST(ImpliedBoundsProcessorTest,
                                                            manager->LpValues());
   processor->AmoIbCutPool().TransferToManager(manager);
   EXPECT_EQ(manager->num_cuts(), 0);
+}
+
+TEST(CoverCutHelperTest, LetchfordSouliLiftingWithInt128Rhs) {
+  const int n = 10;
+  std::vector<IntegerVariable> vars;
+  for (int i = 0; i < n; ++i) {
+    vars.push_back(IntegerVariable(2 * i));
+  }
+  const std::vector<int64_t> base_coeffs = {5, 5, 5, 5, 15, 13, 9, 8, 8, 8};
+  const std::vector<IntegerValue> lbs(n, IntegerValue(0));
+  const std::vector<IntegerValue> ubs(n, IntegerValue(1));
+  std::vector<double> lps(n, 0.0);
+  for (int i = 0; i < 4; ++i) lps[i] = 0.9;
+
+  // Test three scales that previously triggered int64_t overflow aborts:
+  // 1) 3e17: rhs = 4.8e18 <= kint64max and sum = 6e18 <= kint64max, but
+  //    p * q = 1.92e19 overflows int64_t during threshold computation.
+  // 2) 5e17: rhs = 8e18 <= kint64max, but cover sum = 1e19 overflows int64_t.
+  // 3) 6e17: rhs = 9.6e18 > kint64max (requires 128-bit rhs).
+  for (const int64_t scale :
+       {300'000'000'000'000'000LL, 500'000'000'000'000'000LL,
+        600'000'000'000'000'000LL}) {
+    std::vector<IntegerValue> coeffs;
+    coeffs.reserve(n);
+    for (const int64_t c : base_coeffs) {
+      coeffs.push_back(IntegerValue(c * scale));
+    }
+
+    CutData data;
+    ASSERT_TRUE(data.FillFromParallelVectors(IntegerValue(0), vars, coeffs, lps,
+                                             lbs, ubs));
+    data.rhs = absl::int128(16) * absl::int128(scale);
+    data.ComplementForPositiveCoefficients();
+
+    Model model;
+    CoverCutHelper helper(&model);
+    EXPECT_TRUE(helper.TryWithLetchfordSouliLifting(data)) << "scale=" << scale;
+    EXPECT_EQ(GetCutString(helper),
+              "1*I0 1*I1 1*I2 1*I3 3*I4 3*I5 2*I6 1*I7 1*I8 1*I9 <= 3");
+  }
+}
+
+TEST(IntegerRoundingCutTest, UnscaledScalingWorksWithInt128Rhs) {
+  Model model;
+  constexpr int64_t kDivisor = 1'000'000'000'000LL;  // 10^12
+  constexpr int64_t kSize = 1'000'000LL;             // 10^6
+  const IntegerVariable y = model.Add(NewIntegerVariable(0, 30'000'000));
+  const IntegerVariable slack =
+      model.Add(NewIntegerVariable(0, 1'000'000'000'000LL));
+
+  // 10^12 * y - slack <= 10'000'000 * 10^12 + (10^12 - 10^6) ≈ 1.0000001e19
+  // (> kint64max). At y* = 10'000'000.9999995, slack* = 0, raw |rhs| and raw
+  // terms_span both exceed kSafeActivityCap, but the post-f unscaled cut
+  // 10^6 * y - slack <= 10^13 fits easily in int64_t and avoids diluting slack.
+  CutData data;
+  ASSERT_TRUE(data.FillFromParallelVectors(
+      IntegerValue(0), {y, slack}, {IntegerValue(kDivisor), IntegerValue(-1)},
+      {10'000'000.9999995, 0.0}, {IntegerValue(0), IntegerValue(0)},
+      {IntegerValue(30'000'000), IntegerValue(1'000'000'000'000LL)}));
+  data.ComplementForSmallerLpValues();
+  data.rhs = absl::int128(10'000'000) * absl::int128(kDivisor) +
+             absl::int128(kDivisor - kSize);
+  ASSERT_GT(data.rhs, absl::int128(std::numeric_limits<int64_t>::max()));
+
+  RoundingOptions options;
+  options.max_scaling = IntegerValue(60);
+  IntegerRoundingCutHelper helper(&model);
+  ASSERT_TRUE(helper.ComputeCut(options, data, /*ib_processor=*/nullptr));
+  EXPECT_EQ(GetCutString(helper), "1000000*I0 -1*I1 <= 10000000000000");
+
+  LinearConstraint converted;
+  CutDataBuilder builder;
+  EXPECT_TRUE(builder.ConvertToLinearConstraint(helper.cut(), &converted));
 }
 
 }  // namespace

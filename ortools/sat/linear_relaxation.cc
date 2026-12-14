@@ -54,7 +54,7 @@
 #include "ortools/sat/model.h"
 #include "ortools/sat/no_overlap_2d_helper.h"
 #include "ortools/sat/precedences.h"
-#include "ortools/sat/presolve_util.h"
+#include "ortools/sat/presolve/presolve_util.h"
 #include "ortools/sat/routing_cuts.h"
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_parameters.pb.h"

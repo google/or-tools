@@ -61,8 +61,6 @@ LinearPropagator::LinearPropagator(Model* model)
       watcher_(model->GetOrCreate<GenericLiteralWatcher>()),
       time_limit_(model->GetOrCreate<TimeLimit>()),
       rev_int_repository_(model->GetOrCreate<RevIntRepository>()),
-      rev_integer_value_repository_(
-          model->GetOrCreate<RevIntegerValueRepository>()),
       precedences_(model->GetOrCreate<EnforcedLinear2Bounds>()),
       lin2_indices_(model->GetOrCreate<Linear2Indices>()),
       linear3_bounds_(model->GetOrCreate<Linear2BoundsFromLinear3>()),
@@ -72,8 +70,7 @@ LinearPropagator::LinearPropagator(Model* model)
       only_propagate_unit_linear_(
           model->GetOrCreate<SatParameters>()->search_branching() ==
           SatParameters::FIXED_SEARCH),
-      order_(random_, time_limit_,
-             [this](int id) { return GetVariables(infos_[id]); }) {
+      order_(random_, time_limit_) {
   // Note that we need this class always in sync.
   integer_trail_->RegisterWatcher(&modified_vars_);
   integer_trail_->RegisterReversibleClass(this);
@@ -123,6 +120,17 @@ void LinearPropagator::SetLevel(int level) {
       in_queue_.Clear(unenforced_constraints_[i]);
     }
     unenforced_constraints_.resize(rev_unenforced_size_);
+    if (level < static_cast<int>(saved_state_starts_.size())) {
+      const int target = saved_state_starts_[level];
+      for (int i = static_cast<int>(saved_constraint_states_.size()) - 1;
+           i >= target; --i) {
+        const SavedConstraintState& saved = saved_constraint_states_[i];
+        infos_[saved.id].rev_size = saved.rev_size;
+        infos_[saved.id].rev_rhs = saved.rev_rhs;
+      }
+      saved_constraint_states_.resize(target);
+      saved_state_starts_.resize(level);
+    }
   } else if (level > previous_level_) {
     if (previous_level_ == 0 &&
         (!propagation_queue_.empty() ||
@@ -132,6 +140,9 @@ void LinearPropagator::SetLevel(int level) {
     }
     rev_unenforced_size_ = unenforced_constraints_.size();
     rev_int_repository_->SaveState(&rev_unenforced_size_);
+    while (static_cast<int>(saved_state_starts_.size()) < level) {
+      saved_state_starts_.push_back(saved_constraint_states_.size());
+    }
   }
 
   // Tricky: if we aborted the current propagation because we pushed a Boolean,
@@ -209,17 +220,16 @@ void LinearPropagator::AddVarConstraintsToQueue(IntegerVariable var) {
 
 void LinearPropagator::PushPendingLin2Bounds() {
   DeterministicTimer<{.scale = 1.5e-07, .offset = 2.6e-08}> timer(
-      time_limit_, lin3_ids_.PositionsSetAtLeastOnce().size());
-  for (const int id : lin3_ids_.PositionsSetAtLeastOnce()) {
+      time_limit_, lin3_cache_indices_.PositionsSetAtLeastOnce().size());
+  for (const int cache_index : lin3_cache_indices_.PositionsSetAtLeastOnce()) {
     // "Activates" the 3 potential affine bounds.
-    CHECK_LT(id, id_to_lin2_cache_.size());
-    const Lin2AffineBoundsCache& data = id_to_lin2_cache_[id];
+    const Lin2AffineBoundsCache& data = lin2_cache_[cache_index];
     for (int i = 0; i < 3; ++i) {
       linear3_bounds_->AddAffineUpperBound(data.indices[i], data.gcds[i],
                                            data.affine_ubs[i]);
     }
   }
-  lin3_ids_.ResetAllToFalse();
+  lin3_cache_indices_.ResetAllToFalse();
 }
 
 bool LinearPropagator::Propagate() {
@@ -247,8 +257,8 @@ bool LinearPropagator::Propagate() {
     modified_vars_.ClearAndResize(integer_trail_->NumIntegerVariables());
   });
 
-  // Reset the set of linear3 that might activate lin2 affine bounds
-  lin3_ids_.ResetAllToFalse();
+  // Reset the set of linear3 that might activate lin2 affine bounds.
+  lin3_cache_indices_.ResetAllToFalse();
 
   if (trail_->CurrentDecisionLevel() == 0 && level_zero_propagation_aborted_ &&
       !time_limit_->LimitReached()) {
@@ -305,7 +315,7 @@ bool LinearPropagator::Propagate() {
     // Note that the order really only matters for infeasible constraints so it
     // shouldn't have a big impact.
     const int saved_index = trail_->Index();
-    while (!propagation_queue_.empty()) {
+    while (!propagation_queue_.empty() && !time_limit_check.LimitReached()) {
       const int id = propagation_queue_.front();
       propagation_queue_.pop_front();
       in_queue.Clear(id);
@@ -354,11 +364,15 @@ bool LinearPropagator::Propagate() {
       // accordingly.
       const ConstraintInfo& info = infos_[id];
       if (push_affine_ub && info.initial_size == 3 && info.enf_id == -1) {
-        lin3_ids_.Set(id);
+        const int cache_index = id_to_lin2_cache_index_[id];
+        DCHECK_GE(cache_index, 0);
+        lin3_cache_indices_.Set(cache_index);
       }
     }
+    if (!propagation_queue_.empty()) break;
 
-    const int next_id = order_.NextId();
+    const int next_id =
+        order_.NextId([this](int id) { return GetVariables(infos_[id]); });
     if (next_id == -1) break;
 
     // We can probably save the AnalyzeConstraint() cost, but then we only do
@@ -459,38 +473,6 @@ void LinearPropagator::AddConstraint(
   // Initially we want everything to be propagated at least once.
   in_queue_.resize(in_queue_.size() + 1);
 
-  // Initialize data for lin2 affine ub pushes.
-  // Note that we also initialize the one for enforced constraints, so we can
-  // use this if later the constraint becomes non-enforced.
-  lin3_ids_.Resize(in_queue_.size());
-  if (vars.size() == 3) {
-    if (id >= id_to_lin2_cache_.size()) {
-      id_to_lin2_cache_.resize(id + 1);
-    }
-    Lin2AffineBoundsCache& data = id_to_lin2_cache_[id];
-
-    // A constraint A + B + C <= rhs can lead to up to 3 relations...
-    const ConstraintInfo& info = infos_[id];
-    const auto vars = GetVariables(info);
-    const auto coeffs = GetCoeffs(info);
-    for (int i = 0; i < 3; ++i) {
-      LinearExpression2 expr;
-      const int a = (i + 1) % 3;
-      const int b = (i + 2) % 3;
-      expr.vars[0] = vars[a];
-      expr.vars[1] = vars[b];
-      expr.coeffs[0] = coeffs[a];
-      expr.coeffs[1] = coeffs[b];
-      expr.SimpleCanonicalization();
-      CHECK_NE(expr.coeffs[0], 0);
-      CHECK_NE(expr.coeffs[1], 0);
-      const IntegerValue gcd = expr.DivideByGcd();
-      data.indices[i] = lin2_indices_->AddOrGet(expr);
-      data.gcds[i] = gcd;
-      data.affine_ubs[i] = AffineExpression(vars[i], -coeffs[i], info.rev_rhs);
-    }
-  }
-
   if (!enforcement_literals.empty()) {
     infos_.back().enf_status =
         static_cast<int>(EnforcementStatus::CANNOT_PROPAGATE);
@@ -503,6 +485,17 @@ void LinearPropagator::AddConstraint(
           // not put the constraint in the queue.
           if (status == EnforcementStatus::CAN_PROPAGATE_ENFORCEMENT ||
               status == EnforcementStatus::IS_ENFORCED) {
+            // The EnforcementPropagator can run before
+            // IntegerTrail::Propagate() calls SetLevel() on the reversible
+            // classes, so we sync our level (and the repository in which we
+            // save our state) before enqueuing the constraint. Otherwise, a
+            // constraint enforced by a decision would be mistaken for pending
+            // level-zero work in SetLevel().
+            const int level = trail_->CurrentDecisionLevel();
+            if (level != previous_level_) {
+              rev_int_repository_->SetLevel(level);
+              SetLevel(level);
+            }
             AddToQueueIfNeeded(id);
             watcher_->CallOnNextPropagate(watcher_id_);
           }
@@ -538,6 +531,40 @@ void LinearPropagator::AddConstraint(
     AddToQueueIfNeeded(id);
     infos_.back().enf_id = -1;
     infos_.back().enf_status = static_cast<int>(EnforcementStatus::IS_ENFORCED);
+  }
+
+  // Initialize data for lin2 affine ub pushes for unenforced linear3.
+  if (vars.size() == 3 && infos_[id].enf_id == -1) {
+    const int cache_index = lin2_cache_.size();
+    if (id >= static_cast<int>(id_to_lin2_cache_index_.size())) {
+      id_to_lin2_cache_index_.resize(id + 1, -1);
+    }
+    id_to_lin2_cache_index_[id] = cache_index;
+    lin2_cache_.emplace_back();
+    lin3_cache_indices_.Resize(lin2_cache_.size());
+
+    // A constraint A + B + C <= rhs can lead to up to 3 relations...
+    Lin2AffineBoundsCache& data = lin2_cache_.back();
+    const ConstraintInfo& info = infos_[id];
+    const auto ct_vars = GetVariables(info);
+    const auto ct_coeffs = GetCoeffs(info);
+    for (int i = 0; i < 3; ++i) {
+      LinearExpression2 expr;
+      const int a = (i + 1) % 3;
+      const int b = (i + 2) % 3;
+      expr.vars[0] = ct_vars[a];
+      expr.vars[1] = ct_vars[b];
+      expr.coeffs[0] = ct_coeffs[a];
+      expr.coeffs[1] = ct_coeffs[b];
+      expr.SimpleCanonicalization();
+      CHECK_NE(expr.coeffs[0], 0);
+      CHECK_NE(expr.coeffs[1], 0);
+      const IntegerValue gcd = expr.DivideByGcd();
+      data.indices[i] = lin2_indices_->AddOrGet(expr);
+      data.gcds[i] = gcd;
+      data.affine_ubs[i] =
+          AffineExpression(ct_vars[i], -ct_coeffs[i], info.rev_rhs);
+    }
   }
 
   order_.Resize(var_to_constraint_ids_.size(), in_queue_.size());
@@ -641,17 +668,20 @@ std::pair<IntegerValue, int> LinearPropagator::AnalyzeConstraint(int id) {
 
   // Compute the slack and max_variations_ of each variable.
   // We also filter out fixed variables in a reversible way.
+  DCHECK_EQ(previous_level_, trail_->CurrentDecisionLevel());
   IntegerValue implied_lb(0);
   IntegerValue max_variation(0);
   bool first_change = true;
-  num_terms_for_dtime_update_ += info.rev_size;
+  int rev_size = info.rev_size;
+  IntegerValue rev_rhs = info.rev_rhs;
+  num_terms_for_dtime_update_ += rev_size;
 
-  IntegerVariable* vars = &variables_buffer_[info.start];
-  IntegerValue* max_variations = max_variations_.data();
-  const IntegerValue* lower_bounds = integer_trail_->LowerBoundsData();
+  IntegerVariable* const vars = &variables_buffer_[info.start];
+  IntegerValue* const max_variations = max_variations_.data();
+  const IntegerValue* const lower_bounds = integer_trail_->LowerBoundsData();
   if (info.all_coeffs_are_one) {
     // TODO(user): Avoid duplication?
-    for (int i = 0; i < info.rev_size;) {
+    for (int i = 0; i < rev_size;) {
       const IntegerVariable var = vars[i];
       const IntegerValue lb = lower_bounds[var.value()];
       const IntegerValue diff = -lower_bounds[NegationOf(var).value()] - lb;
@@ -659,13 +689,14 @@ std::pair<IntegerValue, int> LinearPropagator::AnalyzeConstraint(int id) {
         if (first_change) {
           // Note that we can save at most one state per fixed var. Also at
           // level zero we don't save anything.
-          rev_int_repository_->SaveState(&info.rev_size);
-          rev_integer_value_repository_->SaveState(&info.rev_rhs);
+          if (previous_level_ > 0) {
+            saved_constraint_states_.push_back({id, rev_size, rev_rhs});
+          }
           first_change = false;
         }
-        info.rev_size--;
-        std::swap(vars[i], vars[info.rev_size]);
-        info.rev_rhs -= lb;
+        --rev_size;
+        std::swap(vars[i], vars[rev_size]);
+        rev_rhs -= lb;
       } else {
         implied_lb += lb;
         max_variations[i] = diff;
@@ -674,8 +705,8 @@ std::pair<IntegerValue, int> LinearPropagator::AnalyzeConstraint(int id) {
       }
     }
   } else {
-    const auto coeffs = GetCoeffs(info);
-    for (int i = 0; i < info.rev_size;) {
+    IntegerValue* const coeffs = &coeffs_buffer_[info.start];
+    for (int i = 0; i < rev_size;) {
       const IntegerVariable var = vars[i];
       const IntegerValue coeff = coeffs[i];
       const IntegerValue lb = lower_bounds[var.value()];
@@ -684,26 +715,32 @@ std::pair<IntegerValue, int> LinearPropagator::AnalyzeConstraint(int id) {
         if (first_change) {
           // Note that we can save at most one state per fixed var. Also at
           // level zero we don't save anything.
-          rev_int_repository_->SaveState(&info.rev_size);
-          rev_integer_value_repository_->SaveState(&info.rev_rhs);
+          if (previous_level_ > 0) {
+            saved_constraint_states_.push_back({id, rev_size, rev_rhs});
+          }
           first_change = false;
         }
-        info.rev_size--;
-        std::swap(vars[i], vars[info.rev_size]);
-        std::swap(coeffs[i], coeffs[info.rev_size]);
-        info.rev_rhs -= coeff * lb;
+        --rev_size;
+        std::swap(vars[i], vars[rev_size]);
+        std::swap(coeffs[i], coeffs[rev_size]);
+        rev_rhs -= coeff * lb;
       } else {
         implied_lb += coeff * lb;
-        max_variations[i] = diff * coeff;
-        max_variation = std::max(max_variation, max_variations[i]);
+        const IntegerValue var_variation = diff * coeff;
+        max_variations[i] = var_variation;
+        max_variation = std::max(max_variation, var_variation);
         ++i;
       }
     }
   }
+  if (!first_change) {
+    info.rev_size = rev_size;
+    info.rev_rhs = rev_rhs;
+  }
 
   // What we call slack here is the "room" between the implied_lb and the rhs.
   // Note that we use slack in other contexts in this file too.
-  const IntegerValue slack = info.rev_rhs - implied_lb;
+  const IntegerValue slack = rev_rhs - implied_lb;
 
   // Negative slack means the constraint is false.
   // Note that if max_variation > slack, we are sure to propagate something
@@ -712,12 +749,20 @@ std::pair<IntegerValue, int> LinearPropagator::AnalyzeConstraint(int id) {
   if (enf_status == EnforcementStatus::IS_ENFORCED) {
     // Swap the variable(s) that will be pushed at the beginning.
     int num_to_push = 0;
-    const auto coeffs = GetCoeffs(info);
-    for (int i = 0; i < info.rev_size; ++i) {
-      if (max_variations[i] <= slack) continue;
-      std::swap(vars[i], vars[num_to_push]);
-      std::swap(coeffs[i], coeffs[num_to_push]);
-      ++num_to_push;
+    if (info.all_coeffs_are_one) {
+      for (int i = 0; i < rev_size; ++i) {
+        if (max_variations[i] <= slack) continue;
+        std::swap(vars[i], vars[num_to_push]);
+        ++num_to_push;
+      }
+    } else {
+      IntegerValue* const coeffs = &coeffs_buffer_[info.start];
+      for (int i = 0; i < rev_size; ++i) {
+        if (max_variations[i] <= slack) continue;
+        std::swap(vars[i], vars[num_to_push]);
+        std::swap(coeffs[i], coeffs[num_to_push]);
+        ++num_to_push;
+      }
     }
     return {slack, num_to_push};
   }
@@ -1012,116 +1057,139 @@ bool LinearPropagator::DisassembleSubtree(int root_id, int num_tight) {
   // variable reducing the slack will be pushed further.
   disassemble_queue_.clear();
   disassemble_branch_.clear();
-  {
-    const ConstraintInfo& info = infos_[root_id];
-    const auto vars = GetVariables(info);
-    DeterministicTimer<{.scale = 1.2e-08, .offset = 9.8e-09}> timer(time_limit_,
-                                                                    num_tight);
-    for (int i = 0; i < num_tight; ++i) {
-      disassemble_queue_.push_back({root_id, NegationOf(vars[i]), 1});
-    }
-  }
+  const auto root_vars = GetVariables(infos_[root_id]);
 
   // Note that all var should be unique since there is only one propagated_by_
   // for each one. And each time we explore an id, we disassemble the tree.
   absl::Span<int> id_to_count = absl::MakeSpan(id_to_propagation_count_);
-  while (!disassemble_queue_.empty()) {
-    const auto [prev_id, var, increase] = disassemble_queue_.back();
-    if (!disassemble_branch_.empty() &&
-        disassemble_branch_.back().id == prev_id &&
-        disassemble_branch_.back().var == var) {
-      disassemble_branch_.pop_back();
-      disassemble_queue_.pop_back();
-      continue;
+  auto disassemble_constraint = [&](int id, IntegerVariable var,
+                                    IntegerValue increase) {
+    const ConstraintInfo& info = infos_[id];
+    const auto coeffs = GetCoeffs(info);
+    const auto vars = GetVariables(info);
+    IntegerValue var_coeff(0);
+    disassemble_candidates_.clear();
+    ++num_explored_in_disassemble_;
+    {
+      DeterministicTimer<{.scale = 5.0e-09, .offset = 3.2e-08}> timer(
+          time_limit_, info.rev_size);
+      for (int i = 0; i < info.rev_size; ++i) {
+        if (vars[i] == var) {
+          var_coeff = coeffs[i];
+          continue;
+        }
+        const IntegerVariable next_var = NegationOf(vars[i]);
+        if (propagated_by_[next_var] == id) {
+          disassemble_candidates_.push_back({next_var, coeffs[i]});
+
+          // We will propagate var again later, so clear all this for now.
+          propagated_by_[next_var] = -1;
+          id_to_count[id]--;
+        }
+      }
     }
 
-    disassemble_branch_.push_back({prev_id, var, increase});
+    {
+      DeterministicTimer<{.scale = 2.4e-08, .offset = 1.3e-08}> timer(
+          time_limit_, disassemble_candidates_.size());
+      for (const auto [next_var, next_var_coeff] : disassemble_candidates_) {
+        // If var was pushed by increase, next_var is pushed by
+        // (var_coeff * increase) / next_var_coeff.
+        //
+        // Note that it is okay to underevaluate the increase in case of
+        // overflow.
+        const IntegerValue next_increase =
+            FloorRatio(CapProdI(var_coeff, increase), next_var_coeff);
+        if (next_increase > 0) {
+          disassemble_queue_.push_back({id, next_var, next_increase});
 
-    DeterministicTimer<{.scale = 4.0e-09, .offset = 3.5e-08}> timer(
-        time_limit_, var_to_constraint_ids_[var].size());
-    for (const int id : var_to_constraint_ids_[var]) {
-      if (id == root_id) {
-        // TODO(user): Check previous slack vs var coeff?
-        // TODO(user): Make sure there are none or detect cycle not going back
-        // to the root.
-        CHECK(!disassemble_branch_.empty());
-
-        // This is a corner case in which there is actually no cycle.
-        const auto [test_id, root_var, var_increase] = disassemble_branch_[0];
-        CHECK_EQ(test_id, root_id);
-        CHECK_NE(var, root_var);
-        if (var == NegationOf(root_var)) continue;
-
-        // Simple case, we have a cycle var -> root_var -> ... -> var where
-        // all coefficients are non-increasing.
-        const auto [var_coeff, root_coeff] =
-            GetCycleCoefficients(id, var, root_var);
-        if (CapProdI(var_increase, var_coeff) >= root_coeff) {
-          ++num_cycles_;
-          return ReportConflictingCycle();
+          // We know this will push later, so we register it with a sentinel
+          // value so that it does not block any earlier propagation.
+          // Hopefully, adding this "dependency" should help find a better
+          // propagation order.
+          order_.Register(id, next_var, kMinIntegerValue);
         }
+      }
+    }
+  };
 
-        // We don't want to continue the search from root_id.
-        // TODO(user): We could still try the simple reason, it might be a
-        // conflict.
-        ++num_failed_cycles_;
+  // Process depth-0 entries in reverse order (matching the original stack
+  // order), avoiding disassemble_queue_/disassemble_branch_ pushes in the
+  // common case where no downstream constraint has id_to_count[id] > 0.
+  TimeLimitCheckEveryNCalls time_limit_check(1000, time_limit_);
+  for (int root_i = num_tight - 1; root_i >= 0; --root_i) {
+    if (time_limit_check.LimitReached()) {
+      ClearPropagatedBy();
+      return true;
+    }
+    const IntegerVariable root_var = NegationOf(root_vars[root_i]);
+    const auto& root_var_ids = var_to_constraint_ids_[root_var];
+    {
+      DeterministicTimer<{.scale = 4.0e-09, .offset = 3.5e-08}> timer(
+          time_limit_, root_var_ids.size());
+      for (const int id : root_var_ids) {
+        DCHECK_NE(id, root_id);
+        // NOMUTANTS -- Performance fast-path; id_to_count[id] == 0 means no
+        // variable has propagated_by_ == id.
+        if (id_to_count[id] == 0) continue;
+        disassemble_constraint(id, root_var, IntegerValue(1));
+      }
+    }
+    if (disassemble_queue_.empty()) continue;
+
+    disassemble_branch_.push_back({root_id, root_var, IntegerValue(1)});
+    while (!disassemble_queue_.empty()) {
+      if (time_limit_check.LimitReached()) {
+        ClearPropagatedBy();
+        return true;
+      }
+      const auto [prev_id, var, increase] = disassemble_queue_.back();
+      if (disassemble_branch_.back().var == var) {
+        DCHECK_EQ(disassemble_branch_.back().id, prev_id);
+        disassemble_branch_.pop_back();
+        disassemble_queue_.pop_back();
         continue;
       }
 
-      if (id_to_count[id] == 0) continue;  // Didn't push or was disassembled.
+      disassemble_branch_.push_back({prev_id, var, increase});
 
-      // The constraint pushed some variables. Identify which ones will be
-      // pushed further. Disassemble the whole info since we are about to
-      // propagate this constraint again. Any pushed variable must be before the
-      // rev_size.
-      const ConstraintInfo& info = infos_[id];
-      const auto coeffs = GetCoeffs(info);
-      const auto vars = GetVariables(info);
-      IntegerValue var_coeff(0);
-      disassemble_candidates_.clear();
-      ++num_explored_in_disassemble_;
-      {
-        DeterministicTimer<{.scale = 5.0e-09, .offset = 3.2e-08}> timer(
-            time_limit_, info.rev_size);
-        for (int i = 0; i < info.rev_size; ++i) {
-          if (vars[i] == var) {
-            var_coeff = coeffs[i];
-            continue;
-          }
-          const IntegerVariable next_var = NegationOf(vars[i]);
-          if (propagated_by_[next_var] == id) {
-            disassemble_candidates_.push_back({next_var, coeffs[i]});
+      DeterministicTimer<{.scale = 4.0e-09, .offset = 3.5e-08}> timer(
+          time_limit_, var_to_constraint_ids_[var].size());
+      for (const int id : var_to_constraint_ids_[var]) {
+        if (id == root_id) {
+          // TODO(user): Check previous slack vs var coeff?
+          // TODO(user): Make sure there are none or detect cycle not going back
+          // to the root.
+          CHECK(!disassemble_branch_.empty());
 
-            // We will propagate var again later, so clear all this for now.
-            propagated_by_[next_var] = -1;
-            id_to_count[id]--;
+          // This is a corner case in which there is actually no cycle.
+          const auto [test_id, first_var, var_increase] =
+              disassemble_branch_[0];
+          CHECK_EQ(test_id, root_id);
+          CHECK_NE(var, first_var);
+          if (var == NegationOf(first_var)) continue;
+
+          // Simple case, we have a cycle var -> first_var -> ... -> var where
+          // all coefficients are non-increasing.
+          const auto [var_coeff, root_coeff] =
+              GetCycleCoefficients(id, var, first_var);
+          if (CapProdI(var_increase, var_coeff) >= root_coeff) {
+            ++num_cycles_;
+            return ReportConflictingCycle();
           }
+
+          // We don't want to continue the search from root_id.
+          // TODO(user): We could still try the simple reason, it might be a
+          // conflict.
+          ++num_failed_cycles_;
+          continue;
         }
-      }
 
-      {
-        DeterministicTimer<{.scale = 2.4e-08, .offset = 1.3e-08}> timer(
-            time_limit_, disassemble_candidates_.size());
-        for (const auto [next_var, next_var_coeff] : disassemble_candidates_) {
-          // If var was pushed by increase, next_var is pushed by
-          // (var_coeff * increase) / next_var_coeff.
-          //
-          // Note that it is okay to underevaluate the increase in case of
-          // overflow.
-          const IntegerValue next_increase =
-              FloorRatio(CapProdI(var_coeff, increase), next_var_coeff);
-          if (next_increase > 0) {
-            disassemble_queue_.push_back({id, next_var, next_increase});
-
-            // We know this will push later, so we register it with a sentinel
-            // value so that it does not block any earlier propagation.
-            // Hopefully, adding this "dependency" should help find a better
-            // propagation order.
-            order_.Register(id, next_var, kMinIntegerValue);
-          }
-        }
+        if (id_to_count[id] == 0) continue;  // Didn't push or was disassembled.
+        disassemble_constraint(id, var, increase);
       }
     }
+    disassemble_branch_.clear();
   }
 
   return true;

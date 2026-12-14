@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -33,12 +34,14 @@
 #include "absl/functional/any_invocable.h"
 #include "absl/functional/bind_front.h"
 #include "absl/functional/function_ref.h"
+#include "absl/hash/hash.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/log/vlog_is_on.h"
 #include "absl/random/bit_gen_ref.h"
 #include "absl/random/distributions.h"
 #include "absl/strings/str_cat.h"
+#include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
 #include "ortools/algorithms/binary_search.h"
 #include "ortools/base/log_severity.h"
@@ -47,15 +50,16 @@
 #include "ortools/sat/constraint_violation.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_checker.h"
-#include "ortools/sat/cp_model_copy.h"
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/linear_model.h"
+#include "ortools/sat/presolve/cp_model_copy.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_status.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/deterministic_time.h"
+#include "ortools/util/fp_utils.h"
 #include "ortools/util/logging.h"
 #include "ortools/util/sorted_interval_list.h"
 #include "ortools/util/strong_integers.h"
@@ -67,9 +71,13 @@ namespace {
 // How much do we discount moves we might fix later.
 constexpr double kCompoundDiscount = 1. / 1024;
 
-// Before a first solution is found, probability that a restart starts from a
-// near-feasible assignment posted by another worker rather than a fresh point.
+// Before a first solution is found, probabilities that a restart starts from
+// a near-feasible assignment or a rounded LP relaxation rather than a fresh
+// point.
 constexpr double kNearFeasibleStartProbability = 0.5;
+constexpr double kNearFeasibleStartWithLpProbability = 0.45;
+constexpr double kLpStartWithNearFeasibleProbability = 0.2;
+constexpr double kLpStartProbability = 0.5;
 }  // namespace
 
 void JumpTable::SetComputeFunction(
@@ -132,6 +140,28 @@ SharedLsStates::~SharedLsStates() {
   }
 }
 
+int64_t SharedLsStates::FingerprintState() const {
+  absl::MutexLock mutex_lock(mutex_);
+  size_t hash = absl::HashOf(states_.size(), luby_counter_, round_robin_index_);
+  for (int i = 0; i < states_.size(); ++i) {
+    CHECK(!taken_[i]);
+    const LsState& state = *states_[i];
+    hash = absl::HashOf(
+        hash, num_selected_[i], state.input_solution, state.solution,
+        state.weights, state.compound_weights, state.compound_weight_changed,
+        state.num_restarts, state.num_solutions_imported,
+        state.num_batches_before_change, state.last_solution_rank,
+        state.bounds_timestamp, state.equivalences_timestamp, state.bump_value,
+        state.compound_move_max_discrepancy,
+        state.saved_inner_objective_lb.value(),
+        state.saved_inner_objective_ub.value(), state.options.use_restart,
+        state.options.perturbation_probability, state.options.use_decay,
+        state.options.use_compound_moves,
+        state.options.start_with_random_weights, state.options.use_objective);
+  }
+  return static_cast<int64_t>(hash);
+}
+
 ViolationLsSolver::~ViolationLsSolver() {
   FinishTask();
   stat_tables_->AddTimingStat(*this);
@@ -154,6 +184,19 @@ void ViolationLsSolver::ImportState() {
 }
 
 void ViolationLsSolver::FinishTask() {
+  // TODO(user): Find better names. DeterministicTime() is maintained by this
+  // class while deterministic_time() is the one saved in the SubSolver base
+  // class.
+  const double delta = DeterministicTime() - deterministic_time();
+
+  // Because deterministic_time() is computed with a sum of difference, it might
+  // be slightly different than DeterministicTime() and we don't want to go
+  // backward, even by 1e-18.
+  if (delta > 0.0) {
+    AddTaskDeterministicDuration(delta);
+    shared_time_limit_->AdvanceDeterministicTime(delta);
+  }
+
   if (state_ != nullptr) {
     states_->Release(state_);
     state_ = nullptr;
@@ -463,30 +506,18 @@ std::function<void()> ViolationLsSolver::GenerateTask(int64_t /*task_id*/) {
   return [this, has_incumbent, new_best_solution_was_found, change_options]() {
     bool state_imported = false;
     const auto cleanup = absl::MakeCleanup([this, &state_imported] {
-      // TODO(user): Find better names. DeterministicTime() is maintained by
-      // this class while deterministic_time() is the one saved in the
-      // SubSolver base class.
-      const double current_dtime = DeterministicTime();
-      const double delta = current_dtime - deterministic_time();
-
-      // Because deterministic_time() is computed with a sum of difference, it
-      // might be slightly different than DeterministicTime() and we don't want
-      // to go backward, even by 1e-18.
-      if (delta > 0.0) {
-        AddTaskDeterministicDuration(delta);
-        shared_time_limit_->AdvanceDeterministicTime(delta);
-      }
-
       // Keep conversion parallel and only use the mapping after ImportState().
       // An early exit before import must leave the reserved state untouched.
       if (state_imported && !state_->solution.empty()) {
         state_->input_solution =
             dense_model_.ReverseMapSolution(state_->solution);
       }
-      // In interleaved search, keep the state reserved until Synchronize() runs
-      // after the batch barrier; releasing it as tasks finish would let
-      // completion order determine which state later tasks pick up, breaking
-      // determinism.
+      // In interleaved search, keep the state reserved and do not advance the
+      // shared time limit until Synchronize() runs after the batch barrier.
+      // Releasing the state as tasks finish would let completion order
+      // determine which state later tasks pick up, and advancing the shared
+      // time limit would make its floating-point sum depend on that order,
+      // breaking determinism.
       if (!params_.interleave_search()) {
         FinishTask();
       }
@@ -580,17 +611,48 @@ std::function<void()> ViolationLsSolver::GenerateTask(int64_t /*task_id*/) {
                 num_violations);
           }
 
-          // Some of the time, start from a near-feasible assignment posted by
-          // another worker instead of a fresh point.
+          // Some of the time, start from a near-feasible assignment or (for
+          // optimization models with continuous variables) a rounded LP
+          // relaxation posted by another worker instead of a fresh point.
+          const bool has_near =
+              near_feasible_ != nullptr && near_feasible_->NumSolutions() > 0;
+          const bool has_lp = input_model_proto_.has_objective() &&
+                              !input_model_proto_.objective().vars().empty() &&
+                              lp_solutions_ != nullptr &&
+                              lp_solutions_->HasContinuousVariables() &&
+                              lp_solutions_->NumSolutions() > 0;
           std::shared_ptr<const SharedSolutionRepository<int64_t>::Solution>
               candidate;
-          if (near_feasible_ != nullptr && near_feasible_->NumSolutions() > 0 &&
-              absl::Bernoulli(random_, kNearFeasibleStartProbability)) {
-            candidate = near_feasible_->GetStartingPoint(random_);
-            if (candidate != nullptr &&
-                candidate->variable_values.size() !=
-                    input_model_proto_.variables_size()) {
-              candidate = nullptr;
+          std::shared_ptr<const SharedSolutionRepository<double>::Solution>
+              lp_candidate;
+          if (has_near && !has_lp) {
+            if (absl::Bernoulli(random_, kNearFeasibleStartProbability)) {
+              candidate = near_feasible_->GetStartingPoint(random_);
+              if (candidate != nullptr &&
+                  candidate->variable_values.size() !=
+                      input_model_proto_.variables_size()) {
+                candidate = nullptr;
+              }
+            }
+          } else if (has_lp) {
+            const double draw = absl::Uniform(random_, 0.0, 1.0);
+            if (has_near && draw < kNearFeasibleStartWithLpProbability) {
+              candidate = near_feasible_->GetStartingPoint(random_);
+              if (candidate != nullptr &&
+                  candidate->variable_values.size() !=
+                      input_model_proto_.variables_size()) {
+                candidate = nullptr;
+              }
+            } else if (draw < (has_near
+                                   ? kNearFeasibleStartWithLpProbability +
+                                         kLpStartWithNearFeasibleProbability
+                                   : kLpStartProbability)) {
+              lp_candidate = lp_solutions_->GetRandomBiasedSolution(random_);
+              if (lp_candidate != nullptr &&
+                  lp_candidate->variable_values.size() !=
+                      input_model_proto_.variables_size()) {
+                lp_candidate = nullptr;
+              }
             }
           }
           if (candidate != nullptr) {
@@ -598,6 +660,35 @@ std::function<void()> ViolationLsSolver::GenerateTask(int64_t /*task_id*/) {
             state_->input_solution = candidate->variable_values;
             state_->solution = dense_model_.MapSolution(state_->input_solution);
             state_->start_info = candidate->info;
+            if (state_->options.use_restart) {
+              state_->num_batches_before_change =
+                  std::max<int64_t>(state_->num_batches_before_change, 4);
+            }
+          } else if (lp_candidate != nullptr) {
+            const bool randomized = absl::Bernoulli(random_, 0.5);
+            const int num_proto_vars = input_model_proto_.variables_size();
+            ResetCurrentSolution(/*use_hint=*/first_time,
+                                 state_->options.use_objective,
+                                 state_->options.perturbation_probability);
+            for (int p = 0; p < num_proto_vars; ++p) {
+              const double v = lp_candidate->variable_values[p];
+              if (!std::isfinite(v)) continue;
+              if (randomized) {
+                const double f = std::floor(v);
+                const double frac = std::clamp(v - f, 0.0, 1.0);
+                const double rounded =
+                    absl::Bernoulli(random_, frac) ? f + 1.0 : f;
+                state_->input_solution[p] = SafeDoubleToInt64(rounded);
+              } else {
+                state_->input_solution[p] = SafeDoubleToInt64(std::round(v));
+              }
+            }
+            state_->solution = dense_model_.MapSolution(state_->input_solution);
+            state_->start_info = randomized ? "lp_rand" : "lp_round";
+            if (state_->options.use_restart) {
+              state_->num_batches_before_change =
+                  std::max<int64_t>(state_->num_batches_before_change, 4);
+            }
           } else {
             state_->start_info.clear();
             ResetCurrentSolution(/*use_hint=*/first_time,

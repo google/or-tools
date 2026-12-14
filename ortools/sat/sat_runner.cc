@@ -26,6 +26,8 @@
 #include "absl/log/check.h"
 #include "absl/log/initialize.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_split.h"
@@ -262,9 +264,11 @@ bool LoadProblem(const std::string& filename, absl::string_view hint_file,
       absl::EndsWith(filename, ".opb.gz") || absl::EndsWith(filename, ".wbo") ||
       absl::EndsWith(filename, ".wbo.bz2") ||
       absl::EndsWith(filename, ".wbo.gz")) {
-    OpbReader reader;
-    if (!reader.LoadAndValidate(filename, cp_model)) {
-      if (!reader.model_is_supported()) {  // Some constants are too large.
+    const absl::StatusOr<int> num_variables =
+        OpbReader::LoadAndValidate(filename, cp_model);
+    if (!num_variables.ok()) {
+      if (absl::IsUnimplemented(
+              num_variables.status())) {  // Some constants are too large.
         if (absl::GetFlag(FLAGS_competition_mode)) {
           // We output the official UNSUPPORTED status.
           std::cout << "s UNSUPPORTED" << std::endl;
@@ -279,14 +283,13 @@ bool LoadProblem(const std::string& filename, absl::string_view hint_file,
           return true;  // Will still call solve() to get the status.
         }
       } else {
+        LOG(ERROR) << num_variables.status();
         return false;  // Bypass the solve part.
       }
     }
 
     if (absl::GetFlag(FLAGS_competition_mode)) {
-      const int num_variables =
-          reader.model_is_supported() ? reader.num_variables() : 1;
-      LogInPbCompetitionFormat(num_variables, cp_model->has_objective(), model,
+      LogInPbCompetitionFormat(*num_variables, cp_model->has_objective(), model,
                                parameters, last_solution_printer);
     }
     if (absl::GetFlag(FLAGS_force_interleave_search)) {

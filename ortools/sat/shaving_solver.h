@@ -25,13 +25,14 @@
 #include "absl/synchronization/mutex.h"
 #include "google/protobuf/arena.h"
 #include "ortools/sat/cp_model.pb.h"
-#include "ortools/sat/cp_model_copy.h"
 #include "ortools/sat/cp_model_lns.h"
 #include "ortools/sat/cp_model_solver_helpers.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/model.h"
+#include "ortools/sat/presolve/cp_model_copy.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/subsolver.h"
+#include "ortools/util/full_precision_inequalities.h"
 #include "ortools/util/sorted_interval_list.h"
 
 namespace operations_research {
@@ -79,6 +80,10 @@ class ObjectiveShavingSolver : public SubSolver {
   IntegerValue objective_ub_ ABSL_GUARDED_BY(mutex_);
   IntegerValue current_objective_target_ub_ ABSL_GUARDED_BY(mutex_);
   bool task_in_flight_ ABSL_GUARDED_BY(mutex_) = false;
+
+  // The deterministic time of the tasks completed since the last call to
+  // Synchronize().
+  double dtime_since_last_sync_ ABSL_GUARDED_BY(mutex_) = 0.0;
 };
 
 class VariablesShavingSolver : public SubSolver {
@@ -144,6 +149,10 @@ class VariablesShavingSolver : public SubSolver {
   absl::Mutex mutex_;
   int64_t current_index_ = -1;
   std::vector<Domain> var_domains_ ABSL_GUARDED_BY(mutex_);
+
+  // The exact sum of the deterministic time of the tasks completed since the
+  // last call to Synchronize().
+  TightSum dtime_since_last_sync_ ABSL_GUARDED_BY(mutex_);
 
   // Stats.
   int num_vars_tried_ ABSL_GUARDED_BY(mutex_) = 0;

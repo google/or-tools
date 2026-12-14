@@ -46,7 +46,6 @@
 #include "ortools/base/types.h"
 #include "ortools/graph/connected_components.h"
 #include "ortools/sat/cp_model.pb.h"
-#include "ortools/sat/cp_model_copy.h"
 #include "ortools/sat/cp_model_mapping.h"
 #include "ortools/sat/cp_model_solver_helpers.h"
 #include "ortools/sat/cp_model_utils.h"
@@ -54,6 +53,7 @@
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/linear_constraint_manager.h"
 #include "ortools/sat/model.h"
+#include "ortools/sat/presolve/cp_model_copy.h"
 #include "ortools/sat/rins.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_status.h"
@@ -789,18 +789,22 @@ struct StartEndIndex {
 };
 
 struct TimePartition {
+  // 0-based positions into the `intervals` span passed to
+  // PartitionIndicesAroundRandomTimeWindow (not model constraint indices).
   std::vector<int> indices_before_selected;
   std::vector<int> selected_indices;
   std::vector<int> indices_after_selected;
 };
 
 // Selects all intervals in a random time window to meet the difficulty
-// requirement.
+// requirement. The returned TimePartition stores 0-based positions into
+// `intervals`.
 TimePartition PartitionIndicesAroundRandomTimeWindow(
     absl::Span<const int> intervals, const CpModelProto& model_proto,
     const CpSolverResponse& initial_solution, double difficulty,
     absl::BitGenRef random) {
   std::vector<StartEndIndex> start_end_indices;
+  start_end_indices.reserve(intervals.size());
   for (int index = 0; index < intervals.size(); ++index) {
     const int interval = intervals[index];
     const ConstraintProto& interval_ct = model_proto.constraints(interval);
@@ -815,10 +819,13 @@ TimePartition PartitionIndicesAroundRandomTimeWindow(
   if (start_end_indices.empty()) return {};
 
   std::sort(start_end_indices.begin(), start_end_indices.end());
-  const int relaxed_size = std::floor(difficulty * start_end_indices.size());
-
-  std::uniform_int_distribution<int> random_var(
-      0, start_end_indices.size() - relaxed_size - 1);
+  DCHECK_GE(difficulty, 0.0);
+  DCHECK_LE(difficulty, 1.0);
+  const int num_intervals = start_end_indices.size();
+  const int relaxed_size = static_cast<int>(
+      std::floor(std::clamp(difficulty, 0.0, 1.0) * num_intervals));
+  const int max_start_index = num_intervals - std::max(1, relaxed_size);
+  std::uniform_int_distribution<int> random_var(0, max_start_index);
   // TODO(user): Consider relaxing more than one time window
   // intervals. This seems to help with Giza models.
   const int random_start_index = random_var(random);
@@ -885,7 +892,8 @@ void InsertPrecedencesFromSortedListOfNonOverlapingIntervals(
 bool IsPresent(const ConstraintProto& ct,
                const CpSolverResponse& initial_solution) {
   for (const int enforcement_ref : ct.enforcement_literal()) {
-    const int value = initial_solution.solution(PositiveRef(enforcement_ref));
+    const int enforcement_var = PositiveRef(enforcement_ref);
+    const int64_t value = initial_solution.solution(enforcement_var);
     if (RefIsPositive(enforcement_ref) != (value == 1)) return false;
   }
   return true;
@@ -1588,11 +1596,11 @@ absl::Span<const double> NeighborhoodGenerator::Synchronize() {
   // found.
   if (num_consecutive_non_improving_calls_ > next_time_limit_bump_) {
     next_time_limit_bump_ = num_consecutive_non_improving_calls_ + 50;
-    deterministic_limit_ *= 1.02;
-
-    // We do not want the limit to go too high. Intuitively, the goal is to try
-    // out a lot of neighborhoods, not just spend a lot of time on a few.
-    deterministic_limit_ = std::min(300.0, deterministic_limit_);
+    const double max_limit = (difficulty_.value() >= 0.99 && num_calls_ >= 50 &&
+                              num_fully_solved_calls_ * 10 > num_calls_ * 9)
+                                 ? 5.0
+                                 : 300.0;
+    deterministic_limit_ = std::min(max_limit, deterministic_limit_ * 1.02);
   }
 
   solve_data_.clear();
@@ -2484,8 +2492,13 @@ Neighborhood GenerateSchedulingNeighborhoodFromRelaxedIntervals(
   Neighborhood neighborhood = helper.FullNeighborhood();
 
   // We will extend the set with some intervals that we cannot fix.
-  absl::flat_hash_set<int> ignored_intervals(intervals_to_relax.begin(),
-                                             intervals_to_relax.end());
+  absl::flat_hash_set<int> ignored_intervals;
+  ignored_intervals.reserve(intervals_to_relax.size());
+  for (const int ct_index : intervals_to_relax) {
+    DCHECK_EQ(helper.ModelProto().constraints(ct_index).constraint_case(),
+              ConstraintProto::kInterval);
+    ignored_intervals.insert(ct_index);
+  }
 
   // Fix the presence/absence of non-relaxed intervals.
   for (const int i : helper.TypeToConstraints(ConstraintProto::kInterval)) {
@@ -2516,9 +2529,11 @@ Neighborhood GenerateSchedulingNeighborhoodFromRelaxedIntervals(
     neighborhood.delta.mutable_variables(enforcement_var)->add_domain(value);
   }
 
-  if (ignored_intervals.size() >=
-      helper.TypeToConstraints(ConstraintProto::kInterval)
-          .size()) {  // Returns the full neighborhood.
+  const bool all_intervals_ignored =
+      ignored_intervals.size() >=
+      helper.TypeToConstraints(ConstraintProto::kInterval).size();
+  if (all_intervals_ignored &&
+      variables_to_fix.empty()) {  // Returns the full neighborhood.
     helper.AddSolutionHinting(initial_solution, &neighborhood.delta);
     neighborhood.is_generated = true;
     return neighborhood;
@@ -2530,22 +2545,24 @@ Neighborhood GenerateSchedulingNeighborhoodFromRelaxedIntervals(
   // when generating the precedence graph, instead of building the full graph,
   // then removing intervals, and reconstructing the precedence graph
   // heuristically after that.
-  const std::vector<std::pair<int, int>> precedences =
-      helper.GetSchedulingPrecedences(ignored_intervals, initial_solution,
-                                      random);
-  for (const std::pair<int, int>& prec : precedences) {
-    const LinearExpressionProto& before_end =
-        helper.ModelProto().constraints(prec.first).interval().end();
-    const LinearExpressionProto& after_start =
-        helper.ModelProto().constraints(prec.second).interval().start();
-    DCHECK_LE(GetLinearExpressionValue(before_end, initial_solution),
-              GetLinearExpressionValue(after_start, initial_solution));
-    AddPrecedence(before_end, after_start, &neighborhood.delta);
+  if (!all_intervals_ignored) {
+    const std::vector<std::pair<int, int>> precedences =
+        helper.GetSchedulingPrecedences(ignored_intervals, initial_solution,
+                                        random);
+    for (const std::pair<int, int>& prec : precedences) {
+      const LinearExpressionProto& before_end =
+          helper.ModelProto().constraints(prec.first).interval().end();
+      const LinearExpressionProto& after_start =
+          helper.ModelProto().constraints(prec.second).interval().start();
+      DCHECK_LE(GetLinearExpressionValue(before_end, initial_solution),
+                GetLinearExpressionValue(after_start, initial_solution));
+      AddPrecedence(before_end, after_start, &neighborhood.delta);
+    }
   }
 
   // Fix the extra variables passed as parameters.
   for (const int var : variables_to_fix) {
-    const int value = initial_solution.solution(var);
+    const int64_t value = initial_solution.solution(var);
     neighborhood.delta.mutable_variables(var)->clear_domain();
     neighborhood.delta.mutable_variables(var)->add_domain(value);
     neighborhood.delta.mutable_variables(var)->add_domain(value);
@@ -2580,14 +2597,27 @@ Neighborhood RandomPrecedenceSchedulingNeighborhoodGenerator::Generate(
 }
 
 namespace {
-void AppendVarsFromAllIntervalIndices(absl::Span<const int> indices,
-                                      absl::Span<const int> all_intervals,
-                                      const CpModelProto& model_proto,
-                                      std::vector<int>* variables) {
-  for (const int index : indices) {
-    const std::vector<int> vars =
-        UsedVariables(model_proto.constraints(all_intervals[index]));
-    variables->insert(variables->end(), vars.begin(), vars.end());
+void RelaxRandomTimeWindow(absl::Span<const int> active_intervals,
+                           const CpSolverResponse& initial_solution,
+                           double difficulty, absl::BitGenRef random,
+                           const NeighborhoodGeneratorHelper& helper,
+                           std::vector<int>* intervals_to_relax,
+                           std::vector<int>* variables_to_fix) {
+  const TimePartition partition = PartitionIndicesAroundRandomTimeWindow(
+      active_intervals, helper.ModelProto(), initial_solution, difficulty,
+      random);
+  for (const int index : partition.selected_indices) {
+    intervals_to_relax->push_back(active_intervals[index]);
+  }
+  if (helper.Parameters().push_all_tasks_toward_start()) {
+    for (const int index : partition.indices_before_selected) {
+      const int interval_ct_index = active_intervals[index];
+      intervals_to_relax->push_back(interval_ct_index);
+      const std::vector<int> vars =
+          UsedVariables(helper.ModelProto().constraints(interval_ct_index));
+      variables_to_fix->insert(variables_to_fix->end(), vars.begin(),
+                               vars.end());
+    }
   }
 }
 }  // namespace
@@ -2597,27 +2627,13 @@ Neighborhood SchedulingTimeWindowNeighborhoodGenerator::Generate(
     absl::BitGenRef random) {
   const std::vector<int> active_intervals =
       helper_.GetActiveIntervals(initial_solution);
-
   if (active_intervals.empty()) return helper_.FullNeighborhood();
 
-  const TimePartition partition = PartitionIndicesAroundRandomTimeWindow(
-      active_intervals, helper_.ModelProto(), initial_solution, data.difficulty,
-      random);
   std::vector<int> intervals_to_relax;
-  intervals_to_relax.reserve(partition.selected_indices.size());
   std::vector<int> variables_to_fix;
-  intervals_to_relax.insert(intervals_to_relax.end(),
-                            partition.selected_indices.begin(),
-                            partition.selected_indices.end());
-
-  if (helper_.Parameters().push_all_tasks_toward_start()) {
-    intervals_to_relax.insert(intervals_to_relax.end(),
-                              partition.indices_before_selected.begin(),
-                              partition.indices_before_selected.end());
-    AppendVarsFromAllIntervalIndices(partition.indices_before_selected,
-                                     active_intervals, helper_.ModelProto(),
-                                     &variables_to_fix);
-  }
+  RelaxRandomTimeWindow(active_intervals, initial_solution, data.difficulty,
+                        random, helper_, &intervals_to_relax,
+                        &variables_to_fix);
 
   gtl::STLSortAndRemoveDuplicates(&intervals_to_relax);
   gtl::STLSortAndRemoveDuplicates(&variables_to_fix);
@@ -2630,24 +2646,12 @@ Neighborhood SchedulingResourceWindowsNeighborhoodGenerator::Generate(
     absl::BitGenRef random) {
   std::vector<int> intervals_to_relax;
   std::vector<int> variables_to_fix;
-  std::vector<int> active_intervals;
   for (const std::vector<int>& intervals : intervals_in_constraints_) {
-    active_intervals = helper_.KeepActiveIntervals(intervals, initial_solution);
-    const TimePartition partition = PartitionIndicesAroundRandomTimeWindow(
-        active_intervals, helper_.ModelProto(), initial_solution,
-        data.difficulty, random);
-    intervals_to_relax.insert(intervals_to_relax.end(),
-                              partition.selected_indices.begin(),
-                              partition.selected_indices.end());
-
-    if (helper_.Parameters().push_all_tasks_toward_start()) {
-      intervals_to_relax.insert(intervals_to_relax.end(),
-                                partition.indices_before_selected.begin(),
-                                partition.indices_before_selected.end());
-      AppendVarsFromAllIntervalIndices(partition.indices_before_selected,
-                                       active_intervals, helper_.ModelProto(),
-                                       &variables_to_fix);
-    }
+    const std::vector<int> active_intervals =
+        helper_.KeepActiveIntervals(intervals, initial_solution);
+    RelaxRandomTimeWindow(active_intervals, initial_solution, data.difficulty,
+                          random, helper_, &intervals_to_relax,
+                          &variables_to_fix);
   }
 
   if (intervals_to_relax.empty() && variables_to_fix.empty()) {

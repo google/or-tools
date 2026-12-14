@@ -20,12 +20,14 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "absl/base/attributes.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/numeric/int128.h"
 #include "absl/types/span.h"
 #include "ortools/sat/enforcement.h"
 #include "ortools/sat/enforcement_helper.h"
@@ -83,10 +85,9 @@ class LinearConstraintPropagator : public PropagatorInterface,
                              absl::Span<const IntegerValue> coeffs,
                              IntegerValue upper_bound, Model* model);
 
-  // This version allows moving the memory from the LinearConstraint directly
-  // (with std::move). It only uses the upper bound. It does not support
-  // enforcement_literals.
-  LinearConstraintPropagator(LinearConstraint ct, Model* model);
+  // This version allows moving the memory from the LinearLE128 directly
+  // (with std::move). It does not support enforcement_literals.
+  LinearConstraintPropagator(LinearLE128 ct, Model* model);
 
   std::string LazyReasonName() const override {
     return use_int128 ? "IntegerSumLE128" : "IntegerSumLE";
@@ -121,7 +122,24 @@ class LinearConstraintPropagator : public PropagatorInterface,
   // needed just before pushing something.
   void FillIntegerReason();
 
-  const IntegerValue upper_bound_;
+  absl::int128 UpperBound128() const {
+    if constexpr (use_int128) {
+      return upper_bound_;
+    } else {
+      return absl::int128(upper_bound_.value());
+    }
+  }
+
+  using UpperBoundType =
+      std::conditional_t<use_int128, absl::int128, IntegerValue>;
+  static UpperBoundType ToUpperBound(absl::int128 ub) {
+    if constexpr (use_int128) {
+      return ub;
+    } else {
+      return IntegerValue(static_cast<int64_t>(ub));
+    }
+  }
+  const UpperBoundType upper_bound_;
 
   // To gain a bit on memory (since we might have many linear constraints),
   // we share this amongst all of them. Note that this is not accessed by

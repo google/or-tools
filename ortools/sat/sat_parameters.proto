@@ -26,7 +26,7 @@ option java_multiple_files = true;
 // Contains the definitions for all the sat algorithm parameters and their
 // default values.
 //
-// NEXT TAG: 384
+// NEXT TAG: 387
 message SatParameters {
   // In some context, like in a portfolio of search, it makes sense to name a
   // given parameters set for logging purpose.
@@ -1851,8 +1851,13 @@ message SatParameters {
   // feature.
   optional double min_orthogonality_for_lp_constraints = 115 [default = 0.05];
 
-  // Max number of time we perform cut generation and resolve the LP at level 0.
-  optional int32 max_cut_rounds_at_level_zero = 154 [default = 1];
+  // Min and max number of times we perform cut generation and resolve the LP at
+  // level 0. If min == max (or min >= max, in which case min is clamped to
+  // max), we perform a fixed number of rounds with no dynamic stopping.
+  // Otherwise, we perform at least min rounds and dynamically continue up to
+  // max rounds while the LP objective is improving.
+  optional int32 min_cut_rounds_at_level_zero = 384 [default = 1];
+  optional int32 max_cut_rounds_at_level_zero = 154 [default = 25];
 
   // If a constraint/cut in LP is not active for that many consecutive OPTIMAL
   // solves, remove it from the LP. Note that it might be added again later if
@@ -1890,6 +1895,16 @@ message SatParameters {
   // it. This is same as above except in this case the lp solution might not be
   // an integer solution.
   optional bool exploit_all_lp_solution = 116 [default = true];
+
+  // When branching on a variable using its LP value and the current domain
+  // [lb, ub] of the variable has at least this many values, we do not branch
+  // around the LP value. If the LP value is at a bound, we branch on this bound
+  // (moving away from it exponentially if such decisions keep being refuted),
+  // otherwise we split the domain in two halves and take the half containing
+  // the LP value. This guarantees that each variable is fixed after
+  // O(log(domain size)) decisions on it, and avoids very long dives on large
+  // domains when the LP value follows a bound of the variable.
+  optional int64 lp_branching_halving_min_domain_size = 385 [default = 1000];
 
   // When branching on a variable, follow the last best solution value.
   optional bool exploit_best_solution = 130 [default = false];
@@ -2001,6 +2016,15 @@ message SatParameters {
   // they might run into integer overflow, so it is better to keep it a bit
   // lower than this.
   optional int32 mip_max_activity_exponent = 127 [default = 53];
+
+  // Similar to mip_max_activity_exponent, but specifically for scaling the
+  // floating-point objective. Defaults to 60 (also the maximum allowed value,
+  // leaving headroom so max_activity - min_activity stays below kint64max / 2)
+  // so objective terms can be scaled more accurately without raising constraint
+  // activity limits. Individual scaled integer objective coefficients are still
+  // capped to [-2^53, 2^53] so that int64_t -> double conversion in the LP
+  // relaxation never loses precision.
+  optional int32 mip_max_objective_activity_exponent = 386 [default = 60];
 
   // As explained in mip_precision and mip_max_activity_exponent, we cannot
   // always reach the wanted precision during scaling. We use this threshold to

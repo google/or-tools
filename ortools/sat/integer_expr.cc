@@ -63,7 +63,7 @@ LinearConstraintPropagator<use_int128>::LinearConstraintPropagator(
     absl::Span<const Literal> enforcement_literals,
     absl::Span<const IntegerVariable> vars,
     absl::Span<const IntegerValue> coeffs, IntegerValue upper, Model* model)
-    : upper_bound_(upper),
+    : upper_bound_(upper.value()),
       shared_(
           model->GetOrCreate<LinearConstraintPropagator<use_int128>::Shared>()),
       size_(vars.size()),
@@ -102,14 +102,18 @@ LinearConstraintPropagator<use_int128>::LinearConstraintPropagator(
 // TODO(user): Avoid duplication with other constructor.
 template <bool use_int128>
 LinearConstraintPropagator<use_int128>::LinearConstraintPropagator(
-    LinearConstraint ct, Model* model)
-    : upper_bound_(ct.ub),
+    LinearLE128 ct, Model* model)
+    : upper_bound_(ToUpperBound(ct.ub)),
       shared_(
           model->GetOrCreate<LinearConstraintPropagator<use_int128>::Shared>()),
       size_(ct.num_terms),
       vars_(std::move(ct.vars)),
       coeffs_(std::move(ct.coeffs)),
       max_variations_(std::make_unique_for_overwrite<IntegerValue[]>(size_)) {
+  if constexpr (!use_int128) {
+    DCHECK_GE(ct.ub, absl::int128(kMinIntegerValue.value()));
+    DCHECK_LE(ct.ub, absl::int128(kMaxIntegerValue.value()));
+  }
   // TODO(user): deal with this corner case.
   CHECK_GT(size_, 0);
   DCHECK(!HasDuplicateVariables(absl::MakeSpan(vars_.get(), size_)));
@@ -206,7 +210,7 @@ LinearConstraintPropagator<use_int128>::ConditionalLb(
 
   // The upper bound on NegationOf(target_var) is lb(-target) + slack / coeff.
   // So the lower bound on target_var is ub - slack / coeff.
-  const absl::int128 slack128 = absl::int128(upper_bound_.value()) - lb_128;
+  const absl::int128 slack128 = UpperBound128() - lb_128;
   const IntegerValue target_lb = shared_->integer_trail->LowerBound(target_var);
   const IntegerValue target_ub = shared_->integer_trail->UpperBound(target_var);
   if (slack128 <= 0) {
@@ -327,8 +331,8 @@ bool LinearConstraintPropagator<use_int128>::Propagate() {
   // Conflict?
   IntegerValue slack;
   absl::int128 slack128;
-  if (use_int128) {
-    slack128 = absl::int128(upper_bound_.value()) - lb_128;
+  if constexpr (use_int128) {
+    slack128 = upper_bound_ - lb_128;
     if (slack128 < 0) {
       // It is fine if we don't relax as much as possible.
       // Note that RelaxLinearReason() is overflow safe.
@@ -385,7 +389,7 @@ bool LinearConstraintPropagator<use_int128>::Propagate() {
         }
         new_ub = lb + IntegerValue(static_cast<int64_t>(div128));
         propagation_slack = static_cast<int64_t>(
-            std::min(max_slack, (div128 + 1) * coeff128 - slack128 - 1));
+            std::min(max_slack, coeff128 - (slack128 % coeff128) - 1));
       } else {
         const IntegerValue div = slack / coeff;
         new_ub = lb + div;
@@ -435,8 +439,8 @@ bool LinearConstraintPropagator<use_int128>::PropagateAtLevelZero() {
   // Conflict?
   IntegerValue slack;
   absl::int128 slack128;
-  if (use_int128) {
-    slack128 = absl::int128(upper_bound_.value()) - lb_128;
+  if constexpr (use_int128) {
+    slack128 = upper_bound_ - lb_128;
     if (slack128 < 0) {
       return shared_->integer_trail->ReportConflict({}, {});
     }
