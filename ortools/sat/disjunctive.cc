@@ -14,6 +14,7 @@
 #include "ortools/sat/disjunctive.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -1742,6 +1743,57 @@ bool DisjunctiveEdgeFinding::Propagate() {
   return true;
 }
 
+namespace {
+
+// Sufficient condition for the entire edge-finding sweep to do nothing.
+bool CanSkipEdgeFinding(absl::Span<const TaskTime> window,
+                        const SchedulingConstraintHelper& helper,
+                        const std::vector<bool>& is_gray) {
+  // Consider any iteration of the sweep below. Let i be its last non-gray
+  // task in shifted start-min order (not end-max order). Its non-gray set
+  // is contained in the initially non-gray prefix through i. Its deadline
+  // is at least max(end_max[i], smallest earlier non-gray end-max), since
+  // we stop before there is only one non-gray task left.
+  //
+  // Compute two envelopes of each prefix: without and with at most one
+  // initially gray task. The latter covers all possible overloads and any
+  // gray task at or before i, even one that only turns gray during the sweep.
+  IntegerValue end_min = kMinIntegerValue;
+  IntegerValue optional_end_min = kMinIntegerValue;
+  IntegerValue earliest_deadline = kMaxIntegerValue;
+  IntegerValue min_slack = kMaxIntegerValue;
+  for (const auto [task, shifted_start] : window) {
+    const IntegerValue size = helper.SizeMin(task);
+
+    // As a candidate after i, this task can only be pushed if its real
+    // start-min is below the non-gray envelope. In that case appending it
+    // costs just its size, unless its shifted start is later. Use the full
+    // algorithm in that case, or if an earlier prefix might lack the slack.
+    const IntegerValue start = helper.StartMin(task);
+    if (start < end_min && (shifted_start > start || size > min_slack)) {
+      return false;
+    }
+
+    const IntegerValue new_end =
+        CapAddI(std::max(end_min, shifted_start), size);
+    if (is_gray[static_cast<std::size_t>(task)]) {
+      optional_end_min = std::max(optional_end_min, new_end);
+    } else {
+      end_min = new_end;
+      optional_end_min =
+          CapAddI(std::max(optional_end_min, shifted_start), size);
+      const IntegerValue end_max = helper.EndMax(task);
+      const IntegerValue deadline = std::max(end_max, earliest_deadline);
+      if (optional_end_min > deadline) return false;
+      min_slack = std::min(min_slack, CapSubI(deadline, end_min));
+      earliest_deadline = std::min(earliest_deadline, end_max);
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 bool DisjunctiveEdgeFinding::PropagateSubwindow(
     IntegerValue window_end_min, absl::Span<const TaskTime> window,
     FixedCapacityVector<TaskTime>& task_by_increasing_end_max) {
@@ -1771,21 +1823,25 @@ bool DisjunctiveEdgeFinding::PropagateSubwindow(
   // If we have just 1 non-gray task, then this propagator does not propagate
   // more than the detectable precedences, so we abort early.
   if (task_by_increasing_end_max.size() < 2) return true;
-  std::sort(task_by_increasing_end_max.begin(),
-            task_by_increasing_end_max.end());
 
-  // Set up theta tree.
-  //
-  // Some tasks in the theta tree will be considered "gray".
-  // When computing the end-min of the sorted tasks, we will compute it for:
-  // - All the non-gray tasks
-  // - All the non-gray tasks + at most one gray task.
-  //
-  // TODO(user): it should be faster to initialize it all at once rather
-  // than calling AddOrUpdate() n times.
+  // Charge the same deterministic work per candidate window on both paths.
   const int window_size = window.size();
   {
     DeterministicTimer<{.scale = 7.3e-08}> timer(time_limit_, window_size);
+    if (CanSkipEdgeFinding(window, *helper_, is_gray_)) return true;
+
+    std::sort(task_by_increasing_end_max.begin(),
+              task_by_increasing_end_max.end());
+
+    // Set up theta tree.
+    //
+    // Some tasks in the theta tree will be considered "gray".
+    // When computing the end-min of the sorted tasks, we will compute it for:
+    // - All the non-gray tasks
+    // - All the non-gray tasks + at most one gray task.
+    //
+    // TODO(user): it should be faster to initialize it all at once rather
+    // than calling AddOrUpdate() n times.
     event_size_.clear();
     theta_tree_.Reset(window_size);
     for (int event = 0; event < window_size; ++event) {

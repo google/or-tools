@@ -232,6 +232,59 @@ TEST(DisjunctiveConstraintTest, EdgeFindingFromVilimPhd) {
       {{18, 30}, {5, 13}, {5, 13}, {13, 18}}, /*expected_num_enqueues=*/2));
 }
 
+// Run only edge finding so that other propagators cannot mask missed pushes.
+TEST(DisjunctiveEdgeFindingTest, GrayBeforeLastNonGray) {
+  Model model;
+  auto* intervals = model.GetOrCreate<IntervalsRepository>();
+  const IntervalVariable gray = model.Add(NewInterval(0, 12, 2));
+  const std::vector<IntervalVariable> tasks = {
+      gray, model.Add(NewInterval(1, 7, 3)), model.Add(NewInterval(1, 7, 3))};
+  auto* helper = intervals->GetOrCreateHelper({}, tasks);
+  ASSERT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
+  DisjunctiveEdgeFinding edge_finding(/*time_direction=*/true, helper, &model);
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_EQ(
+      model.GetOrCreate<IntegerTrail>()->LowerBound(intervals->Start(gray)), 7);
+}
+
+TEST(DisjunctiveEdgeFindingTest, SlackBeforeTurningGray) {
+  Model model;
+  auto* intervals = model.GetOrCreate<IntervalsRepository>();
+  // All three non-gray tasks fit by 8. Once the third turns gray, the
+  // first two have just one unit of slack by 7. The fourth task makes
+  // the initial window end strictly larger than 8.
+  const IntervalVariable third = model.Add(NewInterval(2, 8, 2));
+  const std::vector<IntervalVariable> tasks = {
+      model.Add(NewInterval(0, 7, 3)), model.Add(NewInterval(1, 7, 3)), third,
+      model.Add(NewInterval(3, 12, 1))};
+  auto* helper = intervals->GetOrCreateHelper({}, tasks);
+  ASSERT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
+  DisjunctiveEdgeFinding edge_finding(/*time_direction=*/true, helper, &model);
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_EQ(
+      model.GetOrCreate<IntegerTrail>()->LowerBound(intervals->Start(third)),
+      6);
+}
+
+TEST(DisjunctiveEdgeFindingTest, ShiftedStartBeyondEnvelope) {
+  Model model;
+  auto* intervals = model.GetOrCreate<IntervalsRepository>();
+  // The minimum size fits in the slack, but the end-min is 8. The real
+  // start-min (0), not the shifted start-min (7), can still be pushed.
+  const IntegerVariable start = model.Add(NewIntegerVariable(0, 11));
+  const IntervalVariable variable =
+      model.Add(NewInterval(start, model.Add(NewIntegerVariable(8, 12)),
+                            model.Add(NewIntegerVariable(1, 9))));
+  const std::vector<IntervalVariable> tasks = {
+      model.Add(NewInterval(0, 7, 3)), model.Add(NewInterval(1, 7, 3)),
+      model.Add(NewInterval(2, 12, 1)), variable};
+  auto* helper = intervals->GetOrCreateHelper({}, tasks);
+  ASSERT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
+  DisjunctiveEdgeFinding edge_finding(/*time_direction=*/true, helper, &model);
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_EQ(model.GetOrCreate<IntegerTrail>()->LowerBound(start), 6);
+}
+
 // 0123456789012345678901234567890123456789
 // (-----------              )
 //  (                ----------)
