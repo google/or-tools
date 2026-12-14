@@ -105,6 +105,10 @@ build:ci --test_summary=short
 build:nightly --config=ci
 build:nightly --test_tag_filters=
 build:nightly --test_keep_going
+# Nightly runs unoptimized (fastbuild) oss:no_ci tests under parallel load;
+# give moderate (300s -> 900s) and long (900s -> 1800s) tests more headroom
+# while keeping short (60s) and eternal (3600s) defaults unchanged.
+test:nightly --test_timeout=60,900,1800,3600
 
 
 ###############################################################################
