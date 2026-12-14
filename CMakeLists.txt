@@ -21,6 +21,9 @@ option(CMAKE_EXPORT_COMPILE_COMMANDS "Export compile command" ON)
 include(utils)
 set_version(VERSION RELEASE RC_VERSION)
 
+# Set macOS target version (must be set before project()).
+set(CMAKE_OSX_DEPLOYMENT_TARGET 13.3)
+
 project(ortools
   VERSION ${VERSION}
   DESCRIPTION "Google's software suite for combinatorial optimization"
@@ -41,9 +44,6 @@ include(ccache)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-
-# Set max os target version.
-set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15)
 
 # Default Build Type to be Release
 get_property(isMultiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
