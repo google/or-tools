@@ -16,15 +16,16 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
-#include <string>
 #include <vector>
 
 #include "absl/log/check.h"
+#include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "ortools/base/mathutil.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 
 namespace operations_research::routing {
 namespace {
@@ -37,14 +38,13 @@ int64_t ParseInt(absl::string_view word) {
 
 }  // namespace
 
-PdTspParser::PdTspParser() : section_(SIZE_SECTION) {}
-
-bool PdTspParser::LoadFile(absl::string_view file_name) {
-  for (const std::string& line :
-       FileLines(file_name, FileLineIterator::REMOVE_INLINE_CR)) {
-    ProcessNewLine(line);
-  }
-  return true;
+absl::StatusOr<PdTspParser> PdTspParser::LoadFile(absl::string_view file_name) {
+  PdTspParser parser;
+  Sections section = SIZE_SECTION;
+  ABSL_RETURN_IF_ERROR(ForEachLine(file_name, [&](absl::string_view line) {
+    parser.ProcessNewLine(line, section);
+  }));
+  return parser;
 }
 
 std::function<int64_t(int, int)> PdTspParser::Distances() const {
@@ -57,17 +57,17 @@ std::function<int64_t(int, int)> PdTspParser::Distances() const {
   return distances;
 }
 
-void PdTspParser::ProcessNewLine(const std::string& line) {
-  const std::vector<std::string> words =
-      absl::StrSplit(line, absl::ByAnyChar(" :\t"), absl::SkipEmpty());
+void PdTspParser::ProcessNewLine(absl::string_view line, Sections& section) {
+  const std::vector<absl::string_view> words =
+      absl::StrSplit(line, absl::ByAnyChar(" :\t\r"), absl::SkipEmpty());
   if (!words.empty()) {
-    switch (section_) {
+    switch (section) {
       case SIZE_SECTION: {
         const int size = ParseInt(words[0]);
         x_.resize(size, 0);
         y_.resize(size, 0);
         deliveries_.resize(size, -1);
-        section_ = DEPOT_SECTION;
+        section = DEPOT_SECTION;
         break;
       }
       case DEPOT_SECTION:
@@ -78,13 +78,13 @@ void PdTspParser::ProcessNewLine(const std::string& line) {
         x_[depot_] = ParseInt(words[1]);
         y_[depot_] = ParseInt(words[2]);
         deliveries_[depot_] = -1;
-        section_ = NODE_SECTION;
+        section = NODE_SECTION;
         break;
       case NODE_SECTION: {
         const int kEof = -999;
         const int id = ParseInt(words[0]) - 1;
         if (id + 1 == kEof) {
-          section_ = EOF_SECTION;
+          section = EOF_SECTION;
         } else {
           CHECK_GE(words.size(), 4);
           CHECK_GE(id, 0);

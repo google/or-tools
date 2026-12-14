@@ -20,19 +20,25 @@
 
 #include <cstdint>
 #include <functional>
-#include <string>
 #include <vector>
 
+#include "absl/base/attributes.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 
 namespace operations_research::routing {
 
 class PdTspParser {
  public:
-  PdTspParser();
+  // Loads and parses a PDTSP from a given file.
+  static absl::StatusOr<PdTspParser> LoadFile(absl::string_view file_name);
+
+  PdTspParser(const PdTspParser&) = delete;
+  PdTspParser& operator=(const PdTspParser&) = delete;
+  PdTspParser(PdTspParser&&) = default;
+  PdTspParser& operator=(PdTspParser&&) = default;
   ~PdTspParser() = default;
-  // Loads and parse a PDTSP from a given file.
-  bool LoadFile(absl::string_view file_name);
+
   // Returns the index of the depot.
   int depot() const { return depot_; }
   // Returns the number of nodes in the PDTSP.
@@ -42,14 +48,18 @@ class PdTspParser {
   // Returns the delivery corresponding to a pickup.
   int DeliveryFromPickup(int index) const { return deliveries_[index]; }
   // Returns a function returning distances between nodes.
-  std::function<int64_t(int, int)> Distances() const;
+  // Note: The returned callback references this PdTspParser instance and must
+  // not outlive it.
+  std::function<int64_t(int, int)> Distances() const
+      ABSL_ATTRIBUTE_LIFETIME_BOUND;
 
  private:
   enum Sections { SIZE_SECTION, DEPOT_SECTION, NODE_SECTION, EOF_SECTION };
-  void ProcessNewLine(const std::string& line);
 
-  int depot_;
-  Sections section_;
+  PdTspParser() = default;
+  void ProcessNewLine(absl::string_view line, Sections& section);
+
+  int depot_ = 0;
   std::vector<double> x_;
   std::vector<double> y_;
   std::vector<int> deliveries_;
