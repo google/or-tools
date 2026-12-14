@@ -58,10 +58,10 @@ or_cc_library(
         "//ortools/lp_data:mps_reader",
         "//ortools/util:solve_interrupter",
         "@abseil-cpp//absl/container:btree",
-        "@abseil-cpp//absl/container:fixed_array",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/synchronization",
     ] + select({
         "//ortools/linear_solver:use_glop": [
             "//ortools/linear_solver/proto_solver:glop_proto_solver",

@@ -13,6 +13,7 @@
 
 #include "ortools/linear_solver/proto_solver/sat_solver_utils.h"
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -21,10 +22,10 @@
 #include "absl/log/check.h"
 #include "ortools/glop/parameters.pb.h"
 #include "ortools/glop/preprocessor.h"
-#include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/lp_data/lp_data.h"
 #include "ortools/lp_data/lp_types.h"
-#include "ortools/lp_data/proto_utils.h"
+#include "ortools/lp_data/sparse.h"
+#include "ortools/lp_data/sparse_column.h"
 #include "ortools/sat/mip_model.pb.h"
 #include "ortools/sat/mp_model_wrapper.h"
 #include "ortools/util/logging.h"
@@ -41,8 +42,7 @@ namespace {
 
 // Converts `model`, which must not have any enforced constraint, to `lp`. The
 // objective is expressed in its original direction, so that converting `lp`
-// back with LinearProgramToMPModelProto() and wrapping the result gives back
-// the same objective scaling.
+// back with LinearProgramToWrappedModel() preserves the objective scaling.
 void WrappedModelToLinearProgram(const sat::MPModelProtoWrapper& model,
                                  glop::LinearProgram* lp) {
   const double scaling = model.objective_scaling();
@@ -54,7 +54,7 @@ void WrappedModelToLinearProgram(const sat::MPModelProtoWrapper& model,
   for (int v = 0; v < model.num_variables(); ++v) {
     const sat::MipVariableProto& var = model.variables(v);
     const glop::ColIndex col = lp->CreateNewVariable();
-    lp->SetVariableName(col, var.name());
+    if (!var.name().empty()) lp->SetVariableName(col, var.name());
     lp->SetVariableBounds(col, var.lower_bound(), var.upper_bound());
     lp->SetObjectiveCoefficient(col, scaling * var.objective_coefficient());
     if (var.is_integer()) {
@@ -65,13 +65,97 @@ void WrappedModelToLinearProgram(const sat::MPModelProtoWrapper& model,
     const sat::EnforcedLinearConstraintProto& ct = model.constraints(c);
     CHECK(ct.enforcement_vars().empty());
     const glop::RowIndex row = lp->CreateNewConstraint();
-    lp->SetConstraintName(row, ct.name());
+    if (!ct.name().empty()) lp->SetConstraintName(row, ct.name());
     lp->SetConstraintBounds(row, ct.lower_bound(), ct.upper_bound());
     for (int i = 0; i < ct.vars().size(); ++i) {
       lp->SetCoefficient(row, glop::ColIndex(ct.vars(i)), ct.coeffs(i));
     }
   }
   lp->CleanUp();
+}
+
+// Converts `lp` directly to an `MPModelProtoWrapper` without an intermediate
+// `MPModelProto`, freeing `lp` before allocating the output constraints.
+sat::MPModelProtoWrapper LinearProgramToWrappedModel(
+    std::unique_ptr<glop::LinearProgram> lp, int* num_presolved_constraints) {
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  sat::MipModelProto mip_model;
+  if (!lp->name().empty()) mip_model.set_name(lp->name());
+
+  const bool maximize = lp->IsMaximizationProblem();
+  mip_model.set_objective_scaling(maximize ? -1.0 : 1.0);
+  if (lp->objective_offset() != 0.0) {
+    mip_model.set_objective_offset(maximize ? -lp->objective_offset()
+                                            : lp->objective_offset());
+  }
+
+  const int num_vars = lp->num_variables().value();
+  mip_model.mutable_variables()->Reserve(num_vars);
+  for (glop::ColIndex col(0); col < lp->num_variables(); ++col) {
+    sat::MipVariableProto* var = mip_model.add_variables();
+    var->set_lower_bound(lp->variable_lower_bounds()[col]);
+    var->set_upper_bound(lp->variable_upper_bounds()[col]);
+    const double coeff = lp->objective_coefficients()[col];
+    if (coeff != 0.0) {
+      var->set_objective_coefficient(maximize ? -coeff : coeff);
+    }
+    if (lp->IsVariableInteger(col)) var->set_is_integer(true);
+    const std::string& name = lp->GetVariableName(col);
+    if (!name.empty()) var->set_name(name);
+  }
+
+  const int num_rows = lp->num_constraints().value();
+  *num_presolved_constraints = num_rows;
+
+  // Release any stale transpose left in `lp` by the preprocessors before
+  // building the row-wise transpose we need for the output constraints.
+  lp->ClearTransposeMatrix();
+  glop::SparseMatrix transpose;
+  transpose.PopulateFromTranspose(lp->GetSparseMatrix());
+
+  std::vector<double> row_lbs(num_rows);
+  std::vector<double> row_ubs(num_rows);
+  std::vector<std::pair<int, std::string>> row_names;
+  int num_kept_rows = 0;
+  for (glop::RowIndex row(0); row < lp->num_constraints(); ++row) {
+    const double lb = lp->constraint_lower_bounds()[row];
+    const double ub = lp->constraint_upper_bounds()[row];
+    row_lbs[row.value()] = lb;
+    row_ubs[row.value()] = ub;
+    if (lb == -kInfinity && ub == kInfinity) continue;
+    ++num_kept_rows;
+    const std::string& name = lp->GetConstraintName(row);
+    if (!name.empty()) row_names.emplace_back(row.value(), name);
+  }
+
+  // Free `lp` (column-major matrix, variable/constraint arrays and names)
+  // before allocating the protobuf constraints.
+  lp.reset();
+
+  mip_model.mutable_constraints()->Reserve(num_kept_rows);
+  int next_name_idx = 0;
+  for (int row = 0; row < num_rows; ++row) {
+    if (row_lbs[row] == -kInfinity && row_ubs[row] == kInfinity) continue;
+    sat::EnforcedLinearConstraintProto* ct = mip_model.add_constraints();
+    ct->set_lower_bound(row_lbs[row]);
+    ct->set_upper_bound(row_ubs[row]);
+    if (next_name_idx < row_names.size() &&
+        row_names[next_name_idx].first == row) {
+      ct->set_name(std::move(row_names[next_name_idx].second));
+      ++next_name_idx;
+    }
+    const glop::SparseColumn& col =
+        transpose.column(glop::RowToColIndex(glop::RowIndex(row)));
+    const int num_entries = col.num_entries().value();
+    ct->mutable_vars()->Reserve(num_entries);
+    ct->mutable_coeffs()->Reserve(num_entries);
+    for (const glop::SparseColumn::Entry e : col) {
+      ct->add_vars(e.row().value());
+      ct->add_coeffs(e.coefficient());
+    }
+  }
+
+  return sat::MPModelProtoWrapper::FromMipModelProto(std::move(mip_model));
 }
 
 }  // namespace
@@ -113,15 +197,18 @@ glop::ProblemStatus ApplyMipPresolveSteps(
   // TODO(user): Remove this back and forth conversion. We could convert
   // the LinearProgram directly to a CpModelProto, or we could have a custom
   // implementation of these presolve steps.
-  glop::LinearProgram lp;
-  WrappedModelToLinearProgram(*model, &lp);
+  auto lp = std::make_unique<glop::LinearProgram>();
+  WrappedModelToLinearProgram(*model, lp.get());
+  // Free the input model before running Glop preprocessors so both
+  // representations are not live simultaneously.
+  model->Clear();
 
   std::vector<std::string> names;
   std::vector<std::unique_ptr<glop::Preprocessor>> lp_preprocessors;
   const std::string header =
       "Running basic LP presolve, initial problem dimensions: ";
   SOLVER_LOG(logger, "");
-  SOLVER_LOG(logger, header, lp.GetDimensionString());
+  SOLVER_LOG(logger, header, lp->GetDimensionString());
   ADD_LP_PREPROCESSOR(glop::FixedVariablePreprocessor);
   ADD_LP_PREPROCESSOR(glop::SingletonPreprocessor);
   ADD_LP_PREPROCESSOR(glop::ForcingAndImpliedFreeConstraintPreprocessor);
@@ -152,9 +239,9 @@ glop::ProblemStatus ApplyMipPresolveSteps(
     auto& preprocessor = lp_preprocessors[i];
     preprocessor->SetTimeLimit(time_limit.get());
     preprocessor->UseInMipContext();
-    const glop::Preprocessor::Result result = preprocessor->Run(&lp);
+    const glop::Preprocessor::Result result = preprocessor->Run(lp.get());
     names[i].resize(header.size(), ' ');  // padding.
-    SOLVER_LOG(logger, names[i], lp.GetDimensionString());
+    SOLVER_LOG(logger, names[i], lp->GetDimensionString());
     if (result.solve_status.has_value()) {
       return result.solve_status->problem_status();
     }
@@ -164,13 +251,13 @@ glop::ProblemStatus ApplyMipPresolveSteps(
     }
     if (result.postsolve_is_needed) {
       for_postsolve->push_back(std::move(preprocessor));
+    } else {
+      preprocessor.reset();
     }
   }
 
-  MPModelProto presolved_model;
-  glop::LinearProgramToMPModelProto(lp, &presolved_model);
-  *num_presolved_constraints = presolved_model.constraint().size();
-  *model = sat::MPModelProtoWrapper(std::move(presolved_model), logger);
+  *model =
+      LinearProgramToWrappedModel(std::move(lp), num_presolved_constraints);
   return glop::ProblemStatus::INIT;
 }
 

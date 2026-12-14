@@ -24,6 +24,7 @@
 #include "Highs.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
 #include "absl/strings/str_split.h"
@@ -355,6 +356,30 @@ MPSolutionResponse HighsSolveProto(
     }
   }
 
+  // For MIPs, report the MIP dual bound of HiGHS rather than the objective of
+  // the incumbent, which is not a valid bound unless the MIP was solved to
+  // optimality. The bound is also reported when a limit was reached before any
+  // solution was found.
+  //
+  // HiGHS only computes this bound when it runs its MIP solver: not with
+  // solve_relaxation, nor when it detects infeasibility before (it then leaves
+  // the info invalid with mip_dual_bound == 0). A bound is meaningless for
+  // infeasible or unbounded models.
+  const HighsInfo& info = highs.getInfo();
+  if (has_integer_variables && !highs.getOptions().solve_relaxation &&
+      info.valid &&
+      (response.status() == MPSOLVER_OPTIMAL ||
+       response.status() == MPSOLVER_FEASIBLE ||
+       response.status() == MPSOLVER_UNKNOWN_STATUS)) {
+    if (std::isfinite(info.mip_dual_bound)) {
+      response.set_best_objective_bound(info.mip_dual_bound);
+    } else if (response.status() != MPSOLVER_OPTIMAL) {
+      // Without a finite dual bound, the objective of a non-optimal incumbent
+      // is not a valid bound.
+      response.clear_best_objective_bound();
+    }
+  }
+
   return response;
 }
 
@@ -362,10 +387,11 @@ absl::Status SetSolverSpecificParameters(const std::string& parameters,
                                          Highs& highs) {
   if (parameters.empty()) return absl::OkStatus();
   std::vector<std::string> error_messages;
-  for (absl::string_view line : absl::StrSplit(parameters, '\n')) {
+  for (absl::string_view line :
+       absl::StrSplit(parameters, '\n', absl::SkipWhitespace())) {
     // Comment tokens end at the next new-line, or the end of the string.
-    // The first character must be '#'
-    if (line[0] == '#') continue;
+    // The first character must be '#'.
+    if (absl::StartsWith(line, "#")) continue;
     for (absl::string_view token :
          absl::StrSplit(line, ',', absl::SkipWhitespace())) {
       if (token.empty()) continue;

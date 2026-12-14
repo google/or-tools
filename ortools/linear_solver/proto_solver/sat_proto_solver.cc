@@ -49,6 +49,7 @@
 #include "ortools/sat/parameters_validation.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/tum.h"
+#include "ortools/util/full_precision_inequalities.h"
 #include "ortools/util/lazy_mutable_copy.h"
 #include "ortools/util/logging.h"
 #include "ortools/util/mp_model_solution_checker.h"
@@ -559,7 +560,13 @@ MPSolutionResponse SatSolveProtoInternal(
   }
 
   DuplicateColumnsPostsolve duplicate_columns_postsolve;
-  std::vector<double> var_shifts;
+  std::vector<VariableShiftPostsolve> shift_postsolvers;
+  const auto record_shift_postsolve = [&](VariableShiftPostsolve step) {
+    if (!step.empty()) shift_postsolvers.push_back(std::move(step));
+  };
+  // The presolve may use up to 10% of the absolute gap limit for its objective
+  // rounding errors. The error actually used is reserved below.
+  const double presolve_objective_gap = 0.1 * params.absolute_gap_limit();
   if (params.mip_presolve_level() > 0) {
     if (!ExactPresolve(params, mp_model_wrapper.get(), logger)) {
       return InfeasibleResponse(*logger,
@@ -567,8 +574,9 @@ MPSolutionResponse SatSolveProtoInternal(
     }
     duplicate_columns_postsolve =
         MergeExactDuplicateColumns(params, mp_model_wrapper.get(), logger);
-    var_shifts =
-        ShiftVariableBounds(IntegerShifts(), mp_model_wrapper.get(), logger);
+    record_shift_postsolve(ShiftVariableBounds(IntegerShifts(),
+                                               mp_model_wrapper.get(), logger,
+                                               presolve_objective_gap));
   }
 
   if (time_limit->LimitReached()) {
@@ -576,23 +584,13 @@ MPSolutionResponse SatSolveProtoInternal(
   }
 
   const int num_variables = mp_model_wrapper->num_variables();
-  const auto update_shifts = [&](absl::Span<const double> new_shifts) {
-    if (new_shifts.size() > var_shifts.size()) {
-      var_shifts.resize(num_variables);
-    }
-    for (int var = 0; var < new_shifts.size(); ++var) {
-      if (new_shifts[var] != 0) {
-        var_shifts[var] += new_shifts[var];
-      }
-    }
-  };
 
   // We need to do that before the automatic detection of integers.
   RemoveNearZeroTerms(params, mp_model_wrapper.get(), logger);
 
   if (params.mip_presolve_level() > 0) {
-    update_shifts(ShiftToZeroAndMarkAsIntegerUnusedVariables(
-        params, mp_model_wrapper.get(), logger));
+    record_shift_postsolve(ShiftToZeroAndMarkAsIntegerUnusedVariables(
+        params, presolve_objective_gap, mp_model_wrapper.get(), logger));
     // Note that it is valid to ignore constraint enforcement here and below:
     // for any fixed assignment of the external integer variables, inactive
     // enforced constraints simply drop rows from the residual LP, and any
@@ -616,8 +614,8 @@ MPSolutionResponse SatSolveProtoInternal(
 
   // Redo a round of propagation after clamping.
   if (params.mip_presolve_level() > 0) {
-    update_shifts(ShiftToZeroAndMarkAsIntegerUnusedVariables(
-        params, mp_model_wrapper.get(), logger));
+    record_shift_postsolve(ShiftToZeroAndMarkAsIntegerUnusedVariables(
+        params, presolve_objective_gap, mp_model_wrapper.get(), logger));
     if (!ExactPresolve(params, mp_model_wrapper.get(), logger)) {
       return InfeasibleResponse(
           *logger,
@@ -627,6 +625,14 @@ MPSolutionResponse SatSolveProtoInternal(
 
   // TODO(user): move into ExactPresolve().
   sat::ExtractEnforcementLiterals(params, mp_model_wrapper.get(), logger);
+
+  // The objective offset is always rounded down, so the CP-SAT best bound stays
+  // valid, but the objective of a postsolved solution can exceed the CP-SAT
+  // objective by up to `objective_max_rounding_error()`. We reserve this error
+  // in the absolute gap limit. Note that the objective scaling is +/-1 here.
+  params.set_absolute_gap_limit(std::max(
+      0.0, ExactSumLb(params.absolute_gap_limit(),
+                      -mp_model_wrapper->objective_max_rounding_error())));
 
   // From now on, the model is no longer modified: we convert it component by
   // component and record the per-variable transformations in `states`.
@@ -642,13 +648,13 @@ MPSolutionResponse SatSolveProtoInternal(
   }
   DCHECK_EQ(cp_model.variables().size(), num_variables);
 
-  // Combine the transformations done before and during conversion so that:
-  //   original_value = cp_value / var_scaling + var_shifts.
+  // Record scaling and shifts introduced during conversion; earlier bound
+  // shifts are inverted in reverse order via `shift_postsolvers`.
   std::vector<double> var_scaling(num_variables);
-  if (var_shifts.empty()) var_shifts.resize(num_variables, 0.0);
+  std::vector<double> conversion_shifts(num_variables, 0.0);
   for (int var = 0; var < num_variables; ++var) {
     var_scaling[var] = states[var].scaling;
-    var_shifts[var] += states[var].shift / var_scaling[var];
+    conversion_shifts[var] = states[var].shift / var_scaling[var];
   }
 
   // Copy the hint if there is one.
@@ -686,7 +692,10 @@ MPSolutionResponse SatSolveProtoInternal(
     for (int v = 0; v < old_num_variables; ++v) {
       primal_values[v] =
           static_cast<double>(sat_response.solution(v)) / var_scaling[v] +
-          var_shifts[v];
+          conversion_shifts[v];
+    }
+    for (int i = shift_postsolvers.size(); --i >= 0;) {
+      shift_postsolvers[i].Postsolve(absl::MakeSpan(primal_values));
     }
     duplicate_columns_postsolve.Postsolve(absl::MakeSpan(primal_values));
     glop::SolveStatus solve_status = glop::OptimalSolveStatus();

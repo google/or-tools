@@ -133,5 +133,83 @@ TEST(ApplyMipPresolveStepsTest, SubstitutesChainedObjectiveDefinitions) {
   EXPECT_EQ(wrapper.variables(3).objective_coefficient(), 0.0);
 }
 
+TEST(ApplyMipPresolveStepsTest, PreservesMaximizationMetadataAndNames) {
+  const sat::MipModelProto model = ParseTestProto(R"pb(
+    name: "max_problem"
+    objective_offset: -3.5
+    objective_scaling: -1.0
+    variables {
+      name: "x"
+      lower_bound: 0
+      upper_bound: 5
+      objective_coefficient: -2.0
+      is_integer: true
+    }
+    variables {
+      name: "y"
+      lower_bound: 0
+      upper_bound: 5
+      objective_coefficient: -4.0
+    }
+    constraints {
+      name: "c_kept"
+      vars: [ 0, 1 ]
+      coeffs: [ 1, 2 ]
+      lower_bound: 1
+      upper_bound: 8
+    }
+    constraints {
+      name: "c_also_kept"
+      vars: [ 0, 1 ]
+      coeffs: [ 2, 1 ]
+      lower_bound: 1
+      upper_bound: 8
+    }
+  )pb");
+  sat::MPModelProtoWrapper wrapper =
+      sat::MPModelProtoWrapper::FromMipModelProto(model);
+  const glop::GlopParameters glop_params;
+  std::vector<std::unique_ptr<glop::Preprocessor>> for_postsolve;
+  int num_presolved_constraints = -1;
+  SolverLogger logger;
+
+  EXPECT_EQ(ApplyMipPresolveSteps(glop_params, &wrapper, &for_postsolve,
+                                  &num_presolved_constraints, &logger),
+            glop::ProblemStatus::INIT);
+  EXPECT_EQ(num_presolved_constraints, 2);
+  EXPECT_THAT(wrapper.proto(), EqualsProto(model));
+}
+
+TEST(ApplyMipPresolveStepsTest, ClearsModelOnPrimalInfeasible) {
+  const sat::MipModelProto model = ParseTestProto(R"pb(
+    variables { lower_bound: 0 upper_bound: 1 }
+    variables { lower_bound: 0 upper_bound: 1 }
+    constraints {
+      vars: [ 0, 1 ]
+      coeffs: [ 1, 1 ]
+      lower_bound: 5
+      upper_bound: 10
+    }
+    constraints {
+      vars: [ 0, 1 ]
+      coeffs: [ 1, 2 ]
+      lower_bound: 0
+      upper_bound: 10
+    }
+  )pb");
+  sat::MPModelProtoWrapper wrapper =
+      sat::MPModelProtoWrapper::FromMipModelProto(model);
+  const glop::GlopParameters glop_params;
+  std::vector<std::unique_ptr<glop::Preprocessor>> for_postsolve;
+  int num_presolved_constraints = -1;
+  SolverLogger logger;
+
+  EXPECT_EQ(ApplyMipPresolveSteps(glop_params, &wrapper, &for_postsolve,
+                                  &num_presolved_constraints, &logger),
+            glop::ProblemStatus::PRIMAL_INFEASIBLE);
+  EXPECT_EQ(wrapper.num_variables(), 0);
+  EXPECT_EQ(wrapper.num_constraints(), 0);
+}
+
 }  // namespace
 }  // namespace operations_research

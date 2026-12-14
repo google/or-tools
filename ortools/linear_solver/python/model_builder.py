@@ -57,10 +57,10 @@ _VariableOrConstraint = Union["LinearConstraint", mbh.Variable]
 # Forward solve statuses.
 AffineExpr = mbh.AffineExpr
 BoundedLinearExpression = mbh.BoundedLinearExpression
-FlatExpr = mbh.FlatExpr
 LinearExpr = mbh.LinearExpr
 SolveStatus = mbh.SolveStatus
 Variable = mbh.Variable
+WeightedSumArray = mbh.WeightedSumArray
 
 
 def _add_linear_constraint_to_helper(
@@ -518,7 +518,7 @@ class Model:
         """
         return _attribute_series(
             # pylint: disable=g-long-lambda
-            func=lambda c: mbh.FlatExpr(
+            func=lambda c: mbh.WeightedSumArray(
                 # pylint: disable=g-complex-comprehension
                 [
                     Variable(self.__helper, var_id)
@@ -868,7 +868,11 @@ class Model:
             self.__helper.set_constraint_lower_bound(ct.index, lb - linear_expr)
             self.__helper.set_constraint_upper_bound(ct.index, ub - linear_expr)
         elif isinstance(linear_expr, LinearExpr):
-            flat_expr = mbh.FlatExpr(linear_expr)
+            flat_expr = (
+                linear_expr
+                if isinstance(linear_expr, mbh.WeightedSumArray)
+                else mbh.WeightedSumArray(linear_expr)
+            )
             # pylint: disable=protected-access
             self.__helper.set_constraint_lower_bound(ct.index, lb - flat_expr.offset)
             self.__helper.set_constraint_upper_bound(ct.index, ub - flat_expr.offset)
@@ -954,7 +958,11 @@ class Model:
                 ct.index, ub - linear_expr
             )
         elif isinstance(linear_expr, LinearExpr):
-            flat_expr = mbh.FlatExpr(linear_expr)
+            flat_expr = (
+                linear_expr
+                if isinstance(linear_expr, mbh.WeightedSumArray)
+                else mbh.WeightedSumArray(linear_expr)
+            )
             # pylint: disable=protected-access
             self.__helper.set_enforced_constraint_lower_bound(
                 ct.index, lb - flat_expr.offset
@@ -1059,7 +1067,11 @@ class Model:
         elif isinstance(linear_expr, Variable):
             self.helper.set_var_objective_coefficient(linear_expr.index, 1.0)
         elif isinstance(linear_expr, LinearExpr):
-            flat_expr = mbh.FlatExpr(linear_expr)
+            flat_expr = (
+                linear_expr
+                if isinstance(linear_expr, mbh.WeightedSumArray)
+                else mbh.WeightedSumArray(linear_expr)
+            )
             # pylint: disable=protected-access
             self.helper.set_objective_offset(flat_expr.offset)
             var_indices = [var.index for var in flat_expr.vars]
@@ -1088,7 +1100,9 @@ class Model:
             if coeff != 0.0:
                 variables.append(variable)
                 coefficients.append(coeff)
-        return mbh.FlatExpr(variables, coefficients, self.__helper.objective_offset())
+        return mbh.WeightedSumArray(
+            variables, coefficients, self.__helper.objective_offset()
+        )
 
     # Hints.
     def clear_hints(self):

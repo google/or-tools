@@ -63,12 +63,10 @@ using ::operations_research::MPVariableProto;
 using ::operations_research::mb::AffineExpr;
 using ::operations_research::mb::BoundedLinearExpression;
 using ::operations_research::mb::FixedValue;
-using ::operations_research::mb::FlatExpr;
 using ::operations_research::mb::LinearExpr;
 using ::operations_research::mb::ModelBuilderHelper;
 using ::operations_research::mb::ModelSolverHelper;
 using ::operations_research::mb::SolveStatus;
-using ::operations_research::mb::SumArray;
 using ::operations_research::mb::Variable;
 using ::operations_research::mb::WeightedSumArray;
 
@@ -270,7 +268,13 @@ std::shared_ptr<LinearExpr> SumArguments(py::args args,
       return std::make_shared<AffineExpr>(linear_exprs[0], 1.0, float_offset);
     }
   } else {
-    return std::make_shared<SumArray>(linear_exprs, float_offset);
+    auto result = std::make_shared<WeightedSumArray>();
+    result->Reserve(linear_exprs.size());
+    result->AddFloatInPlace(float_offset);
+    for (auto& expr : linear_exprs) {
+      result->AddInPlace(std::move(expr));
+    }
+    return result;
   }
 }
 
@@ -382,7 +386,13 @@ std::shared_ptr<LinearExpr> WeightedSumArguments(py::sequence expressions,
   } else if (linear_exprs.size() == 1) {
     return LinearExpr::Affine(linear_exprs[0], coeffs[0], offset);
   } else {
-    return std::make_shared<WeightedSumArray>(linear_exprs, coeffs, offset);
+    auto result = std::make_shared<WeightedSumArray>();
+    result->Reserve(linear_exprs.size());
+    result->AddFloatInPlace(offset);
+    for (size_t i = 0; i < linear_exprs.size(); ++i) {
+      result->AddScaledExprInPlace(std::move(linear_exprs[i]), coeffs[i]);
+    }
+    return result;
   }
 }
 
@@ -402,7 +412,7 @@ constexpr Py_ssize_t EXPECTED_PYBIND_REFCOUNT =
 #if PY_VERSION_HEX >= 0x030E00A7 && !defined(PYPY_VERSION)
 bool was_optimized_in_function_call(PyObject* op) {
   PyFrameObject* frame = PyEval_GetFrame();
-  if (frame == NULL) {
+  if (frame == nullptr) {
     return false;
   }
   _PyInterpreterFrame* f = frame->f_frame;
@@ -411,41 +421,81 @@ bool was_optimized_in_function_call(PyObject* op) {
 
   while (stackpointer > base) {
     stackpointer--;
-    if (op == PyStackRef_AsPyObjectBorrow(*stackpointer)) {
+    _PyStackRef ref = *stackpointer;
+#if PY_VERSION_HEX >= 0x030F0000  // Python >= 3.15
+    if (!PyStackRef_IsValid(ref) || PyStackRef_IsMalformed(ref) ||
+        PyStackRef_IsTaggedInt(ref)) {
+      continue;
+    }
+#else
+    if (PyStackRef_IsNull(ref) || PyStackRef_IsTaggedInt(ref)) {
+      continue;
+    }
+#endif
+    if (op == PyStackRef_AsPyObjectBorrow(ref)) {
       // We want detect if the object is a temporary and borrowed. If so, it
       // should be only referenced once in the stack, but it should not be safe.
-      return !PyStackRef_IsHeapSafe(*stackpointer);
+      return !PyStackRef_IsHeapSafe(ref);
     }
   }
   return false;
 }
 
-bool IsOnwedExclusivelyThroughPyBind11(PyObject* op) {
+bool HasExpectedPyRefCount(PyObject* op, Py_ssize_t expected) {
 #if !defined(Py_GIL_DISABLED)
-  return Py_REFCNT(op) == EXPECTED_PYBIND_REFCOUNT;
+  return Py_REFCNT(op) == expected;
 #else
   // NOTE: the entire ob_ref_shared field must be zero, including flags, to
   // ensure that other threads cannot concurrently create new references to
   // this object.
   return (_Py_IsOwnedByCurrentThread(op) &&
-          _Py_atomic_load_uint32_relaxed(&op->ob_ref_local) ==
-              EXPECTED_PYBIND_REFCOUNT &&
+          _Py_atomic_load_uint32_relaxed(&op->ob_ref_local) == expected &&
           _Py_atomic_load_ssize_relaxed(&op->ob_ref_shared) == 0);
 #endif
 }
 
-template <class T>
-bool IsFree(std::shared_ptr<T> expr) {
-  PyObject* op = py::cast(expr).ptr();
-  return IsOnwedExclusivelyThroughPyBind11(op) &&
+// Returns true if `self` (wrapping `expr`) is a temporary owned exclusively
+// by the current expression evaluation, with no other Python references and
+// no other C++ shared_ptr references (e.g., from another LinearExpr).
+bool IsFree(py::handle self, const LinearExpr& expr) {
+  if (expr.weak_from_this().use_count() != 1) return false;
+  PyObject* op = self.ptr();
+  return HasExpectedPyRefCount(op, EXPECTED_PYBIND_REFCOUNT) &&
          !was_optimized_in_function_call(op);
 }
+
+// Returns true if `self` (wrapping `expr`) can be mutated in-place by
+// `__iadd__` / `__isub__`. Unlike `IsFree`, the target variable itself holds
+// one reference in the caller's frame (or container), so we allow one Python
+// owner while still rejecting both C++ sharing (`expr = expr1 + expr2;
+// expr1 += ...`) and Python aliasing (`expr2 = expr1; expr1 += ...`).
+bool IsFreeForInPlace(py::handle self, const LinearExpr& expr) {
+  if (expr.weak_from_this().use_count() != 1) return false;
+  PyObject* op = self.ptr();
+  const Py_ssize_t expected = was_optimized_in_function_call(op)
+                                  ? EXPECTED_PYBIND_REFCOUNT
+                                  : EXPECTED_PYBIND_REFCOUNT + 1;
+  return HasExpectedPyRefCount(op, expected);
+}
 #else
-template <class T>
-bool IsFree(std::shared_ptr<T> expr) {
-  return Py_REFCNT(py::cast(expr).ptr()) == EXPECTED_PYBIND_REFCOUNT + 1;
+bool IsFree(py::handle self, const LinearExpr& expr) {
+  if (expr.weak_from_this().use_count() != 1) return false;
+  return Py_REFCNT(self.ptr()) == EXPECTED_PYBIND_REFCOUNT;
+}
+
+bool IsFreeForInPlace(py::handle self, const LinearExpr& expr) {
+  if (expr.weak_from_this().use_count() != 1) return false;
+  return Py_REFCNT(self.ptr()) <= EXPECTED_PYBIND_REFCOUNT + 1;
 }
 #endif
+
+py::object ReturnExpr(py::handle self, const LinearExpr& expr,
+                      const std::shared_ptr<LinearExpr>& result) {
+  if (result.get() == &expr) {
+    return py::reinterpret_borrow<py::object>(self);
+  }
+  return py::cast(result);
+}
 
 PYBIND11_MODULE(model_builder_helper, m) {
   pybind11_protobuf::ImportNativeProtoCasters();
@@ -565,101 +615,130 @@ PYBIND11_MODULE(model_builder_helper, m) {
       });
 
   // Expose Internal classes, mostly for testing.
-  py::class_<FlatExpr, std::shared_ptr<FlatExpr>, LinearExpr>(m, "FlatExpr")
-      .def(py::init<std::shared_ptr<LinearExpr>>())
-      .def(py::init<std::shared_ptr<LinearExpr>, std::shared_ptr<LinearExpr>>())
-      .def(py::init<const std::vector<std::shared_ptr<Variable>>&,
-                    const std::vector<double>&, double>())
+  py::class_<WeightedSumArray, std::shared_ptr<WeightedSumArray>, LinearExpr>(
+      m, "WeightedSumArray")
+      .def(py::init<std::shared_ptr<LinearExpr>>(), py::arg("expr").none(false))
+      .def(py::init<std::shared_ptr<LinearExpr>, std::shared_ptr<LinearExpr>>(),
+           py::arg("pos").none(false), py::arg("neg").none(false))
+      .def(py::init([](const std::vector<std::shared_ptr<Variable>>& vars,
+                       const std::vector<double>& coeffs, double offset) {
+             if (vars.size() != coeffs.size()) {
+               throw std::invalid_argument(absl::StrCat(
+                   "WeightedSumArray requires the same number of variables and "
+                   "coefficients: ",
+                   vars.size(), " != ", coeffs.size()));
+             }
+             for (const std::shared_ptr<Variable>& var : vars) {
+               if (var == nullptr) {
+                 throw std::invalid_argument(
+                     "WeightedSumArray variables must not be None");
+               }
+             }
+             return std::make_shared<WeightedSumArray>(vars, coeffs, offset);
+           }),
+           py::arg("vars"), py::arg("coeffs"), py::arg("offset"))
       .def(py::init<double>())
-      .def_property_readonly("vars", &FlatExpr::vars)
-      .def("variable_indices", &FlatExpr::VarIndices)
-      .def_property_readonly("coeffs", &FlatExpr::coeffs)
-      .def_property_readonly("offset", &FlatExpr::offset);
-
-  py::class_<SumArray, std::shared_ptr<SumArray>, LinearExpr>(
-      m, "SumArray", "Holds a sum of linear expressions, and constants.")
-      .def(py::init<std::vector<std::shared_ptr<LinearExpr>>, double>())
       .def(
           "__add__",
-          [](std::shared_ptr<SumArray> expr,
-             std::shared_ptr<LinearExpr> other) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddInPlace(other) : expr->Add(other);
+          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+            auto& expr = self.cast<WeightedSumArray&>();
+            auto result = IsFree(self, expr) ? expr.AddInPlace(std::move(other))
+                                             : expr.Add(std::move(other));
+            return ReturnExpr(self, expr, result);
           },
           py::arg("other").none(false),
           "Returns the sum of `self` and `other`.")
       .def(
           "__add__",
-          [](std::shared_ptr<SumArray> expr,
-             double cst) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddFloatInPlace(cst)
-                                : expr->AddFloat(cst);
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<WeightedSumArray&>();
+            auto result = IsFree(self, expr) ? expr.AddFloatInPlace(cst)
+                                             : expr.AddFloat(cst);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("cst"), "Returns `self` + `cst`.")
       .def(
           "__radd__",
-          [](std::shared_ptr<SumArray> expr,
-             std::shared_ptr<LinearExpr> other) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddInPlace(other) : expr->Add(other);
+          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+            auto& expr = self.cast<WeightedSumArray&>();
+            auto result = IsFree(self, expr) ? expr.AddInPlace(std::move(other))
+                                             : expr.Add(std::move(other));
+            return ReturnExpr(self, expr, result);
           },
-          py::arg("cst"), "Returns `self` + `cst`.")
+          py::arg("other").none(false),
+          "Returns the sum of `self` and `other`.")
       .def(
           "__radd__",
-          [](std::shared_ptr<SumArray> expr,
-             double cst) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddFloatInPlace(cst)
-                                : expr->AddFloat(cst);
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<WeightedSumArray&>();
+            auto result = IsFree(self, expr) ? expr.AddFloatInPlace(cst)
+                                             : expr.AddFloat(cst);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("cst"), "Returns `self` + `cst`.")
       .def(
           "__iadd__",
-          [](std::shared_ptr<SumArray> expr,
-             std::shared_ptr<LinearExpr> other) -> std::shared_ptr<LinearExpr> {
-            return expr->AddInPlace(other);
+          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+            auto& expr = self.cast<WeightedSumArray&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.AddInPlace(std::move(other))
+                              : expr.Add(std::move(other));
+            return ReturnExpr(self, expr, result);
           },
           py::arg("other").none(false),
           "Returns the sum of `self` and `other`.")
       .def(
           "__iadd__",
-          [](std::shared_ptr<SumArray> expr,
-             double cst) -> std::shared_ptr<LinearExpr> {
-            return expr->AddFloatInPlace(cst);
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<WeightedSumArray&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.AddFloatInPlace(cst)
+                              : expr.AddFloat(cst);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("cst"), "Returns `self` + `cst`.")
       .def(
           "__sub__",
-          [](std::shared_ptr<SumArray> expr,
-             std::shared_ptr<LinearExpr> other) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddInPlace(other->Neg())
-                                : expr->Sub(other);
+          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+            auto& expr = self.cast<WeightedSumArray&>();
+            auto result = IsFree(self, expr) ? expr.SubInPlace(std::move(other))
+                                             : expr.Sub(std::move(other));
+            return ReturnExpr(self, expr, result);
           },
           py::arg("other").none(false), "Returns `self` - `other`.")
       .def(
           "__sub__",
-          [](std::shared_ptr<SumArray> expr,
-             double cst) -> std::shared_ptr<LinearExpr> {
-            return IsFree(expr) ? expr->AddFloatInPlace(-cst)
-                                : expr->SubFloat(cst);
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<WeightedSumArray&>();
+            auto result = IsFree(self, expr) ? expr.AddFloatInPlace(-cst)
+                                             : expr.SubFloat(cst);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("cst"), "Returns `self` - `cst`.")
       .def(
           "__isub__",
-          [](std::shared_ptr<SumArray> expr,
-             std::shared_ptr<LinearExpr> other) -> std::shared_ptr<LinearExpr> {
-            return expr->AddInPlace(other->Neg());
+          [](py::handle self, std::shared_ptr<LinearExpr> other) -> py::object {
+            auto& expr = self.cast<WeightedSumArray&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.SubInPlace(std::move(other))
+                              : expr.Sub(std::move(other));
+            return ReturnExpr(self, expr, result);
           },
           py::arg("other").none(false), "Returns `self` - `other`.")
       .def(
           "__isub__",
-          [](std::shared_ptr<SumArray> expr,
-             double cst) -> std::shared_ptr<LinearExpr> {
-            return expr->AddFloatInPlace(-cst);
+          [](py::handle self, double cst) -> py::object {
+            auto& expr = self.cast<WeightedSumArray&>();
+            auto result = IsFreeForInPlace(self, expr)
+                              ? expr.AddFloatInPlace(-cst)
+                              : expr.SubFloat(cst);
+            return ReturnExpr(self, expr, result);
           },
           py::arg("cst"), "Returns `self` - `cst`.")
-      .def_property_readonly(
-          "num_exprs", &SumArray::num_exprs,
-          "Returns the number of linear expressions in the sum.")
-      .def_property_readonly("offset", &SumArray::offset,
-                             "Returns the offset of the sum.");
+      .def_property_readonly("vars", &WeightedSumArray::vars)
+      .def("variable_indices", &WeightedSumArray::VarIndices)
+      .def_property_readonly("coeffs", &WeightedSumArray::coeffs)
+      .def_property_readonly("offset", &WeightedSumArray::offset);
 
   py::class_<AffineExpr, std::shared_ptr<AffineExpr>, LinearExpr>(m,
                                                                   "AffineExpr")
@@ -697,12 +776,20 @@ PYBIND11_MODULE(model_builder_helper, m) {
 
   py::class_<BoundedLinearExpression, std::shared_ptr<BoundedLinearExpression>>(
       m, "BoundedLinearExpression")
-      .def(py::init<std::shared_ptr<LinearExpr>, double, double>())
+      .def(py::init<std::shared_ptr<LinearExpr>, double, double>(),
+           py::arg("expr").none(false), py::arg("lower_bound"),
+           py::arg("upper_bound"))
       .def(py::init<std::shared_ptr<LinearExpr>, std::shared_ptr<LinearExpr>,
-                    double, double>())
-      .def(py::init<std::shared_ptr<LinearExpr>, int64_t, int64_t>())
+                    double, double>(),
+           py::arg("pos").none(false), py::arg("neg").none(false),
+           py::arg("lower_bound"), py::arg("upper_bound"))
+      .def(py::init<std::shared_ptr<LinearExpr>, int64_t, int64_t>(),
+           py::arg("expr").none(false), py::arg("lower_bound"),
+           py::arg("upper_bound"))
       .def(py::init<std::shared_ptr<LinearExpr>, std::shared_ptr<LinearExpr>,
-                    int64_t, int64_t>())
+                    int64_t, int64_t>(),
+           py::arg("pos").none(false), py::arg("neg").none(false),
+           py::arg("lower_bound"), py::arg("upper_bound"))
       .def_property_readonly("vars", &BoundedLinearExpression::vars)
       .def_property_readonly("coeffs", &BoundedLinearExpression::coeffs)
       .def_property_readonly("lower_bound",

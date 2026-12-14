@@ -31,7 +31,7 @@ from ortools.linear_solver.python import model_builder_helper as mbh
 
 def build_dict(expr: mb.LinearExprT) -> dict[mbh.Variable, float]:
     res = {}
-    flat_expr = mbh.FlatExpr(expr)
+    flat_expr = mbh.WeightedSumArray(expr)
     for var, coeff in zip(flat_expr.vars, flat_expr.coeffs):
         if not coeff:
             continue
@@ -254,37 +254,37 @@ ENDATA
         t = model.new_int_var(3, 10, "t")
 
         e1 = mb.LinearExpr.sum([x, y, z])
-        flat_e1 = mbh.FlatExpr(e1)
+        flat_e1 = mbh.WeightedSumArray(e1)
         expected_vars = np.array([0, 1, 2], dtype=np.int32)
         np_testing.assert_array_equal(expected_vars, flat_e1.variable_indices())
         np_testing.assert_array_equal(
             np.array([1, 1, 1], dtype=np.double), flat_e1.coeffs
         )
         self.assertEqual(flat_e1.offset, 0.0)
-        self.assertEqual(e1.__str__(), "(x + y + z)")
+        self.assertEqual(e1.__str__(), "x + y + z")
 
         e2 = mb.LinearExpr.sum([e1, 4.0])
-        flat_e2 = mbh.FlatExpr(e2)
+        flat_e2 = mbh.WeightedSumArray(e2)
         np_testing.assert_array_equal(expected_vars, flat_e2.variable_indices())
         np_testing.assert_array_equal(
             np.array([1, 1, 1], dtype=np.double), flat_e2.coeffs
         )
         self.assertEqual(flat_e2.offset, 4.0)
-        self.assertEqual(e2.__str__(), "((x + y + z) + 4)")
+        self.assertEqual(e2.__str__(), "(x + y + z + 4)")
         self.assertEqual(flat_e2.__str__(), "x + y + z + 4")
 
         e3 = mb.LinearExpr.term(e2, 2)
-        flat_e3 = mbh.FlatExpr(e3)
+        flat_e3 = mbh.WeightedSumArray(e3)
         np_testing.assert_array_equal(expected_vars, flat_e3.variable_indices())
         np_testing.assert_array_equal(
             np.array([2, 2, 2], dtype=np.double), flat_e3.coeffs
         )
         self.assertEqual(flat_e3.offset, 8.0)
-        self.assertEqual(e3.__str__(), "(2 * ((x + y + z) + 4))")
+        self.assertEqual(e3.__str__(), "(2 * (x + y + z + 4))")
         self.assertEqual(flat_e3.__str__(), "2 * x + 2 * y + 2 * z + 8")
 
         e4 = mb.LinearExpr.weighted_sum([x, t], [-1, 1], constant=2)
-        flat_e4 = mbh.FlatExpr(e4)
+        flat_e4 = mbh.WeightedSumArray(e4)
         np_testing.assert_array_equal(
             np.array([0, 3], dtype=np.int32), flat_e4.variable_indices()
         )
@@ -292,10 +292,10 @@ ENDATA
             np.array([-1, 1], dtype=np.double), flat_e4.coeffs
         )
         self.assertEqual(flat_e4.offset, 2.0)
-        self.assertEqual(e4.__str__(), "(-x + t + 2)")
+        self.assertEqual(e4.__str__(), "-x + t + 2")
 
         e4b = mb.LinearExpr.weighted_sum([e4 * 3], [1])
-        flat_e4b = mbh.FlatExpr(e4b)
+        flat_e4b = mbh.WeightedSumArray(e4b)
         np_testing.assert_array_equal(
             np.array([0, 3], dtype=np.int32), flat_e4b.variable_indices()
         )
@@ -303,10 +303,10 @@ ENDATA
             np.array([-3, 3], dtype=np.double), flat_e4b.coeffs
         )
         self.assertEqual(flat_e4b.offset, 6.0)
-        self.assertEqual(e4b.__str__(), "(3 * (-x + t + 2))")
+        self.assertEqual(e4b.__str__(), "(3 * -x + t + 2)")
 
         e5 = mb.LinearExpr.sum([e1, -3, e4])
-        flat_e5 = mbh.FlatExpr(e5)
+        flat_e5 = mbh.WeightedSumArray(e5)
         np_testing.assert_array_equal(
             np.array([1, 2, 3], dtype=np.int32), flat_e5.variable_indices()
         )
@@ -317,7 +317,7 @@ ENDATA
         self.assertEqual(flat_e5.__str__(), "y + z + t - 1")
 
         e6 = mb.LinearExpr.term(x, 2.0, constant=1.0)
-        flat_e6 = mbh.FlatExpr(e6)
+        flat_e6 = mbh.WeightedSumArray(e6)
         np_testing.assert_array_equal(
             np.array([0], dtype=np.int32), flat_e6.variable_indices()
         )
@@ -333,8 +333,8 @@ ENDATA
         e9 = mb.LinearExpr.term(x * 2 + 3, 1, constant=0)
         e10 = mb.LinearExpr.term(x, 2, constant=3)
         self.assertEqual(
-            str(mbh.FlatExpr(e9)),
-            str(mbh.FlatExpr(e10)),
+            str(mbh.WeightedSumArray(e9)),
+            str(mbh.WeightedSumArray(e10)),
         )
 
         e10 = mb.LinearExpr.sum()
@@ -353,7 +353,7 @@ ENDATA
         self.assertEqual(x.index, e13.index)
 
         e14 = mb.LinearExpr.weighted_sum([x, t, 1.2], [1, -1, -1.0], constant=2)
-        flat_e14 = mbh.FlatExpr(e14)
+        flat_e14 = mbh.WeightedSumArray(e14)
         np_testing.assert_array_equal(
             np.array([0, 3], dtype=np.int32), flat_e14.variable_indices()
         )
@@ -361,7 +361,7 @@ ENDATA
             np.array([1, -1], dtype=np.double), flat_e14.coeffs
         )
         self.assertEqual(flat_e14.offset, 0.8)
-        self.assertEqual(e14.__str__(), "(x - t + 0.8)")
+        self.assertEqual(e14.__str__(), "x - t + 0.8")
 
         e15 = mb.LinearExpr.weighted_sum([1, x, 1], [1, 1, -1])
         self.assertIsInstance(e15, mb.Variable)
@@ -432,7 +432,9 @@ ENDATA
         expr2 = expr2 + ac_flow_0_10
         expr2 = expr2 + ac_flow_0_11
 
-        self.assertEqual(str(mbh.FlatExpr(expr1)), str(mbh.FlatExpr(expr2)))
+        self.assertEqual(
+            str(mbh.WeightedSumArray(expr1)), str(mbh.WeightedSumArray(expr2))
+        )
 
     def test_large_isub(self):
         model = mb.Model()
@@ -460,7 +462,9 @@ ENDATA
         expr2 = expr2 - ac_flow_0_10
         expr2 = expr2 - ac_flow_0_11
 
-        self.assertEqual(str(mbh.FlatExpr(expr1)), str(mbh.FlatExpr(expr2)))
+        self.assertEqual(
+            str(mbh.WeightedSumArray(expr1)), str(mbh.WeightedSumArray(expr2))
+        )
 
     def test_variables(self):
         model = mb.Model()
@@ -795,27 +799,27 @@ class LinearBaseTest(parameterized.TestCase):
         ),
         # LinearExpression
         dict(
-            testcase_name="FlatExpr(x.sum())",
-            expr=lambda x, y: mbh.FlatExpr(x.sum()),
+            testcase_name="WeightedSumArray(x.sum())",
+            expr=lambda x, y: mbh.WeightedSumArray(x.sum()),
             expected_str="x[0] + x[1] + x[2]",
         ),
         dict(
-            testcase_name="FlatExpr(FlatExpr(x.sum()))",
+            testcase_name="WeightedSumArray(WeightedSumArray(x.sum()))",
             # pylint: disable=g-long-lambda
-            expr=lambda x, y: mbh.FlatExpr(mbh.FlatExpr(x.sum())),
+            expr=lambda x, y: mbh.WeightedSumArray(mbh.WeightedSumArray(x.sum())),
             expected_str="x[0] + x[1] + x[2]",
         ),
         dict(
-            testcase_name="""FlatExpr(sum([
-            FlatExpr(x.sum()),
-            FlatExpr(x.sum()),
+            testcase_name="""WeightedSumArray(sum([
+            WeightedSumArray(x.sum()),
+            WeightedSumArray(x.sum()),
           ]))""",
             # pylint: disable=g-long-lambda
-            expr=lambda x, y: mbh.FlatExpr(
+            expr=lambda x, y: mbh.WeightedSumArray(
                 sum(
                     [
-                        mbh.FlatExpr(x.sum()),
-                        mbh.FlatExpr(x.sum()),
+                        mbh.WeightedSumArray(x.sum()),
+                        mbh.WeightedSumArray(x.sum()),
                     ]
                 )
             ),
@@ -825,7 +829,7 @@ class LinearBaseTest(parameterized.TestCase):
     def test_str(self, expr, expected_str):
         x = self.x
         y = self.y
-        self.assertEqual(str(mbh.FlatExpr(expr(x, y))), expected_str)
+        self.assertEqual(str(mbh.WeightedSumArray(expr(x, y))), expected_str)
 
 
 class LinearBaseErrorsTest(absltest.TestCase):
@@ -842,7 +846,7 @@ class LinearBaseErrorsTest(absltest.TestCase):
                 def __init__(self):
                     mb.LinearExpr.__init__(self)
 
-            mbh.FlatExpr(UnknownLinearType())
+            mbh.WeightedSumArray(UnknownLinearType())
 
     def test_division_by_zero(self):
         with self.assertRaises(ZeroDivisionError):
@@ -1710,8 +1714,8 @@ class ModelBuilderObjectiveTest(parameterized.TestCase):
         expr2: mbh.LinearExpr,
     ) -> None:
         """Test that the two linear expressions are almost equal."""
-        flat_expr1 = mbh.FlatExpr(expr1)
-        flat_expr2 = mbh.FlatExpr(expr2)
+        flat_expr1 = mbh.WeightedSumArray(expr1)
+        flat_expr2 = mbh.WeightedSumArray(expr2)
         self.assertEqual(len(flat_expr1.vars), len(flat_expr2.vars))
         if len(flat_expr1.vars) > 0:  # pylint: disable=g-explicit-length-test
             self.assertSequenceEqual(flat_expr1.vars, flat_expr2.vars)
@@ -1755,7 +1759,9 @@ class ModelBuilderObjectiveTest(parameterized.TestCase):
 
         # Set and check for old objective.
         model.maximize(old_objective_expression)
-        flat_got_objective_expression = mbh.FlatExpr(model.objective_expression())
+        flat_got_objective_expression = mbh.WeightedSumArray(
+            model.objective_expression()
+        )
         self.assertEmpty(flat_got_objective_expression.vars)
         self.assertEmpty(flat_got_objective_expression.coeffs)
         self.assertAlmostEqual(flat_got_objective_expression.offset, 1)
@@ -1779,7 +1785,7 @@ class ModelBuilderObjectiveTest(parameterized.TestCase):
         model = mb.Model()
         x = model.new_var_series(name="x", index=variable_indices)
         y = model.new_var_series(name="y", index=variable_indices)
-        objective_expression = mbh.FlatExpr(expression(x, y))
+        objective_expression = mbh.WeightedSumArray(expression(x, y))
         model.minimize(objective_expression)
         got_objective_expression = model.objective_expression()
         self.assertLinearExpressionAlmostEqual(
@@ -1798,7 +1804,7 @@ class ModelBuilderObjectiveTest(parameterized.TestCase):
         model = mb.Model()
         x = model.new_var_series(name="x", index=variable_indices)
         y = model.new_var_series(name="y", index=variable_indices)
-        objective_expression = mbh.FlatExpr(expression(x, y))
+        objective_expression = mbh.WeightedSumArray(expression(x, y))
         model.maximize(objective_expression)
         got_objective_expression = model.objective_expression()
         self.assertLinearExpressionAlmostEqual(
@@ -2486,9 +2492,9 @@ class ModelBuilderExamplesTest(absltest.TestCase):
         x = [model.new_int_var(0, 10, f"x{i}") for i in range(5)]
         y = [model.new_int_var(0, 10, f"y{i}") for i in range(5)]
         e1 = sum(x)
-        self.assertIsInstance(e1, mbh.SumArray)
+        self.assertIsInstance(e1, mbh.WeightedSumArray)
         self.assertEqual(e1.offset, 0)
-        self.assertEqual(e1.num_exprs, 5)
+        self.assertLen(e1.vars, 5)
         e1_str = str(e1)
         _ = e1 + y[0]
         _ = sum(y) + e1
@@ -2496,16 +2502,108 @@ class ModelBuilderExamplesTest(absltest.TestCase):
 
         e2 = sum(x) - 2 - y[0] - 0.1
         e2_str = str(e2)
-        self.assertIsInstance(e2, mbh.SumArray)
-        self.assertEqual(e2.offset, -2.1)
-        self.assertEqual(e2.num_exprs, 6)
+        self.assertIsInstance(e2, mbh.WeightedSumArray)
+        self.assertAlmostEqual(e2.offset, -2.1)
+        self.assertLen(e2.vars, 6)
         _ = e2 + 2.5
         self.assertEqual(str(e2), e2_str)
 
         e3 = 1.2 + sum(x) + 0.3
-        self.assertIsInstance(e3, mbh.SumArray)
-        self.assertEqual(e3.offset, 1.5)
-        self.assertEqual(e3.num_exprs, 5)
+        self.assertIsInstance(e3, mbh.WeightedSumArray)
+        self.assertAlmostEqual(e3.offset, 1.5)
+        self.assertLen(e3.vars, 5)
+
+    def test_iadd_does_not_mutate_shared_expressions(self) -> None:
+        model = mb.Model()
+        x = [model.new_int_var(0, 10, f"x{i}") for i in range(5)]
+
+        # C++ sharing: expr holds a shared_ptr to expr1.
+        expr1 = x[0] + x[1]
+        expr2 = x[2] + x[3]
+        expr = expr1 + expr2
+        expr_str = str(mbh.WeightedSumArray(expr))
+        expr1 += 3 * x[4]
+        self.assertEqual(str(mbh.WeightedSumArray(expr)), expr_str)
+        self.assertEqual(str(mbh.WeightedSumArray(expr1)), "x0 + x1 + 3 * x4")
+
+        # Same for -= and float +=.
+        expr3 = expr1 + x[2]
+        expr3_str = str(mbh.WeightedSumArray(expr3))
+        expr1 -= 2 * x[4]
+        self.assertEqual(str(mbh.WeightedSumArray(expr3)), expr3_str)
+        self.assertEqual(str(mbh.WeightedSumArray(expr1)), "x0 + x1 + x4")
+
+        expr4 = expr1 + x[3]
+        expr4_str = str(mbh.WeightedSumArray(expr4))
+        expr1 += 1.5
+        self.assertEqual(str(mbh.WeightedSumArray(expr4)), expr4_str)
+        self.assertEqual(str(mbh.WeightedSumArray(expr1)), "x0 + x1 + x4 + 1.5")
+
+        # Non-in-place addition on a named variable must not mutate it.
+        base = x[0] + x[1]
+        derived = base + x[2]
+        self.assertIsNot(derived, base)
+        self.assertEqual(str(mbh.WeightedSumArray(base)), "x0 + x1")
+        self.assertEqual(str(mbh.WeightedSumArray(derived)), "x0 + x1 + x2")
+
+        # Python aliasing: alias and a point to the same PyObject.
+        a = x[0] + x[1]
+        alias = a
+        a += 3 * x[2]
+        self.assertIsNot(a, alias)
+        self.assertEqual(str(mbh.WeightedSumArray(alias)), "x0 + x1")
+        self.assertEqual(str(mbh.WeightedSumArray(a)), "x0 + x1 + 3 * x2")
+
+        # Container aliasing.
+        arr = [x[0] + x[1]]
+        arr_id = id(arr[0])
+        arr[0] += x[2]
+        self.assertEqual(id(arr[0]), arr_id)
+        self.assertEqual(str(mbh.WeightedSumArray(arr[0])), "x0 + x1 + x2")
+        arr_alias = arr[0]
+        arr[0] += x[3]
+        self.assertEqual(str(mbh.WeightedSumArray(arr_alias)), "x0 + x1 + x2")
+        self.assertEqual(str(mbh.WeightedSumArray(arr[0])), "x0 + x1 + x2 + x3")
+
+        # Exclusive ownership: += mutates in place.
+        exclusive = x[0] + x[1]
+        exclusive_id = id(exclusive)
+        exclusive += 3 * x[2]
+        self.assertEqual(id(exclusive), exclusive_id)
+        self.assertEqual(str(mbh.WeightedSumArray(exclusive)), "x0 + x1 + 3 * x2")
+
+    def test_out_of_order_and_cancellation(self) -> None:
+        model = mb.Model()
+        x = [model.new_int_var(0, 10, f"x{i}") for i in range(4)]
+        expr = x[3] + 2 * x[1] - x[3] + 3 * x[0] - x[1] + x[2]
+        self.assertIsInstance(expr, mbh.WeightedSumArray)
+        self.assertEqual(expr.variable_indices(), [0, 1, 2])
+        self.assertEqual(expr.coeffs, [3.0, 1.0, 1.0])
+        self.assertEqual(expr.offset, 0.0)
+        self.assertEqual(str(expr), "3 * x0 + x1 + x2")
+
+        # Non-exclusive s = s + v loop stays fast and correct.
+        s = x[0] + x[1]
+        for i in range(2, 4):
+            s = s + x[i]
+        self.assertEqual(s.variable_indices(), [0, 1, 2, 3])
+        self.assertEqual(s.coeffs, [1.0, 1.0, 1.0, 1.0])
+
+    def test_weighted_sum_array_and_bounded_expr_validation(self) -> None:
+        model = mb.Model()
+        x = model.new_int_var(0, 10, "x")
+        with self.assertRaises(ValueError):
+            mbh.WeightedSumArray([x], [], 0.0)
+        with self.assertRaises(ValueError):
+            mbh.WeightedSumArray([None], [1.0], 0.0)
+        with self.assertRaises(TypeError):
+            mbh.WeightedSumArray(None)
+        with self.assertRaises(TypeError):
+            mbh.WeightedSumArray(x, None)
+        with self.assertRaises(TypeError):
+            mbh.BoundedLinearExpression(None, 0, 1)
+        with self.assertRaises(TypeError):
+            mbh.BoundedLinearExpression(x, None, 0, 1)
 
     def testLargeSum(self) -> None:
         model = mb.Model()

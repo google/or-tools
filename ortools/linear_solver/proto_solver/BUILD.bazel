@@ -87,7 +87,6 @@ or_cc_library(
         "//ortools/util:lazy_mutable_copy",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/status",
-        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:string_view",
         "@abseil-cpp//absl/time",
@@ -223,6 +222,7 @@ or_cc_library(
         "//ortools/sat:parameters_validation",
         "//ortools/sat:sat_parameters_cc_proto",
         "//ortools/sat:tum",
+        "//ortools/util:full_precision_inequalities",
         "//ortools/util:lazy_mutable_copy",
         "//ortools/util:logging",
         "//ortools/util:mp_model_solution_checker",
@@ -273,6 +273,7 @@ or_cc_library(
     srcs = ["preprocessor.cc"],
     hdrs = ["preprocessor.h"],
     deps = [
+        ":mip_presolve_status",
         "//ortools/base:types",
         "//ortools/glop:parameters_cc_proto",
         "//ortools/glop:preprocessor",
@@ -295,6 +296,7 @@ or_cc_library(
         "//ortools/util:stats",
         "//ortools/util:time_limit",
         "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/base:nullability",
         "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
@@ -332,16 +334,62 @@ or_cc_test(
 )
 
 or_cc_library(
-    name = "sat_solver_utils",
-    srcs = ["sat_solver_utils.cc"],
-    hdrs = ["sat_solver_utils.h"],
+    name = "mip_presolve_status",
+    hdrs = ["mip_presolve_status.h"],
+)
+
+or_cc_library(
+    name = "singleton_presolve",
+    srcs = ["singleton_presolve.cc"],
+    hdrs = ["singleton_presolve.h"],
     deps = [
+        ":mip_presolve_status",
+        "//ortools/lp_data:lp_types",
+        "//ortools/sat:mip_model_cc_proto",
+        "//ortools/sat:mp_model_wrapper",
+        "//ortools/util:full_precision_inequalities",
+        "//ortools/util:logging",
+        "@abseil-cpp//absl/base:nullability",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "singleton_presolve_test",
+    srcs = ["singleton_presolve_test.cc"],
+    deps = [
+        ":mip_presolve_status",
+        ":singleton_presolve",
+        "//ortools/base:gmock_main",
         "//ortools/glop:parameters_cc_proto",
         "//ortools/glop:preprocessor",
         "//ortools/linear_solver:linear_solver_cc_proto",
         "//ortools/lp_data",
         "//ortools/lp_data:lp_types",
         "//ortools/lp_data:proto_utils",
+        "//ortools/sat:mip_model_cc_proto",
+        "//ortools/sat:mp_model_wrapper",
+        "//ortools/util:full_precision_inequalities",
+        "//ortools/util:time_limit",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_library(
+    name = "sat_solver_utils",
+    srcs = ["sat_solver_utils.cc"],
+    hdrs = ["sat_solver_utils.h"],
+    deps = [
+        "//ortools/glop:parameters_cc_proto",
+        "//ortools/glop:preprocessor",
+        "//ortools/lp_data",
+        "//ortools/lp_data:lp_types",
+        "//ortools/lp_data:sparse",
+        "//ortools/lp_data:sparse_column",
         "//ortools/sat:mip_model_cc_proto",
         "//ortools/sat:mp_model_wrapper",
         "//ortools/util:logging",

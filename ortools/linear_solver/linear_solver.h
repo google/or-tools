@@ -849,8 +849,8 @@ class MPSolver {
 
   // Does not take ownership of "mp_callback".
   //
-  // As of 2019-10-22, only SCIP and Gurobi support Callbacks.
-  // SCIP does not support suggesting a heuristic solution in the callback.
+  // Only Gurobi and Xpress support callbacks, check SupportsCallbacks() before
+  // calling. Calling this on any other solver is a fatal error.
   void SetCallback(MPCallback* mp_callback);
   bool SupportsCallbacks() const;
 

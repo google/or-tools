@@ -25,7 +25,7 @@
 #include <vector>
 
 #include "absl/container/btree_map.h"
-#include "absl/container/fixed_array.h"
+#include "absl/synchronization/mutex.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/linear_solver/model_exporter.h"
 #include "ortools/util/solve_interrupter.h"
@@ -37,17 +37,25 @@ namespace mb {
 // Base implementation of linear expressions.
 
 class BoundedLinearExpression;
-class FlatExpr;
 class ExprVisitor;
 class LinearExpr;
 class ModelBuilderHelper;
 class ModelSolverHelper;
 class Variable;
+class WeightedSumArray;
 
-// A linear expression that containing variables and constants.
+// A linear expression containing variables and constants.
 class LinearExpr : public std::enable_shared_from_this<LinearExpr> {
  public:
+  enum class ExprKind {
+    kVariable,
+    kFixedValue,
+    kAffineExpr,
+    kWeightedSumArray,
+  };
+
   virtual ~LinearExpr() = default;
+  virtual ExprKind kind() const = 0;
   virtual void Visit(ExprVisitor& /*lin*/, double /*c*/) = 0;
   virtual std::string ToString() const = 0;
   virtual std::string DebugString() const = 0;
@@ -119,75 +127,77 @@ class ExprEvaluator : public ExprVisitor {
   ModelSolverHelper* helper_;
 };
 
-// A flat linear expression sum(vars[i] * coeffs[i]) + offset
-class FlatExpr : public LinearExpr {
- public:
-  explicit FlatExpr(std::shared_ptr<LinearExpr> expr);
-  // Flatten pos - neg.
-  FlatExpr(std::shared_ptr<LinearExpr> pos, std::shared_ptr<LinearExpr> neg);
-  FlatExpr(const std::vector<std::shared_ptr<Variable>>&,
-           const std::vector<double>&, double);
-  explicit FlatExpr(double offset);
-  const std::vector<std::shared_ptr<Variable>>& vars() const { return vars_; }
-  std::vector<int> VarIndices() const;
-  const std::vector<double>& coeffs() const { return coeffs_; }
-  double offset() const { return offset_; }
-
-  void Visit(ExprVisitor& lin, double c) override;
-  std::string ToString() const override;
-  std::string DebugString() const override;
-
- private:
-  std::vector<std::shared_ptr<Variable>> vars_;
-  std::vector<double> coeffs_;
-  double offset_;
-};
-
-// A class to hold a sum of linear expressions, and optional integer and
-// double offsets.
-class SumArray : public LinearExpr {
- public:
-  explicit SumArray(std::vector<std::shared_ptr<LinearExpr>> exprs,
-                    double offset);
-  ~SumArray() override = default;
-
-  void Visit(ExprVisitor& lin, double c) override;
-
-  std::string ToString() const override;
-  std::string DebugString() const override;
-  std::shared_ptr<LinearExpr> AddInPlace(std::shared_ptr<LinearExpr> expr);
-  std::shared_ptr<LinearExpr> AddFloatInPlace(double cst);
-  int num_exprs() const;
-  double offset() const;
-
- private:
-  std::vector<std::shared_ptr<LinearExpr>> exprs_;
-  double offset_;
-};
-
-// A class to hold a weighted sum of floating point linear expressions.
+// A flat linear expression sum(vars[i] * coeffs[i]) + offset.
 class WeightedSumArray : public LinearExpr {
  public:
-  WeightedSumArray(const std::vector<std::shared_ptr<LinearExpr>>& exprs,
-                   const std::vector<double>& coeffs, double offset);
-  ~WeightedSumArray() override = default;
+  WeightedSumArray() = default;
+  explicit WeightedSumArray(std::shared_ptr<LinearExpr> expr);
+  // Flatten pos - neg.
+  WeightedSumArray(std::shared_ptr<LinearExpr> pos,
+                   std::shared_ptr<LinearExpr> neg);
+  WeightedSumArray(const std::vector<std::shared_ptr<Variable>>&,
+                   const std::vector<double>&, double);
+  explicit WeightedSumArray(double offset);
+
+  // Creates a sum `lhs + rhs` or difference `lhs - rhs` in O(1).
+  static std::shared_ptr<LinearExpr> CreateSum(std::shared_ptr<LinearExpr> lhs,
+                                               std::shared_ptr<LinearExpr> rhs);
+  static std::shared_ptr<LinearExpr> CreateSub(std::shared_ptr<LinearExpr> lhs,
+                                               std::shared_ptr<LinearExpr> rhs);
+
+  ExprKind kind() const override { return ExprKind::kWeightedSumArray; }
+
+  const std::vector<std::shared_ptr<Variable>>& vars() const {
+    Canonicalize();
+    return vars_;
+  }
+  std::vector<int> VarIndices() const;
+  const std::vector<double>& coeffs() const {
+    Canonicalize();
+    return coeffs_;
+  }
+  double offset() const {
+    Canonicalize();
+    return offset_;
+  }
+
+  // Ensures vars_, coeffs_, and offset_ are in canonical form (sorted by var
+  // index, deduplicated, no zero coefficients, and no unflattened sub-exprs).
+  void Canonicalize() const;
+
+  void Reserve(int capacity) {
+    vars_.reserve(capacity);
+    coeffs_.reserve(capacity);
+  }
+
+  // In-place modifications. Precondition: caller verified exclusive ownership
+  // (both C++ shared_ptr use_count == 1 and Python refcount).
+  std::shared_ptr<LinearExpr> AddInPlace(std::shared_ptr<LinearExpr> expr);
+  std::shared_ptr<LinearExpr> SubInPlace(std::shared_ptr<LinearExpr> expr);
+  std::shared_ptr<LinearExpr> AddFloatInPlace(double cst);
+  void AddVarCoeffInPlace(std::shared_ptr<Variable> var, double coeff);
+  void AddScaledExprInPlace(std::shared_ptr<LinearExpr> expr, double scale);
 
   void Visit(ExprVisitor& lin, double c) override;
   std::string ToString() const override;
   std::string DebugString() const override;
 
  private:
-  const absl::FixedArray<std::shared_ptr<LinearExpr>, 2> exprs_;
-  const absl::FixedArray<double, 2> coeffs_;
-  double offset_;
+  mutable absl::Mutex canonicalize_mutex_;
+  mutable bool is_canonical_ = true;
+  mutable std::vector<std::shared_ptr<Variable>> vars_;
+  mutable std::vector<double> coeffs_;
+  mutable std::vector<std::shared_ptr<LinearExpr>> unflattened_exprs_;
+  mutable double offset_ = 0.0;
 };
 
-// A class to hold linear_expr * a = b.
+// A class to hold linear_expr * a + b.
 class AffineExpr : public LinearExpr {
  public:
   AffineExpr(std::shared_ptr<LinearExpr> expr, double coeff, double offset);
   ~AffineExpr() override = default;
 
+  ExprKind kind() const override { return ExprKind::kAffineExpr; }
   void Visit(ExprVisitor& lin, double c) override;
 
   std::string ToString() const override;
@@ -215,6 +225,8 @@ class FixedValue : public LinearExpr {
   explicit FixedValue(double value) : value_(value) {}
   ~FixedValue() override = default;
 
+  ExprKind kind() const override { return ExprKind::kFixedValue; }
+  double value() const { return value_; }
   void Visit(ExprVisitor& lin, double c) override;
 
   std::string ToString() const override;
@@ -236,6 +248,8 @@ class Variable : public LinearExpr {
   Variable(ModelBuilderHelper* helper, int64_t lb, int64_t ub, bool is_integral,
            const std::string& name);
   ~Variable() override {}
+
+  ExprKind kind() const override { return ExprKind::kVariable; }
 
   ModelBuilderHelper* helper() const { return helper_; }
   int index() const { return index_; }

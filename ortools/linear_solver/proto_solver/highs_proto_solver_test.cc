@@ -158,6 +158,46 @@ TEST(HighsProtoSolverTest, CatchesTriviallyInfeasibleModels) {
               AllOf(HasSubstr("Infeasible"), HasSubstr("variable #0")));
 }
 
+TEST(HighsProtoSolverTest, InfeasibleIntegerBoundsYieldNoObjectiveBound) {
+  // The infeasibility is detected from the bounds of x, before any MIP solver
+  // runs, so there is no dual bound to report.
+  const auto response =
+      HighsSolveProtoAndClearSolveInfo(ParseTextProtoOrDie(R"pb(
+        solver_type: HIGHS_MIXED_INTEGER_PROGRAMMING
+        model {
+          variable {
+            lower_bound: 0.2
+            upper_bound: 0.8
+            objective_coefficient: 1
+            is_integer: true
+          }
+        }
+      )pb"));
+  EXPECT_EQ(response.status(), MPSOLVER_INFEASIBLE);
+  EXPECT_FALSE(response.has_best_objective_bound());
+}
+
+TEST(HighsProtoSolverTest, SolveRelaxationReportsLpObjectiveBound) {
+  // min x s.t. x >= 0.5 with x integer: the LP relaxation has optimum 0.5.
+  const auto response =
+      HighsSolveProtoAndClearSolveInfo(ParseTextProtoOrDie(R"pb(
+        solver_type: HIGHS_MIXED_INTEGER_PROGRAMMING
+        solver_specific_parameters: "solve_relaxation=true"
+        model {
+          variable {
+            lower_bound: 0
+            upper_bound: 10
+            objective_coefficient: 1
+            is_integer: true
+          }
+          constraint { lower_bound: 0.5 var_index: 0 coefficient: 1 }
+        }
+      )pb"));
+  ASSERT_EQ(response.status(), MPSOLVER_OPTIMAL);
+  EXPECT_NEAR(response.objective_value(), 0.5, kHighsTolerance);
+  EXPECT_NEAR(response.best_objective_bound(), 0.5, kHighsTolerance);
+}
+
 TEST(HighsProtoSolverTest, UsesObjectiveOffset) {
   EXPECT_THAT(HighsSolveProtoAndClearSolveInfo(ParseTextProtoOrDie(R"pb(
                 model {
@@ -363,6 +403,63 @@ TEST(HighsProtoSolverTest, FeasibilityToleranceTest) {
         }
         solver_type: HIGHS_MIXED_INTEGER_PROGRAMMING
         solver_specific_parameters: "mip_feasibility_tolerance = 0.001"
+      )pb")),
+      // Without the feasibility tolerance parameter, the optimal value is zero.
+      Approximately(EqualsProto(MPSolutionResponse(ParseTextProtoOrDie(R"pb(
+                      status: MPSOLVER_OPTIMAL
+                      variable_value: [ -1 ]
+                      objective_value: -31.7
+                      best_objective_bound: -31.7
+                    )pb"))),
+                    kHighsTolerance));
+}
+
+TEST(HighsProtoSolverTest,
+     SolverSpecificParametersIgnoresBlankLinesAndComments) {
+  MPModelRequest request = ParseTextProtoOrDie(R"pb(
+    model { variable { lower_bound: 1 objective_coefficient: 2 } }
+  )pb");
+  for (const absl::string_view parameters : {
+           "",
+           "\n",
+           "\n\n",
+           "   \n\t\n",
+           "# A comment",
+           "# A comment, with commas\n",
+           "\n# A comment\n\npresolve=on\n",
+           "presolve=on, mip_rel_gap=1e-4\n\n# A comment\n",
+       }) {
+    SCOPED_TRACE(parameters);
+    request.set_solver_specific_parameters(parameters);
+    EXPECT_THAT(HighsSolveProtoAndClearSolveInfo(request), EqualsProto(R"pb(
+                  status: MPSOLVER_OPTIMAL
+                  objective_value: 2
+                  best_objective_bound: 2
+                  variable_value: 1
+                )pb"));
+  }
+}
+
+TEST(HighsProtoSolverTest,
+     SolverSpecificParametersAppliedAroundBlankLinesAndComments) {
+  EXPECT_THAT(
+      HighsSolveProtoAndClearSolveInfo(ParseTextProtoOrDie(R"pb(
+        model {
+          variable {
+            lower_bound: -1.7
+            upper_bound: 1.7
+            objective_coefficient: 31.7
+            is_integer: true
+          }
+          constraint {
+            lower_bound: -0.9995
+            var_index: [ 0 ]
+            coefficient: [ 1 ]
+          }
+        }
+        solver_type: HIGHS_MIXED_INTEGER_PROGRAMMING
+        solver_specific_parameters: "\n# Relax feasibility tolerance\n\n"
+                                    "mip_feasibility_tolerance = 0.001\n\n"
       )pb")),
       // Without the feasibility tolerance parameter, the optimal value is zero.
       Approximately(EqualsProto(MPSolutionResponse(ParseTextProtoOrDie(R"pb(

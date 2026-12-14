@@ -414,34 +414,6 @@ or_cc_library(
     alwayslink = 1,  # Important! Library is used via dependency injection.
 )
 
-or_cc_library(
-    name = "scip_callback",
-    srcs = ["scip_callback.cc"],
-    hdrs = ["scip_callback.h"],
-    deps = [
-        ":linear_solver_lib",
-        ":scip_helper_macros",
-        "@abseil-cpp//absl/log",
-        "@abseil-cpp//absl/log:check",
-        "@abseil-cpp//absl/types:span",
-        "@scip",
-    ],
-)
-
-or_cc_test(
-    name = "scip_callback_test",
-    srcs = ["scip_callback_test.cc"],
-    deps = [
-        ":linear_solver_callback",
-        ":linear_solver_lib",
-        ":linear_solver_scip",
-        ":scip_callback",
-        "//ortools/base:gmock",
-        "//ortools/base:gmock_main",
-        "@abseil-cpp//absl/log:check",
-    ],
-)
-
 # Recommended target for mixed integer programming.
 #
 # NOTE: You can change the default underlying LP engine (Soplex) to GLOP or CLP
@@ -457,10 +429,8 @@ or_cc_library(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
-        ":linear_solver_callback",
         ":linear_solver_cc_proto",
         ":linear_solver_lib",
-        ":scip_callback",
         ":scip_helper_macros",
         "//ortools/base:timer",
         "//ortools/linear_solver/proto_solver:proto_utils",
@@ -469,7 +439,6 @@ or_cc_library(
         "//ortools/util:lazy_mutable_copy",
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/cleanup",
-        "@abseil-cpp//absl/container:flat_hash_map",
         "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",

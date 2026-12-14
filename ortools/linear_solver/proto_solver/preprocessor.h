@@ -19,13 +19,16 @@
 #include <utility>
 #include <vector>
 
+#include "absl/base/nullability.h"
 #include "absl/log/check.h"
 #include "absl/types/span.h"
 #include "ortools/glop/parameters.pb.h"
 #include "ortools/glop/preprocessor.h"
+#include "ortools/linear_solver/proto_solver/mip_presolve_status.h"
 #include "ortools/lp_data/lp_data.h"
 #include "ortools/lp_data/lp_types.h"
 #include "ortools/sat/lp_utils.h"
+#include "ortools/sat/mip_model.pb.h"
 #include "ortools/sat/mp_model_wrapper.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/util/logging.h"
@@ -195,32 +198,6 @@ bool ExactPresolve(const sat::SatParameters& params,
                    sat::MPModelProtoWrapper* mp_model_wrapper,
                    SolverLogger* logger = nullptr);
 
-// Result of an in-place MIP presolve pass on `sat::MPModelProtoWrapper`.
-enum class MipPresolveStatus {
-  // Model was reduced in-place (possibly with no changes).
-  kReduced,
-  // The inner feasible region of `model` was proven empty; `model` is left in
-  // an unspecified state.
-  kInfeasible,
-  // The model was proven either inner-infeasible or outer-unbounded below;
-  // `model` is left in an unspecified state.
-  kInfeasibleOrUnbounded,
-};
-
-// --------------------------------------------------------
-// PresolveSingletons (work on the MPModelProtoWrapper)
-// --------------------------------------------------------
-
-// Exact singleton-row and singleton-column MIP presolve on `model`. Cascades
-// singleton-row folding and exact singleton-column reductions to a fixed point
-// with a worklist of new singleton rows and columns (as in glop's
-// `SingletonPreprocessor`), modifying `model` in-place without reindexing
-// variables (identity postsolve). Terms with a zero coefficient are ignored
-// when counting singletons. Each column is eliminated and each row removed at
-// most once, so the pass runs in time linear in the model size.
-MipPresolveStatus PresolveSingletons(sat::MPModelProtoWrapper* model,
-                                     SolverLogger* logger = nullptr);
-
 // --------------------------------------------------------
 // MergeExactDuplicateColumns (work on the MPModelProtoWrapper)
 // --------------------------------------------------------
@@ -278,50 +255,74 @@ DuplicateColumnsPostsolve MergeExactDuplicateColumns(
 // ShiftVariableBounds (work on the MPModelProtoWrapper)
 // --------------------------------------------------------
 
-// For each variable, compute a "shift" and applies it.
-// The logic we currently use are defined below.
+// Postsolve data returned by ShiftVariableBounds() and
+// ShiftToZeroAndMarkAsIntegerUnusedVariables() to map shifted variable values
+// back to their pre-shift domains.
+class VariableShiftPostsolve {
+ public:
+  VariableShiftPostsolve() = default;
+  VariableShiftPostsolve(std::vector<double> offsets,
+                         std::vector<double> orig_lbs,
+                         std::vector<double> orig_ubs);
+
+  bool empty() const { return offsets_.empty(); }
+  absl::Span<const double> offsets() const { return offsets_; }
+
+  // Maps shifted variable values back to their pre-shift domains in-place.
+  void Postsolve(absl::Span<double> values) const;
+
+ private:
+  std::vector<double> offsets_;
+  std::vector<double> orig_lbs_;
+  std::vector<double> orig_ubs_;
+};
+
+// For each variable, computes a shift with `get_var_shift` and applies it.
+// Some variables may be left unshifted (offset 0).
 //
-// Returns a vector of offsets (empty if no variable was shifted) such that for
-// each variable i:
-//   new_bound[i] = initial_bound[i] - offsets[i]
-//   initial_value[i] = new_value[i] + offsets[i]
-//
+// Returns a `VariableShiftPostsolve` (empty if no variable was shifted) whose
+// `offsets()` satisfy `new_bound[i] = initial_bound[i] - offsets[i]` and whose
+// `Postsolve()` maps shifted variable values back to their pre-shift domains.
 // If a solution_hint is present in the model, it is also shifted accordingly.
-// If shifting would cause a floating point overflow in a constraint or the
-// objective, the model is left unchanged and an empty vector is returned.
-std::vector<double> ShiftVariableBounds(
+//
+// The shift is exact in the following sense (in internal minimization form):
+//   - Every solution of the original model satisfying its exact constraints
+//     (without tolerances), shifted by `offsets` in exact real arithmetic,
+//     satisfies the shifted model's exact constraints (without tolerances)
+//     with objective at most the original objective (so dual bounds stay
+//     valid).
+//   - Every double solution of the shifted model that is feasible within its
+//     constraint tolerances is mapped by `Postsolve()` to a double solution of
+//     the original model that is feasible within the original tolerances, with
+//     objective differing by at most the increase in
+//     `objective_max_rounding_error()`.
+//   - Whenever `objective_max_rounding_error()` increases, its updated value
+//     is finite and at most `max_objective_error`.
+// If this cannot be guaranteed, the model is left unchanged and an empty
+// postsolver is returned.
+VariableShiftPostsolve ShiftVariableBounds(
     const std::function<double(const sat::MipVariableProto&)>& get_var_shift,
-    sat::MPModelProtoWrapper* model, SolverLogger* logger = nullptr);
+    sat::MPModelProtoWrapper* model, SolverLogger* logger,
+    double max_objective_error);
 
 // Fixes unused variables (not appearing in any constraint) whose optimal bound
 // in the objective direction is finite, shifts their domain to [0, 0], and
-// marks them as integer. Returns the per-variable shift offsets applied so that
-// initial_value[i] = new_value[i] + offsets[i].
-std::vector<double> ShiftToZeroAndMarkAsIntegerUnusedVariables(
-    const sat::SatParameters& params, sat::MPModelProtoWrapper* model,
-    SolverLogger* logger = nullptr);
+// marks them as integer. Returns a `VariableShiftPostsolve` (empty if no
+// variable was shifted) to recover their fixed pre-shift values.
+VariableShiftPostsolve ShiftToZeroAndMarkAsIntegerUnusedVariables(
+    const sat::SatParameters& params, double max_objective_error,
+    sat::MPModelProtoWrapper* model, SolverLogger* logger = nullptr);
 
-// This one moves domains that do not contain zero close to zero. It also only
-// use integer shifts, so that when we round to integer in CP-SAT we are using
-// integer in the original user space. This is also important for detected
-// implied integers.
+// Returns a shift function for ShiftVariableBounds() that moves bounded
+// domains not containing zero towards zero, such that the shifted bounds
+// `lb - offset` and `ub - offset` are exactly representable.
 //
-// Fixed variables are shifted to [0, 0] even if their value is not integer.
-// Note that integer variables have integer bounds at this point, so the shift
-// is still integer for them.
-inline std::function<double(const sat::MipVariableProto& mp_var)>
-IntegerShifts() {
-  return [](const sat::MipVariableProto& var) {
-    const double lb = var.lower_bound();
-    const double ub = var.upper_bound();
-    DCHECK(!std::isfinite(lb) || !var.is_integer() || lb == std::round(lb));
-    DCHECK(!std::isfinite(ub) || !var.is_integer() || ub == std::round(ub));
-    if (std::isfinite(lb) && lb == ub) return lb;
-    if (std::isfinite(lb) && lb > 0.0) return std::floor(lb);
-    if (std::isfinite(ub) && ub < 0.0) return std::ceil(ub);
-    return 0.0;
-  };
-}
+// Fixed variables are shifted to [0, 0], even if their value is not integer.
+// Otherwise the shift is an integer, so that rounding to integer in CP-SAT
+// matches the original user space, which is also important for detected
+// implied integers. Unbounded or empty domains, and domains containing zero,
+// are not shifted.
+std::function<double(const sat::MipVariableProto&)> IntegerShifts();
 
 // This one should be done just before the final conversion to CP-SAT, see
 // sat::FinalCpSatShiftValue().
