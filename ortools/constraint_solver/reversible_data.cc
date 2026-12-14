@@ -13,7 +13,6 @@
 
 #include "ortools/constraint_solver/reversible_data.h"
 
-#include <bit>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -23,34 +22,6 @@
 #include "ortools/util/bitset.h"
 
 namespace operations_research {
-
-// ---------- SmallRevBitSet ----------
-
-SmallRevBitSet::SmallRevBitSet(int64_t size) : bits_(0LL) {
-  DCHECK_GT(size, 0);
-  DCHECK_LE(size, 64);
-}
-
-void SmallRevBitSet::SetToOne(ReversibleEngine* engine, int64_t pos) {
-  DCHECK_GE(pos, 0);
-  bits_.SetValue(engine, bits_.Value() | OneBit64(pos));
-}
-
-void SmallRevBitSet::SetToZero(ReversibleEngine* engine, int64_t pos) {
-  DCHECK_GE(pos, 0);
-  bits_.SetValue(engine, bits_.Value() & ~OneBit64(pos));
-}
-
-int64_t SmallRevBitSet::Cardinality() const {
-  return std::popcount(bits_.Value());
-}
-
-int64_t SmallRevBitSet::GetFirstOne() const {
-  if (bits_.Value() == 0) {
-    return -1;
-  }
-  return std::countr_zero(bits_.Value());
-}
 
 // ---------- RevBitSet ----------
 
@@ -98,14 +69,6 @@ bool RevBitSet::IsSet(int64_t index) const {
   return IsBitSet64(bits_.get(), index);
 }
 
-int64_t RevBitSet::Cardinality() const {
-  int64_t card = 0;
-  for (int i = 0; i < length_; ++i) {
-    card += std::popcount(bits_[i]);
-  }
-  return card;
-}
-
 bool RevBitSet::IsCardinalityZero() const {
   for (int i = 0; i < length_; ++i) {
     if (bits_[i]) {
@@ -137,15 +100,6 @@ int64_t RevBitSet::GetFirstBit(int start) const {
   return LeastSignificantBitPosition64(bits_.get(), start, size_ - 1);
 }
 
-void RevBitSet::ClearAll(ReversibleEngine* engine) {
-  for (int offset = 0; offset < length_; ++offset) {
-    if (bits_[offset]) {
-      Save(engine, offset);
-      bits_[offset] = uint64_t{0};
-    }
-  }
-}
-
 // ----- RevBitMatrix -----
 
 RevBitMatrix::RevBitMatrix(int64_t rows, int64_t columns)
@@ -174,23 +128,6 @@ void RevBitMatrix::SetToZero(ReversibleEngine* engine, int64_t row,
   RevBitSet::SetToZero(engine, row * columns_ + column);
 }
 
-int64_t RevBitMatrix::Cardinality(int row) const {
-  DCHECK_GE(row, 0);
-  DCHECK_LT(row, rows_);
-  const int start = row * columns_;
-  return BitCountRange64(bits_.get(), start, start + columns_ - 1);
-}
-
-bool RevBitMatrix::IsCardinalityOne(int row) const {
-  // TODO(user) : Optimize this one.
-  return Cardinality(row) == 1;
-}
-
-bool RevBitMatrix::IsCardinalityZero(int row) const {
-  const int start = row * columns_;
-  return IsEmptyRange64(bits_.get(), start, start + columns_ - 1);
-}
-
 int64_t RevBitMatrix::GetFirstBit(int row, int start) const {
   DCHECK_GE(start, 0);
   DCHECK_GE(row, 0);
@@ -205,10 +142,6 @@ int64_t RevBitMatrix::GetFirstBit(int row, int start) const {
   } else {
     return position - beginning;
   }
-}
-
-void RevBitMatrix::ClearAll(ReversibleEngine* engine) {
-  RevBitSet::ClearAll(engine);
 }
 
 // ----- UnsortedNullableRevBitset -----

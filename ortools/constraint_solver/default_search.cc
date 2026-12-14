@@ -28,7 +28,6 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/random/distributions.h"
-#include "absl/strings/str_format.h"
 #include "ortools/base/stl_util.h"
 #include "ortools/constraint_solver/constraint_solver.h"
 #include "ortools/util/cached_log.h"
@@ -98,14 +97,6 @@ void FindVar::VisitSplitVariableDomain(IntVar* var, int64_t value,
 }
 
 void FindVar::VisitScheduleOrPostpone(IntervalVar* var, int64_t est) {
-  operation_ = NONE;
-}
-
-void FindVar::VisitTryRankFirst(SequenceVar* sequence, int index) {
-  operation_ = NONE;
-}
-
-void FindVar::VisitTryRankLast(SequenceVar* sequence, int index) {
   operation_ = NONE;
 }
 
@@ -570,8 +561,7 @@ RunHeuristicsAsDives::RunHeuristicsAsDives(
       run_all_heuristics_(run_all_heuristics),
       random_(random_seed),
       heuristic_period_(heuristic_period),
-      heuristic_branch_count_(0),
-      heuristic_runs_(0) {
+      heuristic_branch_count_(0) {
   Init(solver, vars, heuristic_num_failures_limit);
 }
 
@@ -597,7 +587,6 @@ bool RunHeuristicsAsDives::ShouldRun() {
 
 bool RunHeuristicsAsDives::RunOneHeuristic(Solver* solver, int index) {
   HeuristicWrapper* const wrapper = heuristics_[index];
-  heuristic_runs_++;
 
   const bool result = solver->SolveAndCommit(wrapper->phase, heuristic_limit_);
   if (result && display_level_ != DefaultPhaseParameters::NONE) {
@@ -668,8 +657,6 @@ void RunHeuristicsAsDives::Init(Solver* solver,
   heuristic_limit_ = solver->MakeFailuresLimit(heuristic_num_failures_limit);
 }
 
-int RunHeuristicsAsDives::heuristic_runs() const { return heuristic_runs_; }
-
 RunHeuristicsAsDives::HeuristicWrapper::HeuristicWrapper(
     Solver* solver, const std::vector<IntVar*>& vars,
     Solver::IntVarStrategy var_strategy,
@@ -699,7 +686,6 @@ DefaultIntegerSearch::DefaultIntegerSearch(
       last_int_var_(nullptr),
       last_int_value_(0),
       last_operation_(FindVar::NONE),
-      last_conflict_count_(0),
       init_done_(false) {}
 
 DefaultIntegerSearch::~DefaultIntegerSearch() {}
@@ -733,7 +719,6 @@ Decision* DefaultIntegerSearch::Next(Solver* solver) {
           Decision* const assign =
               solver->MakeAssignVariableValue(last_int_var_, last_int_value_);
           ClearLastDecision();
-          last_conflict_count_++;
           return assign;
         }
         break;
@@ -744,7 +729,6 @@ Decision* DefaultIntegerSearch::Next(Solver* solver) {
           Decision* const split = solver->MakeVariableLessOrEqualValue(
               last_int_var_, last_int_value_);
           ClearLastDecision();
-          last_conflict_count_++;
           return split;
         }
         break;
@@ -755,7 +739,6 @@ Decision* DefaultIntegerSearch::Next(Solver* solver) {
           Decision* const split = solver->MakeVariableGreaterOrEqualValue(
               last_int_var_, last_int_value_);
           ClearLastDecision();
-          last_conflict_count_++;
           return split;
         }
         break;
@@ -812,33 +795,6 @@ std::string DefaultIntegerSearch::DebugString() const {
   out.append(JoinDebugStringPtr(vars_));
   out.append(")");
   return out;
-}
-
-std::string DefaultIntegerSearch::StatString() const {
-  const int runs = heuristics_.heuristic_runs();
-  std::string result;
-  if (runs > 0) {
-    if (!result.empty()) {
-      result.append(", ");
-    }
-    if (runs == 1) {
-      result.append("1 heuristic run");
-    } else {
-      absl::StrAppendFormat(&result, "%d heuristic runs", runs);
-    }
-  }
-  if (last_conflict_count_ > 0) {
-    if (!result.empty()) {
-      result.append(", ");
-    }
-    if (last_conflict_count_ == 1) {
-      result.append("1 last conflict hint");
-    } else {
-      absl::StrAppendFormat(&result, "%d last conflict hints",
-                            last_conflict_count_);
-    }
-  }
-  return result;
 }
 
 void DefaultIntegerSearch::CheckInit(Solver* solver) {
@@ -916,12 +872,6 @@ Decision* DefaultIntegerSearch::ImpactNext(Solver* solver) {
   } else {
     return solver->MakeAssignVariableValue(var, value);
   }
-}
-
-// DefaultPhaseStatString implementation
-std::string DefaultPhaseStatString(DecisionBuilder* db) {
-  DefaultIntegerSearch* const dis = dynamic_cast<DefaultIntegerSearch*>(db);
-  return dis != nullptr ? dis->StatString() : "";
 }
 
 DecisionBuilder* Solver::MakeDefaultPhase(const std::vector<IntVar*>& vars) {

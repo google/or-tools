@@ -406,8 +406,6 @@ class DivPosIntExpr : public BaseIntExpr {
   ~DivPosIntExpr() override = default;
   int64_t Min() const override;
   int64_t Max() const override;
-  static void SetPosMin(IntExpr* num, IntExpr* denom, int64_t m);
-  static void SetPosMax(IntExpr* num, IntExpr* denom, int64_t m);
   void SetMin(int64_t m) override;
   void SetMax(int64_t m) override;
   std::string name() const override;
@@ -456,8 +454,6 @@ class DivIntExpr : public BaseIntExpr {
 
  private:
   void AdjustDenominator();
-  static void SetPosMin(IntExpr* num, IntExpr* denom, int64_t m);
-  static void SetPosMax(IntExpr* num, IntExpr* denom, int64_t m);
   IntExpr* const num_;
   IntExpr* const denom_;
   IntExpr* const opp_num_;

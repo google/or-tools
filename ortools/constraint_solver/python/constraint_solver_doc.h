@@ -39,8 +39,6 @@
 #endif
 
 
-static const char *mkd_doc_File = R"doc()doc";
-
 static const char *mkd_doc_operations_research_AlternativeNodeIterator = R"doc()doc";
 
 static const char *mkd_doc_operations_research_AlternativeNodeIterator_AlternativeNodeIterator = R"doc()doc";
@@ -157,15 +155,11 @@ static const char *mkd_doc_operations_research_AlwaysPerformedIntervalVarWrapper
 
 static const char *mkd_doc_operations_research_ArgumentHolder = R"doc()doc";
 
-static const char *mkd_doc_operations_research_ArgumentHolder_FindIntegerArgumentOrDie = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ArgumentHolder_FindIntegerArgumentWithDefault = R"doc(Getters.)doc";
+static const char *mkd_doc_operations_research_ArgumentHolder_FindIntegerArgumentOrDie = R"doc(Getters.)doc";
 
 static const char *mkd_doc_operations_research_ArgumentHolder_FindIntegerArrayArgumentOrDie = R"doc()doc";
 
 static const char *mkd_doc_operations_research_ArgumentHolder_FindIntegerExpressionArgumentOrDie = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ArgumentHolder_FindIntegerMatrixArgumentOrDie = R"doc()doc";
 
 static const char *mkd_doc_operations_research_ArgumentHolder_FindIntegerVariableArrayArgumentOrDie = R"doc()doc";
 
@@ -191,10 +185,6 @@ static const char *mkd_doc_operations_research_ArgumentHolder_SetSequenceArgumen
 
 static const char *mkd_doc_operations_research_ArgumentHolder_SetSequenceArrayArgument = R"doc()doc";
 
-static const char *mkd_doc_operations_research_ArgumentHolder_SetTypeName = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ArgumentHolder_TypeName = R"doc(Type of the argument.)doc";
-
 static const char *mkd_doc_operations_research_ArgumentHolder_integer_argument = R"doc()doc";
 
 static const char *mkd_doc_operations_research_ArgumentHolder_integer_expression_argument = R"doc()doc";
@@ -204,8 +194,6 @@ static const char *mkd_doc_operations_research_ArgumentHolder_interval_argument 
 static const char *mkd_doc_operations_research_ArgumentHolder_matrix_argument = R"doc()doc";
 
 static const char *mkd_doc_operations_research_ArgumentHolder_sequence_argument = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ArgumentHolder_type_name = R"doc()doc";
 
 static const char *mkd_doc_operations_research_Assignment =
 R"doc(An Assignment is a variable -> domains mapping, used to report
@@ -293,8 +281,6 @@ static const char *mkd_doc_operations_research_AssignmentElement_Deactivate = R"
 static const char *mkd_doc_operations_research_AssignmentElement_activated = R"doc()doc";
 
 static const char *mkd_doc_operations_research_AssignmentProto = R"doc()doc";
-
-static const char *mkd_doc_operations_research_AssignmentProto_2 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_Assignment_Activate = R"doc()doc";
 
@@ -761,26 +747,6 @@ static const char *mkd_doc_operations_research_CallMethod2_param1 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_CallMethod2_param2 = R"doc()doc";
 
-static const char *mkd_doc_operations_research_CallMethod3 = R"doc(Demon proxy to a method on the constraint with three arguments.)doc";
-
-static const char *mkd_doc_operations_research_CallMethod3_CallMethod3 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_CallMethod3_DebugString = R"doc()doc";
-
-static const char *mkd_doc_operations_research_CallMethod3_Run = R"doc()doc";
-
-static const char *mkd_doc_operations_research_CallMethod3_constraint = R"doc()doc";
-
-static const char *mkd_doc_operations_research_CallMethod3_method = R"doc()doc";
-
-static const char *mkd_doc_operations_research_CallMethod3_name = R"doc()doc";
-
-static const char *mkd_doc_operations_research_CallMethod3_param1 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_CallMethod3_param2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_CallMethod3_param3 = R"doc()doc";
-
 static const char *mkd_doc_operations_research_CastConstraint =
 R"doc(Cast constraints are special channeling constraints designed to keep a
 variable in sync with an expression.  They are created internally when
@@ -832,8 +798,6 @@ R"doc(A constraint is the main modeling object. It provides two methods:
     by the demons Posted during the post() method.)doc";
 
 static const char *mkd_doc_operations_research_Constraint_3 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_Constraint_4 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_Constraint_Accept = R"doc(Accepts the given visitor.)doc";
 
@@ -1060,28 +1024,6 @@ static const char *mkd_doc_operations_research_DelayedCallMethod1_param1 = R"doc
 
 static const char *mkd_doc_operations_research_DelayedCallMethod1_priority = R"doc()doc";
 
-static const char *mkd_doc_operations_research_DelayedCallMethod2 =
-R"doc(Low-priority demon proxy to a method on the constraint with two
-arguments.)doc";
-
-static const char *mkd_doc_operations_research_DelayedCallMethod2_DebugString = R"doc()doc";
-
-static const char *mkd_doc_operations_research_DelayedCallMethod2_DelayedCallMethod2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_DelayedCallMethod2_Run = R"doc()doc";
-
-static const char *mkd_doc_operations_research_DelayedCallMethod2_constraint = R"doc()doc";
-
-static const char *mkd_doc_operations_research_DelayedCallMethod2_method = R"doc()doc";
-
-static const char *mkd_doc_operations_research_DelayedCallMethod2_name = R"doc()doc";
-
-static const char *mkd_doc_operations_research_DelayedCallMethod2_param1 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_DelayedCallMethod2_param2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_DelayedCallMethod2_priority = R"doc()doc";
-
 static const char *mkd_doc_operations_research_Demon =
 R"doc(A Demon is the base element of a propagation queue. It is the main
   object responsible for implementing the actual propagation of the
@@ -1167,17 +1109,9 @@ a positive or null value.)doc";
 
 static const char *mkd_doc_operations_research_DisjunctiveConstraint_TransitionTime = R"doc()doc";
 
-static const char *mkd_doc_operations_research_DisjunctiveConstraint_actives = R"doc()doc";
-
 static const char *mkd_doc_operations_research_DisjunctiveConstraint_intervals = R"doc()doc";
 
-static const char *mkd_doc_operations_research_DisjunctiveConstraint_nexts = R"doc()doc";
-
 static const char *mkd_doc_operations_research_DisjunctiveConstraint_operator_assign = R"doc()doc";
-
-static const char *mkd_doc_operations_research_DisjunctiveConstraint_time_cumuls = R"doc()doc";
-
-static const char *mkd_doc_operations_research_DisjunctiveConstraint_time_slacks = R"doc()doc";
 
 static const char *mkd_doc_operations_research_DisjunctiveConstraint_transition_time = R"doc()doc";
 
@@ -1384,8 +1318,6 @@ static const char *mkd_doc_operations_research_FixedDurationIntervalVar_start = 
 static const char *mkd_doc_operations_research_FixedDurationPerformedIntervalVar = R"doc()doc";
 
 static const char *mkd_doc_operations_research_FixedDurationPerformedIntervalVar_Accept = R"doc()doc";
-
-static const char *mkd_doc_operations_research_FixedDurationPerformedIntervalVar_CheckOldPerformed = R"doc()doc";
 
 static const char *mkd_doc_operations_research_FixedDurationPerformedIntervalVar_DebugString = R"doc()doc";
 
@@ -1732,8 +1664,6 @@ programming. It contains the basic protocol for an expression:
 
 static const char *mkd_doc_operations_research_IntExpr_4 = R"doc()doc";
 
-static const char *mkd_doc_operations_research_IntExpr_5 = R"doc()doc";
-
 static const char *mkd_doc_operations_research_IntExpr_Accept = R"doc(Accepts the given visitor.)doc";
 
 static const char *mkd_doc_operations_research_IntExpr_Bound = R"doc(Returns true if the min and the max of the expression are equal.)doc";
@@ -1791,8 +1721,6 @@ static const char *mkd_doc_operations_research_IntVar_3 = R"doc()doc";
 static const char *mkd_doc_operations_research_IntVar_4 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_IntVarAssignment = R"doc()doc";
-
-static const char *mkd_doc_operations_research_IntVarAssignment_2 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_IntVarElement = R"doc()doc";
 
@@ -2108,8 +2036,6 @@ automatically marked as unperformed when it is not consistent anymore
 static const char *mkd_doc_operations_research_IntervalVar_3 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_IntervalVarAssignment = R"doc()doc";
-
-static const char *mkd_doc_operations_research_IntervalVarAssignment_2 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_IntervalVarElement = R"doc()doc";
 
@@ -2430,32 +2356,6 @@ static const char *mkd_doc_operations_research_LightIntIntFunctionElementCt_inde
 static const char *mkd_doc_operations_research_LightIntIntFunctionElementCt_values = R"doc()doc";
 
 static const char *mkd_doc_operations_research_LightIntIntFunctionElementCt_var = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt_2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt_Accept = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt_DebugString = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt_IndexBound = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt_InitialPropagate = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt_LightIntIntIntFunctionElementCt = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt_Post = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt_index1 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt_index2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt_index3 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt_values = R"doc()doc";
-
-static const char *mkd_doc_operations_research_LightIntIntIntFunctionElementCt_var = R"doc()doc";
 
 static const char *mkd_doc_operations_research_LinkStartVarIntervalVar = R"doc()doc";
 
@@ -2989,8 +2889,6 @@ static const char *mkd_doc_operations_research_MakeConstraintDemon1 = R"doc()doc
 
 static const char *mkd_doc_operations_research_MakeConstraintDemon2 = R"doc()doc";
 
-static const char *mkd_doc_operations_research_MakeConstraintDemon3 = R"doc()doc";
-
 static const char *mkd_doc_operations_research_MakeCross =
 R"doc(Cross echanges the starting chains of 2 paths, including exchanging
 the whole paths. First and last nodes are not moved. Possible
@@ -3003,8 +2901,6 @@ therefore not be moved): 1 -> 7 -> 3 -> 4 -> 5  6 -> 2 -> 8 1 -> 7 ->
 static const char *mkd_doc_operations_research_MakeDelayedConstraintDemon0 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_MakeDelayedConstraintDemon1 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_MakeDelayedConstraintDemon2 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_MakeExchange =
 R"doc(Exchanges the positions of two nodes. Possible neighbors for the path
@@ -3039,12 +2935,6 @@ values(index1, index2). The constraint does not perform bound
 reduction of the resulting variable until the index variables are
 bound. If deep_serialize returns false, the model visitor will not
 extract all possible values from the values function.)doc";
-
-static const char *mkd_doc_operations_research_MakeLightElement_3 =
-R"doc(Light three-dimension function-based element constraint ensuring var
-== values(index1, index2, index3). The constraint does not perform
-bound reduction of the resulting variable until the index variables
-are bound.)doc";
 
 static const char *mkd_doc_operations_research_MakeLinKernighan = R"doc(----- Lin-Kernighan -----)doc";
 
@@ -3301,8 +3191,6 @@ static const char *mkd_doc_operations_research_ModelVisitor_VisitSequenceVariabl
 static const char *mkd_doc_operations_research_NodeNeighborIterator = R"doc()doc";
 
 static const char *mkd_doc_operations_research_NodeNeighborIterator_GetValue = R"doc()doc";
-
-static const char *mkd_doc_operations_research_NodeNeighborIterator_IsIncomingNeighbor = R"doc()doc";
 
 static const char *mkd_doc_operations_research_NodeNeighborIterator_IsOutgoingNeighbor = R"doc()doc";
 
@@ -3653,8 +3541,6 @@ static const char *mkd_doc_operations_research_PathOperator_EndNode = R"doc(Retu
 
 static const char *mkd_doc_operations_research_PathOperator_EnterSearch = R"doc()doc";
 
-static const char *mkd_doc_operations_research_PathOperator_GetActiveAlternativeNode = R"doc(Returns the active node in the alternative set of the given node.)doc";
-
 static const char *mkd_doc_operations_research_PathOperator_GetActiveAlternativeSibling =
 R"doc(Returns the active node in the alternative set of the sibling of the
 given node.)doc";
@@ -3685,10 +3571,6 @@ static const char *mkd_doc_operations_research_PathOperator_GetSiblingAlternativ
 static const char *mkd_doc_operations_research_PathOperator_HasNeighbors = R"doc()doc";
 
 static const char *mkd_doc_operations_research_PathOperator_IncrementPosition = R"doc()doc";
-
-static const char *mkd_doc_operations_research_PathOperator_InitPosition =
-R"doc(Returns true if the operator needs to restart its initial position at
-each call to Start())doc";
 
 static const char *mkd_doc_operations_research_PathOperator_InitializeAlternatives = R"doc()doc";
 
@@ -3761,10 +3643,6 @@ static const char *mkd_doc_operations_research_PathOperator_Next = R"doc(Returns
 
 static const char *mkd_doc_operations_research_PathOperator_OldNext = R"doc()doc";
 
-static const char *mkd_doc_operations_research_PathOperator_OldPath = R"doc()doc";
-
-static const char *mkd_doc_operations_research_PathOperator_OldPrev = R"doc()doc";
-
 static const char *mkd_doc_operations_research_PathOperator_OnNodeInitialization =
 R"doc(Called by OnStart() after initializing node information. Should be
 overridden instead of OnStart() to avoid calling PathOperator::OnStart
@@ -3782,8 +3660,6 @@ static const char *mkd_doc_operations_research_PathOperator_Path =
 R"doc(Returns the index of the path to which node belongs in the current
 delta. Only returns a valid value if path variables are taken into
 account.)doc";
-
-static const char *mkd_doc_operations_research_PathOperator_PathClass = R"doc(Returns the class of the path of the ith base node.)doc";
 
 static const char *mkd_doc_operations_research_PathOperator_PathClassFromStartNode = R"doc()doc";
 
@@ -4225,8 +4101,6 @@ static const char *mkd_doc_operations_research_RegularLimit_failures_2 = R"doc()
 
 static const char *mkd_doc_operations_research_RegularLimit_failures_offset = R"doc()doc";
 
-static const char *mkd_doc_operations_research_RegularLimit_smart_time_check = R"doc()doc";
-
 static const char *mkd_doc_operations_research_RegularLimit_solutions = R"doc()doc";
 
 static const char *mkd_doc_operations_research_RegularLimit_solutions_2 = R"doc()doc";
@@ -4282,17 +4156,9 @@ static const char *mkd_doc_operations_research_RevBitMatrix = R"doc()doc";
 
 static const char *mkd_doc_operations_research_RevBitMatrix_2 = R"doc(Matrix version of the RevBitSet class.)doc";
 
-static const char *mkd_doc_operations_research_RevBitMatrix_Cardinality = R"doc(Returns the number of bits set to one in the 'row' row.)doc";
-
-static const char *mkd_doc_operations_research_RevBitMatrix_ClearAll = R"doc(Cleans all bits.)doc";
-
 static const char *mkd_doc_operations_research_RevBitMatrix_GetFirstBit =
 R"doc(Returns the first bit in the row 'row' which position is >= 'start'.
 It returns -1 if there are none.)doc";
-
-static const char *mkd_doc_operations_research_RevBitMatrix_IsCardinalityOne = R"doc(Does the 'row' bitset contains only one bit set?)doc";
-
-static const char *mkd_doc_operations_research_RevBitMatrix_IsCardinalityZero = R"doc(Is bitset of row 'row' null?)doc";
 
 static const char *mkd_doc_operations_research_RevBitMatrix_IsSet = R"doc(Returns whether the 'column' bit in the 'row' row is set.)doc";
 
@@ -4309,10 +4175,6 @@ static const char *mkd_doc_operations_research_RevBitMatrix_rows = R"doc()doc";
 static const char *mkd_doc_operations_research_RevBitSet =
 R"doc(This class represents a reversible bitset. This class is useful to
 maintain supports.)doc";
-
-static const char *mkd_doc_operations_research_RevBitSet_Cardinality = R"doc(Returns the number of bits set to one.)doc";
-
-static const char *mkd_doc_operations_research_RevBitSet_ClearAll = R"doc(Cleans all bits.)doc";
 
 static const char *mkd_doc_operations_research_RevBitSet_GetFirstBit =
 R"doc(Gets the index of the first bit set starting from start. It returns -1
@@ -4340,34 +4202,6 @@ static const char *mkd_doc_operations_research_RevBitSet_size = R"doc()doc";
 
 static const char *mkd_doc_operations_research_RevBitSet_stamps = R"doc()doc";
 
-static const char *mkd_doc_operations_research_RevGrowingArray =
-R"doc(This class is a reversible growing array. In can grow in both
-directions, and even accept negative indices.  The objects stored have
-a type T. As it relies on the engine for reversibility, these objects
-can be up-casted to 'C' when using Solver::SaveValue().)doc";
-
-static const char *mkd_doc_operations_research_RevGrowingArray_At = R"doc()doc";
-
-static const char *mkd_doc_operations_research_RevGrowingArray_ComputeBlockIndex = R"doc()doc";
-
-static const char *mkd_doc_operations_research_RevGrowingArray_GetOrCreateBlock = R"doc()doc";
-
-static const char *mkd_doc_operations_research_RevGrowingArray_GrowDown = R"doc()doc";
-
-static const char *mkd_doc_operations_research_RevGrowingArray_GrowUp = R"doc()doc";
-
-static const char *mkd_doc_operations_research_RevGrowingArray_NewBlock = R"doc()doc";
-
-static const char *mkd_doc_operations_research_RevGrowingArray_RevGrowingArray = R"doc()doc";
-
-static const char *mkd_doc_operations_research_RevGrowingArray_RevInsert = R"doc()doc";
-
-static const char *mkd_doc_operations_research_RevGrowingArray_block_offset = R"doc()doc";
-
-static const char *mkd_doc_operations_research_RevGrowingArray_block_size = R"doc()doc";
-
-static const char *mkd_doc_operations_research_RevGrowingArray_elements = R"doc()doc";
-
 static const char *mkd_doc_operations_research_RevIntSet =
 R"doc(This is a special class to represent a 'residual' set of T. T must be
 an integer type.  You fill it at first, and then during search, you
@@ -4375,23 +4209,13 @@ can efficiently remove an element, and query the removed elements.)doc";
 
 static const char *mkd_doc_operations_research_RevIntSet_Capacity = R"doc()doc";
 
-static const char *mkd_doc_operations_research_RevIntSet_Clear = R"doc()doc";
-
-static const char *mkd_doc_operations_research_RevIntSet_Element = R"doc()doc";
-
 static const char *mkd_doc_operations_research_RevIntSet_Insert = R"doc()doc";
 
 static const char *mkd_doc_operations_research_RevIntSet_NotAlreadyInserted = R"doc(Used in DCHECK.)doc";
 
 static const char *mkd_doc_operations_research_RevIntSet_Remove = R"doc()doc";
 
-static const char *mkd_doc_operations_research_RevIntSet_RemovedElement = R"doc()doc";
-
-static const char *mkd_doc_operations_research_RevIntSet_Restore = R"doc()doc";
-
 static const char *mkd_doc_operations_research_RevIntSet_RevIntSet = R"doc(Capacity is the fixed size of the set (it cannot grow).)doc";
-
-static const char *mkd_doc_operations_research_RevIntSet_RevIntSet_2 = R"doc(Capacity is the fixed size of the set (it cannot grow).)doc";
 
 static const char *mkd_doc_operations_research_RevIntSet_Size = R"doc()doc";
 
@@ -4400,8 +4224,6 @@ static const char *mkd_doc_operations_research_RevIntSet_SwapTo = R"doc()doc";
 static const char *mkd_doc_operations_research_RevIntSet_begin = R"doc()doc";
 
 static const char *mkd_doc_operations_research_RevIntSet_capacity = R"doc(The capacity of the set.)doc";
-
-static const char *mkd_doc_operations_research_RevIntSet_delete_position = R"doc(Ownership of the position array.)doc";
 
 static const char *mkd_doc_operations_research_RevIntSet_elements = R"doc(Set of elements.)doc";
 
@@ -4485,10 +4307,6 @@ static const char *mkd_doc_operations_research_ReversibleEngine_InternalSaveValu
 
 static const char *mkd_doc_operations_research_ReversibleEngine_InternalSaveValue_5 = R"doc()doc";
 
-static const char *mkd_doc_operations_research_ReversibleEngine_InternalSaveValue_6 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ReversibleEngine_InternalSaveValue_7 = R"doc()doc";
-
 static const char *mkd_doc_operations_research_ReversibleEngine_RevAlloc =
 R"doc(Registers the given object as being reversible. By calling this
 method, the caller gives ownership of the object to the engine, which
@@ -4503,33 +4321,9 @@ BaseObject: for all subclasses predefined in the library, the
 corresponding factory methods (e.g., MakeIntVar(...),
 MakeAllDifferent(...) already take care of the registration.)doc";
 
-static const char *mkd_doc_operations_research_ReversibleEngine_RevAllocArray =
-R"doc(Like RevAlloc() above, but for an array of objects: the array must
-have been allocated with the new[] operator. The entire array will be
-deleted when backtracking out of the current state.
-
-This method is valid for arrays of int, int64_t, uint64_t, bool,
-BaseObject*, IntVar*, IntExpr*, and Constraint*.)doc";
-
 static const char *mkd_doc_operations_research_ReversibleEngine_ReversibleEngine = R"doc()doc";
 
 static const char *mkd_doc_operations_research_ReversibleEngine_SafeRevAlloc = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ReversibleEngine_SafeRevAllocArray = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ReversibleEngine_SafeRevAllocArray_2 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ReversibleEngine_SafeRevAllocArray_3 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ReversibleEngine_SafeRevAllocArray_4 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ReversibleEngine_SafeRevAllocArray_5 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ReversibleEngine_SafeRevAllocArray_6 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ReversibleEngine_SafeRevAllocArray_7 = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ReversibleEngine_SafeRevAllocArray_8 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_ReversibleEngine_SaveAndAdd = R"doc(All-in-one SaveAndAdd_value.)doc";
 
@@ -4557,10 +4351,6 @@ static const char *mkd_doc_operations_research_ReversibleEngine_SolverState_OUTS
 static const char *mkd_doc_operations_research_ReversibleEngine_SolverState_PROBLEM_INFEASIBLE = R"doc(After search, the model is infeasible.)doc";
 
 static const char *mkd_doc_operations_research_ReversibleEngine_UnsafeRevAlloc = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ReversibleEngine_UnsafeRevAllocArray = R"doc()doc";
-
-static const char *mkd_doc_operations_research_ReversibleEngine_UnsafeRevAllocArrayAux = R"doc()doc";
 
 static const char *mkd_doc_operations_research_ReversibleEngine_UnsafeRevAllocAux =
 R"doc(UnsafeRevAlloc is used internally for cells in SimpleRevFIFO and other
@@ -4734,8 +4524,6 @@ static const char *mkd_doc_operations_research_SequenceVar_4 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_SequenceVarAssignment = R"doc()doc";
 
-static const char *mkd_doc_operations_research_SequenceVarAssignment_2 = R"doc()doc";
-
 static const char *mkd_doc_operations_research_SequenceVarElement = R"doc()doc";
 
 static const char *mkd_doc_operations_research_SequenceVarElement_BackwardSequence = R"doc()doc";
@@ -4906,8 +4694,6 @@ static const char *mkd_doc_operations_research_SimpleRevFIFO_Last = R"doc(Return
 
 static const char *mkd_doc_operations_research_SimpleRevFIFO_LastValue = R"doc(Returns the last value in the FIFO.)doc";
 
-static const char *mkd_doc_operations_research_SimpleRevFIFO_MutableLast = R"doc()doc";
-
 static const char *mkd_doc_operations_research_SimpleRevFIFO_Push = R"doc()doc";
 
 static const char *mkd_doc_operations_research_SimpleRevFIFO_PushIfNotTop = R"doc(Pushes the var on top if is not a duplicate of the current top object.)doc";
@@ -4923,26 +4709,6 @@ static const char *mkd_doc_operations_research_SimpleRevFIFO_pos = R"doc()doc";
 static const char *mkd_doc_operations_research_SimpleRevFIFO_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_reversible_data_h_129_3 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_SimpleRevFIFO_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_reversible_data_h_129_3_CHUNK_SIZE = R"doc()doc";
-
-static const char *mkd_doc_operations_research_SmallRevBitSet = R"doc()doc";
-
-static const char *mkd_doc_operations_research_SmallRevBitSet_Cardinality = R"doc(Returns the number of bits set to one.)doc";
-
-static const char *mkd_doc_operations_research_SmallRevBitSet_GetFirstOne =
-R"doc(Gets the index of the first bit set starting from 0. It returns -1 if
-the bitset is empty.)doc";
-
-static const char *mkd_doc_operations_research_SmallRevBitSet_IsCardinalityOne = R"doc(Does it contains only one bit set?)doc";
-
-static const char *mkd_doc_operations_research_SmallRevBitSet_IsCardinalityZero = R"doc(Is bitset null?)doc";
-
-static const char *mkd_doc_operations_research_SmallRevBitSet_SetToOne = R"doc(Sets the 'pos' bit.)doc";
-
-static const char *mkd_doc_operations_research_SmallRevBitSet_SetToZero = R"doc(Erases the 'pos' bit.)doc";
-
-static const char *mkd_doc_operations_research_SmallRevBitSet_SmallRevBitSet = R"doc()doc";
-
-static const char *mkd_doc_operations_research_SmallRevBitSet_bits = R"doc()doc";
 
 static const char *mkd_doc_operations_research_SolutionCollector =
 R"doc(This class is the root class of all solution collectors. It implements
@@ -5584,8 +5350,6 @@ static const char *mkd_doc_operations_research_Solver_IsLocalSearchProfilingEnab
 
 static const char *mkd_doc_operations_research_Solver_IsUncheckedSolutionLimitReached = R"doc()doc";
 
-static const char *mkd_doc_operations_research_Solver_JumpToSentinel = R"doc()doc";
-
 static const char *mkd_doc_operations_research_Solver_JumpToSentinelWhenNested = R"doc()doc";
 
 static const char *mkd_doc_operations_research_Solver_LocalSearchFilterBound =
@@ -5829,8 +5593,6 @@ variable.)doc";
 static const char *mkd_doc_operations_research_Solver_MakeBoolVarArray_2 =
 R"doc(This method will append the vector vars with 'var_count' boolean
 variables having no names.)doc";
-
-static const char *mkd_doc_operations_research_Solver_MakeBoolVarArray_3 = R"doc(Same but allocates an array and returns it.)doc";
 
 static const char *mkd_doc_operations_research_Solver_MakeBranchesLimit =
 R"doc(Creates a search limit that constrains the number of branches explored
@@ -6089,18 +5851,6 @@ static const char *mkd_doc_operations_research_Solver_MakeFixedDurationIntervalV
 R"doc(This method fills the vector with interval variables built with the
 corresponding start variables.)doc";
 
-static const char *mkd_doc_operations_research_Solver_MakeFixedDurationIntervalVarArray_4 =
-R"doc(This method fills the vector with interval variables built with the
-corresponding start variables.)doc";
-
-static const char *mkd_doc_operations_research_Solver_MakeFixedDurationIntervalVarArray_5 =
-R"doc(This method fills the vector with interval variables built with the
-corresponding start and performed variables.)doc";
-
-static const char *mkd_doc_operations_research_Solver_MakeFixedDurationIntervalVarArray_6 =
-R"doc(This method fills the vector with interval variables built with the
-corresponding start and performed variables.)doc";
-
 static const char *mkd_doc_operations_research_Solver_MakeFixedDurationStartSyncedOnEndIntervalVar =
 R"doc(Creates an interval var with a fixed duration whose start is
 synchronized with the end of another interval, with a given offset.
@@ -6189,8 +5939,6 @@ static const char *mkd_doc_operations_research_Solver_MakeIntVarArray_2 =
 R"doc(This method will append the vector vars with 'var_count' variables
 having bounds vmin and vmax and having no names.)doc";
 
-static const char *mkd_doc_operations_research_Solver_MakeIntVarArray_3 = R"doc(Same but allocates an array and returns it.)doc";
-
 static const char *mkd_doc_operations_research_Solver_MakeIntervalRelaxedMax =
 R"doc(Creates and returns an interval variable that wraps around the given
 one, relaxing the max start and end. Relaxing means making unbounded
@@ -6238,10 +5986,6 @@ start max or end max.)doc";
 static const char *mkd_doc_operations_research_Solver_MakeIntervalVar =
 R"doc(Creates an interval var by specifying the bounds on start, duration,
 and end.)doc";
-
-static const char *mkd_doc_operations_research_Solver_MakeIntervalVarArray =
-R"doc(This method fills the vector with 'count' interval var built with the
-corresponding parameters.)doc";
 
 static const char *mkd_doc_operations_research_Solver_MakeIntervalVarRelation = R"doc(This method creates a relation between an interval var and a date.)doc";
 
@@ -6379,12 +6123,6 @@ values(index1, index2). The constraint does not perform bound
 reduction of the resulting variable until the index variables are
 bound. If deep_serialize returns false, the model visitor will not
 extract all possible values from the values function.)doc";
-
-static const char *mkd_doc_operations_research_Solver_MakeLightElement_3 =
-R"doc(Light three-dimension function-based element constraint ensuring var
-== values(index1, index2, index3). The constraint does not perform
-bound reduction of the resulting variable until the index variables
-are bound.)doc";
 
 static const char *mkd_doc_operations_research_Solver_MakeLimit =
 R"doc(Limits the search with the 'time', 'branches', 'failures' and
@@ -6983,8 +6721,6 @@ the transitions (i.e. the variables) are visible.)doc";
 
 static const char *mkd_doc_operations_research_Solver_MakeTrueConstraint = R"doc(This constraint always succeeds.)doc";
 
-static const char *mkd_doc_operations_research_Solver_MakeVariableDegreeVisitor = R"doc(Compute the number of constraints a variable is attached to.)doc";
-
 static const char *mkd_doc_operations_research_Solver_MakeVariableDomainFilter = R"doc()doc";
 
 static const char *mkd_doc_operations_research_Solver_MakeVariableGreaterOrEqualValue = R"doc()doc";
@@ -7403,8 +7139,6 @@ static const char *mkd_doc_operations_research_Solver_UnfreezeQueue = R"doc()doc
 
 static const char *mkd_doc_operations_research_Solver_UseFastLocalSearch = R"doc(Returns true if fast local search is enabled.)doc";
 
-static const char *mkd_doc_operations_research_Solver_VirtualMemorySize = R"doc(Current virtual memory size in bytes)doc";
-
 static const char *mkd_doc_operations_research_Solver_accepted_neighbors = R"doc(The number of accepted neighbors.)doc";
 
 static const char *mkd_doc_operations_research_Solver_accepted_neighbors_2 = R"doc()doc";
@@ -7542,11 +7276,11 @@ static const char *mkd_doc_operations_research_Solver_true_constraint = R"doc(Ca
 
 static const char *mkd_doc_operations_research_Solver_unchecked_solutions = R"doc(The number of unchecked solutions found by local search.)doc";
 
-static const char *mkd_doc_operations_research_Solver_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_constraint_solver_h_3156_3 = R"doc(interval of constants cached, inclusive:)doc";
+static const char *mkd_doc_operations_research_Solver_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_constraint_solver_h_3092_3 = R"doc(interval of constants cached, inclusive:)doc";
 
-static const char *mkd_doc_operations_research_Solver_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_constraint_solver_h_3156_3_MAX_CACHED_INT_CONST = R"doc()doc";
+static const char *mkd_doc_operations_research_Solver_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_constraint_solver_h_3092_3_MAX_CACHED_INT_CONST = R"doc()doc";
 
-static const char *mkd_doc_operations_research_Solver_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_constraint_solver_h_3156_3_MIN_CACHED_INT_CONST = R"doc()doc";
+static const char *mkd_doc_operations_research_Solver_unnamed_enum_at_third_party_ortools_ortools_constraint_solver_constraint_solver_h_3092_3_MIN_CACHED_INT_CONST = R"doc()doc";
 
 static const char *mkd_doc_operations_research_Solver_use_fast_local_search = R"doc(Local search mode)doc";
 
@@ -7784,23 +7518,11 @@ static const char *mkd_doc_operations_research_StateMarker_rev_bools_index = R"d
 
 static const char *mkd_doc_operations_research_StateMarker_rev_boolvar_list_index = R"doc()doc";
 
-static const char *mkd_doc_operations_research_StateMarker_rev_double_index = R"doc()doc";
-
-static const char *mkd_doc_operations_research_StateMarker_rev_double_memory_index = R"doc()doc";
-
 static const char *mkd_doc_operations_research_StateMarker_rev_int64_index = R"doc()doc";
-
-static const char *mkd_doc_operations_research_StateMarker_rev_int64_memory_index = R"doc()doc";
 
 static const char *mkd_doc_operations_research_StateMarker_rev_int_index = R"doc()doc";
 
-static const char *mkd_doc_operations_research_StateMarker_rev_int_memory_index = R"doc()doc";
-
-static const char *mkd_doc_operations_research_StateMarker_rev_memory_array_index = R"doc()doc";
-
 static const char *mkd_doc_operations_research_StateMarker_rev_memory_index = R"doc()doc";
-
-static const char *mkd_doc_operations_research_StateMarker_rev_object_array_memory_index = R"doc()doc";
 
 static const char *mkd_doc_operations_research_StateMarker_rev_object_memory_index = R"doc()doc";
 
@@ -7873,8 +7595,6 @@ static const char *mkd_doc_operations_research_SubDagComputer_sorted_arcs = R"do
 static const char *mkd_doc_operations_research_SymmetryBreaker = R"doc()doc";
 
 static const char *mkd_doc_operations_research_Trail = R"doc()doc";
-
-static const char *mkd_doc_operations_research_Trail_2 = R"doc()doc";
 
 static const char *mkd_doc_operations_research_TrailMarkerType =
 R"doc(This enum is used internally in private methods Solver::PushState and

@@ -26,8 +26,6 @@
 
 namespace operations_research {
 
-void LinkVarExpr(Solver* s, IntExpr* expr, IntVar* var);
-
 class BaseIntExprElement : public BaseIntExpr {
  public:
   BaseIntExprElement(Solver* s, IntVar* e);

@@ -38,7 +38,6 @@ class OR_ROUTING_DLL ModelVisitor : public BaseObject {
  public:
   /// Constraint and Expression types.
   static const char kAbs[];
-  static const char kAbsEqual[];
   static const char kAllDifferent[];
   static const char kAllowedAssignments[];
   static const char kAtMost[];
@@ -47,7 +46,6 @@ class OR_ROUTING_DLL ModelVisitor : public BaseObject {
   static const char kConditionalExpr[];
   static const char kCircuit[];
   static const char kConvexPiecewise[];
-  static const char kCountEqual[];
   static const char kCover[];
   static const char kCumulative[];
   static const char kDeviation[];
@@ -62,19 +60,14 @@ class OR_ROUTING_DLL ModelVisitor : public BaseObject {
   static const char kEndExpr[];
   static const char kEquality[];
   static const char kFalseConstraint[];
-  static const char kGlobalCardinality[];
-  static const char kGreater[];
   static const char kGreaterOrEqual[];
-  static const char kIntegerVariable[];
   static const char kIntervalBinaryRelation[];
   static const char kIntervalDisjunction[];
   static const char kIntervalUnaryRelation[];
-  static const char kIntervalVariable[];
   static const char kInversePermutation[];
   static const char kIsBetween[];
   static const char kIsDifferent[];
   static const char kIsEqual[];
-  static const char kIsGreater[];
   static const char kIsGreaterOrEqual[];
   static const char kIsLess[];
   static const char kIsLessOrEqual[];
@@ -89,7 +82,6 @@ class OR_ROUTING_DLL ModelVisitor : public BaseObject {
   static const char kMember[];
   static const char kMin[];
   static const char kMinEqual[];
-  static const char kModulo[];
   static const char kNoCycle[];
   static const char kNonEqual[];
   static const char kNotBetween[];
@@ -99,15 +91,12 @@ class OR_ROUTING_DLL ModelVisitor : public BaseObject {
   static const char kPack[];
   static const char kPathCumul[];
   static const char kDelayedPathCumul[];
-  static const char kPerformedExpr[];
   static const char kPower[];
   static const char kProduct[];
   static const char kScalProd[];
   static const char kScalProdEqual[];
-  static const char kScalProdGreaterOrEqual[];
   static const char kScalProdLessOrEqual[];
   static const char kSemiContinuous[];
-  static const char kSequenceVariable[];
   static const char kSortingConstraint[];
   static const char kSquare[];
   static const char kStartExpr[];
@@ -137,7 +126,6 @@ class OR_ROUTING_DLL ModelVisitor : public BaseObject {
 
   /// argument names:
   static const char kActiveArgument[];
-  static const char kAssumePathsArgument[];
   static const char kBranchesLimitArgument[];
   static const char kCapacityArgument[];
   static const char kCardsArgument[];
@@ -146,19 +134,14 @@ class OR_ROUTING_DLL ModelVisitor : public BaseObject {
   static const char kCumulativeArgument[];
   static const char kCumulsArgument[];
   static const char kDemandsArgument[];
-  static const char kDurationMaxArgument[];
-  static const char kDurationMinArgument[];
   static const char kEarlyCostArgument[];
   static const char kEarlyDateArgument[];
-  static const char kEndMaxArgument[];
-  static const char kEndMinArgument[];
   static const char kEndsArgument[];
   static const char kExpressionArgument[];
   static const char kFailuresLimitArgument[];
   static const char kFinalStatesArgument[];
   static const char kFixedChargeArgument[];
   static const char kIndex2Argument[];
-  static const char kIndex3Argument[];
   static const char kIndexArgument[];
   static const char kInitialState[];
   static const char kIntervalArgument[];
@@ -167,11 +150,8 @@ class OR_ROUTING_DLL ModelVisitor : public BaseObject {
   static const char kLateDateArgument[];
   static const char kLeftArgument[];
   static const char kMaxArgument[];
-  static const char kMaximizeArgument[];
   static const char kMinArgument[];
-  static const char kModuloArgument[];
   static const char kNextsArgument[];
-  static const char kOptionalArgument[];
   static const char kPartialArgument[];
   static const char kPositionXArgument[];
   static const char kPositionYArgument[];
@@ -185,8 +165,6 @@ class OR_ROUTING_DLL ModelVisitor : public BaseObject {
   static const char kSizeYArgument[];
   static const char kSmartTimeCheckArgument[];
   static const char kSolutionLimitArgument[];
-  static const char kStartMaxArgument[];
-  static const char kStartMinArgument[];
   static const char kStartsArgument[];
   static const char kStepArgument[];
   static const char kTargetArgument[];
@@ -284,10 +262,6 @@ class OR_ROUTING_DLL ModelVisitor : public BaseObject {
 #ifndef SWIG
 class ArgumentHolder {
  public:
-  /// Type of the argument.
-  const std::string& TypeName() const;
-  void SetTypeName(const std::string& type_name);
-
   /// Setters.
   void SetIntegerArgument(const std::string& arg_name, int64_t value);
   void SetIntegerArrayArgument(const std::string& arg_name,
@@ -309,12 +283,8 @@ class ArgumentHolder {
   bool HasIntegerVariableArrayArgument(const std::string& arg_name) const;
 
   /// Getters.
-  int64_t FindIntegerArgumentWithDefault(const std::string& arg_name,
-                                         int64_t def) const;
   int64_t FindIntegerArgumentOrDie(const std::string& arg_name) const;
   const std::vector<int64_t>& FindIntegerArrayArgumentOrDie(
-      const std::string& arg_name) const;
-  const IntTupleSet& FindIntegerMatrixArgumentOrDie(
       const std::string& arg_name) const;
 
   IntExpr* FindIntegerExpressionArgumentOrDie(
@@ -323,7 +293,6 @@ class ArgumentHolder {
       const std::string& arg_name) const;
 
  private:
-  std::string type_name_;
   absl::flat_hash_map<std::string, int64_t> integer_argument_;
   absl::flat_hash_map<std::string, std::vector<int64_t>>
       integer_array_argument_;

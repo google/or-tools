@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "absl/log/check.h"
+#include "ortools/base/file.h"
 #include "ortools/base/safe_hash_map.h"
 #include "ortools/constraint_solver/constraint_solver.h"
 

@@ -64,10 +64,7 @@ static_assert(alignof(addrval<double>) == 1 &&
 
 }  // namespace internal
 
-class Constraint;
-class IntExpr;
 class IntVar;
-class ModelCache;
 class Solver;
 struct StateInfo;
 struct StateMarker;
@@ -150,17 +147,11 @@ struct StateMarker {
   int rev_int_index;
   int rev_int64_index;
   int rev_uint64_index;
-  int rev_double_index;
   int rev_ptr_index;
   int rev_boolvar_list_index;
   int rev_bools_index;
-  int rev_int_memory_index;
-  int rev_int64_memory_index;
-  int rev_double_memory_index;
   int rev_object_memory_index;
-  int rev_object_array_memory_index;
   int rev_memory_index;
-  int rev_memory_array_index;
   StateInfo info;
 };
 
@@ -221,17 +212,6 @@ class ReversibleEngine {
     return reinterpret_cast<T*>(SafeRevAlloc(object));
   }
 
-  /// Like RevAlloc() above, but for an array of objects: the array
-  /// must have been allocated with the new[] operator. The entire array
-  /// will be deleted when backtracking out of the current state.
-  ///
-  /// This method is valid for arrays of int, int64_t, uint64_t, bool,
-  /// BaseObject*, IntVar*, IntExpr*, and Constraint*.
-  template <typename T>
-  T* RevAllocArray(T* object) {
-    return reinterpret_cast<T*>(SafeRevAllocArray(object));
-  }
-
   /// All-in-one SaveAndSetValue.
   template <class T>
   void SaveAndSetValue(T* adr, T val) {
@@ -274,23 +254,11 @@ class ReversibleEngine {
   void InternalSaveValue(int* valptr);
   void InternalSaveValue(int64_t* valptr);
   void InternalSaveValue(uint64_t* valptr);
-  void InternalSaveValue(double* valptr);
   void InternalSaveValue(bool* valptr);
   void InternalSaveValue(void** valptr);
-  void InternalSaveValue(int64_t** valptr) {
-    InternalSaveValue(reinterpret_cast<void**>(valptr));
-  }
 
   BaseObject* SafeRevAlloc(BaseObject* ptr);
 
-  int* SafeRevAllocArray(int* ptr);
-  int64_t* SafeRevAllocArray(int64_t* ptr);
-  uint64_t* SafeRevAllocArray(uint64_t* ptr);
-  double* SafeRevAllocArray(double* ptr);
-  BaseObject** SafeRevAllocArray(BaseObject** ptr);
-  IntVar** SafeRevAllocArray(IntVar** ptr);
-  IntExpr** SafeRevAllocArray(IntExpr** ptr);
-  Constraint** SafeRevAllocArray(Constraint** ptr);
   /// UnsafeRevAlloc is used internally for cells in SimpleRevFIFO
   /// and other structures like this.
   void* UnsafeRevAllocAux(void* ptr);
@@ -298,12 +266,6 @@ class ReversibleEngine {
   T* UnsafeRevAlloc(T* ptr) {
     return reinterpret_cast<T*>(
         UnsafeRevAllocAux(reinterpret_cast<void*>(ptr)));
-  }
-  void** UnsafeRevAllocArrayAux(void** ptr);
-  template <class T>
-  T** UnsafeRevAllocArray(T** ptr) {
-    return reinterpret_cast<T**>(
-        UnsafeRevAllocArrayAux(reinterpret_cast<void**>(ptr)));
   }
 
   uint64_t stamp_ = 1;

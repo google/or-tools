@@ -39,7 +39,6 @@ namespace operations_research {
 // Tags for constraints, arguments, extensions.
 
 const char ModelVisitor::kAbs[] = "Abs";
-const char ModelVisitor::kAbsEqual[] = "AbsEqual";
 const char ModelVisitor::kAllDifferent[] = "AllDifferent";
 const char ModelVisitor::kAllowedAssignments[] = "AllowedAssignments";
 const char ModelVisitor::kAtMost[] = "AtMost";
@@ -47,7 +46,6 @@ const char ModelVisitor::kBetween[] = "Between";
 const char ModelVisitor::kConditionalExpr[] = "ConditionalExpr";
 const char ModelVisitor::kCircuit[] = "Circuit";
 const char ModelVisitor::kConvexPiecewise[] = "ConvexPiecewise";
-const char ModelVisitor::kCountEqual[] = "CountEqual";
 const char ModelVisitor::kCover[] = "Cover";
 const char ModelVisitor::kCumulative[] = "Cumulative";
 const char ModelVisitor::kDeviation[] = "Deviation";
@@ -62,20 +60,15 @@ const char ModelVisitor::kElementEqual[] = "ElementEqual";
 const char ModelVisitor::kEndExpr[] = "EndExpression";
 const char ModelVisitor::kEquality[] = "Equal";
 const char ModelVisitor::kFalseConstraint[] = "FalseConstraint";
-const char ModelVisitor::kGlobalCardinality[] = "GlobalCardinality";
-const char ModelVisitor::kGreater[] = "Greater";
 const char ModelVisitor::kGreaterOrEqual[] = "GreaterOrEqual";
 const char ModelVisitor::kIndexOf[] = "IndexOf";
-const char ModelVisitor::kIntegerVariable[] = "IntegerVariable";
 const char ModelVisitor::kIntervalBinaryRelation[] = "IntervalBinaryRelation";
 const char ModelVisitor::kIntervalDisjunction[] = "IntervalDisjunction";
 const char ModelVisitor::kIntervalUnaryRelation[] = "IntervalUnaryRelation";
-const char ModelVisitor::kIntervalVariable[] = "IntervalVariable";
 const char ModelVisitor::kInversePermutation[] = "InversePermutation";
 const char ModelVisitor::kIsBetween[] = "IsBetween;";
 const char ModelVisitor::kIsDifferent[] = "IsDifferent";
 const char ModelVisitor::kIsEqual[] = "IsEqual";
-const char ModelVisitor::kIsGreater[] = "IsGreater";
 const char ModelVisitor::kIsGreaterOrEqual[] = "IsGreaterOrEqual";
 const char ModelVisitor::kIsLess[] = "IsLess";
 const char ModelVisitor::kIsLessOrEqual[] = "IsLessOrEqual";
@@ -90,7 +83,6 @@ const char ModelVisitor::kMaxEqual[] = "MaxEqual";
 const char ModelVisitor::kMember[] = "Member";
 const char ModelVisitor::kMin[] = "Min";
 const char ModelVisitor::kMinEqual[] = "MinEqual";
-const char ModelVisitor::kModulo[] = "Modulo";
 const char ModelVisitor::kNoCycle[] = "NoCycle";
 const char ModelVisitor::kNonEqual[] = "NonEqual";
 const char ModelVisitor::kNotBetween[] = "NotBetween";
@@ -100,16 +92,12 @@ const char ModelVisitor::kOpposite[] = "Opposite";
 const char ModelVisitor::kPack[] = "Pack";
 const char ModelVisitor::kPathCumul[] = "PathCumul";
 const char ModelVisitor::kDelayedPathCumul[] = "DelayedPathCumul";
-const char ModelVisitor::kPerformedExpr[] = "PerformedExpression";
 const char ModelVisitor::kPower[] = "Power";
 const char ModelVisitor::kProduct[] = "Product";
 const char ModelVisitor::kScalProd[] = "ScalarProduct";
 const char ModelVisitor::kScalProdEqual[] = "ScalarProductEqual";
-const char ModelVisitor::kScalProdGreaterOrEqual[] =
-    "ScalarProductGreaterOrEqual";
 const char ModelVisitor::kScalProdLessOrEqual[] = "ScalarProductLessOrEqual";
 const char ModelVisitor::kSemiContinuous[] = "SemiContinuous";
-const char ModelVisitor::kSequenceVariable[] = "SequenceVariable";
 const char ModelVisitor::kSortingConstraint[] = "SortingConstraint";
 const char ModelVisitor::kSquare[] = "Square";
 const char ModelVisitor::kStartExpr[] = "StartExpression";
@@ -139,7 +127,6 @@ const char ModelVisitor::kWeightedSumOfAssignedEqualVariableExtension[] =
     "WeightedSumOfAssignedEqualVariable";
 
 const char ModelVisitor::kActiveArgument[] = "active";
-const char ModelVisitor::kAssumePathsArgument[] = "assume_paths";
 const char ModelVisitor::kBranchesLimitArgument[] = "branches_limit";
 const char ModelVisitor::kCapacityArgument[] = "capacity";
 const char ModelVisitor::kCardsArgument[] = "cardinalities";
@@ -148,19 +135,14 @@ const char ModelVisitor::kCountArgument[] = "count";
 const char ModelVisitor::kCumulativeArgument[] = "cumulative";
 const char ModelVisitor::kCumulsArgument[] = "cumuls";
 const char ModelVisitor::kDemandsArgument[] = "demands";
-const char ModelVisitor::kDurationMinArgument[] = "duration_min";
-const char ModelVisitor::kDurationMaxArgument[] = "duration_max";
 const char ModelVisitor::kEarlyCostArgument[] = "early_cost";
 const char ModelVisitor::kEarlyDateArgument[] = "early_date";
-const char ModelVisitor::kEndMinArgument[] = "end_min";
-const char ModelVisitor::kEndMaxArgument[] = "end_max";
 const char ModelVisitor::kEndsArgument[] = "ends";
 const char ModelVisitor::kExpressionArgument[] = "expression";
 const char ModelVisitor::kFailuresLimitArgument[] = "failures_limit";
 const char ModelVisitor::kFinalStatesArgument[] = "final_states";
 const char ModelVisitor::kFixedChargeArgument[] = "fixed_charge";
 const char ModelVisitor::kIndex2Argument[] = "index2";
-const char ModelVisitor::kIndex3Argument[] = "index3";
 const char ModelVisitor::kIndexArgument[] = "index";
 const char ModelVisitor::kInitialState[] = "initial_state";
 const char ModelVisitor::kIntervalArgument[] = "interval";
@@ -169,11 +151,8 @@ const char ModelVisitor::kLateCostArgument[] = "late_cost";
 const char ModelVisitor::kLateDateArgument[] = "late_date";
 const char ModelVisitor::kLeftArgument[] = "left";
 const char ModelVisitor::kMaxArgument[] = "max_value";
-const char ModelVisitor::kMaximizeArgument[] = "maximize";
 const char ModelVisitor::kMinArgument[] = "min_value";
-const char ModelVisitor::kModuloArgument[] = "modulo";
 const char ModelVisitor::kNextsArgument[] = "nexts";
-const char ModelVisitor::kOptionalArgument[] = "optional";
 const char ModelVisitor::kPartialArgument[] = "partial";
 const char ModelVisitor::kPositionXArgument[] = "position_x";
 const char ModelVisitor::kPositionYArgument[] = "position_y";
@@ -187,8 +166,6 @@ const char ModelVisitor::kSizeArgument[] = "size";
 const char ModelVisitor::kSizeXArgument[] = "size_x";
 const char ModelVisitor::kSizeYArgument[] = "size_y";
 const char ModelVisitor::kSolutionLimitArgument[] = "solutions_limit";
-const char ModelVisitor::kStartMinArgument[] = "start_min";
-const char ModelVisitor::kStartMaxArgument[] = "start_max";
 const char ModelVisitor::kStartsArgument[] = "starts";
 const char ModelVisitor::kStepArgument[] = "step";
 const char ModelVisitor::kTargetArgument[] = "target_variable";
@@ -365,12 +342,6 @@ void ModelVisitor::VisitInt64ToInt64AsArray(const Solver::IndexEvaluator1& eval,
 
 // ---------- ArgumentHolder ----------
 
-const std::string& ArgumentHolder::TypeName() const { return type_name_; }
-
-void ArgumentHolder::SetTypeName(const std::string& type_name) {
-  type_name_ = type_name;
-}
-
 void ArgumentHolder::SetIntegerArgument(const std::string& arg_name,
                                         int64_t value) {
   integer_argument_[arg_name] = value;
@@ -426,11 +397,6 @@ bool ArgumentHolder::HasIntegerVariableArrayArgument(
   return integer_variable_array_argument_.contains(arg_name);
 }
 
-int64_t ArgumentHolder::FindIntegerArgumentWithDefault(
-    const std::string& arg_name, int64_t def) const {
-  return gtl::FindWithDefault(integer_argument_, arg_name, def);
-}
-
 int64_t ArgumentHolder::FindIntegerArgumentOrDie(
     const std::string& arg_name) const {
   return gtl::FindOrDie(integer_argument_, arg_name);
@@ -450,11 +416,6 @@ const std::vector<IntVar*>&
 ArgumentHolder::FindIntegerVariableArrayArgumentOrDie(
     const std::string& arg_name) const {
   return gtl::FindOrDie(integer_variable_array_argument_, arg_name);
-}
-
-const IntTupleSet& ArgumentHolder::FindIntegerMatrixArgumentOrDie(
-    const std::string& arg_name) const {
-  return gtl::FindOrDie(matrix_argument_, arg_name);
 }
 
 // ---------- ModelParser ---------
@@ -739,17 +700,6 @@ class PrintModelVisitor : public ModelVisitor {
     Decrease();
   }
 
-  virtual void VisitIntervalArgumentArray(
-      const std::string& arg_name, const std::vector<IntervalVar*>& arguments) {
-    LOG(INFO) << Spaces() << arg_name << ": [";
-    Increase();
-    for (int i = 0; i < arguments.size(); ++i) {
-      arguments[i]->Accept(this);
-    }
-    Decrease();
-    LOG(INFO) << Spaces() << "]";
-  }
-
   // Visit sequence argument.
   void VisitSequenceArgument(const std::string& arg_name,
                              SequenceVar* argument) override {
@@ -757,17 +707,6 @@ class PrintModelVisitor : public ModelVisitor {
     Increase();
     argument->Accept(this);
     Decrease();
-  }
-
-  virtual void VisitSequenceArgumentArray(
-      const std::string& arg_name, const std::vector<SequenceVar*>& arguments) {
-    LOG(INFO) << Spaces() << arg_name << ": [";
-    Increase();
-    for (int i = 0; i < arguments.size(); ++i) {
-      arguments[i]->Accept(this);
-    }
-    Decrease();
-    LOG(INFO) << Spaces() << "]";
   }
 
   std::string DebugString() const override { return "PrintModelVisitor"; }
@@ -978,100 +917,6 @@ class ModelStatisticsVisitor : public ModelVisitor {
   int num_extensions_;
   absl::flat_hash_set<const BaseObject*> already_visited_;
 };
-
-// ---------- Variable Degree Visitor ---------
-
-class VariableDegreeVisitor : public ModelVisitor {
- public:
-  explicit VariableDegreeVisitor(absl::flat_hash_map<const IntVar*, int>* map)
-      : map_(map) {}
-
-  ~VariableDegreeVisitor() override {}
-
-  // Begin/End visit element.
-  void VisitIntegerVariable(const IntVar* variable,
-                            IntExpr* delegate) override {
-    IntVar* const var = const_cast<IntVar*>(variable);
-    if (map_->contains(var)) {
-      (*map_)[var]++;
-    }
-    if (delegate) {
-      VisitSubArgument(delegate);
-    }
-  }
-
-  void VisitIntegerVariable(const IntVar* variable, const std::string&, int64_t,
-                            IntVar* delegate) override {
-    IntVar* const var = const_cast<IntVar*>(variable);
-    if (map_->contains(var)) {
-      (*map_)[var]++;
-    }
-    VisitSubArgument(delegate);
-  }
-
-  void VisitIntervalVariable(const IntervalVar*, const std::string&, int64_t,
-                             IntervalVar* delegate) override {
-    if (delegate) {
-      VisitSubArgument(delegate);
-    }
-  }
-
-  void VisitSequenceVariable(const SequenceVar* sequence) override {
-    for (int i = 0; i < sequence->size(); ++i) {
-      VisitSubArgument(sequence->Interval(i));
-    }
-  }
-
-  // Visit integer expression argument.
-  void VisitIntegerExpressionArgument(const std::string&,
-                                      IntExpr* argument) override {
-    VisitSubArgument(argument);
-  }
-
-  void VisitIntegerVariableArrayArgument(
-      const std::string&, const std::vector<IntVar*>& arguments) override {
-    for (int i = 0; i < arguments.size(); ++i) {
-      VisitSubArgument(arguments[i]);
-    }
-  }
-
-  // Visit interval argument.
-  void VisitIntervalArgument(const std::string&,
-                             IntervalVar* argument) override {
-    VisitSubArgument(argument);
-  }
-
-  void VisitIntervalArrayArgument(
-      const std::string&, const std::vector<IntervalVar*>& arguments) override {
-    for (int i = 0; i < arguments.size(); ++i) {
-      VisitSubArgument(arguments[i]);
-    }
-  }
-
-  // Visit sequence argument.
-  void VisitSequenceArgument(const std::string&,
-                             SequenceVar* argument) override {
-    VisitSubArgument(argument);
-  }
-
-  void VisitSequenceArrayArgument(
-      const std::string&, const std::vector<SequenceVar*>& arguments) override {
-    for (int i = 0; i < arguments.size(); ++i) {
-      VisitSubArgument(arguments[i]);
-    }
-  }
-
-  std::string DebugString() const override { return "VariableDegreeVisitor"; }
-
- private:
-  // T should derive from BaseObject
-  template <typename T>
-  void VisitSubArgument(T* object) {
-    object->Accept(this);
-  }
-
-  absl::flat_hash_map<const IntVar*, int>* const map_;
-};
 }  // namespace
 
 ModelVisitor* Solver::MakePrintModelVisitor() {
@@ -1080,11 +925,6 @@ ModelVisitor* Solver::MakePrintModelVisitor() {
 
 ModelVisitor* Solver::MakeStatisticsModelVisitor() {
   return RevAlloc(new ModelStatisticsVisitor);
-}
-
-ModelVisitor* Solver::MakeVariableDegreeVisitor(
-    absl::flat_hash_map<const IntVar*, int>* map) {
-  return RevAlloc(new VariableDegreeVisitor(map));
 }
 
 }  // namespace operations_research

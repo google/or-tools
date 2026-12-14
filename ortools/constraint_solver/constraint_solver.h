@@ -111,12 +111,9 @@ OR_ROUTING_DLL ABSL_DECLARE_FLAG(int64_t, cp_random_seed);
 OR_ROUTING_DLL ABSL_DECLARE_FLAG(bool, cp_disable_solve);
 #endif  // SWIG
 
-class File;
-
 namespace operations_research {
 
 class Assignment;
-class AssignmentProto;
 class CastConstraint;
 class ClockTimer;
 class Constraint;
@@ -124,15 +121,12 @@ class Decision;
 class DecisionBuilder;
 class DecisionVisitor;
 class Demon;
-class Dimension;
 class DisjunctiveConstraint;
 class ImprovementSearchLimit;
 class IntExpr;
 class IntVar;
-class IntVarAssignment;
 class IntVarLocalSearchFilter;
 class IntervalVar;
-class IntervalVarAssignment;
 class LocalSearch;
 class LocalSearchFilter;
 class LocalSearchFilterManager;
@@ -140,6 +134,7 @@ class LocalSearchMonitor;
 class LocalSearchOperator;
 class LocalSearchPhaseParameters;
 class LocalSearchProfiler;
+class ModelCache;
 class ModelVisitor;
 class ObjectiveMonitor;
 class BaseObjectiveMonitor;
@@ -151,25 +146,20 @@ class PropagationMonitor;
 class Queue;
 class RegularLimit;
 class RegularLimitParameters;
-class RevBitMatrix;
 class Search;
 class SearchLimit;
 class SearchMonitor;
 class SequenceVar;
-class SequenceVarAssignment;
 class SolutionCollector;
 class SolutionPool;
 class SymmetryBreaker;
 struct StateInfo;
-struct Trail;
 template <class T>
 class SimpleRevFIFO;
 template <typename F>
 class LightIntFunctionElementCt;
 template <typename F>
 class LightIntIntFunctionElementCt;
-template <typename F>
-class LightIntIntIntFunctionElementCt;
 
 inline int64_t CpRandomSeed() {
   return absl::GetFlag(FLAGS_cp_random_seed) == -1
@@ -1082,9 +1072,6 @@ class Solver : public ReversibleEngine {
   /// having bounds vmin and vmax and having no names.
   void MakeIntVarArray(int var_count, int64_t vmin, int64_t vmax,
                        std::vector<IntVar*>* vars);
-  /// Same but allocates an array and returns it.
-  IntVar** MakeIntVarArray(int var_count, int64_t vmin, int64_t vmax,
-                           const std::string& name);
 
   /// This method will append the vector vars with 'var_count' boolean
   /// variables having name "name<i>" where <i> is the index of the
@@ -1094,8 +1081,6 @@ class Solver : public ReversibleEngine {
   /// This method will append the vector vars with 'var_count' boolean
   /// variables having no names.
   void MakeBoolVarArray(int var_count, std::vector<IntVar*>* vars);
-  /// Same but allocates an array and returns it.
-  IntVar** MakeBoolVarArray(int var_count, const std::string& name);
 
   // ----- Integer Expressions -----
 
@@ -1191,14 +1176,6 @@ class Solver : public ReversibleEngine {
   Constraint* MakeLightElement(F values, IntVar* var, IntVar* index1,
                                IntVar* index2,
                                std::function<bool()> deep_serialize = nullptr);
-
-  /// Light three-dimension function-based element constraint ensuring
-  /// var == values(index1, index2, index3).
-  /// The constraint does not perform bound reduction of the resulting variable
-  /// until the index variables are bound.
-  template <typename F>
-  Constraint* MakeLightElement(F values, IntVar* var, IntVar* index1,
-                               IntVar* index2, IntVar* index3);
 
   /// Returns the expression expr such that vars[expr] == value.
   /// It assumes that vars are all different.
@@ -1882,28 +1859,6 @@ class Solver : public ReversibleEngine {
       const std::vector<IntVar*>& start_variables,
       absl::Span<const int64_t> durations, absl::string_view name,
       std::vector<IntervalVar*>* array);
-  /// This method fills the vector with interval variables built with
-  /// the corresponding start variables.
-  void MakeFixedDurationIntervalVarArray(
-      const std::vector<IntVar*>& start_variables,
-      absl::Span<const int> durations, absl::string_view name,
-      std::vector<IntervalVar*>* array);
-
-  /// This method fills the vector with interval variables built with
-  /// the corresponding start and performed variables.
-  void MakeFixedDurationIntervalVarArray(
-      const std::vector<IntVar*>& start_variables,
-      absl::Span<const int64_t> durations,
-      const std::vector<IntVar*>& performed_variables, absl::string_view name,
-      std::vector<IntervalVar*>* array);
-
-  /// This method fills the vector with interval variables built with
-  /// the corresponding start and performed variables.
-  void MakeFixedDurationIntervalVarArray(
-      const std::vector<IntVar*>& start_variables,
-      absl::Span<const int> durations,
-      const std::vector<IntVar*>& performed_variables, absl::string_view name,
-      std::vector<IntervalVar*>* array);
 
   /// Creates a fixed and performed interval.
   IntervalVar* MakeFixedInterval(int64_t start, int64_t duration,
@@ -1915,14 +1870,6 @@ class Solver : public ReversibleEngine {
                                int64_t duration_min, int64_t duration_max,
                                int64_t end_min, int64_t end_max, bool optional,
                                const std::string& name);
-
-  /// This method fills the vector with 'count' interval var built with
-  /// the corresponding parameters.
-  void MakeIntervalVarArray(int count, int64_t start_min, int64_t start_max,
-                            int64_t duration_min, int64_t duration_max,
-                            int64_t end_min, int64_t end_max, bool optional,
-                            absl::string_view name,
-                            std::vector<IntervalVar*>* array);
 
   /// Creates an interval var that is the mirror image of the given one, that
   /// is, the interval var obtained by reversing the axis.
@@ -2438,11 +2385,6 @@ class Solver : public ReversibleEngine {
   ModelVisitor* MakePrintModelVisitor();
   /// Displays some nice statistics on the model.
   ModelVisitor* MakeStatisticsModelVisitor();
-#if !defined(SWIG)
-  /// Compute the number of constraints a variable is attached to.
-  ModelVisitor* MakeVariableDegreeVisitor(
-      absl::flat_hash_map<const IntVar*, int>* map);
-#endif  // !defined(SWIG)
 
   /// Symmetry Breaking.
   SearchMonitor* MakeSymmetryManager(
@@ -3060,7 +3002,6 @@ class Solver : public ReversibleEngine {
   void ProcessConstraints();
   bool BacktrackOneLevel(Decision** fail_decision);
   void JumpToSentinelWhenNested();
-  void JumpToSentinel();
   void FreezeQueue();
   void EnqueueVar(Demon* d);
   void EnqueueDelayedDemon(Demon* d);
@@ -4340,10 +4281,8 @@ class SearchLimit : public SearchMonitor {
 /// number of failures in the search tree
 class RegularLimit : public SearchLimit {
  public:
-  // TODO(user): Remove the unused smart_time_check parameter.
   RegularLimit(Solver* s, absl::Duration time, int64_t branches,
-               int64_t failures, int64_t solutions, bool smart_time_check,
-               bool cumulative);
+               int64_t failures, int64_t solutions, bool cumulative);
   ~RegularLimit() override;
   void Copy(const SearchLimit* limit) override;
   SearchLimit* MakeClone() const override;
@@ -4386,8 +4325,6 @@ class RegularLimit : public SearchLimit {
   // Absolute deadline for this limit, in nanoseconds on the same epoch as
   // absl::GetCurrentTimeNanos(). Equals kint64max when the limit is infinite.
   int64_t time_limit_ns_;
-  // TODO(user): Remove the unused smart_time_check_ member.
-  bool smart_time_check_;
   int64_t branches_;
   int64_t branches_offset_;
   int64_t failures_;
@@ -4476,13 +4413,6 @@ class OR_ROUTING_DLL DisjunctiveConstraint : public Constraint {
     DCHECK(transition_time_);
     return transition_time_(before_index, after_index);
   }
-
-#if !defined(SWIG)
-  virtual const std::vector<IntVar*>& nexts() const = 0;
-  virtual const std::vector<IntVar*>& actives() const = 0;
-  virtual const std::vector<IntVar*>& time_cumuls() const = 0;
-  virtual const std::vector<IntVar*>& time_slacks() const = 0;
-#endif  // !defined(SWIG)
 
  protected:
   const std::vector<IntervalVar*> intervals_;
@@ -4692,49 +4622,6 @@ Demon* MakeConstraintDemon2(Solver* s, T* ct, void (T::*method)(P, Q),
   return s->RevAlloc(
       new CallMethod2<T, P, Q>(ct, method, name, param1, param2));
 }
-/// Demon proxy to a method on the constraint with three arguments.
-template <class T, class P, class Q, class R>
-class CallMethod3 : public Demon {
- public:
-  CallMethod3(T* ct, void (T::*method)(P, Q, R), const std::string& name,
-              P param1, Q param2, R param3)
-      : constraint_(ct),
-        method_(method),
-        name_(name),
-        param1_(param1),
-        param2_(param2),
-        param3_(param3) {}
-
-  ~CallMethod3() override = default;
-
-  void Run(Solver*) override {
-    (constraint_->*method_)(param1_, param2_, param3_);
-  }
-
-  std::string DebugString() const override {
-    return absl::StrCat(absl::StrCat("CallMethod_", name_),
-                        absl::StrCat("(", constraint_->DebugString()),
-                        absl::StrCat(", ", ParameterDebugString(param1_)),
-                        absl::StrCat(", ", ParameterDebugString(param2_)),
-                        absl::StrCat(", ", ParameterDebugString(param3_), ")"));
-  }
-
- private:
-  T* constraint_;
-  void (T::*method_)(P, Q, R);
-  const std::string name_;
-  P param1_;
-  Q param2_;
-  R param3_;
-};
-
-template <class T, class P, class Q, class R>
-Demon* MakeConstraintDemon3(Solver* s, T* ct, void (T::*method)(P, Q, R),
-                            const std::string& name, P param1, Q param2,
-                            R param3) {
-  return s->RevAlloc(
-      new CallMethod3<T, P, Q, R>(ct, method, name, param1, param2, param3));
-}
 /// @}
 
 /// @{
@@ -4807,49 +4694,6 @@ template <class T, class P>
 Demon* MakeDelayedConstraintDemon1(Solver* s, T* ct, void (T::*method)(P),
                                    const std::string& name, P param1) {
   return s->RevAlloc(new DelayedCallMethod1<T, P>(ct, method, name, param1));
-}
-
-/// Low-priority demon proxy to a method on the constraint with two arguments.
-template <class T, class P, class Q>
-class DelayedCallMethod2 : public Demon {
- public:
-  DelayedCallMethod2(T* ct, void (T::*method)(P, Q), const std::string& name,
-                     P param1, Q param2)
-      : constraint_(ct),
-        method_(method),
-        name_(name),
-        param1_(param1),
-        param2_(param2) {}
-
-  ~DelayedCallMethod2() override = default;
-
-  void Run(Solver*) override { (constraint_->*method_)(param1_, param2_); }
-
-  Solver::DemonPriority priority() const override {
-    return Solver::DELAYED_PRIORITY;
-  }
-
-  std::string DebugString() const override {
-    return absl::StrCat(absl::StrCat("DelayedCallMethod_", name_),
-                        absl::StrCat("(", constraint_->DebugString()),
-                        absl::StrCat(", ", ParameterDebugString(param1_)),
-                        absl::StrCat(", ", ParameterDebugString(param2_), ")"));
-  }
-
- private:
-  T* constraint_;
-  void (T::*method_)(P, Q);
-  const std::string name_;
-  P param1_;
-  Q param2_;
-};
-
-template <class T, class P, class Q>
-Demon* MakeDelayedConstraintDemon2(Solver* s, T* ct, void (T::*method)(P, Q),
-                                   const std::string& name, P param1,
-                                   Q param2) {
-  return s->RevAlloc(
-      new DelayedCallMethod2<T, P, Q>(ct, method, name, param1, param2));
 }
 /// @}
 
@@ -4974,61 +4818,6 @@ class LightIntIntFunctionElementCt : public Constraint {
   std::function<bool()> deep_serialize_;
 };
 
-// ----- LightIntIntIntFunctionElementCt -----
-
-template <typename F>
-class LightIntIntIntFunctionElementCt : public Constraint {
- public:
-  LightIntIntIntFunctionElementCt(Solver* solver, IntVar* var, IntVar* index1,
-                                  IntVar* index2, IntVar* index3, F values)
-      : Constraint(solver),
-        var_(var),
-        index1_(index1),
-        index2_(index2),
-        index3_(index3),
-        values_(std::move(values)) {}
-  ~LightIntIntIntFunctionElementCt() override = default;
-  void Post() override {
-    Demon* demon = MakeConstraintDemon0(
-        solver(), this, &LightIntIntIntFunctionElementCt::IndexBound,
-        "IndexBound");
-    index1_->WhenBound(demon);
-    index2_->WhenBound(demon);
-    index3_->WhenBound(demon);
-  }
-  void InitialPropagate() override { IndexBound(); }
-
-  std::string DebugString() const override {
-    return "LightIntIntFunctionElementCt";
-  }
-
-  void Accept(ModelVisitor* visitor) const override {
-    visitor->BeginVisitConstraint(ModelVisitor::kLightElementEqual, this);
-    visitor->VisitIntegerExpressionArgument(ModelVisitor::kTargetArgument,
-                                            var_);
-    visitor->VisitIntegerExpressionArgument(ModelVisitor::kIndexArgument,
-                                            index1_);
-    visitor->VisitIntegerExpressionArgument(ModelVisitor::kIndex2Argument,
-                                            index2_);
-    visitor->VisitIntegerExpressionArgument(ModelVisitor::kIndex3Argument,
-                                            index3_);
-    visitor->EndVisitConstraint(ModelVisitor::kLightElementEqual, this);
-  }
-
- private:
-  void IndexBound() {
-    if (index1_->Bound() && index2_->Bound() && index3_->Bound()) {
-      var_->SetValue(values_(index1_->Min(), index2_->Min(), index3_->Min()));
-    }
-  }
-
-  IntVar* const var_;
-  IntVar* const index1_;
-  IntVar* const index2_;
-  IntVar* const index3_;
-  F values_;
-};
-
 template <typename F>
 Constraint* Solver::MakeLightElement(F values, IntVar* var, IntVar* index,
                                      std::function<bool()> deep_serialize) {
@@ -5042,13 +4831,6 @@ Constraint* Solver::MakeLightElement(F values, IntVar* var, IntVar* index1,
                                      std::function<bool()> deep_serialize) {
   return RevAlloc(new LightIntIntFunctionElementCt<F>(
       this, var, index1, index2, std::move(values), std::move(deep_serialize)));
-}
-
-template <typename F>
-Constraint* Solver::MakeLightElement(F values, IntVar* var, IntVar* index1,
-                                     IntVar* index2, IntVar* index3) {
-  return RevAlloc(new LightIntIntIntFunctionElementCt<F>(
-      this, var, index1, index2, index3, std::move(values)));
 }
 }  // namespace operations_research
 

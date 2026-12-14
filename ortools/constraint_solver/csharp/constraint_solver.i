@@ -265,33 +265,18 @@ namespace operations_research {
 
 // ModelCache
 %unignore ModelCache;
-%unignore ModelCache::Clear;
 %unignore ModelCache::FindExprConstantExpression;
 %unignore ModelCache::FindExprExprConstantExpression;
-%unignore ModelCache::FindExprExprConstraint;
 %unignore ModelCache::FindExprExpression;
 %unignore ModelCache::FindExprExprExpression;
-%unignore ModelCache::FindVarArrayConstantArrayExpression;
 %unignore ModelCache::FindVarArrayConstantExpression;
 %unignore ModelCache::FindVarArrayExpression;
-%unignore ModelCache::FindVarConstantArrayExpression;
-%unignore ModelCache::FindVarConstantConstantConstraint;
-%unignore ModelCache::FindVarConstantConstantExpression;
-%unignore ModelCache::FindVarConstantConstraint;
-%unignore ModelCache::FindVoidConstraint;
 %unignore ModelCache::InsertExprConstantExpression;
 %unignore ModelCache::InsertExprExprConstantExpression;
-%unignore ModelCache::InsertExprExprConstraint;
 %unignore ModelCache::InsertExprExpression;
 %unignore ModelCache::InsertExprExprExpression;
-%unignore ModelCache::InsertVarArrayConstantArrayExpression;
 %unignore ModelCache::InsertVarArrayConstantExpression;
 %unignore ModelCache::InsertVarArrayExpression;
-%unignore ModelCache::InsertVarConstantArrayExpression;
-%unignore ModelCache::InsertVarConstantConstantConstraint;
-%unignore ModelCache::InsertVarConstantConstantExpression;
-%unignore ModelCache::InsertVarConstantConstraint;
-%unignore ModelCache::InsertVoidConstraint;
 
 // RevPartialSequence
 %unignore RevPartialSequence;
@@ -450,7 +435,6 @@ namespace operations_research {
 %ignore Solver::SearchContext;
 %ignore Solver::MakeSearchLog(SearchLogParameters parameters);
 %ignore Solver::MakeIntVarArray;
-%ignore Solver::MakeIntervalVarArray;
 %ignore Solver::MakeBoolVarArray;
 %ignore Solver::MakeFixedDurationIntervalVarArray;
 %ignore Solver::SetBranchSelector;

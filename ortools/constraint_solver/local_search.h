@@ -466,9 +466,6 @@ class NodeNeighborIterator {
     return (index >= outgoing_neighbors_.size()) ? -1
                                                  : outgoing_neighbors_[index];
   }
-  bool IsIncomingNeighbor() const {
-    return index_ < incoming_neighbors_.size();
-  }
   bool IsOutgoingNeighbor() const {
     return index_ >= incoming_neighbors_.size();
   }
@@ -736,8 +733,6 @@ class PathOperator : public IntVarLocalSearchOperator {
   int64_t EndNode(int i) const { return path_ends_[base_paths_[i]]; }
   /// Returns the vector of path start nodes.
   const std::vector<int64_t>& path_starts() const { return path_starts_; }
-  /// Returns the class of the path of the ith base node.
-  int PathClass(int i) const { return PathClassFromStartNode(StartNode(i)); }
   int PathClassFromStartNode(int64_t start_node) const {
     return iteration_parameters_.start_empty_path_class != nullptr
                ? iteration_parameters_.start_empty_path_class(start_node)
@@ -798,16 +793,6 @@ class PathOperator : public IntVarLocalSearchOperator {
   int64_t PrevNext(int64_t node) const {
     DCHECK(!IsPathEnd(node));
     return PrevValue(node);
-  }
-
-  int64_t OldPrev(int64_t node) const {
-    DCHECK(!IsPathStart(node));
-    return OldInverseValue(node);
-  }
-
-  int64_t OldPath(int64_t node) const {
-    if constexpr (ignore_path_vars) return 0LL;
-    return OldValue(PathIndex(node));
   }
 
   int CurrentNodePathStart(int64_t node) const {
@@ -997,9 +982,6 @@ class PathOperator : public IntVarLocalSearchOperator {
     return !IsPathEnd(node) && inactives_[node] != 0;
   }
 
-  /// Returns true if the operator needs to restart its initial position at each
-  /// call to Start()
-  virtual bool InitPosition() const { return false; }
   /// Reset the position of the operator to its position when Start() was last
   /// called; this can be used to let an operator iterate more than once over
   /// the paths.
@@ -1037,10 +1019,6 @@ class PathOperator : public IntVarLocalSearchOperator {
     return alternative_index >= 0
                ? active_in_alternative_set_[alternative_index]
                : -1;
-  }
-  /// Returns the active node in the alternative set of the given node.
-  int64_t GetActiveAlternativeNode(int node) const {
-    return GetActiveInAlternativeSet(alternative_index_[node]);
   }
   /// Returns the index of the alternative set of the sibling of node.
   int GetSiblingAlternativeIndex(int node) const {
@@ -1399,7 +1377,7 @@ class PathOperator : public IntVarLocalSearchOperator {
     // Inactive nodes must be detected before determining new path starts.
     InitializeInactives();
     InitializePathStarts();
-    if (first_start_ || InitPosition()) {
+    if (first_start_) {
       // Only do this once since the following starts will continue from the
       // preceding position
       for (int i = 0; i < iteration_parameters_.number_of_base_nodes; ++i) {

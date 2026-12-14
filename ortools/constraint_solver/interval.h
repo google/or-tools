@@ -663,7 +663,6 @@ class FixedDurationPerformedIntervalVar : public BaseIntervalVar {
   IntExpr* SafeEndExpr(int64_t unperformed_value) override;
 
  private:
-  void CheckOldPerformed();
   void Push() override;
 
   RangeVar start_;

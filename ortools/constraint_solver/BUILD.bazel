@@ -17,7 +17,6 @@ load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
 load("@protobuf//bazel:java_proto_library.bzl", "java_proto_library")
 load("@protobuf//bazel:proto_library.bzl", "proto_library")
 load("@protobuf//bazel:py_proto_library.bzl", "py_proto_library")
-load("@rules_python//python:py_library.bzl", "py_library")
 load("//bazel:or_cc_rules.bzl", "or_cc_binary", "or_cc_library", "or_cc_test")
 load("//tools/testing:bintest.bzl", "bintest")
 
@@ -88,12 +87,6 @@ java_proto_library(
 )
 
 py_proto_library(
-    name = "assignment_py_pb2",
-    visibility = ["//visibility:public"],
-    deps = [":assignment_proto"],
-)
-
-py_proto_library(
     name = "search_limit_py_pb2",
     visibility = ["//visibility:public"],
     deps = [":search_limit_proto"],
@@ -111,17 +104,6 @@ py_proto_library(
     deps = [":solver_parameters_proto"],
 )
 
-py_library(
-    name = "constraint_solver_py_pb2",
-    visibility = ["//visibility:public"],
-    deps = [
-        ":assignment_py_pb2",
-        ":search_limit_py_pb2",
-        ":search_stats_py_pb2",
-        ":solver_parameters_py_pb2",
-    ],
-)
-
 # ----- Constraint Programming core engine -----
 
 # This is the main library.
@@ -129,7 +111,7 @@ or_cc_library(
     name = "model_cache",
     srcs = ["model_cache.cc"],
     hdrs = ["model_cache.h"],
-    visibility = ["//visibility:public"],
+    visibility = ["//visibility:private"],
     deps = [
         "//ortools/base:safe_hash_map",
         "//ortools/base:stl_util",
@@ -324,7 +306,6 @@ or_cc_library(
         "//ortools/base:types",
         "//ortools/util:range_minimum_query",
         "//ortools/util:string_array",
-        "@abseil-cpp//absl/flags:flag",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:str_format",
@@ -526,7 +507,6 @@ or_cc_library(
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/random:distributions",
-        "@abseil-cpp//absl/strings:str_format",
     ],
 )
 
@@ -602,6 +582,7 @@ or_cc_library(
         ":table",  # buildcleaner: keep
         ":timetabling",  # buildcleaner: keep
         "//ortools/base:base_export",
+        "//ortools/base:file",
         "//ortools/base:log_severity",
         "//ortools/base:strong_int",
         "//ortools/base:strong_vector",
@@ -638,9 +619,7 @@ or_cc_library(
     deps = [
         ":core",
         "//ortools/base:gmock",
-        "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
-        "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/types:span",
     ],
 )

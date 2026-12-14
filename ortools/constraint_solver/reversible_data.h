@@ -193,8 +193,6 @@ class SimpleRevFIFO {
     return chunks_ ? &chunks_->data[pos_.Value()] : nullptr;
   }
 
-  T* MutableLast() { return chunks_ ? &chunks_->data[pos_.Value()] : nullptr; }
-
   /// Returns the last value in the FIFO.
   const T& LastValue() const {
     DCHECK(chunks_);
@@ -229,46 +227,17 @@ class RevIntSet {
       : elements_(std::make_unique_for_overwrite<T[]>(capacity)),
         num_elements_(0),
         capacity_(capacity),
-        position_(new int[capacity]),
-        delete_position_(true) {
+        position_(std::make_unique_for_overwrite<int[]>(capacity)) {
     for (int i = 0; i < capacity; ++i) {
       position_[i] = kNoInserted;
     }
   }
 
-  /// Capacity is the fixed size of the set (it cannot grow).
-  RevIntSet(int capacity, int* shared_positions, int shared_positions_size)
-      : elements_(std::make_unique_for_overwrite<T[]>(capacity)),
-        num_elements_(0),
-        capacity_(capacity),
-        position_(shared_positions),
-        delete_position_(false) {
-    for (int i = 0; i < shared_positions_size; ++i) {
-      position_[i] = kNoInserted;
-    }
-  }
-
-  ~RevIntSet() {
-    if (delete_position_) {
-      delete[] position_;
-    }
-  }
+  ~RevIntSet() = default;
 
   int Size() const { return num_elements_.Value(); }
 
   int Capacity() const { return capacity_; }
-
-  T Element(int i) const {
-    DCHECK_GE(i, 0);
-    DCHECK_LT(i, num_elements_.Value());
-    return elements_[i];
-  }
-
-  T RemovedElement(int i) const {
-    DCHECK_GE(i, 0);
-    DCHECK_LT(i + num_elements_.Value(), capacity_);
-    return elements_[i + num_elements_.Value()];
-  }
 
   void Insert(ReversibleEngine* engine, const T& elt) {
     const int position = num_elements_.Value();
@@ -283,13 +252,6 @@ class RevIntSet {
     num_elements_.Decr(engine);
     SwapTo(value_index, num_elements_.Value());
   }
-
-  void Restore(ReversibleEngine* engine, const T& value_index) {
-    SwapTo(value_index, num_elements_.Value());
-    num_elements_.Incr(engine);
-  }
-
-  void Clear(ReversibleEngine* engine) { num_elements_.SetValue(engine, 0); }
 
   /// Iterators on the indices.
   typedef const T* const_iterator;
@@ -325,35 +287,10 @@ class RevIntSet {
   /// The capacity of the set.
   const int capacity_;
   /// Reverse mapping.
-  int* position_;
-  /// Ownership of the position array.
-  bool delete_position_;
+  std::unique_ptr<int[]> position_;
 };
 
 #ifndef SWIG
-class SmallRevBitSet {
- public:
-  explicit SmallRevBitSet(int64_t size);
-  /// Sets the 'pos' bit.
-  void SetToOne(ReversibleEngine* engine, int64_t pos);
-  /// Erases the 'pos' bit.
-  void SetToZero(ReversibleEngine* engine, int64_t pos);
-  /// Returns the number of bits set to one.
-  int64_t Cardinality() const;
-  /// Is bitset null?
-  bool IsCardinalityZero() const { return bits_.Value() == uint64_t{0}; }
-  /// Does it contains only one bit set?
-  bool IsCardinalityOne() const {
-    return (bits_.Value() != 0) && !(bits_.Value() & (bits_.Value() - 1));
-  }
-  /// Gets the index of the first bit set starting from 0.
-  /// It returns -1 if the bitset is empty.
-  int64_t GetFirstOne() const;
-
- private:
-  Rev<uint64_t> bits_;
-};
-
 /// This class represents a reversible bitset.
 /// This class is useful to maintain supports.
 class RevBitSet {
@@ -366,8 +303,6 @@ class RevBitSet {
   void SetToZero(ReversibleEngine* engine, int64_t index);
   /// Returns whether the 'index' bit is set.
   bool IsSet(int64_t index) const;
-  /// Returns the number of bits set to one.
-  int64_t Cardinality() const;
   /// Is bitset null?
   bool IsCardinalityZero() const;
   /// Does it contains only one bit set?
@@ -375,8 +310,6 @@ class RevBitSet {
   /// Gets the index of the first bit set starting from start.
   /// It returns -1 if the bitset is empty after start.
   int64_t GetFirstBit(int start) const;
-  /// Cleans all bits.
-  void ClearAll(ReversibleEngine* engine);
 
   friend class RevBitMatrix;
 
@@ -407,17 +340,9 @@ class RevBitMatrix : private RevBitSet {
     DCHECK_LT(column, columns_);
     return RevBitSet::IsSet(row * columns_ + column);
   }
-  /// Returns the number of bits set to one in the 'row' row.
-  int64_t Cardinality(int row) const;
-  /// Is bitset of row 'row' null?
-  bool IsCardinalityZero(int row) const;
-  /// Does the 'row' bitset contains only one bit set?
-  bool IsCardinalityOne(int row) const;
   /// Returns the first bit in the row 'row' which position is >= 'start'.
   /// It returns -1 if there are none.
   int64_t GetFirstBit(int row, int start) const;
-  /// Cleans all bits.
-  void ClearAll(ReversibleEngine* engine);
 
  private:
   const int64_t rows_;
@@ -494,89 +419,6 @@ class RevSwitch {
 
  private:
   bool value_;
-};
-
-/// This class is a reversible growing array. In can grow in both
-/// directions, and even accept negative indices.  The objects stored
-/// have a type T. As it relies on the engine for reversibility, these
-/// objects can be up-casted to 'C' when using Solver::SaveValue().
-template <class T, class C>
-class RevGrowingArray {
- public:
-  explicit RevGrowingArray(int64_t block_size)
-      : block_size_(block_size), block_offset_(0) {
-    CHECK_GT(block_size, 0);
-  }
-
-  ~RevGrowingArray() {
-    for (int i = 0; i < elements_.size(); ++i) {
-      delete[] elements_[i];
-    }
-  }
-
-  T At(int64_t index) const {
-    const int64_t block_index = ComputeBlockIndex(index);
-    const int64_t relative_index = block_index - block_offset_;
-    if (relative_index < 0 || relative_index >= elements_.size()) {
-      return T();
-    }
-    const T* block = elements_[relative_index];
-    return block != nullptr ? block[index - block_index * block_size_] : T();
-  }
-
-  void RevInsert(ReversibleEngine* engine, int64_t index, T value) {
-    const int64_t block_index = ComputeBlockIndex(index);
-    T* const block = GetOrCreateBlock(block_index);
-    const int64_t residual = index - block_index * block_size_;
-    engine->SaveAndSetValue(reinterpret_cast<C*>(&block[residual]),
-                            reinterpret_cast<C>(value));
-  }
-
- private:
-  T* NewBlock() const {
-    T* const result = new T[block_size_];
-    for (int i = 0; i < block_size_; ++i) {
-      result[i] = T();
-    }
-    return result;
-  }
-
-  T* GetOrCreateBlock(int block_index) {
-    if (elements_.size() == 0) {
-      block_offset_ = block_index;
-      GrowUp(block_index);
-    } else if (block_index < block_offset_) {
-      GrowDown(block_index);
-    } else if (block_index - block_offset_ >= elements_.size()) {
-      GrowUp(block_index);
-    }
-    T* block = elements_[block_index - block_offset_];
-    if (block == nullptr) {
-      block = NewBlock();
-      elements_[block_index - block_offset_] = block;
-    }
-    return block;
-  }
-
-  int64_t ComputeBlockIndex(int64_t value) const {
-    return value >= 0 ? value / block_size_
-                      : (value - block_size_ + 1) / block_size_;
-  }
-
-  void GrowUp(int64_t block_index) {
-    elements_.resize(block_index - block_offset_ + 1);
-  }
-
-  void GrowDown(int64_t block_index) {
-    const int64_t delta = block_offset_ - block_index;
-    block_offset_ = block_index;
-    DCHECK_GT(delta, 0);
-    elements_.insert(elements_.begin(), delta, nullptr);
-  }
-
-  const int64_t block_size_;
-  std::vector<T*> elements_;
-  int block_offset_;
 };
 
 class RevPartialSequence {

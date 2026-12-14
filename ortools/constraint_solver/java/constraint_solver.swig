@@ -469,33 +469,18 @@ namespace operations_research {
 
 // ModelCache
 %unignore ModelCache;
-%rename (clear) ModelCache::Clear;
 %rename (findExprConstantExpression) ModelCache::FindExprConstantExpression;
 %rename (findExprExprConstantExpression) ModelCache::FindExprExprConstantExpression;
-%rename (findExprExprConstraint) ModelCache::FindExprExprConstraint;
 %rename (findExprExpression) ModelCache::FindExprExpression;
 %rename (findExprExprExpression) ModelCache::FindExprExprExpression;
-%rename (findVarArrayConstantArrayExpression) ModelCache::FindVarArrayConstantArrayExpression;
 %rename (findVarArrayConstantExpression) ModelCache::FindVarArrayConstantExpression;
 %rename (findVarArrayExpression) ModelCache::FindVarArrayExpression;
-%rename (findVarConstantArrayExpression) ModelCache::FindVarConstantArrayExpression;
-%rename (findVarConstantConstantConstraint) ModelCache::FindVarConstantConstantConstraint;
-%rename (findVarConstantConstantExpression) ModelCache::FindVarConstantConstantExpression;
-%rename (findVarConstantConstraint) ModelCache::FindVarConstantConstraint;
-%rename (findVoidConstraint) ModelCache::FindVoidConstraint;
 %rename (insertExprConstantExpression) ModelCache::InsertExprConstantExpression;
 %rename (insertExprExprConstantExpression) ModelCache::InsertExprExprConstantExpression;
-%rename (insertExprExprConstraint) ModelCache::InsertExprExprConstraint;
 %rename (insertExprExpression) ModelCache::InsertExprExpression;
 %rename (insertExprExprExpression) ModelCache::InsertExprExprExpression;
-%rename (insertVarArrayConstantArrayExpression) ModelCache::InsertVarArrayConstantArrayExpression;
 %rename (insertVarArrayConstantExpression) ModelCache::InsertVarArrayConstantExpression;
 %rename (insertVarArrayExpression) ModelCache::InsertVarArrayExpression;
-%rename (insertVarConstantArrayExpression) ModelCache::InsertVarConstantArrayExpression;
-%rename (insertVarConstantConstantConstraint) ModelCache::InsertVarConstantConstantConstraint;
-%rename (insertVarConstantConstantExpression) ModelCache::InsertVarConstantConstantExpression;
-%rename (insertVarConstantConstraint) ModelCache::InsertVarConstantConstraint;
-%rename (insertVoidConstraint) ModelCache::InsertVoidConstraint;
 
 // RevPartialSequence
 %unignore RevPartialSequence;
@@ -932,7 +917,6 @@ import java.util.HashSet;
 %ignore Solver::SearchContext;
 %ignore Solver::MakeSearchLog(SearchLogParameters parameters);
 %ignore Solver::MakeIntVarArray;
-%ignore Solver::MakeIntervalVarArray;
 %ignore Solver::MakeBoolVarArray;
 %ignore Solver::MakeFixedDurationIntervalVarArray;
 %ignore Solver::SetBranchSelector;
@@ -1512,7 +1496,6 @@ import java.util.function.LongToIntFunction;
 %ignore PathOperator::SkipUnchanged;
 %ignore PathOperator::number_of_nexts;
 %rename (getBaseNodeRestartPosition) PathOperator::GetBaseNodeRestartPosition;
-%rename (initPosition) PathOperator::InitPosition;
 %rename (neighbor) PathOperator::MakeNeighbor;
 %rename (onSamePathAsPreviousBase) PathOperator::OnSamePathAsPreviousBase;
 %rename (restartAtPathStartOnSynchronize) PathOperator::RestartAtPathStartOnSynchronize;

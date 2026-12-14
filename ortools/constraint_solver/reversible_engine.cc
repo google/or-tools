@@ -268,33 +268,23 @@ StateMarker::StateMarker(TrailMarkerType t, const StateInfo& i)
       rev_int_index(0),
       rev_int64_index(0),
       rev_uint64_index(0),
-      rev_double_index(0),
       rev_ptr_index(0),
       rev_boolvar_list_index(0),
       rev_bools_index(0),
-      rev_int_memory_index(0),
-      rev_int64_memory_index(0),
-      rev_double_memory_index(0),
       rev_object_memory_index(0),
-      rev_object_array_memory_index(0),
+      rev_memory_index(0),
       info(i) {}
 
 struct Trail {
   CompressedTrail<int> rev_ints;
   CompressedTrail<int64_t> rev_int64s;
   CompressedTrail<uint64_t> rev_uint64s;
-  CompressedTrail<double> rev_doubles;
   CompressedTrail<void*> rev_ptrs;
   std::vector<IntVar*> rev_boolvar_list;
   std::vector<bool*> rev_bools;
   std::vector<bool> rev_bool_value;
-  std::vector<int*> rev_int_memory;
-  std::vector<int64_t*> rev_int64_memory;
-  std::vector<double*> rev_double_memory;
   std::vector<BaseObject*> rev_object_memory;
-  std::vector<BaseObject**> rev_object_array_memory;
   std::vector<void*> rev_memory;
-  std::vector<void**> rev_memory_array;
   std::function<void(IntVar* var)> restore_bool_value = nullptr;
 
   Trail(int block_size,
@@ -302,7 +292,6 @@ struct Trail {
       : rev_ints(block_size, compression_level),
         rev_int64s(block_size, compression_level),
         rev_uint64s(block_size, compression_level),
-        rev_doubles(block_size, compression_level),
         rev_ptrs(block_size, compression_level) {}
 
   void BacktrackTo(StateMarker* m) {
@@ -330,14 +319,6 @@ struct Trail {
     }
     DCHECK_EQ(rev_uint64s.size(), target);
     // Incorrect trail size after backtrack.
-    target = m->rev_double_index;
-    for (int curr = rev_doubles.size(); curr > target; --curr) {
-      const addrval<double>& cell = rev_doubles.Back();
-      cell.restore();
-      rev_doubles.PopBack();
-    }
-    DCHECK_EQ(rev_doubles.size(), target);
-    // Incorrect trail size after backtrack.
     target = m->rev_ptr_index;
     for (int curr = rev_ptrs.size(); curr > target; --curr) {
       const addrval<void*>& cell = rev_ptrs.Back();
@@ -361,36 +342,11 @@ struct Trail {
     rev_bools.resize(target);
     rev_bool_value.resize(target);
 
-    target = m->rev_int_memory_index;
-    for (int curr = rev_int_memory.size() - 1; curr >= target; --curr) {
-      delete[] rev_int_memory[curr];
-    }
-    rev_int_memory.resize(target);
-
-    target = m->rev_int64_memory_index;
-    for (int curr = rev_int64_memory.size() - 1; curr >= target; --curr) {
-      delete[] rev_int64_memory[curr];
-    }
-    rev_int64_memory.resize(target);
-
-    target = m->rev_double_memory_index;
-    for (int curr = rev_double_memory.size() - 1; curr >= target; --curr) {
-      delete[] rev_double_memory[curr];
-    }
-    rev_double_memory.resize(target);
-
     target = m->rev_object_memory_index;
     for (int curr = rev_object_memory.size() - 1; curr >= target; --curr) {
       delete rev_object_memory[curr];
     }
     rev_object_memory.resize(target);
-
-    target = m->rev_object_array_memory_index;
-    for (int curr = rev_object_array_memory.size() - 1; curr >= target;
-         --curr) {
-      delete[] rev_object_array_memory[curr];
-    }
-    rev_object_array_memory.resize(target);
 
     target = m->rev_memory_index;
     for (int curr = rev_memory.size() - 1; curr >= target; --curr) {
@@ -403,13 +359,6 @@ struct Trail {
       // of the product
     }
     rev_memory.resize(target);
-
-    target = m->rev_memory_array_index;
-    for (int curr = rev_memory_array.size() - 1; curr >= target; --curr) {
-      delete[] rev_memory_array[curr];
-      // delete [] version of the previous unsafe case.
-    }
-    rev_memory_array.resize(target);
   }
 };
 
@@ -433,17 +382,11 @@ void ReversibleEngine::FillStateMarker(StateMarker* m) {
   m->rev_int_index = trail_->rev_ints.size();
   m->rev_int64_index = trail_->rev_int64s.size();
   m->rev_uint64_index = trail_->rev_uint64s.size();
-  m->rev_double_index = trail_->rev_doubles.size();
   m->rev_ptr_index = trail_->rev_ptrs.size();
   m->rev_boolvar_list_index = trail_->rev_boolvar_list.size();
   m->rev_bools_index = trail_->rev_bools.size();
-  m->rev_int_memory_index = trail_->rev_int_memory.size();
-  m->rev_int64_memory_index = trail_->rev_int64_memory.size();
-  m->rev_double_memory_index = trail_->rev_double_memory.size();
   m->rev_object_memory_index = trail_->rev_object_memory.size();
-  m->rev_object_array_memory_index = trail_->rev_object_array_memory.size();
   m->rev_memory_index = trail_->rev_memory.size();
-  m->rev_memory_array_index = trail_->rev_memory_array.size();
 }
 
 void ReversibleEngine::BacktrackTo(StateMarker* m) { trail_->BacktrackTo(m); }
@@ -458,10 +401,6 @@ void ReversibleEngine::InternalSaveValue(int64_t* valptr) {
 
 void ReversibleEngine::InternalSaveValue(uint64_t* valptr) {
   trail_->rev_uint64s.PushBack(addrval<uint64_t>(valptr));
-}
-
-void ReversibleEngine::InternalSaveValue(double* valptr) {
-  trail_->rev_doubles.PushBack(addrval<double>(valptr));
 }
 
 void ReversibleEngine::InternalSaveValue(void** valptr) {
@@ -486,60 +425,9 @@ BaseObject* ReversibleEngine::SafeRevAlloc(BaseObject* ptr) {
   return ptr;
 }
 
-int* ReversibleEngine::SafeRevAllocArray(int* ptr) {
-  check_alloc_state();
-  trail_->rev_int_memory.push_back(ptr);
-  return ptr;
-}
-
-int64_t* ReversibleEngine::SafeRevAllocArray(int64_t* ptr) {
-  check_alloc_state();
-  trail_->rev_int64_memory.push_back(ptr);
-  return ptr;
-}
-
-double* ReversibleEngine::SafeRevAllocArray(double* ptr) {
-  check_alloc_state();
-  trail_->rev_double_memory.push_back(ptr);
-  return ptr;
-}
-
-uint64_t* ReversibleEngine::SafeRevAllocArray(uint64_t* ptr) {
-  check_alloc_state();
-  trail_->rev_int64_memory.push_back(reinterpret_cast<int64_t*>(ptr));
-  return ptr;
-}
-
-BaseObject** ReversibleEngine::SafeRevAllocArray(BaseObject** ptr) {
-  check_alloc_state();
-  trail_->rev_object_array_memory.push_back(ptr);
-  return ptr;
-}
-
-IntVar** ReversibleEngine::SafeRevAllocArray(IntVar** ptr) {
-  BaseObject** in = SafeRevAllocArray(reinterpret_cast<BaseObject**>(ptr));
-  return reinterpret_cast<IntVar**>(in);
-}
-
-IntExpr** ReversibleEngine::SafeRevAllocArray(IntExpr** ptr) {
-  BaseObject** in = SafeRevAllocArray(reinterpret_cast<BaseObject**>(ptr));
-  return reinterpret_cast<IntExpr**>(in);
-}
-
-Constraint** ReversibleEngine::SafeRevAllocArray(Constraint** ptr) {
-  BaseObject** in = SafeRevAllocArray(reinterpret_cast<BaseObject**>(ptr));
-  return reinterpret_cast<Constraint**>(in);
-}
-
 void* ReversibleEngine::UnsafeRevAllocAux(void* ptr) {
   check_alloc_state();
   trail_->rev_memory.push_back(ptr);
-  return ptr;
-}
-
-void** ReversibleEngine::UnsafeRevAllocArrayAux(void** ptr) {
-  check_alloc_state();
-  trail_->rev_memory_array.push_back(ptr);
   return ptr;
 }
 

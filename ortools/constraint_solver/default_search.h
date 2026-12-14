@@ -56,8 +56,6 @@ class FindVar : public DecisionVisitor {
   void VisitSplitVariableDomain(IntVar* var, int64_t value,
                                 bool start_with_lower_half) override;
   void VisitScheduleOrPostpone(IntervalVar* var, int64_t est) override;
-  void VisitTryRankFirst(SequenceVar* sequence, int index);
-  void VisitTryRankLast(SequenceVar* sequence, int index);
   void VisitUnknownDecision() override;
 
   IntVar* var() const;
@@ -240,7 +238,6 @@ class RunHeuristicsAsDives : public Decision {
   int Rand32(int size);
   void Init(Solver* solver, const std::vector<IntVar*>& vars,
             int heuristic_num_failures_limit);
-  int heuristic_runs() const;
 
  private:
   struct HeuristicWrapper {
@@ -260,7 +257,6 @@ class RunHeuristicsAsDives : public Decision {
   std::mt19937 random_;
   const int heuristic_period_;
   int heuristic_branch_count_;
-  int heuristic_runs_;
 };
 
 class DefaultIntegerSearch : public DecisionBuilder {
@@ -277,7 +273,6 @@ class DefaultIntegerSearch : public DecisionBuilder {
                       std::vector<SearchMonitor*>* extras) override;
   void Accept(ModelVisitor* visitor) const override;
   std::string DebugString() const override;
-  std::string StatString() const;
 
  private:
   void CheckInit(Solver* solver);
@@ -292,11 +287,8 @@ class DefaultIntegerSearch : public DecisionBuilder {
   IntVar* last_int_var_;
   int64_t last_int_value_;
   FindVar::Operation last_operation_;
-  int last_conflict_count_;
   bool init_done_;
 };
-
-std::string DefaultPhaseStatString(DecisionBuilder* db);
 
 }  // namespace operations_research
 

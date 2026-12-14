@@ -78,9 +78,6 @@ ABSL_FLAG(bool, cp_use_cumulative_edge_finder, true,
           "Resources in O(kn log n)' by Petr Vilim, CP 2009.");
 ABSL_FLAG(bool, cp_use_cumulative_time_table, true,
           "Use a O(n^2) cumulative time table propagation algorithm.");
-ABSL_FLAG(bool, cp_use_cumulative_time_table_sync, false,
-          "Use a synchronized O(n^2 log n) cumulative time table propagation "
-          "algorithm.");
 ABSL_FLAG(bool, cp_use_sequence_high_demand_tasks, true,
           "Use a sequence constraints for cumulative tasks that have a "
           "demand greater than half of the capacity of the resource.");
@@ -102,8 +99,6 @@ ABSL_FLAG(int64_t, cp_random_seed, 12345,
           "Random seed used in several (but not all) random number "
           "generators used by the CP solver. Use -1 to auto-generate an"
           "undeterministic random seed.");
-ABSL_FLAG(bool, cp_disable_element_cache, true,
-          "If true, caching for IntElement is disabled.");
 ABSL_FLAG(bool, cp_disable_expression_optimization, false,
           "Disable special optimization when creating expressions.");
 ABSL_FLAG(bool, cp_share_int_consts, true,
@@ -152,8 +147,6 @@ ConstraintSolverParameters Solver::DefaultSolverParameters() {
       absl::GetFlag(FLAGS_cp_use_cumulative_edge_finder));
   params.set_use_cumulative_time_table(
       absl::GetFlag(FLAGS_cp_use_cumulative_time_table));
-  params.set_use_cumulative_time_table_sync(
-      absl::GetFlag(FLAGS_cp_use_cumulative_time_table_sync));
   params.set_use_sequence_high_demand_tasks(
       absl::GetFlag(FLAGS_cp_use_sequence_high_demand_tasks));
   params.set_use_all_possible_disjunctions(

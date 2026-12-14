@@ -332,12 +332,6 @@ class BaseOperatorTest : public testing::Test {
     expected_delta_deltas_.clear();
   }
 
-  // To help you build unit tests, this LOG(INFO) the sequence of actual
-  // neihgbors visited, without checking anything.
-  // If log_delta_only, logs only the variables in the "delta" assignments
-  // instead of all variables.
-  void SolveAndLogNeighbors(bool log_delta_only) const;
-
   std::vector<int> first_solution_primary_vars_;
   std::vector<int> first_solution_secondary_vars_;
   std::vector<std::vector<int64_t>> allowed_secondary_values_;
@@ -353,63 +347,6 @@ class BaseOperatorTest : public testing::Test {
                              std::vector<int>* secondary_solution,
                              int num_nodes,
                              absl::Span<const std::vector<int>> paths);
-};
-
-// Class for testing if a search discovers given solutions in a given order.
-// The test case needs to add expected solutions via the AddExpectedSolution
-// method and then add the search monitor to the search monitors.
-//
-// Example:
-// class ObjectiveTest : public testing::Test {
-//  protected:
-//   virtual void SetUp() {
-//     solver_.reset(new operations_research::Solver("test"));
-//     var_ = solver_->MakeIntVar(0, 10, "Test Var");
-//     OptimizeVar* const objective_monitor
-//          = solver_->MakeMinimize(var, true);
-//     test_search_monitor_ = solver_->RevAlloc(
-//         new ExpectedSolutionsSearchMonitor(solver_.get()));
-//     monitors_.push_back(objective_monitor);
-//     monitors_.push_back(test_search_monitor_);
-//   }
-//   std::unique_ptr<Solver> solver_;
-//   ExpectedSolutionsSearchMonitor* test_search_monitor_;
-//   IntVar* objective_;
-//   vector<SearchMonitor*> monitors_;
-// };
-//
-// TEST_F(ObjectiveTest, SingleVariableTest) {
-//   for (int i = 0; i <= 10; ++i) {
-//     Assignment* solution = solver_->MakeAssignment();
-//     solution->Add(var);
-//     solution->SetValue(var, i);
-//     test_search_monitor_->AddExpectedSolution(solution);
-//   }
-//   DecisionBuilder* db = solver_->MakePhase(var,
-//                                            Solver::CHOOSE_FIRST_UNBOUND,
-//                                            Solver::ASSIGN_MAX_VALUE);
-//   solver_->Solve(db, monitors_);
-//   EXPECT_TRUE(test_search_monitor_->AllExpectedSolutionsReceived());
-// }
-class ExpectedSolutionsSearchMonitor : public SearchMonitor {
- public:
-  ExpectedSolutionsSearchMonitor(
-      Solver* s, const std::vector<const Assignment*>& expected_solutions);
-  explicit ExpectedSolutionsSearchMonitor(Solver* s);
-
-  // Add an expected solution.
-  void AddExpectedSolution(const Assignment* solution);
-  bool AtSolution() override;
-  // Returns whether all the expected solutions have returned, and if in the
-  // order specified by either the constructor and/or the calls to
-  // AddExpectedSolutions.
-  bool AllExpectedSolutionsReceived();
-
- private:
-  bool IsExpectedAssignment(const Assignment* assignment);
-
-  std::vector<const Assignment*> expected_solutions_;
-  int next_solution_index_;
 };
 
 }  // namespace operations_research

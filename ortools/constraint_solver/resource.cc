@@ -25,7 +25,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
-#include <queue>
 #include <string>
 #include <utility>
 #include <vector>
@@ -583,8 +582,6 @@ class EdgeFinderAndDetectablePrecedences {
   std::vector<DisjunctiveTask*> by_start_max_;
   // new_est_[i] is the new start min for interval est_[i]->interval.
   std::vector<int64_t> new_est_;
-  // new_lct_[i] is the new end max for interval est_[i]->interval.
-  std::vector<int64_t> new_lct_;
   DisjunctiveLambdaThetaTree lt_tree_;
   const bool strict_;
 };
@@ -1084,18 +1081,6 @@ class FullDisjunctiveConstraint : public DisjunctiveConstraint {
                            JoinDebugStringPtr(intervals_), strict_);
   }
 
-  const std::vector<IntVar*>& nexts() const override { return nexts_; }
-
-  const std::vector<IntVar*>& actives() const override { return actives_; }
-
-  const std::vector<IntVar*>& time_cumuls() const override {
-    return time_cumuls_;
-  }
-
-  const std::vector<IntVar*>& time_slacks() const override {
-    return time_slacks_;
-  }
-
  private:
   int64_t Distance(int64_t activity_plus_one, int64_t next_activity_plus_one) {
     return (activity_plus_one == 0 ||
@@ -1125,53 +1110,53 @@ class FullDisjunctiveConstraint : public DisjunctiveConstraint {
     // Alldifferent on the nexts variable (the equivalent problem is a tsp).
     s->AddConstraint(s->MakeAllDifferent(nexts_));
 
-    actives_.resize(num_nodes);
+    std::vector<IntVar*> actives(num_nodes);
     for (int i = 0; i < num_intervals; ++i) {
-      actives_[i + 1] = intervals_[i]->PerformedExpr()->Var();
+      actives[i + 1] = intervals_[i]->PerformedExpr()->Var();
       s->AddConstraint(
-          s->MakeIsDifferentCstCt(nexts_[i + 1], i + 1, actives_[i + 1]));
+          s->MakeIsDifferentCstCt(nexts_[i + 1], i + 1, actives[i + 1]));
     }
-    std::vector<IntVar*> short_actives(actives_.begin() + 1, actives_.end());
-    actives_[0] = s->MakeMax(short_actives)->Var();
+    std::vector<IntVar*> short_actives(actives.begin() + 1, actives.end());
+    actives[0] = s->MakeMax(short_actives)->Var();
 
     // No Cycle on the corresponding tsp.
-    s->AddConstraint(s->MakeNoCycle(nexts_, actives_));
+    s->AddConstraint(s->MakeNoCycle(nexts_, actives));
 
     // Cumul on time.
-    time_cumuls_.resize(num_nodes + 1);
+    std::vector<IntVar*> time_cumuls(num_nodes + 1);
     // Slacks between activities.
-    time_slacks_.resize(num_nodes);
+    std::vector<IntVar*> time_slacks(num_nodes);
 
-    time_slacks_[0] = s->MakeIntVar(0, horizon, "initial_slack");
+    time_slacks[0] = s->MakeIntVar(0, horizon, "initial_slack");
     // TODO(user): check this.
-    time_cumuls_[0] = s->MakeIntConst(0);
+    time_cumuls[0] = s->MakeIntConst(0);
 
     for (int64_t i = 0; i < num_intervals; ++i) {
       IntervalVar* const var = intervals_[i];
       if (var->MayBePerformed()) {
         const int64_t duration_min = var->DurationMin();
-        time_slacks_[i + 1] = s->MakeIntVar(
+        time_slacks[i + 1] = s->MakeIntVar(
             duration_min, horizon, absl::StrFormat("time_slacks(%d)", i + 1));
         // TODO(user): Check SafeStartExpr();
-        time_cumuls_[i + 1] = var->SafeStartExpr(var->StartMin())->Var();
+        time_cumuls[i + 1] = var->SafeStartExpr(var->StartMin())->Var();
         if (var->DurationMax() != duration_min) {
           s->AddConstraint(s->MakeGreaterOrEqual(
-              time_slacks_[i + 1], var->SafeDurationExpr(duration_min)));
+              time_slacks[i + 1], var->SafeDurationExpr(duration_min)));
         }
       } else {
-        time_slacks_[i + 1] = s->MakeIntVar(
+        time_slacks[i + 1] = s->MakeIntVar(
             0, horizon, absl::StrFormat("time_slacks(%d)", i + 1));
-        time_cumuls_[i + 1] = s->MakeIntConst(horizon);
+        time_cumuls[i + 1] = s->MakeIntConst(horizon);
       }
     }
     // TODO(user): Find a better UB for the last time cumul.
-    time_cumuls_[num_nodes] = s->MakeIntVar(0, 2 * horizon, ct_name + "_ect");
+    time_cumuls[num_nodes] = s->MakeIntVar(0, 2 * horizon, ct_name + "_ect");
     s->AddConstraint(s->MakePathCumul(
-        nexts_, actives_, time_cumuls_, time_slacks_,
+        nexts_, actives, time_cumuls, time_slacks,
         [this](int64_t x, int64_t y) { return Distance(x, y); }));
 
-    std::vector<IntVar*> short_slacks(time_slacks_.begin() + 1,
-                                      time_slacks_.end());
+    std::vector<IntVar*> short_slacks(time_slacks.begin() + 1,
+                                      time_slacks.end());
     s->AddConstraint(s->RevAlloc(
         new RankedPropagator(s, nexts_, intervals_, short_slacks, this)));
   }
@@ -1182,9 +1167,6 @@ class FullDisjunctiveConstraint : public DisjunctiveConstraint {
   NotLast straight_not_last_;
   NotLast mirror_not_last_;
   std::vector<IntVar*> nexts_;
-  std::vector<IntVar*> actives_;
-  std::vector<IntVar*> time_cumuls_;
-  std::vector<IntVar*> time_slacks_;
   std::vector<IntervalVar*> performed_;
   std::vector<IntervalVar*> optional_;
   const bool strict_;
@@ -1902,284 +1884,6 @@ class CumulativeTimeTable : public Constraint {
   IntVar* const capacity_;
 };
 
-// Cumulative idempotent Time-Table.
-//
-// This propagator is based on Letort et al. 2012 add Gay et al. 2015.
-//
-// TODO(user): fill the description once the incremental aspect are
-// implemented.
-//
-// Worst case: O(n^2 log n) -- really unlikely in practice.
-// Best case:  Omega(1).
-// Practical:  Almost linear in the number of unfixed tasks.
-template <class Task>
-class TimeTableSync : public Constraint {
- public:
-  TimeTableSync(Solver* solver, const std::vector<Task*>& tasks,
-                IntVar* capacity)
-      : Constraint(solver), tasks_(tasks), capacity_(capacity) {
-    num_tasks_ = tasks_.size();
-    gap_ = 0;
-    prev_gap_ = 0;
-    pos_ = kint64min;
-    next_pos_ = kint64min;
-    // Allocate vectors to contain no more than n_tasks.
-    start_min_.reserve(num_tasks_);
-    start_max_.reserve(num_tasks_);
-    end_min_.reserve(num_tasks_);
-    durations_.reserve(num_tasks_);
-    demands_.reserve(num_tasks_);
-  }
-
-  ~TimeTableSync() override { gtl::STLDeleteElements(&tasks_); }
-
-  void InitialPropagate() override {
-    // Reset data structures.
-    BuildEvents();
-    while (!events_scp_.empty() && !events_ecp_.empty()) {
-      // Move the sweep line.
-      pos_ = NextEventTime();
-      // Update the profile with compulsory part events.
-      ProcessEventsScp();
-      ProcessEventsEcp();
-      // Update minimum capacity (may fail)
-      capacity_->SetMin(capacity_->Max() - gap_);
-      // Time to the next possible profile increase.
-      next_pos_ = NextScpTime();
-      // Consider new task to schedule.
-      ProcessEventsPr();
-      // Filter.
-      FilterMin();
-    }
-  }
-
-  void Post() override {
-    Demon* demon = MakeDelayedConstraintDemon0(
-        solver(), this, &TimeTableSync::InitialPropagate, "InitialPropagate");
-    for (Task* const task : tasks_) {
-      task->WhenAnything(demon);
-    }
-    capacity_->WhenRange(demon);
-  }
-
-  void Accept([[maybe_unused]] ModelVisitor* visitor) const override {
-    LOG(FATAL) << "Should not be visited";
-  }
-
-  std::string DebugString() const override { return "TimeTableSync"; }
-
- private:
-  // Task state.
-  enum State { NONE, READY, CHECK, CONFLICT };
-
-  int64_t NextScpTime() {
-    return !events_scp_.empty() ? events_scp_.top().first : kint64max;
-  }
-
-  int64_t NextEventTime() {
-    int64_t time = kint64max;
-    if (!events_pr_.empty()) {
-      time = events_pr_.top().first;
-    }
-    if (!events_scp_.empty()) {
-      int64_t t = events_scp_.top().first;
-      time = t < time ? t : time;
-    }
-    if (!events_ecp_.empty()) {
-      int64_t t = events_ecp_.top().first;
-      time = t < time ? t : time;
-    }
-    return time;
-  }
-
-  void ProcessEventsScp() {
-    while (!events_scp_.empty() && events_scp_.top().first == pos_) {
-      const int64_t task_id = events_scp_.top().second;
-      events_scp_.pop();
-      const int64_t old_end_min = end_min_[task_id];
-      if (states_[task_id] == State::CONFLICT) {
-        // Update cached values.
-        const int64_t new_end_min = pos_ + durations_[task_id];
-        start_min_[task_id] = pos_;
-        end_min_[task_id] = new_end_min;
-        // Filter the domain
-        tasks_[task_id]->interval->SetStartMin(pos_);
-      }
-      // The task is scheduled.
-      states_[task_id] = State::READY;
-      // Update the profile if the task has a compulsory part.
-      if (pos_ < end_min_[task_id]) {
-        gap_ -= demands_[task_id];
-        if (old_end_min <= pos_) {
-          events_ecp_.push(kv(end_min_[task_id], task_id));
-        }
-      }
-    }
-  }
-
-  void ProcessEventsEcp() {
-    while (!events_ecp_.empty() && events_ecp_.top().first == pos_) {
-      const int64_t task_id = events_ecp_.top().second;
-      events_ecp_.pop();
-      // Update the event if it is not up to date.
-      if (pos_ < end_min_[task_id]) {
-        events_ecp_.push(kv(end_min_[task_id], task_id));
-      } else {
-        gap_ += demands_[task_id];
-      }
-    }
-  }
-
-  void ProcessEventsPr() {
-    while (!events_pr_.empty() && events_pr_.top().first == pos_) {
-      const int64_t task_id = events_pr_.top().second;
-      events_pr_.pop();
-      // The task is in conflict with the current profile.
-      if (demands_[task_id] > gap_) {
-        states_[task_id] = State::CONFLICT;
-        conflict_.push(kv(demands_[task_id], task_id));
-        continue;
-      }
-      // The task is not in conflict for the moment.
-      if (next_pos_ < end_min_[task_id]) {
-        states_[task_id] = State::CHECK;
-        check_.push(kv(demands_[task_id], task_id));
-        continue;
-      }
-      // The task is not in conflict and can be scheduled.
-      states_[task_id] = State::READY;
-    }
-  }
-
-  void FilterMin() {
-    // The profile exceeds the capacity.
-    capacity_->SetMin(capacity_->Max() - gap_);
-    // The profile has increased.
-    if (gap_ < prev_gap_) {
-      // Reconsider the task in check state.
-      while (!check_.empty() && demands_[check_.top().second] > gap_) {
-        const int64_t task_id = check_.top().second;
-        check_.pop();
-        if (states_[task_id] == State::CHECK && pos_ < end_min_[task_id]) {
-          states_[task_id] = State::CONFLICT;
-          conflict_.push(kv(demands_[task_id], task_id));
-          continue;
-        }
-        states_[task_id] = State::READY;
-      }
-      prev_gap_ = gap_;
-    }
-    // The profile has decreased.
-    if (gap_ > prev_gap_) {
-      // Reconsider the tasks in conflict.
-      while (!conflict_.empty() && demands_[conflict_.top().second] <= gap_) {
-        const int64_t task_id = conflict_.top().second;
-        conflict_.pop();
-        if (states_[task_id] != State::CONFLICT) {
-          continue;
-        }
-        const int64_t old_end_min = end_min_[task_id];
-        // Update the cache.
-        start_min_[task_id] = pos_;
-        end_min_[task_id] = pos_ + durations_[task_id];
-        // Filter the domain.
-        tasks_[task_id]->interval->SetStartMin(pos_);  // should not fail.
-        // The task still have to be checked.
-        if (next_pos_ < end_min_[task_id]) {
-          states_[task_id] = State::CHECK;
-          check_.push(kv(demands_[task_id], task_id));
-        } else {
-          states_[task_id] = State::READY;
-        }
-        // Update possible compulsory part.
-        const int64_t start_max = start_max_[task_id];
-        if (start_max >= old_end_min && start_max < end_min_[task_id]) {
-          events_ecp_.push(kv(end_min_[task_id], task_id));
-        }
-      }
-    }
-    prev_gap_ = gap_;
-  }
-
-  void BuildEvents() {
-    // Reset the sweep line.
-    pos_ = kint64min;
-    next_pos_ = kint64min;
-    gap_ = capacity_->Max();
-    prev_gap_ = capacity_->Max();
-    // Reset dynamic states.
-    conflict_ = min_heap();
-    check_ = max_heap();
-    // Reset profile events.
-    events_pr_ = min_heap();
-    events_scp_ = min_heap();
-    events_ecp_ = min_heap();
-    // Reset cache.
-    start_min_.clear();
-    start_max_.clear();
-    end_min_.clear();
-    durations_.clear();
-    demands_.clear();
-    states_.clear();
-    // Build events.
-    for (int i = 0; i < num_tasks_; i++) {
-      const int64_t s_min = tasks_[i]->interval->StartMin();
-      const int64_t s_max = tasks_[i]->interval->StartMax();
-      const int64_t e_min = tasks_[i]->interval->EndMin();
-      // Cache the values.
-      start_min_.push_back(s_min);
-      start_max_.push_back(s_max);
-      end_min_.push_back(e_min);
-      durations_.push_back(tasks_[i]->interval->DurationMin());
-      demands_.push_back(tasks_[i]->DemandMin());
-      // Reset task state.
-      states_.push_back(State::NONE);
-      // Start compulsory part event.
-      events_scp_.push(kv(s_max, i));
-      // Pruning event only if the start time of the task is not fixed.
-      if (s_min != s_max) {
-        events_pr_.push(kv(s_min, i));
-      }
-      // End of compulsory part only if the task has a compulsory part.
-      if (s_max < e_min) {
-        events_ecp_.push(kv(e_min, i));
-      }
-    }
-  }
-
-  int64_t num_tasks_;
-  std::vector<Task*> tasks_;
-  IntVar* const capacity_;
-
-  std::vector<int64_t> start_min_;
-  std::vector<int64_t> start_max_;
-  std::vector<int64_t> end_min_;
-  std::vector<int64_t> end_max_;
-  std::vector<int64_t> durations_;
-  std::vector<int64_t> demands_;
-
-  // Pair key value.
-  typedef std::pair<int64_t, int64_t> kv;
-  typedef std::priority_queue<kv, std::vector<kv>, std::greater<kv>> min_heap;
-  typedef std::priority_queue<kv, std::vector<kv>, std::less<kv>> max_heap;
-
-  // Profile events.
-  min_heap events_pr_;
-  min_heap events_scp_;
-  min_heap events_ecp_;
-
-  // Task state.
-  std::vector<State> states_;
-  min_heap conflict_;
-  max_heap check_;
-
-  // Sweep line state.
-  int64_t pos_;
-  int64_t next_pos_;
-  int64_t gap_;
-  int64_t prev_gap_;
-};
-
 class CumulativeConstraint : public Constraint {
  public:
   CumulativeConstraint(Solver* s, const std::vector<IntervalVar*>& intervals,
@@ -2205,17 +1909,12 @@ class CumulativeConstraint : public Constraint {
     // by posting a bunch of different propagators.
     const ConstraintSolverParameters& params = solver()->const_parameters();
     if (params.use_cumulative_time_table()) {
-      if (params.use_cumulative_time_table_sync()) {
-        PostOneSidedConstraint(false, false, true);
-        PostOneSidedConstraint(true, false, true);
-      } else {
-        PostOneSidedConstraint(false, false, false);
-        PostOneSidedConstraint(true, false, false);
-      }
+      PostOneSidedConstraint(false, false);
+      PostOneSidedConstraint(true, false);
     }
     if (params.use_cumulative_edge_finder()) {
-      PostOneSidedConstraint(false, true, false);
-      PostOneSidedConstraint(true, true, false);
+      PostOneSidedConstraint(false, true);
+      PostOneSidedConstraint(true, true);
     }
     if (params.use_sequence_high_demand_tasks()) {
       PostHighDemandSequenceConstraint();
@@ -2328,8 +2027,7 @@ class CumulativeConstraint : public Constraint {
 
   // Makes and return an edge-finder or a time table, or nullptr if it is not
   // necessary.
-  Constraint* MakeOneSidedConstraint(bool mirror, bool edge_finder,
-                                     bool tt_sync) {
+  Constraint* MakeOneSidedConstraint(bool mirror, bool edge_finder) {
     std::vector<CumulativeTask*> useful_tasks;
     PopulateVectorUsefulTasks(mirror, &useful_tasks);
     if (useful_tasks.empty()) {
@@ -2343,19 +2041,14 @@ class CumulativeConstraint : public Constraint {
                                                                 capacity_))
                    : nullptr;
       }
-      if (tt_sync) {
-        return s->RevAlloc(
-            new TimeTableSync<CumulativeTask>(s, useful_tasks, capacity_));
-      }
       return s->RevAlloc(
           new CumulativeTimeTable<CumulativeTask>(s, useful_tasks, capacity_));
     }
   }
 
   // Post a straight or mirrored edge-finder, if needed
-  void PostOneSidedConstraint(bool mirror, bool edge_finder, bool tt_sync) {
-    Constraint* const constraint =
-        MakeOneSidedConstraint(mirror, edge_finder, tt_sync);
+  void PostOneSidedConstraint(bool mirror, bool edge_finder) {
+    Constraint* const constraint = MakeOneSidedConstraint(mirror, edge_finder);
     if (constraint != nullptr) {
       solver()->AddConstraint(constraint);
     }
@@ -2402,12 +2095,12 @@ class VariableDemandCumulativeConstraint : public Constraint {
     // by posting a bunch of different propagators.
     const ConstraintSolverParameters& params = solver()->const_parameters();
     if (params.use_cumulative_time_table()) {
-      PostOneSidedConstraint(false, false, false);
-      PostOneSidedConstraint(true, false, false);
+      PostOneSidedConstraint(false, false);
+      PostOneSidedConstraint(true, false);
     }
     if (params.use_cumulative_edge_finder()) {
-      PostOneSidedConstraint(false, true, false);
-      PostOneSidedConstraint(true, true, false);
+      PostOneSidedConstraint(false, true);
+      PostOneSidedConstraint(true, true);
     }
     if (params.use_sequence_high_demand_tasks()) {
       PostHighDemandSequenceConstraint();
@@ -2522,8 +2215,7 @@ class VariableDemandCumulativeConstraint : public Constraint {
 
   // Makes and returns an edge-finder or a time table, or nullptr if it is not
   // necessary.
-  Constraint* MakeOneSidedConstraint(bool mirror, bool edge_finder,
-                                     bool tt_sync) {
+  Constraint* MakeOneSidedConstraint(bool mirror, bool edge_finder) {
     std::vector<VariableCumulativeTask*> useful_tasks;
     PopulateVectorUsefulTasks(mirror, &useful_tasks);
     if (useful_tasks.empty()) {
@@ -2534,19 +2226,14 @@ class VariableDemandCumulativeConstraint : public Constraint {
         return s->RevAlloc(
             new EdgeFinder<VariableCumulativeTask>(s, useful_tasks, capacity_));
       }
-      if (tt_sync) {
-        return s->RevAlloc(new TimeTableSync<VariableCumulativeTask>(
-            s, useful_tasks, capacity_));
-      }
       return s->RevAlloc(new CumulativeTimeTable<VariableCumulativeTask>(
           s, useful_tasks, capacity_));
     }
   }
 
   // Post a straight or mirrored edge-finder, if needed
-  void PostOneSidedConstraint(bool mirror, bool edge_finder, bool tt_sync) {
-    Constraint* const constraint =
-        MakeOneSidedConstraint(mirror, edge_finder, tt_sync);
+  void PostOneSidedConstraint(bool mirror, bool edge_finder) {
+    Constraint* const constraint = MakeOneSidedConstraint(mirror, edge_finder);
     if (constraint != nullptr) {
       solver()->AddConstraint(constraint);
     }

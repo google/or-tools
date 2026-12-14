@@ -30,19 +30,6 @@ ModelCache* BuildModelCache(Solver* solver) {
 }
 
 namespace {
-class FakeConstraint : public Constraint {
- public:
-  explicit FakeConstraint(Solver* solver) : Constraint(solver) {}
-  ~FakeConstraint() override {}
-
-  void Post() override {}
-  void InitialPropagate() override {}
-};
-
-Constraint* MakeFakeConstraint(Solver* solver) {
-  return solver->RevAlloc(new FakeConstraint(solver));
-}
-
 class FakeExpr : public IntExpr {
  public:
   explicit FakeExpr(Solver* s) : IntExpr(s) {}
@@ -62,20 +49,19 @@ IntExpr* MakeFakeExpression(Solver* solver) {
 class FakeConstraintWithNested : public Constraint {
  public:
   FakeConstraintWithNested(Solver* solver, IntVar* var, int64_t constant,
-                           Constraint* constraint, ModelCache* cache,
-                           bool* passed)
+                           IntExpr* expression, ModelCache* cache, bool* passed)
       : Constraint(solver),
         var_(var),
         constant_(constant),
-        constraint_(constraint),
+        expression_(expression),
         cache_(cache),
         passed_(passed) {}
 
   ~FakeConstraintWithNested() override {}
 
   void Post() override {
-    cache_->InsertVarConstantConstraint(constraint_, var_, constant_,
-                                        ModelCache::VAR_CONSTANT_EQUALITY);
+    cache_->InsertExprConstantExpression(expression_, var_, constant_,
+                                         ModelCache::EXPR_CONSTANT_PROD);
     EXPECT_FALSE(*passed_);
     *passed_ = true;
   }
@@ -85,17 +71,16 @@ class FakeConstraintWithNested : public Constraint {
  private:
   IntVar* const var_;
   const int64_t constant_;
-  Constraint* const constraint_;
+  IntExpr* const expression_;
   ModelCache* const cache_;
   bool* const passed_;
 };
 
 Constraint* MakeFakeConstraintWithNested(Solver* solver, IntVar* var,
-                                         int64_t constant,
-                                         Constraint* constraint,
+                                         int64_t constant, IntExpr* expression,
                                          ModelCache* cache, bool* passed) {
   return solver->RevAlloc(new FakeConstraintWithNested(
-      solver, var, constant, constraint, cache, passed));
+      solver, var, constant, expression, cache, passed));
 }
 
 class NullDecisionBuilder : public DecisionBuilder {
@@ -107,105 +92,22 @@ DecisionBuilder* MakeNullDecisionBuilder(Solver* solver) {
   return solver->RevAlloc(new NullDecisionBuilder);
 }
 
-TEST(ModelCacheTest, VoidConstraint) {
-  Solver solver("ModelCacheTest::TestVoidConstraint");
-  std::unique_ptr<ModelCache> cache(BuildModelCache(&solver));
-  Constraint* const fake_constraint = MakeFakeConstraint(&solver);
-  EXPECT_FALSE(cache->FindVoidConstraint(ModelCache::VOID_TRUE_CONSTRAINT));
-  cache->InsertVoidConstraint(fake_constraint,
-                              ModelCache::VOID_TRUE_CONSTRAINT);
-  EXPECT_TRUE(fake_constraint ==
-              cache->FindVoidConstraint(ModelCache::VOID_TRUE_CONSTRAINT));
-  EXPECT_FALSE(cache->FindVoidConstraint(ModelCache::VOID_FALSE_CONSTRAINT));
-}
-
-TEST(ModelCacheTest, VarConstantConstraint) {
-  Solver solver("ModelCacheTest::TestVarConstantConstraint");
-  std::unique_ptr<ModelCache> cache(BuildModelCache(&solver));
-  Constraint* const fake_constraint = MakeFakeConstraint(&solver);
-  const int64_t kConstant = 123;
-  IntVar* const var = solver.MakeIntVar(0, 10, "var");
-  IntVar* const other = solver.MakeIntVar(0, 10, "other");
-  EXPECT_FALSE(cache->FindVarConstantConstraint(
-      var, kConstant, ModelCache::VAR_CONSTANT_EQUALITY));
-  cache->InsertVarConstantConstraint(fake_constraint, var, kConstant,
-                                     ModelCache::VAR_CONSTANT_EQUALITY);
-  EXPECT_TRUE(fake_constraint ==
-              cache->FindVarConstantConstraint(
-                  var, kConstant, ModelCache::VAR_CONSTANT_EQUALITY));
-  EXPECT_FALSE(cache->FindVarConstantConstraint(
-      var, kConstant + 1, ModelCache::VAR_CONSTANT_EQUALITY));
-  EXPECT_FALSE(cache->FindVarConstantConstraint(
-      other, kConstant, ModelCache::VAR_CONSTANT_EQUALITY));
-  EXPECT_FALSE(cache->FindVarConstantConstraint(
-      var, kConstant, ModelCache::VAR_CONSTANT_GREATER_OR_EQUAL));
-}
-
 TEST(ModelCacheTest, VerifyNoInsertionDuringRootNode) {
-  Solver solver("ModelCacheTest::TestVarConstantConstraint");
+  Solver solver("ModelCacheTest::VerifyNoInsertionDuringRootNode");
   std::unique_ptr<ModelCache> cache(BuildModelCache(&solver));
-  Constraint* const fake_constraint = MakeFakeConstraint(&solver);
+  IntExpr* const fake_expression = MakeFakeExpression(&solver);
   const int64_t kConstant = 123;
   IntVar* const var = solver.MakeIntVar(0, 10, "var");
   bool passed = false;
   Constraint* const primary = MakeFakeConstraintWithNested(
-      &solver, var, kConstant, fake_constraint, cache.get(), &passed);
-  EXPECT_FALSE(cache->FindVarConstantConstraint(
-      var, kConstant, ModelCache::VAR_CONSTANT_EQUALITY));
+      &solver, var, kConstant, fake_expression, cache.get(), &passed);
+  EXPECT_FALSE(cache->FindExprConstantExpression(
+      var, kConstant, ModelCache::EXPR_CONSTANT_PROD));
   solver.AddConstraint(primary);
   EXPECT_TRUE(solver.Solve(MakeNullDecisionBuilder(&solver)));
-  EXPECT_FALSE(cache->FindVarConstantConstraint(
-      var, kConstant, ModelCache::VAR_CONSTANT_EQUALITY));
+  EXPECT_FALSE(cache->FindExprConstantExpression(
+      var, kConstant, ModelCache::EXPR_CONSTANT_PROD));
   EXPECT_TRUE(passed);
-}
-
-TEST(ModelCacheTest, VarConstantConstantConstraint) {
-  Solver solver("ModelCacheTest::TestVarConstantConstantConstraint");
-  std::unique_ptr<ModelCache> cache(BuildModelCache(&solver));
-  Constraint* const fake_constraint = MakeFakeConstraint(&solver);
-  const int64_t kConstant = 123;
-  const int64_t kConstant2 = 345;
-  IntVar* const var = solver.MakeIntVar(0, 10, "var");
-  IntVar* const other = solver.MakeIntVar(0, 10, "other");
-  EXPECT_FALSE(cache->FindVarConstantConstantConstraint(
-      var, kConstant, kConstant2, ModelCache::VAR_CONSTANT_CONSTANT_BETWEEN));
-  cache->InsertVarConstantConstantConstraint(
-      fake_constraint, var, kConstant, kConstant2,
-      ModelCache::VAR_CONSTANT_CONSTANT_BETWEEN);
-  EXPECT_TRUE(fake_constraint ==
-              cache->FindVarConstantConstantConstraint(
-                  var, kConstant, kConstant2,
-                  ModelCache::VAR_CONSTANT_CONSTANT_BETWEEN));
-  EXPECT_FALSE(cache->FindVarConstantConstantConstraint(
-      var, kConstant + 1, kConstant2,
-      ModelCache::VAR_CONSTANT_CONSTANT_BETWEEN));
-  EXPECT_FALSE(cache->FindVarConstantConstantConstraint(
-      var, kConstant, kConstant2 + 1,
-      ModelCache::VAR_CONSTANT_CONSTANT_BETWEEN));
-  EXPECT_FALSE(cache->FindVarConstantConstantConstraint(
-      other, kConstant, kConstant2, ModelCache::VAR_CONSTANT_CONSTANT_BETWEEN));
-}
-
-TEST(ModelCacheTest, ExprExprConstraint) {
-  Solver solver("ModelCacheTest::ExprExprConstraint");
-  std::unique_ptr<ModelCache> cache(BuildModelCache(&solver));
-  Constraint* const fake_constraint = MakeFakeConstraint(&solver);
-  IntVar* const var = solver.MakeIntVar(0, 10, "var");
-  IntVar* const var2 = solver.MakeIntVar(0, 10, "var2");
-  IntVar* const other = solver.MakeIntVar(0, 10, "other");
-  EXPECT_FALSE(
-      cache->FindExprExprConstraint(var, var2, ModelCache::EXPR_EXPR_EQUALITY));
-  cache->InsertExprExprConstraint(fake_constraint, var, var2,
-                                  ModelCache::EXPR_EXPR_EQUALITY);
-  EXPECT_TRUE(
-      fake_constraint ==
-      cache->FindExprExprConstraint(var, var2, ModelCache::EXPR_EXPR_EQUALITY));
-  EXPECT_FALSE(cache->FindExprExprConstraint(var, other,
-                                             ModelCache::EXPR_EXPR_EQUALITY));
-  EXPECT_FALSE(cache->FindExprExprConstraint(other, var2,
-                                             ModelCache::EXPR_EXPR_EQUALITY));
-  EXPECT_FALSE(cache->FindExprExprConstraint(
-      var, var2, ModelCache::EXPR_EXPR_GREATER_OR_EQUAL));
 }
 
 TEST(ModelCacheTest, VarExpression) {
@@ -244,7 +146,7 @@ TEST(ModelCacheTest, VarConstantExpression) {
       var, kConstant + 1, ModelCache::EXPR_CONSTANT_PROD));
 
   EXPECT_FALSE(cache->FindExprConstantExpression(
-      var, kConstant, ModelCache::EXPR_CONSTANT_MAX));
+      var, kConstant, ModelCache::EXPR_CONSTANT_SUM));
 }
 
 TEST(ModelCacheTest, ExprExprConstantExpression) {
@@ -269,58 +171,6 @@ TEST(ModelCacheTest, ExprExprConstantExpression) {
       var, other, kConstant + 1, ModelCache::EXPR_EXPR_CONSTANT_CONDITIONAL));
 }
 
-TEST(ModelCacheTest, VarConstantConstantExpression) {
-  Solver solver("ModelCacheTest::TestVarConstantConstantExpression");
-  std::unique_ptr<ModelCache> cache(BuildModelCache(&solver));
-  IntExpr* const fake_expression = MakeFakeExpression(&solver);
-  IntVar* const var = solver.MakeIntVar(0, 10, "var");
-  IntVar* const other = solver.MakeIntVar(0, 10, "other");
-  const int kConstant = 123;
-  const int kConstant2 = 234;
-
-  EXPECT_FALSE(cache->FindVarConstantConstantExpression(
-      var, kConstant, kConstant2,
-      ModelCache::VAR_CONSTANT_CONSTANT_SEMI_CONTINUOUS));
-  cache->InsertVarConstantConstantExpression(
-      fake_expression, var, kConstant, kConstant2,
-      ModelCache::VAR_CONSTANT_CONSTANT_SEMI_CONTINUOUS);
-  EXPECT_EQ(fake_expression,
-            cache->FindVarConstantConstantExpression(
-                var, kConstant, kConstant2,
-                ModelCache::VAR_CONSTANT_CONSTANT_SEMI_CONTINUOUS));
-  EXPECT_FALSE(cache->FindVarConstantConstantExpression(
-      other, kConstant, kConstant2,
-      ModelCache::VAR_CONSTANT_CONSTANT_SEMI_CONTINUOUS));
-  EXPECT_FALSE(cache->FindVarConstantConstantExpression(
-      var, kConstant + 1, kConstant2,
-      ModelCache::VAR_CONSTANT_CONSTANT_SEMI_CONTINUOUS));
-  EXPECT_FALSE(cache->FindVarConstantConstantExpression(
-      var, kConstant, kConstant2 + 1,
-      ModelCache::VAR_CONSTANT_CONSTANT_SEMI_CONTINUOUS));
-}
-
-TEST(ModelCacheTest, VarConstantArrayExpression) {
-  Solver solver("ModelCacheTest::TestVarConstantArrayExpression");
-  std::unique_ptr<ModelCache> cache(BuildModelCache(&solver));
-  IntExpr* const fake_expression = MakeFakeExpression(&solver);
-  IntVar* const var = solver.MakeIntVar(0, 10, "var");
-  IntVar* const other = solver.MakeIntVar(0, 10, "other");
-  const std::vector<int64_t> values = {1, 3, 5, 7};
-  const std::vector<int64_t> values2 = {1, 3, 5, 9};
-
-  EXPECT_FALSE(cache->FindVarConstantArrayExpression(
-      var, values, ModelCache::VAR_CONSTANT_ARRAY_ELEMENT));
-  cache->InsertVarConstantArrayExpression(
-      fake_expression, var, values, ModelCache::VAR_CONSTANT_ARRAY_ELEMENT);
-  EXPECT_EQ(fake_expression,
-            cache->FindVarConstantArrayExpression(
-                var, values, ModelCache::VAR_CONSTANT_ARRAY_ELEMENT));
-  EXPECT_FALSE(cache->FindVarConstantArrayExpression(
-      other, values, ModelCache::VAR_CONSTANT_ARRAY_ELEMENT));
-  EXPECT_FALSE(cache->FindVarConstantArrayExpression(
-      var, values2, ModelCache::VAR_CONSTANT_ARRAY_ELEMENT));
-}
-
 TEST(ModelCacheTest, VarArrayExpression) {
   Solver solver("ModelCacheTest::TestVarArrayExpression");
   std::unique_ptr<ModelCache> cache(BuildModelCache(&solver));
@@ -341,22 +191,22 @@ TEST(ModelCacheTest, VarArrayExpression) {
 
 TEST(ModelCacheTest, Growth) {
   const int kSize = 100000;
-  Solver solver("ModelCacheTest::TestVarConstantConstraint");
+  Solver solver("ModelCacheTest::Growth");
   std::unique_ptr<ModelCache> cache(BuildModelCache(&solver));
-  std::vector<Constraint*> constraints(kSize);
+  std::vector<IntExpr*> expressions(kSize);
   IntVar* const var = solver.MakeIntVar(0, 10, "var");
   for (int i = 0; i < kSize; ++i) {
-    EXPECT_FALSE(cache->FindVarConstantConstraint(
-        var, i, ModelCache::VAR_CONSTANT_EQUALITY));
-    Constraint* const fake_constraint = MakeFakeConstraint(&solver);
-    cache->InsertVarConstantConstraint(fake_constraint, var, i,
-                                       ModelCache::VAR_CONSTANT_EQUALITY);
-    constraints[i] = fake_constraint;
+    EXPECT_FALSE(cache->FindExprConstantExpression(
+        var, i, ModelCache::EXPR_CONSTANT_PROD));
+    IntExpr* const fake_expression = MakeFakeExpression(&solver);
+    cache->InsertExprConstantExpression(fake_expression, var, i,
+                                        ModelCache::EXPR_CONSTANT_PROD);
+    expressions[i] = fake_expression;
   }
   for (int i = 0; i < kSize; ++i) {
-    EXPECT_EQ(cache->FindVarConstantConstraint(
-                  var, i, ModelCache::VAR_CONSTANT_EQUALITY),
-              constraints[i]);
+    EXPECT_EQ(cache->FindExprConstantExpression(var, i,
+                                                ModelCache::EXPR_CONSTANT_PROD),
+              expressions[i]);
   }
 }
 }  // namespace

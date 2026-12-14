@@ -21,8 +21,6 @@
 #include <utility>
 #include <vector>
 
-#include "absl/flags/declare.h"
-#include "absl/flags/flag.h"
 #include "absl/log/check.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -32,10 +30,9 @@
 #include "ortools/constraint_solver/model_cache.h"
 #include "ortools/constraint_solver/trace.h"
 #include "ortools/constraint_solver/utilities.h"
+#include "ortools/constraint_solver/variables.h"
 #include "ortools/util/range_minimum_query.h"
 #include "ortools/util/string_array.h"
-
-ABSL_DECLARE_FLAG(bool, cp_disable_element_cache);
 
 namespace operations_research {
 
@@ -1185,42 +1182,29 @@ IntExpr* BuildElement(Solver* solver, const std::vector<int64_t>& values,
       return b;
     }
   }
-  IntExpr* cache = nullptr;
-  if (!absl::GetFlag(FLAGS_cp_disable_element_cache)) {
-    cache = solver->Cache()->FindVarConstantArrayExpression(
-        index, values, ModelCache::VAR_CONSTANT_ARRAY_ELEMENT);
-  }
-  if (cache != nullptr) {
-    return cache;
+  IntExpr* result = nullptr;
+  if (values.size() >= 2 && index->Min() == 0 && index->Max() == 1) {
+    result = solver->MakeSum(solver->MakeProd(index, values[1] - values[0]),
+                             values[0]);
+  } else if (values.size() == 2 && index->Contains(0) && index->Contains(1)) {
+    solver->AddConstraint(solver->MakeBetweenCt(index, 0, 1));
+    result = solver->MakeSum(solver->MakeProd(index, values[1] - values[0]),
+                             values[0]);
+  } else if (IsIncreasingContiguous(values)) {
+    result = solver->MakeSum(index, values[0]);
+  } else if (IsIncreasing(values)) {
+    result = RegisterIntExpr(
+        solver->RevAlloc(new IncreasingIntExprElement(solver, values, index)));
   } else {
-    IntExpr* result = nullptr;
-    if (values.size() >= 2 && index->Min() == 0 && index->Max() == 1) {
-      result = solver->MakeSum(solver->MakeProd(index, values[1] - values[0]),
-                               values[0]);
-    } else if (values.size() == 2 && index->Contains(0) && index->Contains(1)) {
-      solver->AddConstraint(solver->MakeBetweenCt(index, 0, 1));
-      result = solver->MakeSum(solver->MakeProd(index, values[1] - values[0]),
-                               values[0]);
-    } else if (IsIncreasingContiguous(values)) {
-      result = solver->MakeSum(index, values[0]);
-    } else if (IsIncreasing(values)) {
+    if (solver->parameters().use_element_rmq()) {
       result = RegisterIntExpr(solver->RevAlloc(
-          new IncreasingIntExprElement(solver, values, index)));
+          new RangeMinimumQueryExprElement(solver, values, index)));
     } else {
-      if (solver->parameters().use_element_rmq()) {
-        result = RegisterIntExpr(solver->RevAlloc(
-            new RangeMinimumQueryExprElement(solver, values, index)));
-      } else {
-        result = RegisterIntExpr(
-            solver->RevAlloc(new IntExprElement(solver, values, index)));
-      }
+      result = RegisterIntExpr(
+          solver->RevAlloc(new IntExprElement(solver, values, index)));
     }
-    if (!absl::GetFlag(FLAGS_cp_disable_element_cache)) {
-      solver->Cache()->InsertVarConstantArrayExpression(
-          result, index, values, ModelCache::VAR_CONSTANT_ARRAY_ELEMENT);
-    }
-    return result;
   }
+  return result;
 }
 
 // Factory helper.

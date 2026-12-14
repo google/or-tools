@@ -24,6 +24,9 @@
 
 namespace operations_research {
 
+class Dimension;
+class RevBitMatrix;
+
 /// This constraint packs all variables onto 'number_of_bins'
 /// variables.  For any given variable, a value of 'number_of_bins'
 /// indicates that the variable is not assigned to any bin.

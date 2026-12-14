@@ -19,13 +19,10 @@
 #include <cstdint>
 #include <functional>
 #include <numeric>
-#include <ostream>
 #include <string>
 #include <vector>
 
 #include "absl/log/check.h"
-#include "absl/log/log.h"
-#include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
 #include "gtest/gtest.h"
 #include "ortools/constraint_solver/assignment.h"
@@ -162,40 +159,6 @@ void BaseOperatorTest::AddExpectedPaths(
   AddExpectedSolution(expected_solution);
 }
 
-void BaseOperatorTest::SolveAndLogNeighbors(bool log_delta_only) const {
-  Solver solver("Test");
-  std::vector<IntVar*> primary_vars;
-  MakeVars(&solver, &primary_vars, nullptr);
-  Assignment assignment(&solver);
-  assignment.Add(primary_vars);
-  const int size = first_solution_primary_vars_.size();
-  for (int i = 0; i < size; ++i) {
-    assignment.SetValue(primary_vars[i], first_solution_primary_vars_[i]);
-  }
-  LocalSearchOperator* localsearch_operator =
-      BuildOperator(primary_vars, &solver);
-  localsearch_operator->Start(&assignment);
-  Assignment delta(&solver);
-  Assignment deltadelta(&solver);
-  int num_neighbors = 0;
-  while (localsearch_operator->MakeNextNeighbor(&delta, &deltadelta)) {
-    std::string out = absl::StrCat("Neighbor #", num_neighbors, ":");
-    for (int var_index = 0; var_index < size; ++var_index) {
-      IntVar* const var = primary_vars[var_index];
-      if (delta.Contains(var)) {
-        absl::StrAppend(&out, " [", var_index, "]=", delta.Value(var));
-      } else if (!log_delta_only) {
-        absl::StrAppend(&out, " [", var_index, "]=", assignment.Value(var));
-      }
-    }
-    LOG(INFO) << out;
-    delta.Clear();
-    deltadelta.Clear();
-    ++num_neighbors;
-  }
-  LOG(INFO) << "Found a total of " << num_neighbors << " neighbors.";
-}
-
 void BaseOperatorTest::OrderedMatch(
     const std::vector<IntVar*>& vars, Solver* solver,
     LocalSearchOperator* localsearch_operator) const {
@@ -279,58 +242,6 @@ void BaseOperatorTest::UnorderedMatch(
     EXPECT_TRUE(found) << i << " " << delta.DebugString();
     delta.Clear();
   }
-}
-
-ExpectedSolutionsSearchMonitor::ExpectedSolutionsSearchMonitor(
-    Solver* const s, const std::vector<const Assignment*>& expected_solutions)
-    : SearchMonitor(s),
-      expected_solutions_(expected_solutions),
-      next_solution_index_(0) {
-  CHECK(!expected_solutions_.empty()) << "Expected solutions can not be empty.";
-}
-
-ExpectedSolutionsSearchMonitor::ExpectedSolutionsSearchMonitor(Solver* const s)
-    : SearchMonitor(s), next_solution_index_(0) {}
-
-void ExpectedSolutionsSearchMonitor::AddExpectedSolution(
-    const Assignment* solution) {
-  CHECK_EQ(0, next_solution_index_)
-      << "All calls to AddExpectedSolution need to be made "
-      << "before the call to Solve()";
-  expected_solutions_.push_back(solution);
-}
-
-bool ExpectedSolutionsSearchMonitor::AtSolution() {
-  if (next_solution_index_ < expected_solutions_.size() &&
-      IsExpectedAssignment(expected_solutions_[next_solution_index_])) {
-    next_solution_index_++;
-  }
-  return next_solution_index_ == expected_solutions_.size();
-}
-
-bool ExpectedSolutionsSearchMonitor::AllExpectedSolutionsReceived() {
-  LOG(INFO) << "Current solution index" << next_solution_index_
-            << " expected solutions size " << expected_solutions_.size();
-  return next_solution_index_ == expected_solutions_.size();
-}
-
-bool ExpectedSolutionsSearchMonitor::IsExpectedAssignment(
-    const Assignment* assignment) {
-  // TODO(user): Do the same thing on IntervalVarContainer.
-  const Assignment::IntContainer& container = assignment->IntVarContainer();
-  for (int i = 0; i < container.Size(); ++i) {
-    const IntVarElement& element = container.Element(i);
-    IntVar* var = container.Element(i).Var();
-    EXPECT_TRUE(var->Bound()) << "Variable " << var->name() << " is not bound";
-    if (var->Min() != element.Value()) {
-      VLOG(1) << "At expected solution " << next_solution_index_ << " variable "
-              << var->DebugString() << " has " << std::endl
-              << "value: " << var->Min() << std::endl
-              << "expected value:" << element.Value();
-      return false;
-    }
-  }
-  return true;
 }
 
 }  // namespace operations_research

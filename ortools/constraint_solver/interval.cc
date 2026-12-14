@@ -961,8 +961,6 @@ IntExpr* FixedDurationPerformedIntervalVar::SafeEndExpr(int64_t) {
   return EndExpr();
 }
 
-void FixedDurationPerformedIntervalVar::CheckOldPerformed() {}
-
 FixedDurationPerformedIntervalVar::FixedDurationPerformedIntervalVar(
     Solver* s, int64_t start_min, int64_t start_max, int64_t duration,
     const std::string& name)
@@ -2251,48 +2249,6 @@ void Solver::MakeFixedDurationIntervalVarArray(
   }
 }
 
-void Solver::MakeFixedDurationIntervalVarArray(
-    const std::vector<IntVar*>& start_variables,
-    absl::Span<const int> durations, absl::string_view name,
-    std::vector<IntervalVar*>* array) {
-  CHECK(array != nullptr);
-  CHECK_EQ(start_variables.size(), durations.size());
-  array->clear();
-  for (int i = 0; i < start_variables.size(); ++i) {
-    const std::string var_name = absl::StrCat(name, i);
-    array->push_back(MakeFixedDurationIntervalVar(start_variables[i],
-                                                  durations[i], var_name));
-  }
-}
-
-void Solver::MakeFixedDurationIntervalVarArray(
-    const std::vector<IntVar*>& start_variables,
-    absl::Span<const int> durations,
-    const std::vector<IntVar*>& performed_variables, absl::string_view name,
-    std::vector<IntervalVar*>* array) {
-  CHECK(array != nullptr);
-  array->clear();
-  for (int i = 0; i < start_variables.size(); ++i) {
-    const std::string var_name = absl::StrCat(name, i);
-    array->push_back(MakeFixedDurationIntervalVar(
-        start_variables[i], durations[i], performed_variables[i], var_name));
-  }
-}
-
-void Solver::MakeFixedDurationIntervalVarArray(
-    const std::vector<IntVar*>& start_variables,
-    absl::Span<const int64_t> durations,
-    const std::vector<IntVar*>& performed_variables, absl::string_view name,
-    std::vector<IntervalVar*>* array) {
-  CHECK(array != nullptr);
-  array->clear();
-  for (int i = 0; i < start_variables.size(); ++i) {
-    const std::string var_name = absl::StrCat(name, i);
-    array->push_back(MakeFixedDurationIntervalVar(
-        start_variables[i], durations[i], performed_variables[i], var_name));
-  }
-}
-
 // Variable Duration Interval Var
 
 IntervalVar* Solver::MakeIntervalVar(int64_t start_min, int64_t start_max,
@@ -2302,23 +2258,6 @@ IntervalVar* Solver::MakeIntervalVar(int64_t start_min, int64_t start_max,
   return RegisterIntervalVar(RevAlloc(new VariableDurationIntervalVar(
       this, start_min, start_max, duration_min, duration_max, end_min, end_max,
       optional, name)));
-}
-
-void Solver::MakeIntervalVarArray(int count, int64_t start_min,
-                                  int64_t start_max, int64_t duration_min,
-                                  int64_t duration_max, int64_t end_min,
-                                  int64_t end_max, bool optional,
-                                  absl::string_view name,
-                                  std::vector<IntervalVar*>* array) {
-  CHECK_GT(count, 0);
-  CHECK(array != nullptr);
-  array->clear();
-  for (int i = 0; i < count; ++i) {
-    const std::string var_name = absl::StrCat(name, i);
-    array->push_back(MakeIntervalVar(start_min, start_max, duration_min,
-                                     duration_max, end_min, end_max, optional,
-                                     var_name));
-  }
 }
 
 // Synced Interval Vars

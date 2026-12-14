@@ -186,12 +186,8 @@ class OR_ROUTING_DLL DomainIntVar : public IntVar {
   void WhenDomain(Demon* d) override;
 
   IntVar* IsEqual(int64_t constant) override;
-  Constraint* SetIsEqual(absl::Span<const int64_t> values,
-                         const std::vector<IntVar*>& vars);
   IntVar* IsDifferent(int64_t constant) override;
   IntVar* IsGreaterOrEqual(int64_t constant) override;
-  Constraint* SetIsGreaterOrEqual(absl::Span<const int64_t> values,
-                                  const std::vector<IntVar*>& vars);
   IntVar* IsLessOrEqual(int64_t constant) override;
 
   void Process();
@@ -248,10 +244,6 @@ IntVar* NewIntMinusVar(Solver* s, int64_t value, IntVar* var);
 IntVar* NewVarTimesInt(Solver* s, IntVar* var, int64_t value);
 
 void CleanVariableOnFail(IntVar* var);
-Constraint* SetIsEqual(IntVar* var, absl::Span<const int64_t> values,
-                       const std::vector<IntVar*>& vars);
-Constraint* SetIsGreaterOrEqual(IntVar* var, absl::Span<const int64_t> values,
-                                const std::vector<IntVar*>& vars);
 
 }  // namespace operations_research
 

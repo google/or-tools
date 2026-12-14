@@ -4471,12 +4471,10 @@ void SearchLimit::TopPeriodicCheck() {
 // ----- Regular Limit -----
 
 RegularLimit::RegularLimit(Solver* s, absl::Duration time, int64_t branches,
-                           int64_t failures, int64_t solutions,
-                           bool smart_time_check, bool cumulative)
+                           int64_t failures, int64_t solutions, bool cumulative)
     : SearchLimit(s),
       duration_limit_(time),
       time_limit_ns_(0),
-      smart_time_check_(smart_time_check),
       branches_(branches),
       branches_offset_(0),
       failures_(failures),
@@ -4511,7 +4509,6 @@ void RegularLimit::Copy(const SearchLimit* limit) {
   branches_ = regular->branches_;
   failures_ = regular->failures_;
   solutions_ = regular->solutions_;
-  smart_time_check_ = regular->smart_time_check_;
   cumulative_ = regular->cumulative_;
 }
 
@@ -4520,7 +4517,7 @@ SearchLimit* RegularLimit::MakeClone() const { return MakeIdenticalClone(); }
 RegularLimit* RegularLimit::MakeIdenticalClone() const {
   Solver* const s = solver();
   return s->MakeLimit(duration_limit(), branches_, failures_, solutions_,
-                      smart_time_check_);
+                      /*smart_time_check=*/false);
 }
 
 bool RegularLimit::CheckWithOffset(absl::Duration offset) {
@@ -4595,8 +4592,7 @@ void RegularLimit::Accept(ModelVisitor* visitor) const {
                                 failures_);
   visitor->VisitIntegerArgument(ModelVisitor::kSolutionLimitArgument,
                                 solutions_);
-  visitor->VisitIntegerArgument(ModelVisitor::kSmartTimeCheckArgument,
-                                smart_time_check_);
+  visitor->VisitIntegerArgument(ModelVisitor::kSmartTimeCheckArgument, false);
   visitor->VisitIntegerArgument(ModelVisitor::kCumulativeArgument, cumulative_);
   visitor->EndVisitExtension(ModelVisitor::kSearchLimitExtension);
 }
@@ -4639,9 +4635,9 @@ RegularLimit* Solver::MakeSolutionsLimit(int64_t solutions) {
 
 RegularLimit* Solver::MakeLimit(absl::Duration time, int64_t branches,
                                 int64_t failures, int64_t solutions,
-                                bool smart_time_check, bool cumulative) {
-  return RevAlloc(new RegularLimit(this, time, branches, failures, solutions,
-                                   smart_time_check, cumulative));
+                                bool /*smart_time_check*/, bool cumulative) {
+  return RevAlloc(
+      new RegularLimit(this, time, branches, failures, solutions, cumulative));
 }
 
 RegularLimit* Solver::MakeLimit(const RegularLimitParameters& proto) {

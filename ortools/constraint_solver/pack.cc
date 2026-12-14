@@ -1149,11 +1149,10 @@ class AssignedWeightedSumDimension : public Dimension {
 
   AssignedWeightedSumDimension(Solver* s, Pack* p,
                                const std::vector<int64_t>& weights,
-                               int bins_count, IntVar* cost_var)
+                               IntVar* cost_var)
       : Dimension(s, p),
         vars_count_(weights.size()),
         weights_(weights),
-        bins_count_(bins_count),
         cost_var_(cost_var),
         first_unbound_backward_(0),
         sum_of_assigned_items_(0LL),
@@ -1162,7 +1161,6 @@ class AssignedWeightedSumDimension : public Dimension {
         sum_all_weights_(0LL) {
     DCHECK(cost_var);
     DCHECK_GT(vars_count_, 0);
-    DCHECK_GT(bins_count_, 0);
     for (int i = 0; i < vars_count_; ++i) {
       ranked_[i] = i;
     }
@@ -1252,7 +1250,6 @@ class AssignedWeightedSumDimension : public Dimension {
  private:
   const int vars_count_;
   const std::vector<int64_t> weights_;
-  const int bins_count_;
   IntVar* const cost_var_;
   Rev<int> first_unbound_backward_;
   Rev<int64_t> sum_of_assigned_items_;
@@ -1277,16 +1274,14 @@ class CountAssignedItemsDimension : public Dimension {
   };
 
   CountAssignedItemsDimension(Solver* s, Pack* p, int vars_count,
-                              int bins_count, IntVar* cost_var)
+                              IntVar* cost_var)
       : Dimension(s, p),
         vars_count_(vars_count),
         cost_var_(cost_var),
-        first_unbound_backward_(0),
         assigned_count_(0),
         unassigned_count_(0) {
     DCHECK(cost_var);
     DCHECK_GT(vars_count, 0);
-    DCHECK_GT(bins_count, 0);
   }
 
   ~CountAssignedItemsDimension() override {}
@@ -1340,7 +1335,6 @@ class CountAssignedItemsDimension : public Dimension {
  private:
   const int vars_count_;
   IntVar* const cost_var_;
-  Rev<int> first_unbound_backward_;
   Rev<int> assigned_count_;
   Rev<int> unassigned_count_;
 };
@@ -1577,8 +1571,8 @@ void Pack::AddWeightedSumOfAssignedDimension(
     const std::vector<int64_t>& weights, IntVar* cost_var) {
   CHECK_EQ(weights.size(), vars_.size());
   Solver* const s = solver();
-  Dimension* const dim = s->RevAlloc(
-      new AssignedWeightedSumDimension(s, this, weights, bins_, cost_var));
+  Dimension* const dim =
+      s->RevAlloc(new AssignedWeightedSumDimension(s, this, weights, cost_var));
   dims_.push_back(dim);
 }
 
@@ -1602,7 +1596,7 @@ void Pack::AddCountUsedBinDimension(IntVar* count_var) {
 void Pack::AddCountAssignedItemsDimension(IntVar* count_var) {
   Solver* const s = solver();
   Dimension* const dim = s->RevAlloc(
-      new CountAssignedItemsDimension(s, this, vars_.size(), bins_, count_var));
+      new CountAssignedItemsDimension(s, this, vars_.size(), count_var));
   dims_.push_back(dim);
 }
 

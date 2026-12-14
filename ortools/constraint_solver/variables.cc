@@ -422,8 +422,6 @@ class DomainIntVar::BaseValueWatcher : public Constraint {
   ~BaseValueWatcher() override {}
 
   virtual IntVar* GetOrMakeValueWatcher(int64_t value) = 0;
-
-  virtual void SetValueWatcher(IntVar* boolvar, int64_t value) = 0;
 };
 
 // This class monitors the domain of the variable and updates the
@@ -489,18 +487,6 @@ class DomainIntVar::ValueWatcher : public DomainIntVar::BaseValueWatcher {
       }
     } else {
       return variable_->solver()->MakeIntConst(0);
-    }
-  }
-
-  void SetValueWatcher(IntVar* boolvar, int64_t value) override {
-    CHECK(watchers_.FindPtrOrNull(value, nullptr) == nullptr);
-    if (!boolvar->Bound()) {
-      watchers_.UnsafeRevInsert(value, boolvar);
-      if (posted_.Switched() && !boolvar->Bound()) {
-        boolvar->WhenBound(
-            solver()->RevAlloc(new WatchDemon(this, value, boolvar)));
-        var_demon_->desinhibit(solver());
-      }
     }
   }
 
@@ -724,19 +710,6 @@ class DomainIntVar::DenseValueWatcher : public DomainIntVar::BaseValueWatcher {
     }
   }
 
-  void SetValueWatcher(IntVar* boolvar, int64_t value) override {
-    const int index = value - offset_;
-    CHECK(watchers_[index] == nullptr);
-    if (!boolvar->Bound()) {
-      RevInsert(index, boolvar);
-      if (posted_.Switched() && !boolvar->Bound()) {
-        boolvar->WhenBound(
-            solver()->RevAlloc(new WatchDemon(this, value, boolvar)));
-        var_demon_->desinhibit(solver());
-      }
-    }
-  }
-
   void Post() override {
     var_demon_ = solver()->RevAlloc(new VarDemon(this));
     variable_->WhenDomain(var_demon_);
@@ -902,8 +875,6 @@ class DomainIntVar::BaseUpperBoundWatcher : public Constraint {
   ~BaseUpperBoundWatcher() override {}
 
   virtual IntVar* GetOrMakeUpperBoundWatcher(int64_t value) = 0;
-
-  virtual void SetUpperBoundWatcher(IntVar* boolvar, int64_t value) = 0;
 };
 
 // This class watches the bounds of the variable and updates the
@@ -975,17 +946,6 @@ class DomainIntVar::UpperBoundWatcher
       }
     } else {
       return variable_->solver()->MakeIntConst(0);
-    }
-  }
-
-  void SetUpperBoundWatcher(IntVar* boolvar, int64_t value) override {
-    CHECK(watchers_.FindPtrOrNull(value, nullptr) == nullptr);
-    watchers_.UnsafeRevInsert(value, boolvar);
-    if (posted_.Switched() && !boolvar->Bound()) {
-      boolvar->WhenBound(
-          solver()->RevAlloc(new WatchDemon(this, value, boolvar)));
-      var_demon_->desinhibit(solver());
-      sorted_ = false;
     }
   }
 
@@ -1216,19 +1176,6 @@ class DomainIntVar::DenseUpperBoundWatcher
     }
   }
 
-  void SetUpperBoundWatcher(IntVar* boolvar, int64_t value) override {
-    const int index = value - offset_;
-    CHECK(watchers_[index] == nullptr);
-    if (!boolvar->Bound()) {
-      RevInsert(index, boolvar);
-      if (posted_.Switched() && !boolvar->Bound()) {
-        boolvar->WhenBound(
-            solver()->RevAlloc(new WatchDemon(this, value, boolvar)));
-        var_demon_->desinhibit(solver());
-      }
-    }
-  }
-
   void Post() override {
     var_demon_ = solver()->RevAlloc(new VarDemon(this));
     variable_->WhenRange(var_demon_);
@@ -1420,20 +1367,6 @@ IntVar* DomainIntVar::IsEqual(int64_t constant) {
   }
 }
 
-Constraint* DomainIntVar::SetIsEqual(absl::Span<const int64_t> values,
-                                     const std::vector<IntVar*>& vars) {
-  if (value_watcher_ == nullptr) {
-    solver()->SaveAndSetValue(reinterpret_cast<void**>(&value_watcher_),
-                              reinterpret_cast<void*>(solver()->RevAlloc(
-                                  new ValueWatcher(solver(), this))));
-    DCHECK(value_watcher_ != nullptr);
-    for (int i = 0; i < vars.size(); ++i) {
-      value_watcher_->SetValueWatcher(vars[i], values[i]);
-    }
-  }
-  return value_watcher_;
-}
-
 IntVar* DomainIntVar::IsDifferent(int64_t constant) {
   Solver* const s = solver();
   if (constant == min_.Value() && value_watcher_ == nullptr) {
@@ -1493,30 +1426,6 @@ IntVar* DomainIntVar::IsGreaterOrEqual(int64_t constant) {
         boolvar, this, constant, ModelCache::EXPR_CONSTANT_IS_GREATER_OR_EQUAL);
     return boolvar;
   }
-}
-
-Constraint* DomainIntVar::SetIsGreaterOrEqual(
-    absl::Span<const int64_t> values, const std::vector<IntVar*>& vars) {
-  if (bound_watcher_ == nullptr) {
-    if (CapSub(Max(), Min()) <= 256) {
-      solver()->SaveAndSetValue(
-          reinterpret_cast<void**>(&bound_watcher_),
-          reinterpret_cast<void*>(
-              solver()->RevAlloc(new DenseUpperBoundWatcher(solver(), this))));
-      DCHECK(bound_watcher_ != nullptr);
-      solver()->AddConstraint(bound_watcher_);
-    } else {
-      solver()->SaveAndSetValue(reinterpret_cast<void**>(&bound_watcher_),
-                                reinterpret_cast<void*>(solver()->RevAlloc(
-                                    new UpperBoundWatcher(solver(), this))));
-      DCHECK(bound_watcher_ != nullptr);
-      solver()->AddConstraint(bound_watcher_);
-    }
-    for (int i = 0; i < values.size(); ++i) {
-      bound_watcher_->SetUpperBoundWatcher(vars[i], values[i]);
-    }
-  }
-  return bound_watcher_;
 }
 
 IntVar* DomainIntVar::IsLessOrEqual(int64_t constant) {
@@ -3599,20 +3508,6 @@ void CleanVariableOnFail(IntVar* var) {
   dvar->CleanInProcess();
 }
 
-Constraint* SetIsEqual(IntVar* var, absl::Span<const int64_t> values,
-                       const std::vector<IntVar*>& vars) {
-  DomainIntVar* const dvar = reinterpret_cast<DomainIntVar*>(var);
-  CHECK(dvar != nullptr);
-  return dvar->SetIsEqual(values, vars);
-}
-
-Constraint* SetIsGreaterOrEqual(IntVar* var, absl::Span<const int64_t> values,
-                                const std::vector<IntVar*>& vars) {
-  DomainIntVar* const dvar = reinterpret_cast<DomainIntVar*>(var);
-  CHECK(dvar != nullptr);
-  return dvar->SetIsGreaterOrEqual(values, vars);
-}
-
 // --------- IntVar ---------
 
 void LinkVarExpr(Solver* s, IntExpr* expr, IntVar* var) {
@@ -3872,15 +3767,6 @@ void Solver::MakeIntVarArray(int var_count, int64_t vmin, int64_t vmax,
   }
 }
 
-IntVar** Solver::MakeIntVarArray(int var_count, int64_t vmin, int64_t vmax,
-                                 const std::string& name) {
-  IntVar** vars = new IntVar*[var_count];
-  for (int i = 0; i < var_count; ++i) {
-    vars[i] = MakeIntVar(vmin, vmax, IndexedName(name, i, var_count));
-  }
-  return vars;
-}
-
 void Solver::MakeBoolVarArray(int var_count, const std::string& name,
                               std::vector<IntVar*>* vars) {
   for (int i = 0; i < var_count; ++i) {
@@ -3892,14 +3778,6 @@ void Solver::MakeBoolVarArray(int var_count, std::vector<IntVar*>* vars) {
   for (int i = 0; i < var_count; ++i) {
     vars->push_back(MakeBoolVar());
   }
-}
-
-IntVar** Solver::MakeBoolVarArray(int var_count, const std::string& name) {
-  IntVar** vars = new IntVar*[var_count];
-  for (int i = 0; i < var_count; ++i) {
-    vars[i] = MakeBoolVar(IndexedName(name, i, var_count));
-  }
-  return vars;
 }
 
 void Solver::InitCachedIntConstants() {
