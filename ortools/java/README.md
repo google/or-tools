@@ -2,9 +2,10 @@
 
 This is the documentation page for the Java wrapper of OR-Tools.
 
-This project aim to explain how you build a JDK 21 (or later) native (for win32-x86-64,
-linux-x86-64 and darwin-x86-64) maven multiple package using [`mvn`](http://maven.apache.org/)
-and few [POM.xml](http://maven.apache.org/pom.html).
+This project aim to explain how you build a JDK 21 (or later) native (for
+win32-x86-64, linux-x86-64 and darwin-x86-64) maven multiple package using
+[`mvn`](http://maven.apache.org/) and few
+[POM.xml](http://maven.apache.org/pom.html).
 
 ## Table of Content
 
