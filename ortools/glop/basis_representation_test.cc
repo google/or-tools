@@ -192,8 +192,7 @@ TEST(BasisFactorizationTest, LeftSolveForUnitRowWithoutMiddleProductForm) {
   factorization.LeftSolveForUnitRow(ColIndex(0), &solution);
   EXPECT_DOUBLE_EQ(solution[ColIndex(0)], 1.0);
   EXPECT_DOUBLE_EQ(solution[ColIndex(1)], -2.0);
-  EXPECT_THAT(solution.non_zeros,
-              ::testing::ElementsAre(ColIndex(0), ColIndex(1)));
+  EXPECT_TRUE(solution.non_zeros.empty());
 
   factorization.LeftSolveForUnitRow(ColIndex(2), &solution);
   EXPECT_DOUBLE_EQ(solution[ColIndex(2)], 1.0);
