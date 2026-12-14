@@ -14,6 +14,10 @@
 
 from ortools.math_opt.python.elemental import elemental
 
-
-class CppElemental(elemental.Elemental):
-  pass
+# `CppElemental` is a pybind11 class that implements the `Elemental` protocol.
+#
+# It is declared as a value of type `type[Elemental]` rather than as
+# `class CppElemental(elemental.Elemental)`: a class that explicitly subclasses
+# a Protocol without overriding its members is abstract for type checkers, so
+# instantiating it would be an error (pyrefly `bad-instantiation`).
+CppElemental: type[elemental.Elemental]

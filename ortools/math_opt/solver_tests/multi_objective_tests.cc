@@ -15,6 +15,7 @@
 
 #include <memory>
 #include <ostream>
+#include <string>
 #include <utility>
 
 #include "absl/base/optimization.h"
@@ -783,6 +784,23 @@ TEST_P(IncrementalMultiObjectiveTest,
 //  * ModifyAuxiliaryObjectiveLinearCoefficientInMultiObjectiveModel
 //  * AfterUpdatePrimaryAndAuxiliaryObjectiveSharePriority
 //  * AfterUpdateAuxiliaryObjectivesSharePriority
+
+// Verifies that auxiliary objective names longer than solver name limits
+// (such as Gurobi's 255-character limit) are handled without error.
+TEST_P(SimpleMultiObjectiveTest, LongAuxiliaryObjectiveName) {
+  if (!GetParam().supports_auxiliary_objectives) {
+    GTEST_SKIP() << kNoMultiObjectiveSupportMessage;
+  }
+  Model model;
+  const Variable x = model.AddContinuousVariable(0.0, 1.0, "x");
+  model.Maximize(x);
+  const Objective aux =
+      model.AddMaximizationObjective(x, /*priority=*/1, std::string(300, 'o'));
+
+  ASSERT_OK_AND_ASSIGN(const SolveResult result, SimpleSolve(model));
+  ASSERT_THAT(result, IsOptimalWithSolution(1.0, {{x, 1.0}}));
+  EXPECT_THAT(result.objective_value(aux), DoubleNear(1.0, kTolerance));
+}
 
 }  // namespace
 }  // namespace operations_research::math_opt

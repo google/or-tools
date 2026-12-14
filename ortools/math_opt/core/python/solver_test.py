@@ -23,6 +23,8 @@ from pybind11_abseil import status
 from ortools.math_opt import (callback_pb2, model_parameters_pb2, model_pb2,
                               model_update_pb2, parameters_pb2, result_pb2)
 from ortools.math_opt.core.python import solver
+from ortools.math_opt.elemental.python import cpp_elemental, enums
+from ortools.math_opt.python.elemental import elemental as elemental_lib
 from ortools.util.python import pybind_solve_interrupter
 
 
@@ -83,6 +85,37 @@ def _solve_model(
         )
 
 
+def _solve_with_solver(
+    pybind_solver: solver.Solver,
+) -> result_pb2.SolveResultProto:
+    """Calls `pybind_solver.solve()` with default parameters."""
+    return pybind_solver.solve(
+        parameters_pb2.SolveParametersProto(),
+        model_parameters_pb2.ModelSolveParametersProto(),
+        None,
+        callback_pb2.CallbackRegistrationProto(),
+        None,
+        None,
+    )
+
+
+def _build_simple_elemental() -> elemental_lib.Elemental:
+    """Returns a CppElemental equivalent to `_build_simple_model()`."""
+    return cpp_elemental.CppElemental.from_model_proto(_build_simple_model())
+
+
+def _new_solver_from_elemental(
+    elemental: elemental_lib.Elemental,
+) -> solver.Solver:
+    """Calls `solver.new_from_elemental()` with default parameters."""
+    return solver.new_from_elemental(
+        solver_type=parameters_pb2.SOLVER_TYPE_GLOP,
+        elemental=elemental,
+        remove_names=False,
+        solver_initializer=parameters_pb2.SolverInitializerProto(),
+    )
+
+
 class PybindSolverTest(parameterized.TestCase):
 
     def tearDown(self):
@@ -101,6 +134,32 @@ class PybindSolverTest(parameterized.TestCase):
         )
         self.assertTrue(result.solutions)
         self.assertAlmostEqual(result.solutions[0].primal_solution.objective_value, 2.0)
+
+    @parameterized.named_parameters(
+        dict(testcase_name="without_solver", use_solver_class=False),
+        dict(testcase_name="with_solver", use_solver_class=True),
+    )
+    def test_valid_solve_elemental(self, use_solver_class: bool) -> None:
+        elemental = _build_simple_elemental()
+        if use_solver_class:
+            result = _solve_with_solver(_new_solver_from_elemental(elemental))
+        else:
+            result = solver.solve_elemental(
+                elemental=elemental,
+                remove_names=False,
+                solver_type=parameters_pb2.SOLVER_TYPE_GLOP,
+                solver_initializer=parameters_pb2.SolverInitializerProto(),
+                parameters=parameters_pb2.SolveParametersProto(),
+                model_parameters=model_parameters_pb2.ModelSolveParametersProto(),
+                message_callback=None,
+                callback_registration=callback_pb2.CallbackRegistrationProto(),
+                user_cb=None,
+                interrupter=None,
+            )
+        self.assertEqual(
+            result.termination.reason, result_pb2.TERMINATION_REASON_OPTIMAL
+        )
+        self.assertAlmostEqual(result.termination.objective_bounds.primal_bound, 2.0)
 
     @parameterized.named_parameters(
         dict(testcase_name="without_solver", use_solver_class=False),
@@ -228,42 +287,96 @@ class PybindSolverTest(parameterized.TestCase):
         del pybind_solver
         self.assertEqual(solver.debug_num_solver(), 0)
 
-    def test_incremental_solver_update(self) -> None:
-        model = _build_simple_model()
-        incremental_solver = solver.new(
-            parameters_pb2.SOLVER_TYPE_GLOP,
-            model,
-            parameters_pb2.SolverInitializerProto(),
-        )
-        result = incremental_solver.solve(
-            parameters_pb2.SolveParametersProto(),
-            model_parameters_pb2.ModelSolveParametersProto(),
-            None,
-            callback_pb2.CallbackRegistrationProto(),
-            None,
-            None,
-        )
+    @parameterized.named_parameters(
+        dict(testcase_name="proto", use_elemental=False),
+        dict(testcase_name="elemental", use_elemental=True),
+    )
+    def test_incremental_solver_update(self, use_elemental: bool) -> None:
+        # Both branches create a solver for the simple model, and a function that
+        # raises the upper bound of the variable to 2.5 in the solver.
+        if use_elemental:
+            elemental = _build_simple_elemental()
+            diff_id = elemental.add_diff()
+            incremental_solver = _new_solver_from_elemental(elemental)
+
+            def update_solver() -> bool:
+                elemental.set_attr(enums.DoubleAttr1.VARIABLE_UPPER_BOUND, (0,), 2.5)
+                return incremental_solver.update_from_elemental(
+                    elemental=elemental, diff_id=diff_id, remove_names=False
+                )
+
+        else:
+            incremental_solver = solver.new(
+                parameters_pb2.SOLVER_TYPE_GLOP,
+                _build_simple_model(),
+                parameters_pb2.SolverInitializerProto(),
+            )
+
+            def update_solver() -> bool:
+                update = model_update_pb2.ModelUpdateProto()
+                update.variable_updates.upper_bounds.ids.append(0)
+                update.variable_updates.upper_bounds.values.append(2.5)
+                return incremental_solver.update(update)
+
+        result = _solve_with_solver(incremental_solver)
         self.assertEqual(
             result.termination.reason, result_pb2.TERMINATION_REASON_OPTIMAL
         )
         self.assertAlmostEqual(result.termination.objective_bounds.primal_bound, 2.0)
-        update = model_update_pb2.ModelUpdateProto()
-        update.variable_updates.upper_bounds.ids.append(0)
-        update.variable_updates.upper_bounds.values.append(2.5)
-        self.assertTrue(incremental_solver.update(update))
-        result = incremental_solver.solve(
-            parameters_pb2.SolveParametersProto(),
-            model_parameters_pb2.ModelSolveParametersProto(),
-            None,
-            callback_pb2.CallbackRegistrationProto(),
-            None,
-            None,
-        )
+        self.assertTrue(update_solver())
+        result = _solve_with_solver(incremental_solver)
         self.assertEqual(
             result.termination.reason, result_pb2.TERMINATION_REASON_OPTIMAL
         )
         self.assertAlmostEqual(result.termination.objective_bounds.primal_bound, 2.5)
 
+    def test_update_from_elemental_does_not_advance_diff(self) -> None:
+        elemental = _build_simple_elemental()
+        diff_id = elemental.add_diff()
+        incremental_solver = _new_solver_from_elemental(elemental)
+
+        # No changes: this is a no-op that returns True.
+        self.assertTrue(
+            incremental_solver.update_from_elemental(
+                elemental=elemental, diff_id=diff_id, remove_names=False
+            )
+        )
+
+        elemental.set_attr(enums.DoubleAttr1.VARIABLE_UPPER_BOUND, (0,), 2.5)
+        self.assertTrue(
+            incremental_solver.update_from_elemental(
+                elemental=elemental, diff_id=diff_id, remove_names=False
+            )
+        )
+        # The caller is responsible for advancing the diff.
+        self.assertIsNotNone(elemental.export_model_update(diff_id))
+
+    def test_update_from_elemental_invalid_diff(self) -> None:
+        elemental = _build_simple_elemental()
+        incremental_solver = _new_solver_from_elemental(elemental)
+        with self.assertRaisesRegex(status.StatusNotOk, "no diff with id: 17"):
+            incremental_solver.update_from_elemental(
+                elemental=elemental, diff_id=17, remove_names=False
+            )
+
+    def test_compute_infeasible_subsystem_elemental_unsupported(self) -> None:
+        elemental = _build_simple_elemental()
+        # GLOP does not support computing infeasible subsystems; this checks that
+        # the call reaches the solver.
+        with self.assertRaisesRegex(status.StatusNotOk, "GLOP"):
+            solver.compute_infeasible_subsystem_elemental(
+                elemental=elemental,
+                remove_names=False,
+                solver_type=parameters_pb2.SOLVER_TYPE_GLOP,
+                solver_initializer=parameters_pb2.SolverInitializerProto(),
+                parameters=parameters_pb2.SolveParametersProto(),
+                message_callback=None,
+                interrupter=None,
+            )
+
 
 if __name__ == "__main__":
+    # Use absltest.main() rather than absltest.main(): the latter exits with
+    # os._exit(), which loses the C++ coverage data of the solver extension, so
+    # the lines of solver.cc covered only by this test are reported as uncovered.
     absltest.main()

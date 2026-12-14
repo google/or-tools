@@ -15,6 +15,7 @@
 
 #include <memory>
 #include <ostream>
+#include <string>
 #include <utility>
 
 #include "absl/status/status.h"
@@ -714,6 +715,46 @@ TEST_P(SimpleLogicalConstraintTest, SimpleIndicatorInstance) {
               IsOkAndHolds(IsOptimalWithSolution(-0.5, {{x, 1.0}, {y, 0.5}})));
 }
 
+// A two-variable feasible region with binary `x`, continuous `y` in [0, 1],
+// and `x` = 1 --> `y` == 0.5.
+struct EqualityIndicatorProblem {
+  EqualityIndicatorProblem()
+      : x(model.AddBinaryVariable("x")),
+        y(model.AddContinuousVariable(0.0, 1.0, "y")),
+        constraint(model.AddIndicatorConstraint(x, y == 0.5)) {}
+
+  Model model;
+  Variable x;
+  Variable y;
+  IndicatorConstraint constraint;
+};
+
+// Minimizes -x + y so x = 1 is preferred and y is pushed down to its implied
+// lower bound of 0.5.
+TEST_P(SimpleLogicalConstraintTest, EqualityIndicatorLowerBound) {
+  if (!GetParam().supports_indicator_constraints) {
+    GTEST_SKIP() << no_indicator_support_message;
+  }
+  EqualityIndicatorProblem problem;
+  problem.model.Minimize(-problem.x + problem.y);
+  EXPECT_THAT(SimpleSolve(problem.model),
+              IsOkAndHolds(IsOptimalWithSolution(
+                  -0.5, {{problem.x, 1.0}, {problem.y, 0.5}})));
+}
+
+// Maximizes x + y so x = 1 is preferred and y is pushed up to its implied upper
+// bound of 0.5.
+TEST_P(SimpleLogicalConstraintTest, EqualityIndicatorUpperBound) {
+  if (!GetParam().supports_indicator_constraints) {
+    GTEST_SKIP() << no_indicator_support_message;
+  }
+  EqualityIndicatorProblem problem;
+  problem.model.Maximize(problem.x + problem.y);
+  EXPECT_THAT(SimpleSolve(problem.model),
+              IsOkAndHolds(IsOptimalWithSolution(
+                  1.5, {{problem.x, 1.0}, {problem.y, 0.5}})));
+}
+
 // We solve
 //
 // min  x + y
@@ -921,6 +962,60 @@ TEST_P(IncrementalLogicalConstraintTest, UpdateDeletesIndicatorConstraint) {
                                : Not(DidUpdate())));
   EXPECT_THAT(solver->SolveWithoutUpdate({.parameters = GetParam().parameters}),
               IsOkAndHolds(IsOptimalWithSolution(2.0, {{x, 1.0}, {y, 1.0}})));
+}
+
+// Minimizes -x + y before and after deleting `x` = 1 --> `y` == 0.5 so y drops
+// from 0.5 to 0.0 once the lower-bound half is removed.
+TEST_P(IncrementalLogicalConstraintTest,
+       UpdateDeletesEqualityIndicatorLowerBound) {
+  if (!GetParam().supports_indicator_constraints) {
+    GTEST_SKIP() << no_indicator_support_message;
+  }
+  EqualityIndicatorProblem problem;
+  problem.model.Minimize(-problem.x + problem.y);
+  ASSERT_OK_AND_ASSIGN(
+      const std::unique_ptr<IncrementalSolver> solver,
+      NewIncrementalSolver(&problem.model, GetParam().solver_type, {}));
+  ASSERT_THAT(solver->Solve({.parameters = GetParam().parameters}),
+              IsOkAndHolds(IsOptimalWithSolution(
+                  -0.5, {{problem.x, 1.0}, {problem.y, 0.5}})));
+
+  problem.model.DeleteIndicatorConstraint(problem.constraint);
+
+  ASSERT_THAT(solver->Update(),
+              IsOkAndHolds(GetParam().supports_incremental_add_and_deletes
+                               ? DidUpdate()
+                               : Not(DidUpdate())));
+  EXPECT_THAT(solver->SolveWithoutUpdate({.parameters = GetParam().parameters}),
+              IsOkAndHolds(IsOptimalWithSolution(
+                  -1.0, {{problem.x, 1.0}, {problem.y, 0.0}})));
+}
+
+// Maximizes x + y before and after deleting `x` = 1 --> `y` == 0.5 so y rises
+// from 0.5 to 1.0 once the upper-bound half is removed.
+TEST_P(IncrementalLogicalConstraintTest,
+       UpdateDeletesEqualityIndicatorUpperBound) {
+  if (!GetParam().supports_indicator_constraints) {
+    GTEST_SKIP() << no_indicator_support_message;
+  }
+  EqualityIndicatorProblem problem;
+  problem.model.Maximize(problem.x + problem.y);
+  ASSERT_OK_AND_ASSIGN(
+      const std::unique_ptr<IncrementalSolver> solver,
+      NewIncrementalSolver(&problem.model, GetParam().solver_type, {}));
+  ASSERT_THAT(solver->Solve({.parameters = GetParam().parameters}),
+              IsOkAndHolds(IsOptimalWithSolution(
+                  1.5, {{problem.x, 1.0}, {problem.y, 0.5}})));
+
+  problem.model.DeleteIndicatorConstraint(problem.constraint);
+
+  ASSERT_THAT(solver->Update(),
+              IsOkAndHolds(GetParam().supports_incremental_add_and_deletes
+                               ? DidUpdate()
+                               : Not(DidUpdate())));
+  EXPECT_THAT(solver->SolveWithoutUpdate({.parameters = GetParam().parameters}),
+              IsOkAndHolds(IsOptimalWithSolution(
+                  2.0, {{problem.x, 1.0}, {problem.y, 1.0}})));
 }
 
 // We start with the problem:
@@ -1199,6 +1294,108 @@ TEST_P(IncrementalLogicalConstraintTest,
   EXPECT_THAT(solver->SolveWithoutUpdate({.parameters = GetParam().parameters}),
               StatusIs(absl::StatusCode::kInvalidArgument,
                        HasSubstr("indicator variable is not binary")));
+}
+
+// Verifies that indicator constraint names longer than solver name limits
+// (such as Gurobi's 255-character limit) are handled without error.
+TEST_P(SimpleLogicalConstraintTest, LongIndicatorConstraintName) {
+  if (!GetParam().supports_indicator_constraints) {
+    GTEST_SKIP() << no_indicator_support_message;
+  }
+  Model model;
+  const Variable x = model.AddBinaryVariable("x");
+  const Variable y = model.AddContinuousVariable(0.0, 1.0, "y");
+  model.Minimize(-x + y);
+  model.AddIndicatorConstraint(x, y >= 0.5, /*activate_on_zero=*/false,
+                               std::string(300, 'c'));
+
+  EXPECT_THAT(SimpleSolve(model),
+              IsOkAndHolds(IsOptimalWithSolution(-0.5, {{x, 1.0}, {y, 0.5}})));
+}
+
+// Deletes an SOS1 constraint, adds a replacement SOS1 constraint, and deletes
+// it again to verify solvers tracking internal SOS counts update them cleanly
+// across delete-then-add cycles.
+TEST_P(IncrementalLogicalConstraintTest, UpdateDeletesAndReaddsSos1Constraint) {
+  if (!GetParam().supports_sos1) {
+    GTEST_SKIP() << no_sos1_support_message;
+  }
+  Model model;
+  const Variable x = model.AddContinuousVariable(0.0, 1.0, "x");
+  const Variable y = model.AddContinuousVariable(0.0, 1.0, "y");
+  model.Maximize(x + 2.0 * y);
+  const Sos1Constraint c1 = model.AddSos1Constraint({x, y}, {});
+
+  ASSERT_OK_AND_ASSIGN(
+      const std::unique_ptr<IncrementalSolver> solver,
+      NewIncrementalSolver(&model, GetParam().solver_type, {}));
+  ASSERT_THAT(solver->Solve({.parameters = GetParam().parameters}),
+              IsOkAndHolds(IsOptimalWithSolution(2.0, {{x, 0.0}, {y, 1.0}})));
+
+  model.DeleteSos1Constraint(c1);
+  ASSERT_THAT(solver->Update(),
+              IsOkAndHolds(GetParam().supports_incremental_add_and_deletes
+                               ? DidUpdate()
+                               : Not(DidUpdate())));
+
+  const Sos1Constraint c2 = model.AddSos1Constraint({x, y}, {});
+  ASSERT_THAT(solver->Update(),
+              IsOkAndHolds(GetParam().supports_incremental_add_and_deletes
+                               ? DidUpdate()
+                               : Not(DidUpdate())));
+  ASSERT_THAT(solver->SolveWithoutUpdate({.parameters = GetParam().parameters}),
+              IsOkAndHolds(IsOptimalWithSolution(2.0, {{x, 0.0}, {y, 1.0}})));
+
+  model.DeleteSos1Constraint(c2);
+  ASSERT_THAT(solver->Update(),
+              IsOkAndHolds(GetParam().supports_incremental_add_and_deletes
+                               ? DidUpdate()
+                               : Not(DidUpdate())));
+  EXPECT_THAT(solver->SolveWithoutUpdate({.parameters = GetParam().parameters}),
+              IsOkAndHolds(IsOptimalWithSolution(3.0, {{x, 1.0}, {y, 1.0}})));
+}
+
+// Deletes an indicator constraint, adds a replacement indicator constraint, and
+// deletes it again to verify solvers tracking internal general-constraint
+// counts update them cleanly across delete-then-add cycles.
+TEST_P(IncrementalLogicalConstraintTest,
+       UpdateDeletesAndReaddsIndicatorConstraint) {
+  if (!GetParam().supports_indicator_constraints) {
+    GTEST_SKIP() << no_indicator_support_message;
+  }
+  Model model;
+  const Variable x = model.AddBinaryVariable("x");
+  const Variable y = model.AddContinuousVariable(0.0, 1.0, "y");
+  model.Maximize(x + y);
+  const IndicatorConstraint c1 = model.AddIndicatorConstraint(x, y <= 0.5);
+
+  ASSERT_OK_AND_ASSIGN(
+      const std::unique_ptr<IncrementalSolver> solver,
+      NewIncrementalSolver(&model, GetParam().solver_type, {}));
+  ASSERT_THAT(solver->Solve({.parameters = GetParam().parameters}),
+              IsOkAndHolds(IsOptimalWithSolution(1.5, {{x, 1.0}, {y, 0.5}})));
+
+  model.DeleteIndicatorConstraint(c1);
+  ASSERT_THAT(solver->Update(),
+              IsOkAndHolds(GetParam().supports_incremental_add_and_deletes
+                               ? DidUpdate()
+                               : Not(DidUpdate())));
+
+  const IndicatorConstraint c2 = model.AddIndicatorConstraint(x, y <= 0.5);
+  ASSERT_THAT(solver->Update(),
+              IsOkAndHolds(GetParam().supports_incremental_add_and_deletes
+                               ? DidUpdate()
+                               : Not(DidUpdate())));
+  ASSERT_THAT(solver->SolveWithoutUpdate({.parameters = GetParam().parameters}),
+              IsOkAndHolds(IsOptimalWithSolution(1.5, {{x, 1.0}, {y, 0.5}})));
+
+  model.DeleteIndicatorConstraint(c2);
+  ASSERT_THAT(solver->Update(),
+              IsOkAndHolds(GetParam().supports_incremental_add_and_deletes
+                               ? DidUpdate()
+                               : Not(DidUpdate())));
+  EXPECT_THAT(solver->SolveWithoutUpdate({.parameters = GetParam().parameters}),
+              IsOkAndHolds(IsOptimalWithSolution(2.0, {{x, 1.0}, {y, 1.0}})));
 }
 
 }  // namespace

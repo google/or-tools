@@ -414,7 +414,6 @@ py_library(
         ":model_parameters",
         ":parameters",
         ":result",
-        "//ortools/math_opt:parameters_py_pb2",
         "//ortools/math_opt/core/python:solver",
         "//ortools/util:status_py_pb2",
         "//ortools/util/python:solve_interrupter",

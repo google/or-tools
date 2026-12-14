@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,8 +29,10 @@
 #include "absl/memory/memory.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
+#include "ortools/base/status_builder.h"
 #include "ortools/math_opt/callback.pb.h"
 #include "ortools/math_opt/core/solver_debug.h"
+#include "ortools/math_opt/elemental/elemental.h"
 #include "ortools/math_opt/infeasible_subsystem.pb.h"
 #include "ortools/math_opt/model.pb.h"
 #include "ortools/math_opt/model_parameters.pb.h"
@@ -103,6 +106,54 @@ PybindComputeInfeasibleSubsystem(
        .message_callback = std::move(message_callback),
        .interrupter = CppSolveInterrupter(std::move(interrupter))});
 }
+
+// The `*Elemental` functions below take the model as an `Elemental` (the C++
+// object backing a Python `mathopt.Model`) instead of a `ModelProto`. This
+// avoids exporting the model to a C++ proto, converting it to a Python proto,
+// and then converting it back to a C++ proto.
+//
+// Thread-safety: these functions are invoked with the GIL released (see
+// `py::call_guard<py::gil_scoped_release>` at registration), including while
+// the model is being exported. They must only call `const` methods of
+// `Elemental`, which are safe to call concurrently (so solving the same model
+// from multiple threads at once is fine). Mutating the `Elemental` from
+// another thread during the call is undefined behavior, as in C++. The
+// `Elemental` itself is kept alive by pybind11 for the duration of the call.
+
+// Like PybindSolve(), but exports the model from `elemental` in C++.
+absl::StatusOr<SolveResultProto> PybindSolveElemental(
+    const Elemental& elemental, const bool remove_names,
+    const SolverTypeProto solver_type,
+    SolverInitializerProto solver_initializer, SolveParametersProto parameters,
+    ModelSolveParametersProto model_parameters,
+    PybindSolverMessageCallback message_callback,
+    CallbackRegistrationProto callback_registration,
+    PybindSolverCallback user_cb,
+    absl_nullable std::shared_ptr<PySolveInterrupter> interrupter) {
+  ABSL_ASSIGN_OR_RETURN(const ModelProto model,
+                        elemental.ExportModel(remove_names));
+  return PybindSolve(model, solver_type, std::move(solver_initializer),
+                     std::move(parameters), std::move(model_parameters),
+                     std::move(message_callback),
+                     std::move(callback_registration), std::move(user_cb),
+                     std::move(interrupter));
+}
+
+// Like PybindComputeInfeasibleSubsystem(), but exports the model from
+// `elemental` in C++.
+absl::StatusOr<ComputeInfeasibleSubsystemResultProto>
+PybindComputeInfeasibleSubsystemElemental(
+    const Elemental& elemental, const bool remove_names,
+    const SolverTypeProto solver_type,
+    SolverInitializerProto solver_initializer, SolveParametersProto parameters,
+    PybindSolverMessageCallback message_callback,
+    absl_nullable std::shared_ptr<PySolveInterrupter> interrupter) {
+  ABSL_ASSIGN_OR_RETURN(const ModelProto model,
+                        elemental.ExportModel(remove_names));
+  return PybindComputeInfeasibleSubsystem(
+      model, solver_type, std::move(solver_initializer), std::move(parameters),
+      std::move(message_callback), std::move(interrupter));
+}
 }  // namespace
 
 // Wrapper for the Solver class with flat arguments.
@@ -116,6 +167,16 @@ class PybindSolver {
         Solver::New(solver_type, model,
                     {.streamable = std::move(solver_initializer)}));
     return absl::WrapUnique<PybindSolver>(new PybindSolver(std::move(solver)));
+  }
+
+  // Like New(), but exports the model from `elemental` in C++. See the
+  // thread-safety comment on PybindSolveElemental().
+  static absl::StatusOr<std::unique_ptr<PybindSolver>> NewFromElemental(
+      const SolverTypeProto solver_type, const Elemental& elemental,
+      const bool remove_names, SolverInitializerProto solver_initializer) {
+    ABSL_ASSIGN_OR_RETURN(const ModelProto model,
+                          elemental.ExportModel(remove_names));
+    return New(solver_type, model, std::move(solver_initializer));
   }
 
   static int64_t DebugNumSolver() { return internal::debug_num_solver.load(); }
@@ -143,6 +204,34 @@ class PybindSolver {
     return solver_->Update(model_update);
   }
 
+  // Exports the changes tracked by the diff `diff_id` of `elemental` in C++
+  // and applies them to the solver.
+  //
+  // Returns true if the update was applied in place, or if there were no
+  // changes. Returns false if the solver could not be updated in place and
+  // must be re-created (see Solver::Update()).
+  //
+  // The diff is NOT advanced, as that requires mutating `elemental`, which is
+  // not allowed with the GIL released. The caller is responsible for calling
+  // `advance_diff()` afterwards. See the thread-safety comment on
+  // PybindSolveElemental().
+  absl::StatusOr<bool> UpdateFromElemental(const Elemental& elemental,
+                                           const int64_t diff_id,
+                                           const bool remove_names) {
+    const std::optional<Elemental::DiffHandle> diff =
+        elemental.GetDiffHandle(diff_id);
+    if (!diff.has_value()) {
+      return ortools::InvalidArgumentErrorBuilder()
+             << "no diff with id: " << diff_id;
+    }
+    ABSL_ASSIGN_OR_RETURN(std::optional<ModelUpdateProto> model_update,
+                          elemental.ExportModelUpdate(*diff, remove_names));
+    if (!model_update.has_value()) {
+      return true;
+    }
+    return solver_->Update(*std::move(model_update));
+  }
+
  private:
   explicit PybindSolver(std::unique_ptr<Solver> solver)
       : solver_(std::move(solver)) {}
@@ -159,6 +248,8 @@ PYBIND11_MODULE(solver, m) {
   // type, and unless it is accidentally imported through some other way, it
   // wouldn't be able to bind `None` to a nullptr.
   pybind11::module::import("ortools.util.python.pybind_solve_interrupter");
+  // Same for `CppElemental`, which is accepted by the `*_elemental` functions.
+  pybind11::module::import("ortools.math_opt.elemental.python.cpp_elemental");
 
   // The Global Interpreter Lock (GIL) is released with gil_scoped_release
   // during the solve to allow Python threads to run callbacks in parallel.
@@ -174,6 +265,24 @@ PYBIND11_MODULE(solver, m) {
   m.def("new", &PybindSolver::New, py::arg("solver_type"), py::arg("model"),
         py::arg("solver_initializer"),
         py::call_guard<py::gil_scoped_release>());
+  // The `*_elemental` variants also release the GIL while exporting the model;
+  // see the thread-safety comment on PybindSolveElemental().
+  m.def("solve_elemental", &PybindSolveElemental, py::arg("elemental"),
+        py::arg("remove_names"), py::arg("solver_type"),
+        py::arg("solver_initializer"), py::arg("parameters"),
+        py::arg("model_parameters"), py::arg("message_callback"),
+        py::arg("callback_registration"), py::arg("user_cb"),
+        py::arg("interrupter"), py::call_guard<py::gil_scoped_release>());
+  m.def("compute_infeasible_subsystem_elemental",
+        &PybindComputeInfeasibleSubsystemElemental, py::arg("elemental"),
+        py::arg("remove_names"), py::arg("solver_type"),
+        py::arg("solver_initializer"), py::arg("parameters"),
+        py::arg("message_callback"), py::arg("interrupter"),
+        py::call_guard<py::gil_scoped_release>());
+  m.def("new_from_elemental", &PybindSolver::NewFromElemental,
+        py::arg("solver_type"), py::arg("elemental"), py::arg("remove_names"),
+        py::arg("solver_initializer"),
+        py::call_guard<py::gil_scoped_release>());
   m.def("debug_num_solver", &PybindSolver::DebugNumSolver);
 
   py::class_<PybindSolver>(m, "Solver")
@@ -182,6 +291,9 @@ PYBIND11_MODULE(solver, m) {
            py::arg("callback_registration"), py::arg("user_cb"),
            py::arg("interrupter"), py::call_guard<py::gil_scoped_release>())
       .def("update", &PybindSolver::Update, py::arg("model_update"),
+           py::call_guard<py::gil_scoped_release>())
+      .def("update_from_elemental", &PybindSolver::UpdateFromElemental,
+           py::arg("elemental"), py::arg("diff_id"), py::arg("remove_names"),
            py::call_guard<py::gil_scoped_release>());
 }
 

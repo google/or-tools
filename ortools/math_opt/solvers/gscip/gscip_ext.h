@@ -29,8 +29,10 @@
 #include <string>
 #include <vector>
 
+#include "absl/base/nullability.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "ortools/math_opt/solvers/gscip/gscip.h"
@@ -89,9 +91,13 @@ struct GScipIndicatorRangeConstraint {
   GScipLinearRange range;
 };
 
-// Supports unbounded variables in indicator_range.range.variables.
-absl::Status GScipCreateIndicatorRange(
-    GScip* gscip, const GScipIndicatorRangeConstraint& indicator_range,
+// Adds one SCIP indicator constraint per finite bound of
+// `indicator_range.range` (0, 1, or 2 constraints) and returns the created SCIP
+// constraints. Supports unbounded variables in
+// `indicator_range.range.variables`.
+absl::StatusOr<std::vector<SCIP_CONS* absl_nonnull>> GScipCreateIndicatorRange(
+    GScip* absl_nonnull gscip,
+    const GScipIndicatorRangeConstraint& indicator_range,
     absl::string_view name = "",
     const GScipConstraintOptions& options = GScipConstraintOptions());
 

@@ -19,7 +19,6 @@ from typing import Callable, Optional
 
 from pybind11_abseil.status import StatusNotOk
 
-from ortools.math_opt import parameters_pb2
 from ortools.math_opt.core.python import solver
 from ortools.math_opt.python import (callback,
                                      compute_infeasible_subsystem_result,
@@ -48,7 +47,9 @@ def solve(
     """Solves an optimization model.
 
     Thread-safety: this function must not be called while modifying the Model
-    (adding variables...). Some solvers may add more restriction regarding
+    (adding variables...); doing so is undefined behavior. It is safe to call this
+    function concurrently from multiple threads on the same Model, as long as no
+    thread modifies it. Some solvers may add more restriction regarding
     threading. Please see SolverType::XXX documentation for details.
 
     Args:
@@ -79,7 +80,6 @@ def solve(
     streamable_init_args = (
         streamable_init_args or init_arguments.StreamableSolverInitArguments()
     )
-    model_proto = opt_model.export_model(remove_names=remove_names)
     proto_cb = None
     if cb is not None:
         proto_cb = lambda x: cb(  # pylint: disable=g-long-lambda
@@ -87,8 +87,9 @@ def solve(
         ).to_proto()
     # Solve
     try:
-        proto_result = solver.solve(
-            model_proto,
+        proto_result = solver.solve_elemental(
+            opt_model.elemental,
+            remove_names,
             solver_type.value,
             streamable_init_args.to_proto(),
             params.to_proto(),
@@ -115,6 +116,8 @@ def compute_infeasible_subsystem(
 ) -> compute_infeasible_subsystem_result.ComputeInfeasibleSubsystemResult:
     """Computes an infeasible subsystem of the input model.
 
+    Thread-safety: same as solve().
+
     Args:
       opt_model: The optimization model to check for infeasibility.
       solver_type: Which solver to use to compute the infeasible subsystem. As of
@@ -137,11 +140,11 @@ def compute_infeasible_subsystem(
     streamable_init_args = (
         streamable_init_args or init_arguments.StreamableSolverInitArguments()
     )
-    model_proto = opt_model.export_model(remove_names=remove_names)
     # Solve
     try:
-        proto_result = solver.compute_infeasible_subsystem(
-            model_proto,
+        proto_result = solver.compute_infeasible_subsystem_elemental(
+            opt_model.elemental,
+            remove_names,
             solver_type.value,
             streamable_init_args.to_proto(),
             params.to_proto(),
@@ -199,16 +202,38 @@ class IncrementalSolver:
         )
         self._model = opt_model
         self._solver_type = solver_type
+        # Kept so that the solver can be re-created with the same arguments when it
+        # can't be updated in place.
+        self._streamable_init_args_proto = streamable_init_args.to_proto()
+        self._remove_names = remove_names
         self._update_tracker = self._model.add_update_tracker()
         try:
-            self._proto_solver = solver.new(
-                solver_type.value,
-                self._model.export_model(remove_names=remove_names),
-                streamable_init_args.to_proto(),
-            )
+            self._proto_solver = self._new_proto_solver()
         except StatusNotOk as e:
             raise _status_not_ok_to_exception(e) from None
         self._closed = False
+
+    def _new_proto_solver(self) -> solver.Solver:
+        """Returns a new pybind solver for the current model."""
+        return solver.new_from_elemental(
+            self._solver_type.value,
+            self._model.elemental,
+            self._remove_names,
+            self._streamable_init_args_proto,
+        )
+
+    def _update_proto_solver(self) -> bool:
+        """Updates the pybind solver in place, returns False if not possible.
+
+        Does not advance the update tracker.
+
+        Returns:
+          True if the solver was updated in place (or there was nothing to update),
+          False if it must be re-created.
+        """
+        return self._proto_solver.update_from_elemental(
+            self._model.elemental, self._update_tracker.diff_id, self._remove_names
+        )
 
     def solve(
         self,
@@ -240,18 +265,15 @@ class IncrementalSolver:
         if self._closed:
             raise RuntimeError("the solver is closed")
 
-        update = self._update_tracker.export_update()
-        if update is not None:
-            try:
-                if not self._proto_solver.update(update):
-                    self._proto_solver = solver.new(
-                        self._solver_type.value,
-                        self._model.export_model(),
-                        parameters_pb2.SolverInitializerProto(),
-                    )
-            except StatusNotOk as e:
-                raise _status_not_ok_to_exception(e) from None
-            self._update_tracker.advance_checkpoint()
+        try:
+            if not self._update_proto_solver():
+                # Note: when the update fails, the underlying solver has already been
+                # destroyed (see Solver::Update() in C++), so this does not
+                # temporarily hold two solver instances (e.g. two Gurobi licenses).
+                self._proto_solver = self._new_proto_solver()
+        except StatusNotOk as e:
+            raise _status_not_ok_to_exception(e) from None
+        self._update_tracker.advance_checkpoint()
         params = params or parameters.SolveParameters()
         model_params = model_params or model_parameters.ModelSolveParameters()
         callback_reg = callback_reg or callback.CallbackRegistration()

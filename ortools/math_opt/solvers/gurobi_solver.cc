@@ -29,6 +29,7 @@
 #include "absl/base/nullability.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/container/linked_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/memory/memory.h"
@@ -747,9 +748,10 @@ absl::StatusOr<bool> GurobiSolver::IsQCP() const {
 
 // TODO(user): switch the use of this function to something closer to
 // GetGurobiDualRay()
-template <typename T>
+template <typename V>
 void GurobiSolver::GurobiVectorToSparseDoubleVector(
-    const absl::Span<const double> gurobi_values, const T& map,
+    const absl::Span<const double> gurobi_values,
+    const absl::linked_hash_map<int64_t, V>& map,
     SparseDoubleVectorProto& result,
     const SparseVectorFilterProto& filter) const {
   SparseVectorFilterPredicate predicate(filter);
@@ -769,29 +771,29 @@ absl::Status GurobiSolver::SetGurobiBasis(const BasisProto& basis) {
         GrbVariableStatus(static_cast<BasisStatusProto>(value));
   }
 
-  std::vector<int> gurobi_constraint_basis_status;
-  gurobi_constraint_basis_status.reserve(num_gurobi_lin_cons_);
+  std::vector<int> gurobi_constraint_basis_status(num_gurobi_lin_cons_,
+                                                  kGrbNonBasicConstraint);
   for (const auto [id, value] : MakeView(basis.constraint_status())) {
     const LinearConstraintData& constraint_data =
         linear_constraints_map_.at(id);
     // Non-ranged constraints
     if (constraint_data.slack_index == kUnspecifiedIndex) {
-      if (value == BASIS_STATUS_BASIC) {
-        gurobi_constraint_basis_status.push_back(kGrbBasicConstraint);
-      } else {
-        gurobi_constraint_basis_status.push_back(kGrbNonBasicConstraint);
-      }
+      gurobi_constraint_basis_status[constraint_data.constraint_index] =
+          value == BASIS_STATUS_BASIC ? kGrbBasicConstraint
+                                      : kGrbNonBasicConstraint;
       // Ranged constraints
     } else if (value == BASIS_STATUS_BASIC) {
       // Either constraint or MathOpt slack is basic, but not both (because
       // columns for MathOpt slack and internal Gurobi slack are linearly
       // dependent). We choose the MathOpt slack to be basic.
       gurobi_variable_basis_status[constraint_data.slack_index] = GRB_BASIC;
-      gurobi_constraint_basis_status.push_back(kGrbNonBasicConstraint);
+      gurobi_constraint_basis_status[constraint_data.constraint_index] =
+          kGrbNonBasicConstraint;
     } else {
       gurobi_variable_basis_status[constraint_data.slack_index] =
           GrbVariableStatus(static_cast<BasisStatusProto>(value));
-      gurobi_constraint_basis_status.push_back(kGrbNonBasicConstraint);
+      gurobi_constraint_basis_status[constraint_data.constraint_index] =
+          kGrbNonBasicConstraint;
     }
   }
   ABSL_RETURN_IF_ERROR(gurobi_->SetIntAttrArray(GRB_INT_ATTR_VBASIS,
@@ -1787,7 +1789,7 @@ absl::Status GurobiSolver::AddNewMultiObjective(
       /*index=*/grb_index, /*priority=*/static_cast<int>(-objective.priority()),
       /*weight=*/objective.maximize() == is_maximize ? +1.0 : -1.0,
       /*abs_tol=*/1.0e-6,
-      /*rel_tol=*/0.0, /*name=*/objective.name(),
+      /*rel_tol=*/0.0, /*name=*/TruncateName(objective.name()),
       /*constant=*/objective.offset(), /*lind=*/var_indices,
       /*lval=*/objective.linear_coefficients().values()));
   multi_objectives_map_.insert({objective_id, grb_index});
@@ -1932,7 +1934,8 @@ absl::Status GurobiSolver::AddNewQuadraticConstraints(
   //                        absolute values less than GRB_INFINITY)
   // 4.  Return an error otherwise, we do not currently support ranged quadratic
   //     constraints.
-  for (const auto& [id, constraint] : constraints) {
+  for (const QuadraticConstraintId id : SortedMapKeys(constraints)) {
+    const QuadraticConstraintProto& constraint = constraints.at(id);
     char sense = GRB_EQUAL;
     double rhs = 0.0;
     const double lb = constraint.lower_bound();
@@ -2172,7 +2175,7 @@ absl::Status GurobiSolver::AddNewIndicatorConstraints(
           "interface");
     }
     ABSL_RETURN_IF_ERROR(gurobi_->AddIndicator(
-        /*name=*/constraint.name(),
+        /*name=*/TruncateName(constraint.name()),
         /*binvar=*/variables_map_.at(constraint.indicator_id()),
         /*binval=*/constraint.activate_on_zero() ? 0 : 1,
         /*ind=*/grb_ids, /*val=*/constraint.expression().values(),
@@ -2821,11 +2824,13 @@ absl::StatusOr<bool> GurobiSolver::Update(
 
   if (!deleted_indices.sos_constraints.empty()) {
     ABSL_RETURN_IF_ERROR(gurobi_->DelSos(deleted_indices.sos_constraints));
+    num_gurobi_sos_cons_ -= deleted_indices.sos_constraints.size();
   }
 
   if (!deleted_indices.general_constraints.empty()) {
     ABSL_RETURN_IF_ERROR(
         gurobi_->DelGenConstrs(deleted_indices.general_constraints));
+    num_gurobi_gen_cons_ -= deleted_indices.general_constraints.size();
   }
 
   if (!deleted_indices.variables.empty()) {

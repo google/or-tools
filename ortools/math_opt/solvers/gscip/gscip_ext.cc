@@ -18,13 +18,17 @@
 #include <string>
 #include <vector>
 
+#include "absl/base/nullability.h"
 #include "absl/log/check.h"
+#include "absl/log/die_if_null.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
+#include "absl/status/statusor.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "ortools/math_opt/solvers/gscip/gscip.h"
+#include "scip/type_cons.h"
 
 namespace operations_research {
 
@@ -180,9 +184,11 @@ absl::Status GScipAddQuadraticObjectiveTerm(
       .status();
 }
 
-absl::Status GScipCreateIndicatorRange(
-    GScip* gscip, const GScipIndicatorRangeConstraint& indicator_range,
+absl::StatusOr<std::vector<SCIP_CONS* absl_nonnull>> GScipCreateIndicatorRange(
+    GScip* absl_nonnull const gscip,
+    const GScipIndicatorRangeConstraint& indicator_range,
     absl::string_view name, const GScipConstraintOptions& options) {
+  std::vector<SCIP_CONS* absl_nonnull> constraints;
   if (std::isfinite(indicator_range.range.upper_bound)) {
     GScipIndicatorConstraint ub_constraint;
     ub_constraint.upper_bound = indicator_range.range.upper_bound;
@@ -190,11 +196,11 @@ absl::Status GScipCreateIndicatorRange(
     ub_constraint.coefficients = indicator_range.range.coefficients;
     ub_constraint.indicator_variable = indicator_range.indicator_variable;
     ub_constraint.negate_indicator = indicator_range.negate_indicator;
-    ABSL_RETURN_IF_ERROR(
-        gscip
-            ->AddIndicatorConstraint(ub_constraint, MaybeExtendName(name, "ub"),
-                                     options)
-            .status());
+    ABSL_ASSIGN_OR_RETURN(
+        SCIP_CONS* const ub_cons,
+        gscip->AddIndicatorConstraint(ub_constraint,
+                                      MaybeExtendName(name, "ub"), options));
+    constraints.push_back(ABSL_DIE_IF_NULL(ub_cons));
   }
   if (std::isfinite(indicator_range.range.lower_bound)) {
     // want z -> lb <= a * x
@@ -202,18 +208,20 @@ absl::Status GScipCreateIndicatorRange(
     GScipIndicatorConstraint lb_constraint;
     lb_constraint.upper_bound = -indicator_range.range.lower_bound;
     lb_constraint.variables = indicator_range.range.variables;
+    lb_constraint.coefficients.reserve(
+        indicator_range.range.coefficients.size());
     for (const double c : indicator_range.range.coefficients) {
       lb_constraint.coefficients.push_back(-c);
     }
     lb_constraint.indicator_variable = indicator_range.indicator_variable;
     lb_constraint.negate_indicator = indicator_range.negate_indicator;
-    ABSL_RETURN_IF_ERROR(
-        gscip
-            ->AddIndicatorConstraint(lb_constraint, MaybeExtendName(name, "lb"),
-                                     options)
-            .status());
+    ABSL_ASSIGN_OR_RETURN(
+        SCIP_CONS* const lb_cons,
+        gscip->AddIndicatorConstraint(lb_constraint,
+                                      MaybeExtendName(name, "lb"), options));
+    constraints.push_back(ABSL_DIE_IF_NULL(lb_cons));
   }
-  return absl::OkStatus();
+  return constraints;
 }
 
 }  // namespace operations_research

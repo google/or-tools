@@ -63,6 +63,7 @@
 #include "ortools/math_opt/solvers/gscip/gscip.h"
 #include "ortools/math_opt/solvers/gscip/gscip.pb.h"
 #include "ortools/math_opt/solvers/gscip/gscip_event_handler.h"
+#include "ortools/math_opt/solvers/gscip/gscip_ext.h"
 #include "ortools/math_opt/solvers/gscip/gscip_parameters.h"
 #include "ortools/math_opt/solvers/gscip/math_opt_gscip_solver_constraint_handler.h"
 #include "ortools/math_opt/solvers/message_callback_data.h"
@@ -479,42 +480,35 @@ absl::Status GScipSolver::AddIndicatorConstraints(
     // TODO(b/254860940): Properly handle the auxiliary variable that gSCIP may
     // add if `activate_on_zero()` is true and the indicator constraint is
     // deleted.
-    GScipIndicatorConstraint data{
-        .indicator_variable = indicator_var,
-        .negate_indicator = constraint.activate_on_zero(),
-    };
     const double lb = constraint.lower_bound();
     const double ub = constraint.upper_bound();
-    if (lb > -kInf && ub < kInf) {
+    if (lb > -kInf && ub < kInf && lb != ub) {
       return ortools::InvalidArgumentErrorBuilder()
              << "gSCIP does not support indicator constraints with ranged "
                 "implied constraints; bounds are: "
              << lb << " <= ... <= " << ub;
     }
-    // SCIP only supports implied constraints of the form ax <= b, so we must
-    // formulate any constraints of the form cx >= d as -cx <= -d.
-    double scaling;
-    if (ub < kInf) {
-      data.upper_bound = ub;
-      scaling = 1.0;
-    } else {
-      data.upper_bound = -lb;
-      scaling = -1.0;
-    }
-    {
-      const int num_terms = constraint.expression().ids_size();
-      data.variables.reserve(num_terms);
-      data.coefficients.reserve(num_terms);
-      for (const auto [var_id, coeff] : MakeView(constraint.expression())) {
-        data.variables.push_back(variables_.at(var_id));
-        data.coefficients.push_back(scaling * coeff);
-      }
+    GScipIndicatorRangeConstraint indicator_range{
+        .indicator_variable = indicator_var,
+        .negate_indicator = constraint.activate_on_zero(),
+        .range = {.lower_bound = lb, .upper_bound = ub},
+    };
+    const int num_terms = constraint.expression().ids_size();
+    indicator_range.range.variables.reserve(num_terms);
+    indicator_range.range.coefficients.reserve(num_terms);
+    for (const auto [var_id, coeff] : MakeView(constraint.expression())) {
+      indicator_range.range.variables.push_back(variables_.at(var_id));
+      indicator_range.range.coefficients.push_back(coeff);
     }
     ABSL_ASSIGN_OR_RETURN(
-        SCIP_CONS* const scip_con,
-        gscip_->AddIndicatorConstraint(data, constraint.name()));
+        std::vector<SCIP_CONS* absl_nonnull> scip_constraints,
+        GScipCreateIndicatorRange(gscip_.get(), indicator_range,
+                                  constraint.name()));
     gtl::InsertOrDie(&indicator_constraints_, id,
-                     std::make_pair(scip_con, constraint.indicator_id()));
+                     IndicatorConstraintData{
+                         .constraints = std::move(scip_constraints),
+                         .indicator_variable_id = constraint.indicator_id()});
+    ++indicator_variable_counts_[constraint.indicator_id()];
   }
   return absl::OkStatus();
 }
@@ -1178,7 +1172,7 @@ InvalidIndicators GScipSolver::ListInvalidIndicators() const {
     if (!gscip_data.has_value()) {
       continue;
     }
-    const auto [gscip_constraint, indicator_id] = *gscip_data;
+    const int64_t indicator_id = gscip_data->indicator_variable_id;
     SCIP_VAR* const indicator_var = variables_.at(indicator_id);
     if (gscip_->VarType(indicator_var) == GScipVarType::kContinuous ||
         gscip_->Lb(indicator_var) < 0.0 || gscip_->Ub(indicator_var) > 1.0) {
@@ -1197,6 +1191,19 @@ absl::StatusOr<bool> GScipSolver::Update(const ModelUpdateProto& model_update) {
            .ok() ||
       !UpdateIsSupported(model_update, kGscipSupportedStructures)) {
     return false;
+  }
+  // Deleting a variable that is the indicator of a MathOpt indicator
+  // constraint is not supported incrementally. `CanSafeBulkDelete()` only
+  // inspects SCIP constraints, so it misses indicator constraints that are
+  // trivially satisfied (lower bound -inf and upper bound +inf) and add no
+  // SCIP constraints.
+  if (!indicator_variable_counts_.empty()) {
+    for (const int64_t deleted_variable_id :
+         model_update.deleted_variable_ids()) {
+      if (indicator_variable_counts_.contains(deleted_variable_id)) {
+        return false;
+      }
+    }
   }
   // As of 2022-09-12 we do not support quadratic objective updates. Therefore,
   // if we already have a quadratic objective stored, we reject any update that
@@ -1335,9 +1342,16 @@ absl::StatusOr<bool> GScipSolver::Update(const ModelUpdateProto& model_update) {
     if (!gscip_data.has_value()) {
       continue;
     }
-    SCIP_CONS* const gscip_constraint = gscip_data->first;
-    CHECK_NE(gscip_constraint, nullptr);
-    ABSL_RETURN_IF_ERROR(gscip_->DeleteConstraint(gscip_constraint));
+    for (SCIP_CONS* absl_nonnull const gscip_constraint :
+         gscip_data->constraints) {
+      ABSL_RETURN_IF_ERROR(gscip_->DeleteConstraint(gscip_constraint));
+    }
+    const auto count_it =
+        indicator_variable_counts_.find(gscip_data->indicator_variable_id);
+    CHECK(count_it != indicator_variable_counts_.end());
+    if (--count_it->second == 0) {
+      indicator_variable_counts_.erase(count_it);
+    }
   }
   ABSL_RETURN_IF_ERROR(AddIndicatorConstraints(
       model_update.indicator_constraint_updates().new_constraints()));

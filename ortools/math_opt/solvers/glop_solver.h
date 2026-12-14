@@ -14,22 +14,14 @@
 #ifndef ORTOOLS_MATH_OPT_SOLVERS_GLOP_SOLVER_H_
 #define ORTOOLS_MATH_OPT_SOLVERS_GLOP_SOLVER_H_
 
-#include <stdint.h>
-
 #include <memory>
 
 #include "absl/base/nullability.h"
-#include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/status/statusor.h"
-#include "absl/time/time.h"
-#include "absl/types/span.h"
-#include "ortools/glop/lp_solver.h"
 #include "ortools/glop/parameters.pb.h"
-#include "ortools/lp_data/lp_data.h"
-#include "ortools/lp_data/lp_types.h"
 #include "ortools/math_opt/callback.pb.h"
-#include "ortools/math_opt/core/inverted_bounds.h"
+#include "ortools/math_opt/core/lp_model.h"
 #include "ortools/math_opt/core/solver_interface.h"
 #include "ortools/math_opt/infeasible_subsystem.pb.h"
 #include "ortools/math_opt/model.pb.h"
@@ -37,8 +29,7 @@
 #include "ortools/math_opt/model_update.pb.h"
 #include "ortools/math_opt/parameters.pb.h"
 #include "ortools/math_opt/result.pb.h"
-#include "ortools/math_opt/solution.pb.h"
-#include "ortools/math_opt/sparse_containers.pb.h"
+#include "ortools/math_opt/solvers/glop_bridge.h"
 #include "ortools/util/solve_interrupter.h"
 
 namespace operations_research {
@@ -63,49 +54,21 @@ class GlopSolver : public SolverInterface {
 
   // Returns the merged parameters and a list of warnings from any parameter
   // settings that are invalid for this solver.
+  //
+  // This does everything that depends on SolveParametersProto. Everything else
+  // (disabling preprocessing when an initial basis is set, and logging when a
+  // message callback is set) is done in GlopBridge::Solve(). That way, the only
+  // behavior difference between the regular solve and a lite solve using
+  // GlopBridge directly is related to SolveParametersProto: the regular solve
+  // uses it, the lite solve does not.
   static absl::StatusOr<glop::GlopParameters> MergeSolveParameters(
-      const SolveParametersProto& solve_parameters, bool setting_initial_basis,
-      bool has_message_callback, bool is_maximization);
+      const SolveParametersProto& solve_parameters, bool is_maximization);
 
  private:
-  GlopSolver();
+  explicit GlopSolver(const LpModelView& model);
 
-  void AddVariables(const VariablesProto& variables);
-  void AddLinearConstraints(const LinearConstraintsProto& linear_constraints);
-
-  void DeleteVariables(absl::Span<const int64_t> ids_to_delete);
-  void DeleteLinearConstraints(absl::Span<const int64_t> ids_to_delete);
-
-  void SetOrUpdateObjectiveCoefficients(
-      const SparseDoubleVectorProto& linear_objective_coefficients);
-  void SetOrUpdateConstraintMatrix(
-      const SparseDoubleMatrixProto& linear_constraint_matrix);
-
-  void UpdateVariableBounds(const VariableUpdatesProto& variable_updates);
-  void UpdateLinearConstraintBounds(
-      const LinearConstraintUpdatesProto& linear_constraint_updates);
-
-  // Returns the ids of variables and linear constraints with inverted bounds.
-  InvertedBounds ListInvertedBounds() const;
-
-  void FillSolution(const glop::SolveStatus& status,
-                    const ModelSolveParametersProto& model_parameters,
-                    SolveResultProto& solve_result);
-  absl::StatusOr<SolveResultProto> MakeSolveResult(
-      const glop::SolveStatus& status,
-      const ModelSolveParametersProto& model_parameters,
-      absl::Duration solve_time);
-
-  absl::Status FillSolveStats(absl::Duration solve_time,
-                              SolveStatsProto& solve_stats);
-
-  void SetGlopBasis(const BasisProto& basis);
-
-  glop::LinearProgram linear_program_;
-  glop::LPSolver lp_solver_;
-
-  absl::flat_hash_map<int64_t, glop::ColIndex> variables_;
-  absl::flat_hash_map<int64_t, glop::RowIndex> linear_constraints_;
+  // The GLOP model and solver, and the translation to/from MathOpt protos.
+  GlopBridge bridge_;
 };
 
 }  // namespace math_opt

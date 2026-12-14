@@ -282,9 +282,9 @@ class ModelObjectiveExportProtoIntegrationTest(
             )
         )
 
-        self.assert_protos_equal(
-            tracker.export_update(), expected
-        )  # pyrefly: ignore[bad-argument-type]
+        update = tracker.export_update()
+        self.assertIsNotNone(update)
+        self.assert_protos_equal(update, expected)
 
     def test_export_model_with_auxiliary_objective(self) -> None:
         mod = model.Model()
@@ -328,9 +328,9 @@ class ModelObjectiveExportProtoIntegrationTest(
             )
         )
 
-        self.assert_protos_equal(
-            tracker.export_update(), expected
-        )  # pyrefly: ignore[bad-argument-type]
+        update = tracker.export_update()
+        self.assertIsNotNone(update)
+        self.assert_protos_equal(update, expected)
 
 
 if __name__ == "__main__":

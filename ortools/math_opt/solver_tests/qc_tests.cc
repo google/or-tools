@@ -17,7 +17,9 @@
 #include <memory>
 #include <ostream>
 #include <utility>
+#include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
 #include "gtest/gtest.h"
@@ -447,6 +449,76 @@ TEST_P(QcDualsTest, MaxAndVariableBounds) {
               IsOptimalWithDualSolution(expected_objective_value, {{y, -2.0}},
                                         {{mu, 1.0}},
                                         {{x0, 0.0}, {x1, 0.0}, {x2, -2.0}}));
+}
+
+// Eight independent quadratic constraints x_i^2 <= 1 minimizing sum(x_i)
+// (8 constraints gives a 1/8! chance of an unsorted map iterating in sorted
+// order by coincidence).
+struct EightQuadraticConstraintsProblem {
+  static constexpr int kNumConstraints = 8;
+  static constexpr double kExpectedObjectiveValue = -1.0 * kNumConstraints;
+
+  EightQuadraticConstraintsProblem() {
+    mus.reserve(kNumConstraints);
+    LinearExpression objective;
+    for (int i = 0; i < kNumConstraints; ++i) {
+      const Variable x = model.AddVariable();
+      const QuadraticConstraint mu = model.AddQuadraticConstraint(x * x <= 1);
+      mus.push_back(mu);
+      objective += x;
+      expected_variable_values.emplace(x, -1.0);
+      expected_reduced_costs.emplace(x, 0.0);
+      expected_dual_values.emplace(mu, -0.5);
+    }
+    model.Minimize(objective);
+  }
+
+  Model model;
+  std::vector<QuadraticConstraint> mus;
+  VariableMap<double> expected_variable_values;
+  VariableMap<double> expected_reduced_costs;
+  absl::flat_hash_map<QuadraticConstraint, double> expected_dual_values;
+};
+
+// Verifies quadratic dual extraction returns all eight constraint duals in
+// sorted ID order.
+TEST_P(QcDualsTest, MultipleQuadraticConstraints) {
+  if (!GetParam().supports_qc) {
+    return;
+  }
+  const EightQuadraticConstraintsProblem problem;
+  ASSERT_OK_AND_ASSIGN(const SolveResult solve_result,
+                       SimpleSolve(problem.model));
+  EXPECT_THAT(solve_result,
+              IsOptimalWithSolution(
+                  EightQuadraticConstraintsProblem::kExpectedObjectiveValue,
+                  problem.expected_variable_values));
+  EXPECT_THAT(
+      solve_result,
+      IsOptimalWithDualSolution(
+          EightQuadraticConstraintsProblem::kExpectedObjectiveValue, {},
+          problem.expected_dual_values, problem.expected_reduced_costs));
+}
+
+// Verifies filtering quadratic duals to a subset of keys succeeds without
+// skipping entries when multiple quadratic constraints exist.
+TEST_P(QcDualsTest, MultipleQuadraticConstraintsWithFilter) {
+  if (!GetParam().supports_qc) {
+    return;
+  }
+  const EightQuadraticConstraintsProblem problem;
+  EXPECT_THAT(
+      Solve(problem.model, GetParam().solver_type,
+            {.parameters = GetParam().parameters,
+             .model_parameters =
+                 {.quadratic_dual_values_filter = MakeKeepKeysFilter(
+                      {problem.mus[1], problem.mus[4], problem.mus[6]})}}),
+      IsOkAndHolds(IsOptimalWithDualSolution(
+          EightQuadraticConstraintsProblem::kExpectedObjectiveValue, {},
+          {{problem.mus[1], problem.expected_dual_values.at(problem.mus[1])},
+           {problem.mus[4], problem.expected_dual_values.at(problem.mus[4])},
+           {problem.mus[6], problem.expected_dual_values.at(problem.mus[6])}},
+          problem.expected_reduced_costs)));
 }
 
 }  // namespace

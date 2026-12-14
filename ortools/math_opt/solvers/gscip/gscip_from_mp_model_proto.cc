@@ -122,7 +122,7 @@ absl::Status GScipAndVariables::AddIndicatorConstraint(
   ind_range.range.coefficients = {mp_ind.constraint().coefficient().begin(),
                                   mp_ind.constraint().coefficient().end()};
   ind_range.range.variables = TranslateMPVars(mp_ind.constraint().var_index());
-  return GScipCreateIndicatorRange(gscip.get(), ind_range, name);
+  return GScipCreateIndicatorRange(gscip.get(), ind_range, name).status();
 }
 
 absl::Status GScipAndVariables::AddSosConstraint(

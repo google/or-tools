@@ -125,6 +125,16 @@ if(USE_GLOP)
       "$<LINK_LIBRARY:WHOLE_ARCHIVE,ortools::math_opt_second_order_cone_tests>"
       "$<LINK_LIBRARY:WHOLE_ARCHIVE,ortools::math_opt_status_tests>"
   )
+  ortools_cxx_test(
+    NAME
+      math_opt_solvers_glop_bridge_test
+    SOURCES
+      "glop_bridge_test.cc"
+    LINK_LIBRARIES
+      ortools::base_gmock
+      GTest::gmock_main
+      absl::status
+  )
 endif()
 
 ortools_cxx_test(

@@ -332,13 +332,16 @@ class GurobiSolver : public SolverInterface {
     return index.constraint_index;
   }
 
-  // Fills in result with the values in gurobi_values aided by the index
-  // conversion from map which should be either variables_map_ or
-  // linear_constraints_map_ as appropriate. Only key/value pairs that passes
-  // the filter predicate are added.
-  template <typename T>
+  // Fills in `result` with the values in `gurobi_values` indexed by `map`. The
+  // map must be an `absl::linked_hash_map` whose keys are inserted in
+  // strictly increasing ID order (i.e., `variables_map_`,
+  // `linear_constraints_map_`, or `quadratic_constraints_map_`), as required by
+  // `SparseVectorFilterPredicate`. Only key/value pairs that pass the filter
+  // predicate are added.
+  template <typename V>
   void GurobiVectorToSparseDoubleVector(
-      absl::Span<const double> gurobi_values, const T& map,
+      absl::Span<const double> gurobi_values,
+      const absl::linked_hash_map<int64_t, V>& map,
       SparseDoubleVectorProto& result,
       const SparseVectorFilterProto& filter) const;
   absl::StatusOr<BasisProto> GetGurobiBasis();
@@ -416,8 +419,9 @@ class GurobiSolver : public SolverInterface {
   absl::linked_hash_map<LinearConstraintId, LinearConstraintData>
       linear_constraints_map_;
   // Internal correspondence from quadratic constraint proto IDs to
-  // Gurobi-numbered quadratic constraint.
-  absl::flat_hash_map<QuadraticConstraintId, GurobiQuadraticConstraintIndex>
+  // Gurobi-numbered quadratic constraint. Entries are inserted in sorted ID
+  // order.
+  absl::linked_hash_map<QuadraticConstraintId, GurobiQuadraticConstraintIndex>
       quadratic_constraints_map_;
   // Internal correspondence from second-order cone constraint proto IDs to
   // corresponding Gurobi information.

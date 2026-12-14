@@ -27,9 +27,21 @@
 namespace operations_research {
 namespace math_opt {
 
-PYBIND11_MODULE(mps_converter, m) {
-  m.def("model_proto_to_mps", &ModelProtoToMps);
-  m.def("mps_to_model_proto", &MpsToModelProto);
+namespace py = ::pybind11;
+
+PYBIND11_MODULE(mps_converter, m, py::mod_gil_not_used()) {
+  pybind11_protobuf::ImportNativeProtoCasters();
+  pybind11::google::ImportStatusModule();
+
+  m.def("model_proto_to_mps", &ModelProtoToMps,
+        py::call_guard<py::gil_scoped_release>(), py::arg("model"),
+        "Returns the model in MPS format.");
+  m.def("mps_to_model_proto", &MpsToModelProto,
+        py::call_guard<py::gil_scoped_release>(), py::arg("mps_data"),
+        "Converts a string with the contents of an MPS file into a "
+        "ModelProto.\n\n"
+        "The parameter should not be modified until this function returns "
+        "(e.g. when using bytearray).");
 }
 
 }  // namespace math_opt

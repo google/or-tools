@@ -11,6 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -52,6 +53,8 @@ using ::testing::Values;
 using ::testing::ValuesIn;
 using ::testing::status::IsOkAndHolds;
 using ::testing::status::StatusIs;
+
+constexpr double kInf = std::numeric_limits<double>::infinity();
 
 StatusTestParameters StatusDefault() {
   return StatusTestParameters(SolverType::kGscip, SolveParameters(),
@@ -400,6 +403,58 @@ TEST(GScipSolverTest, UpdatingUpperBoundNotAllowedOnImplicitBinaryVariables) {
                        NewIncrementalSolver(&model, SolverType::kGscip, {}));
 
   model.set_upper_bound(y, 2.0);
+  EXPECT_THAT(solver->Update(), IsOkAndHolds(Not(DidUpdate())));
+}
+
+// `GScipSolver::Update()` returns false (falling back to a full rebuild) when
+// deleting an indicator variable, even when the implied constraint has no
+// finite bounds (-inf <= 0 <= +inf) and adds no underlying SCIP constraint.
+TEST(GScipSolverTest,
+     DeletingIndicatorVariableNotAllowedWithFreeImpliedConstraint) {
+  Model model;
+  const Variable x = model.AddBinaryVariable("x");
+  model.AddIndicatorConstraint(x, BoundedLinearExpression(0.0, -kInf, kInf));
+  ASSERT_OK_AND_ASSIGN(const std::unique_ptr<IncrementalSolver> solver,
+                       NewIncrementalSolver(&model, SolverType::kGscip, {}));
+
+  model.DeleteVariable(x);
+  EXPECT_THAT(solver->Update(), IsOkAndHolds(Not(DidUpdate())));
+}
+
+// After deleting a free-bound indicator constraint incrementally, deleting its
+// former indicator variable is allowed incrementally without a rebuild.
+TEST(GScipSolverTest,
+     DeletingIndicatorVariableAllowedAfterDeletingFreeIndicatorConstraint) {
+  Model model;
+  const Variable x = model.AddBinaryVariable("x");
+  const IndicatorConstraint c = model.AddIndicatorConstraint(
+      x, BoundedLinearExpression(0.0, -kInf, kInf));
+  ASSERT_OK_AND_ASSIGN(const std::unique_ptr<IncrementalSolver> solver,
+                       NewIncrementalSolver(&model, SolverType::kGscip, {}));
+
+  model.DeleteIndicatorConstraint(c);
+  ASSERT_THAT(solver->Update(), IsOkAndHolds(DidUpdate()));
+
+  model.DeleteVariable(x);
+  EXPECT_THAT(solver->Update(), IsOkAndHolds(DidUpdate()));
+}
+
+// Deleting one of two free-bound indicator constraints on the same indicator
+// variable still rejects incremental deletion of that variable.
+TEST(GScipSolverTest,
+     DeletingIndicatorVariableNotAllowedWhileAnotherFreeIndicatorRemains) {
+  Model model;
+  const Variable x = model.AddBinaryVariable("x");
+  const IndicatorConstraint c1 = model.AddIndicatorConstraint(
+      x, BoundedLinearExpression(0.0, -kInf, kInf));
+  model.AddIndicatorConstraint(x, BoundedLinearExpression(0.0, -kInf, kInf));
+  ASSERT_OK_AND_ASSIGN(const std::unique_ptr<IncrementalSolver> solver,
+                       NewIncrementalSolver(&model, SolverType::kGscip, {}));
+
+  model.DeleteIndicatorConstraint(c1);
+  ASSERT_THAT(solver->Update(), IsOkAndHolds(DidUpdate()));
+
+  model.DeleteVariable(x);
   EXPECT_THAT(solver->Update(), IsOkAndHolds(Not(DidUpdate())));
 }
 

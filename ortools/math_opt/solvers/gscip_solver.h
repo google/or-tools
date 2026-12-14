@@ -88,6 +88,15 @@ class GScipSolver : public SolverInterface {
     std::vector<SCIP_CONS*> constraints;
   };
 
+  // The SCIP constraints and indicator variable that represent one MathOpt
+  // indicator constraint.
+  struct IndicatorConstraintData {
+    // One constraint per finite bound of the implied constraint.
+    std::vector<SCIP_CONS* absl_nonnull> constraints;
+    // The MathOpt ID of the indicator variable.
+    int64_t indicator_variable_id = 0;
+  };
+
   explicit GScipSolver(std::unique_ptr<GScip> gscip);
 
   // Adds the new variables.
@@ -170,10 +179,15 @@ class GScipSolver : public SolverInterface {
   absl::flat_hash_map<int64_t, SCIP_CONS*> linear_constraints_;
   absl::flat_hash_map<int64_t, SCIP_CONS*> quadratic_constraints_;
   // Values, if unset, correspond to indicator constraints with unset indicator
-  // variables. If set, tracks the constraint pointer and indicator variable ID.
-  // The constraint pointer must be non-null.
-  absl::flat_hash_map<int64_t, std::optional<std::pair<SCIP_CONS*, int64_t>>>
+  // variables.
+  absl::flat_hash_map<int64_t, std::optional<IndicatorConstraintData>>
       indicator_constraints_;
+  // For each variable ID, the number of MathOpt indicator constraints whose
+  // indicator is that variable, including constraints that are trivially
+  // satisfied (lower bound -inf and upper bound +inf) and add no SCIP
+  // constraints. Stored counts are strictly positive; entries are erased when
+  // their count drops to zero.
+  absl::flat_hash_map<int64_t, int> indicator_variable_counts_;
   absl::flat_hash_map<int64_t, std::pair<SCIP_CONS*, AuxiliaryStructureHandler>>
       sos1_constraints_;
   absl::flat_hash_map<int64_t, std::pair<SCIP_CONS*, AuxiliaryStructureHandler>>

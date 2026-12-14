@@ -20,7 +20,9 @@
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <vector>
 
+#include "absl/base/nullability.h"
 #include "absl/container/flat_hash_map.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
@@ -28,13 +30,17 @@
 #include "ortools/math_opt/solvers/gscip/gscip.h"
 #include "ortools/math_opt/solvers/gscip/gscip_testing.h"
 #include "scip/scip.h"
+#include "scip/type_cons.h"
 
 namespace operations_research {
 namespace {
 
 using ::testing::DoubleNear;
+using ::testing::IsEmpty;
 using ::testing::Pair;
+using ::testing::SizeIs;
 using ::testing::UnorderedElementsAre;
+using ::testing::status::IsOkAndHolds;
 
 constexpr double kInf = std::numeric_limits<double>::infinity();
 
@@ -209,7 +215,8 @@ TEST(GScipExtTest, IndicatorRangeConstraint) {
     r.range.upper_bound = 4.0;
     r.range.variables = {x};
     r.range.coefficients = {1.0};
-    ASSERT_OK(GScipCreateIndicatorRange(gscip.get(), r));
+    ASSERT_THAT(GScipCreateIndicatorRange(gscip.get(), r),
+                IsOkAndHolds(SizeIs(2)));
   }
   // y <= x
   {
@@ -398,6 +405,97 @@ TEST(GScipExtTest, MaxConstraint) {
   const GScipResult result = gscip->Solve(TestGScipParameters()).value();
   AssertOptimalWithPartialBestSolution(result, 4.0,
                                        {{x, 4.0}, {y, 4.0}, {z, 4.0}});
+}
+
+// Verifies `GScipCreateIndicatorRange()` creates no SCIP constraints when
+// neither implied bound is finite.
+TEST(GScipExtTest, IndicatorRangeConstraintFreeBoundsReturnsNoConstraints) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<GScip> gscip,
+                       GScip::Create("scip_ext_test"));
+  ASSERT_OK_AND_ASSIGN(
+      SCIP_VAR* const z,
+      gscip->AddVariable(0.0, 1.0, 0.0, GScipVarType::kBinary, "z"));
+  ASSERT_OK_AND_ASSIGN(
+      SCIP_VAR* const x,
+      gscip->AddVariable(0.0, 1.0, 0.0, GScipVarType::kContinuous, "x"));
+
+  const GScipIndicatorRangeConstraint r{
+      .indicator_variable = z,
+      .range = {.lower_bound = -kInf,
+                .variables = {x},
+                .coefficients = {1.0},
+                .upper_bound = kInf},
+  };
+  EXPECT_THAT(GScipCreateIndicatorRange(gscip.get(), r),
+              IsOkAndHolds(IsEmpty()));
+}
+
+// Verifies `GScipCreateIndicatorRange()` returns one SCIP constraint for a
+// one-sided implied lower bound and that deleting it removes the constraint.
+TEST(GScipExtTest,
+     IndicatorRangeConstraintSingleLowerBoundReturnsOneConstraint) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<GScip> gscip,
+                       GScip::Create("scip_ext_test"));
+  ASSERT_OK(gscip->SetMaximize(false));
+  ASSERT_OK_AND_ASSIGN(
+      SCIP_VAR* const z,
+      gscip->AddVariable(0.0, 1.0, -1.0, GScipVarType::kBinary, "z"));
+  ASSERT_OK_AND_ASSIGN(
+      SCIP_VAR* const x,
+      gscip->AddVariable(0.0, 1.0, 1.0, GScipVarType::kContinuous, "x"));
+
+  const GScipIndicatorRangeConstraint r{
+      .indicator_variable = z,
+      .range = {.lower_bound = 0.5,
+                .variables = {x},
+                .coefficients = {1.0},
+                .upper_bound = kInf},
+  };
+  ASSERT_OK_AND_ASSIGN(const std::vector<SCIP_CONS* absl_nonnull> constraints,
+                       GScipCreateIndicatorRange(gscip.get(), r, "ind"));
+  ASSERT_THAT(constraints, SizeIs(1));
+  ASSERT_OK_AND_ASSIGN(const GScipResult initial_result,
+                       gscip->Solve(TestGScipParameters()));
+  AssertOptimalWithBestSolution(initial_result, -0.5, {{z, 1.0}, {x, 0.5}});
+
+  ASSERT_OK(gscip->DeleteConstraint(constraints[0]));
+  ASSERT_OK_AND_ASSIGN(const GScipResult post_delete_result,
+                       gscip->Solve(TestGScipParameters()));
+  AssertOptimalWithBestSolution(post_delete_result, -1.0, {{z, 1.0}, {x, 0.0}});
+}
+
+// Verifies `GScipCreateIndicatorRange()` returns one SCIP constraint for a
+// one-sided implied upper bound and that deleting it removes the constraint.
+TEST(GScipExtTest,
+     IndicatorRangeConstraintSingleUpperBoundReturnsOneConstraint) {
+  ASSERT_OK_AND_ASSIGN(std::unique_ptr<GScip> gscip,
+                       GScip::Create("scip_ext_test"));
+  ASSERT_OK(gscip->SetMaximize(true));
+  ASSERT_OK_AND_ASSIGN(
+      SCIP_VAR* const z,
+      gscip->AddVariable(0.0, 1.0, 1.0, GScipVarType::kBinary, "z"));
+  ASSERT_OK_AND_ASSIGN(
+      SCIP_VAR* const x,
+      gscip->AddVariable(0.0, 1.0, 1.0, GScipVarType::kContinuous, "x"));
+
+  const GScipIndicatorRangeConstraint r{
+      .indicator_variable = z,
+      .range = {.lower_bound = -kInf,
+                .variables = {x},
+                .coefficients = {1.0},
+                .upper_bound = 0.5},
+  };
+  ASSERT_OK_AND_ASSIGN(const std::vector<SCIP_CONS* absl_nonnull> constraints,
+                       GScipCreateIndicatorRange(gscip.get(), r, "ind"));
+  ASSERT_THAT(constraints, SizeIs(1));
+  ASSERT_OK_AND_ASSIGN(const GScipResult initial_result,
+                       gscip->Solve(TestGScipParameters()));
+  AssertOptimalWithBestSolution(initial_result, 1.5, {{z, 1.0}, {x, 0.5}});
+
+  ASSERT_OK(gscip->DeleteConstraint(constraints[0]));
+  ASSERT_OK_AND_ASSIGN(const GScipResult post_delete_result,
+                       gscip->Solve(TestGScipParameters()));
+  AssertOptimalWithBestSolution(post_delete_result, 2.0, {{z, 1.0}, {x, 1.0}});
 }
 
 }  // namespace

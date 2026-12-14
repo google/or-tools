@@ -360,6 +360,12 @@ or_cc_library(
 or_cc_test(
     name = "solver_interface_testing_test",
     srcs = ["solver_interface_testing_test.cc"],
+    tags = [
+        # CMake links all configured solvers into a single `ortools_math_opt`
+        # library, so `AllSolversRegistry` is non-empty before `main()` runs
+        # and this test cannot pass under CMake.
+        "oss:no_ci",
+    ],
     deps = [
         ":solver_interface",
         ":solver_interface_testing",

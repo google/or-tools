@@ -56,7 +56,7 @@ from ortools.math_opt.python import \
 from ortools.math_opt.python import (normalized_inequality, objectives,
                                      quadratic_constraints)
 from ortools.math_opt.python import variables as variables_mod
-from ortools.math_opt.python.elemental import elemental
+from ortools.math_opt.python.elemental import elemental as elemental_lib
 
 
 class UpdateTracker:
@@ -92,7 +92,7 @@ class UpdateTracker:
     def __init__(
         self,
         diff_id: int,
-        elem: elemental.Elemental,
+        elem: elemental_lib.Elemental,
     ):
         """Do not invoke directly, use Model.add_update_tracker() instead."""
         self._diff_id = diff_id
@@ -133,10 +133,8 @@ class Model:
     Attributes:
       name: A description of the problem, can be empty.
       objective: A function to maximize or minimize.
-      storage: Implementation detail, do not access directly.
-      _variable_ids: Maps variable ids to Variable objects.
-      _linear_constraint_ids: Maps linear constraint ids to LinearConstraint
-        objects.
+      elemental: The `CppElemental` storing the model. Internal use only, not part
+        of the MathOpt public API.
     """
 
     __slots__ = ("_elemental",)
@@ -147,11 +145,20 @@ class Model:
         name: str = "",  # TODO(b/371236599): rename to model_name
         primary_objective_name: str = "",
     ) -> None:
-        self._elemental: elemental.Elemental = (
-            cpp_elemental.CppElemental(  # pyrefly: ignore[bad-instantiation]
-                model_name=name, primary_objective_name=primary_objective_name
-            )
+        self._elemental: elemental_lib.Elemental = cpp_elemental.CppElemental(
+            model_name=name, primary_objective_name=primary_objective_name
         )
+
+    # Annotated with the `Elemental` protocol because `cpp_elemental.pyi` declares
+    # `CppElemental` as a value of type `type[Elemental]`, not as a class, so it
+    # can't be used as a type.
+    @property
+    def elemental(self) -> elemental_lib.Elemental:
+        """Internal use only, not part of the MathOpt public API.
+
+        This is always a `cpp_elemental.CppElemental`.
+        """
+        return self._elemental
 
     @property
     def name(self) -> str:

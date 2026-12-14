@@ -583,12 +583,13 @@ class ModelTest(compare_proto.MathOptProtoAssertions, parameterized.TestCase):
                 )
             )
         )
-        self.assert_protos_equiv(
-            expected, t.export_update()
-        )  # pyrefly: ignore[bad-argument-type]
-        self.assert_protos_equiv(
-            expected, t.export_update()
-        )  # pyrefly: ignore[bad-argument-type]
+        update = t.export_update()
+        self.assertIsNotNone(update)
+        self.assert_protos_equiv(expected, update)
+        # Exporting again returns the same update.
+        update = t.export_update()
+        self.assertIsNotNone(update)
+        self.assert_protos_equiv(expected, update)
         t.advance_checkpoint()
         self.assertIsNone(t.export_update())
 
@@ -614,12 +615,12 @@ class ModelTest(compare_proto.MathOptProtoAssertions, parameterized.TestCase):
                 )
             )
         )
-        self.assert_protos_equiv(
-            expected1, t1.export_update()
-        )  # pyrefly: ignore[bad-argument-type]
-        self.assert_protos_equiv(
-            expected2, t2.export_update()
-        )  # pyrefly: ignore[bad-argument-type]
+        update1 = t1.export_update()
+        self.assertIsNotNone(update1)
+        self.assert_protos_equiv(expected1, update1)
+        update2 = t2.export_update()
+        self.assertIsNotNone(update2)
+        self.assert_protos_equiv(expected2, update2)
 
     def test_remove_tracker(self) -> None:
         mod = model.Model(name="test_model")
@@ -639,9 +640,9 @@ class ModelTest(compare_proto.MathOptProtoAssertions, parameterized.TestCase):
                 ),
             )
         )
-        self.assert_protos_equiv(
-            expected, t2.export_update()
-        )  # pyrefly: ignore[bad-argument-type]
+        update = t2.export_update()
+        self.assertIsNotNone(update)
+        self.assert_protos_equiv(expected, update)
         with self.assertRaises(ValueError):
             t1.export_update()
         with self.assertRaises(ValueError):

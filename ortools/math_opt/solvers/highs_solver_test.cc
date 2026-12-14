@@ -249,7 +249,7 @@ INSTANTIATE_TEST_SUITE_P(
                                      /*support_message_callback=*/true,
                                      /*support_interrupter=*/false,
                                      /*integer_variables=*/true,
-                                     /*ending_substring=*/"LP iterations")));
+                                     /*ending_substring=*/"Timing")));
 
 // HiGHS does not support callbacks other than message callback.
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(CallbackTest);
