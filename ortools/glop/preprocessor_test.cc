@@ -1571,6 +1571,30 @@ TEST(DoubletonEqualityRowPreprocessorTest, DoubletonEqualityRowRemoval) {
                             &preprocessor);
 }
 
+TEST(DoubletonEqualityRowPreprocessorTest, RemovesOnlyExactDuplicates) {
+  // The last two rows differ from the negated pivot by one representable
+  // step in the coefficient of y and by the right-hand side, respectively.
+  const std::string kLinearProgram =
+      "min: x + y;"
+      "x >= 0; y >= 0;"
+      "-30 x + 500 y = 0;"
+      "-30 x + 500 y = 0;"
+      "30 x - 499.99999999999994 y = 0;"
+      "30 x - 500 y = 1;";
+  LinearProgram lp;
+  ASSERT_TRUE(ParseLp(kLinearProgram, &lp));
+  GlopParameters params;
+  DoubletonEqualityRowPreprocessor preprocessor(&params);
+  ASSERT_THAT(preprocessor.Run(&lp),
+              PreprocessorResultIs(/*postsolve_is_needed=*/true,
+                                   /*status=*/std::nullopt));
+  ASSERT_EQ(lp.num_variables(), 1);
+  ASSERT_EQ(lp.num_constraints(), 2);
+  EXPECT_GT(lp.GetSparseColumn(ColIndex(0)).LookUpCoefficient(RowIndex(0)),
+            params.drop_tolerance());
+  EXPECT_EQ(lp.constraint_lower_bounds()[RowIndex(1)], 1.0);
+}
+
 TEST(DoubletonEqualityRowPreprocessorTest, IntegerDoubletonEqualityRowRemoval) {
   const int kNumCols = 3;
   const int kNumRows = 2;
