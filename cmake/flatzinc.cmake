@@ -193,6 +193,16 @@ if(BUILD_CXX_TESTING)
       GTest::gmock
       GTest::gtest_main
   )
+  ortools_cxx_test(
+    NAME
+      flatzinc_cp_model_fz_solver_test
+    SOURCES
+      ortools/flatzinc/cp_model_fz_solver_test.cc
+    LINK_LIBRARIES
+      ${PROJECT_NAMESPACE}::flatzinc
+      GTest::gmock
+      GTest::gtest_main
+  )
 endif()
 
 
