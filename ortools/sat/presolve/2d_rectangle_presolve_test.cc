@@ -26,8 +26,6 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
-#include "absl/container/flat_hash_map.h"
-#include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/random/bit_gen_ref.h"
@@ -39,6 +37,7 @@
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
 #include "ortools/base/log_severity.h"
+#include "ortools/graph/connected_components.h"
 #include "ortools/sat/2d_orthogonal_packing_testing.h"
 #include "ortools/sat/diffn_util.h"
 #include "ortools/sat/integer_base.h"
@@ -213,6 +212,55 @@ TEST(RectanglePresolve, RandomTest) {
   }
 }
 
+class Neighbours {
+ public:
+  class CompareClockwise {
+   public:
+    explicit CompareClockwise(EdgePosition edge) : edge_(edge) {}
+
+    bool operator()(const Rectangle& a, const Rectangle& b) const {
+      switch (edge_) {
+        case EdgePosition::BOTTOM:
+          return std::tie(a.x_min, a.x_max) > std::tie(b.x_min, b.x_max);
+        case EdgePosition::TOP:
+          return std::tie(a.x_min, a.x_max) < std::tie(b.x_min, b.x_max);
+        case EdgePosition::LEFT:
+          return std::tie(a.y_min, a.y_max) < std::tie(b.y_min, b.y_max);
+        case EdgePosition::RIGHT:
+          return std::tie(a.y_min, a.y_max) > std::tie(b.y_min, b.y_max);
+      }
+      LOG(FATAL) << "Invalid edge position: " << static_cast<int>(edge_);
+    }
+    EdgePosition edge_;
+  };
+
+  Neighbours(absl::Span<const Rectangle> rectangles,
+             absl::Span<const std::tuple<int, EdgePosition, int>> neighbors) {
+    for (int edge = 0; edge < 4; ++edge) {
+      neighbors_[edge].resize(rectangles.size());
+    }
+    for (const auto& [box_index, edge, neighbor] : neighbors) {
+      neighbors_[edge][box_index].push_back(neighbor);
+    }
+    for (int edge = 0; edge < 4; ++edge) {
+      for (std::vector<int>& box_neighbors : neighbors_[edge]) {
+        absl::c_sort(box_neighbors, [&rectangles, edge](int a, int b) {
+          return CompareClockwise(static_cast<EdgePosition>(edge))(
+              rectangles[a], rectangles[b]);
+        });
+      }
+    }
+  }
+
+  absl::Span<const int> GetSortedNeighbors(int rectangle_index,
+                                           EdgePosition edge) const {
+    return neighbors_[edge][rectangle_index];
+  }
+
+ private:
+  std::vector<std::vector<int>> neighbors_[4];
+};
+
 Neighbours NaiveBuildNeighboursGraph(absl::Span<const Rectangle> rectangles) {
   auto interval_intersect = [](IntegerValue begin1, IntegerValue end1,
                                IntegerValue begin2, IntegerValue end2) {
@@ -239,28 +287,42 @@ Neighbours NaiveBuildNeighboursGraph(absl::Span<const Rectangle> rectangles) {
   return Neighbours(rectangles, neighbors);
 }
 
-std::string RenderNeighborsGraph(std::optional<Rectangle> bb,
-                                 absl::Span<const Rectangle> rectangles,
-                                 const Neighbours& neighbours) {
-  const absl::flat_hash_map<EdgePosition, std::string> edge_colors = {
-      {EdgePosition::TOP, "red"},
-      {EdgePosition::BOTTOM, "green"},
-      {EdgePosition::LEFT, "blue"},
-      {EdgePosition::RIGHT, "cyan"}};
-  std::stringstream ss;
-  ss << "  edge[headclip=false, tailclip=false, penwidth=30];\n";
-  for (int box_index = 0; box_index < neighbours.NumRectangles(); ++box_index) {
-    for (int edge_int = 0; edge_int < 4; ++edge_int) {
-      const EdgePosition edge = static_cast<EdgePosition>(edge_int);
-      const auto edge_neighbors =
-          neighbours.GetSortedNeighbors(box_index, edge);
-      for (int neighbor : edge_neighbors) {
-        ss << "  " << box_index << "->" << neighbor << " [color=\""
-           << edge_colors.find(edge)->second << "\"];\n";
+std::vector<std::vector<int>> CanonicalizeComponents(
+    std::vector<std::vector<int>> components) {
+  for (std::vector<int>& component : components) {
+    absl::c_sort(component);
+  }
+  absl::c_sort(components);
+  return components;
+}
+
+std::vector<std::vector<int>> NaiveSplitInConnectedComponents(
+    absl::Span<const Rectangle> rectangles) {
+  auto interval_intersect = [](IntegerValue begin1, IntegerValue end1,
+                               IntegerValue begin2, IntegerValue end2) {
+    return std::max(begin1, begin2) < std::min(end1, end2);
+  };
+  DenseConnectedComponentsFinder union_find;
+  union_find.SetNumberOfNodes(rectangles.size());
+  for (int i = 0; i < rectangles.size(); ++i) {
+    for (int j = i + 1; j < rectangles.size(); ++j) {
+      const Rectangle& r1 = rectangles[i];
+      const Rectangle& r2 = rectangles[j];
+      if ((r1.x_min == r2.x_max || r1.x_max == r2.x_min) &&
+          interval_intersect(r1.y_min, r1.y_max, r2.y_min, r2.y_max)) {
+        union_find.AddEdge(i, j);
+      } else if ((r1.y_min == r2.y_max || r1.y_max == r2.y_min) &&
+                 interval_intersect(r1.x_min, r1.x_max, r2.x_min, r2.x_max)) {
+        union_find.AddEdge(i, j);
       }
     }
   }
-  return RenderDot(bb, rectangles, ss.str());
+  std::vector<std::vector<int>> components(union_find.GetNumberOfComponents());
+  const std::vector<int> component_ids = union_find.GetComponentIds();
+  for (int i = 0; i < rectangles.size(); ++i) {
+    components[component_ids[i]].push_back(i);
+  }
+  return components;
 }
 
 std::string RenderContour(std::optional<Rectangle> bb,
@@ -279,60 +341,34 @@ std::string RenderContour(std::optional<Rectangle> bb,
   return RenderDot(bb, rectangles, ss.str());
 }
 
-TEST(BuildNeighboursGraphTest, Simple) {
-  std::vector<Rectangle> rectangles = {
+TEST(SplitInConnectedComponentsTest, Simple) {
+  const std::vector<Rectangle> rectangles = {
       {.x_min = 0, .x_max = 10, .y_min = 0, .y_max = 10},
       {.x_min = 10, .x_max = 20, .y_min = 0, .y_max = 10},
-      {.x_min = 0, .x_max = 10, .y_min = 10, .y_max = 20}};
-  const Neighbours neighbours = BuildNeighboursGraph(rectangles);
-  EXPECT_THAT(neighbours.GetSortedNeighbors(0, EdgePosition::RIGHT),
-              ElementsAre(1));
-  EXPECT_THAT(neighbours.GetSortedNeighbors(0, EdgePosition::TOP),
-              ElementsAre(2));
-  EXPECT_THAT(neighbours.GetSortedNeighbors(1, EdgePosition::LEFT),
-              ElementsAre(0));
-  EXPECT_THAT(neighbours.GetSortedNeighbors(2, EdgePosition::BOTTOM),
-              ElementsAre(0));
+      {.x_min = 0, .x_max = 10, .y_min = 10, .y_max = 20},
+      {.x_min = 30, .x_max = 40, .y_min = 0, .y_max = 10}};
+  EXPECT_THAT(CanonicalizeComponents(SplitInConnectedComponents(rectangles)),
+              ElementsAre(ElementsAre(0, 1, 2), ElementsAre(3)));
 }
 
-TEST(BuildNeighboursGraphTest, NeighborsAroundCorner) {
-  std::vector<Rectangle> rectangles = {
+TEST(SplitInConnectedComponentsTest, NeighborsAroundCorner) {
+  const std::vector<Rectangle> rectangles = {
       {.x_min = 0, .x_max = 10, .y_min = 0, .y_max = 10},
       {.x_min = 10, .x_max = 20, .y_min = 10, .y_max = 20}};
-  const Neighbours neighbours = BuildNeighboursGraph(rectangles);
-  for (int i = 0; i < 4; ++i) {
-    const EdgePosition edge = static_cast<EdgePosition>(i);
-    EXPECT_THAT(neighbours.GetSortedNeighbors(0, edge), IsEmpty());
-    EXPECT_THAT(neighbours.GetSortedNeighbors(1, edge), IsEmpty());
-  }
+  EXPECT_THAT(CanonicalizeComponents(SplitInConnectedComponents(rectangles)),
+              ElementsAre(ElementsAre(0), ElementsAre(1)));
 }
 
-TEST(BuildNeighboursGraphTest, RandomTest) {
+TEST(SplitInConnectedComponentsTest, RandomTest) {
   constexpr int kNumRuns = 100;
   absl::BitGen bit_gen;
 
   for (int run = 0; run < kNumRuns; ++run) {
-    // Start by generating a feasible problem that we know the solution with
-    // some items fixed.
     std::vector<Rectangle> input =
         GenerateNonConflictingRectanglesWithPacking({100, 100}, 60, bit_gen);
     std::shuffle(input.begin(), input.end(), bit_gen);
-    auto neighbours = BuildNeighboursGraph(input);
-    auto expected_neighbours = NaiveBuildNeighboursGraph(input);
-    for (int box_index = 0; box_index < neighbours.NumRectangles();
-         ++box_index) {
-      for (int edge_int = 0; edge_int < 4; ++edge_int) {
-        const EdgePosition edge = static_cast<EdgePosition>(edge_int);
-        if (neighbours.GetSortedNeighbors(box_index, edge) !=
-            expected_neighbours.GetSortedNeighbors(box_index, edge)) {
-          LOG(FATAL) << "Got:\n"
-                     << RenderNeighborsGraph(std::nullopt, input, neighbours)
-                     << "Expected:\n"
-                     << RenderNeighborsGraph(std::nullopt, input,
-                                             expected_neighbours);
-        }
-      }
-    }
+    EXPECT_EQ(CanonicalizeComponents(SplitInConnectedComponents(input)),
+              CanonicalizeComponents(NaiveSplitInConnectedComponents(input)));
   }
 }
 
@@ -608,6 +644,11 @@ ContourPoint NextByClockwiseOrder(const ContourPoint& point,
   return result;
 }
 
+struct NaiveShapePath {
+  std::vector<std::pair<IntegerValue, IntegerValue>> step_points;
+  std::vector<int> touching_box_index;
+};
+
 // Returns a path delimiting a boundary of the union of a set of rectangles. It
 // should work for both the exterior boundary and the boundaries of the holes
 // inside the union. The path will start on `starting_point` and follow the
@@ -621,7 +662,7 @@ ContourPoint NextByClockwiseOrder(const ContourPoint& point,
 // - path.touching_box_index.front() == path.touching_box_index.back() ==
 //                                   == starting_box_index
 //
-ShapePath TraceBoundary(
+NaiveShapePath TraceBoundary(
     const std::pair<IntegerValue, IntegerValue>& starting_step_point,
     int starting_box_index, absl::Span<const Rectangle> rectangles,
     const Neighbours& neighbours) {
@@ -664,7 +705,7 @@ ShapePath TraceBoundary(
                                        .y = starting_step_point.second,
                                        .next_box_index = starting_box_index,
                                        .next_direction = next_direction};
-  ShapePath result;
+  NaiveShapePath result;
   for (ContourPoint point = starting_point; true;
        point = NextByClockwiseOrder(point, rectangles, neighbours)) {
     if (result.step_points.size() > 3 &&
@@ -772,6 +813,44 @@ std::string RenderCuts(const std::array<std::vector<PolygonCut>, 4>& cuts) {
   return ss.str();
 }
 
+std::vector<std::pair<IntegerValue, IntegerValue>> SimplifyCollinearPoints(
+    absl::Span<const std::pair<IntegerValue, IntegerValue>> points) {
+  std::vector<std::pair<IntegerValue, IntegerValue>> result;
+  const int n = points.size();
+  for (int i = 0; i < n; ++i) {
+    const auto& prev = points[(i + n - 1) % n];
+    const auto& cur = points[i];
+    const auto& next = points[(i + 1) % n];
+    const bool same_x = (prev.first == cur.first) && (cur.first == next.first);
+    const bool same_y =
+        (prev.second == cur.second) && (cur.second == next.second);
+    if (!same_x && !same_y) {
+      result.push_back(cur);
+    }
+  }
+  return result;
+}
+
+int FindStartingBoxForMinVertexSegment(
+    const std::pair<IntegerValue, IntegerValue>& p0,
+    const std::pair<IntegerValue, IntegerValue>& p1,
+    absl::Span<const Rectangle> rectangles) {
+  const bool going_up = (p1.first == p0.first && p1.second > p0.second);
+  const bool going_right = (p1.second == p0.second && p1.first > p0.first);
+  CHECK(going_up || going_right);
+  for (int i = 0; i < rectangles.size(); ++i) {
+    const Rectangle& r = rectangles[i];
+    if (going_up && r.x_min == p0.first && r.y_min == p0.second) {
+      return i;
+    }
+    if (going_right && r.y_max == p0.second && r.x_min <= p0.first &&
+        p0.first < r.x_max) {
+      return i;
+    }
+  }
+  LOG(FATAL) << "No rectangle found touching starting segment.";
+}
+
 TEST(ContourTest, Random) {
   constexpr int kNumRuns = 100;
   absl::BitGen bit_gen;
@@ -790,21 +869,25 @@ TEST(ContourTest, Random) {
     const std::vector<RectangleInRange> input_in_range =
         MakeItemsFromRectangles(other_rectangles, 0.6, bit_gen);
 
-    const Neighbours neighbours = BuildNeighboursGraph(fixed_rectangles);
-    const auto components = SplitInConnectedComponents(neighbours);
+    const Neighbours neighbours = NaiveBuildNeighboursGraph(fixed_rectangles);
+    const auto components = SplitInConnectedComponents(fixed_rectangles);
     const Rectangle bb = {.x_min = 0, .x_max = 100, .y_min = 0, .y_max = 100};
 
-    const std::vector<SingleShape> shapes =
-        BoxesToShapes(fixed_rectangles, neighbours);
+    const std::vector<SingleShape> shapes = BoxesToShapes(fixed_rectangles);
+    EXPECT_EQ(shapes.size(), components.size());
 
-    // A helper lambda to test any ShapePath (boundary or hole)
+    // A helper lambda to test any ShapePath (boundary or hole).
     auto verify_path = [&](const ShapePath& path,
                            const std::string& path_name) {
       if (path.step_points.empty()) return;
+      ASSERT_GE(path.step_points.size(), 4);
 
-      const ShapePath expected_path =
-          TraceBoundary(path.step_points[0], path.touching_box_index[0],
-                        fixed_rectangles, neighbours);
+      const int start_box = FindStartingBoxForMinVertexSegment(
+          path.step_points[0], path.step_points[1], fixed_rectangles);
+      const NaiveShapePath expected_raw = TraceBoundary(
+          path.step_points[0], start_box, fixed_rectangles, neighbours);
+      const ShapePath expected_path = {
+          .step_points = SimplifyCollinearPoints(expected_raw.step_points)};
 
       if (path.step_points != expected_path.step_points) {
         LOG(ERROR) << "Fast algo (" << path_name << "):\n"
@@ -814,10 +897,9 @@ TEST(ContourTest, Random) {
         LOG(FATAL) << "Found different solutions between naive and fast algo!";
       }
       EXPECT_EQ(path.step_points, expected_path.step_points);
-      EXPECT_EQ(path.touching_box_index, expected_path.touching_box_index);
     };
 
-    // Test both the exterior boundaries AND the internal holes
+    // Test both the exterior boundaries AND the internal holes.
     for (const SingleShape& shape : shapes) {
       verify_path(shape.boundary, "Exterior Boundary");
       for (int i = 0; i < shape.holes.size(); ++i) {
@@ -834,8 +916,8 @@ TEST(ContourTest, SimpleShapes) {
   std::vector<Rectangle> rectangles = {
       {.x_min = 0, .x_max = 10, .y_min = 10, .y_max = 20},
       {.x_min = 3, .x_max = 8, .y_min = 0, .y_max = 10}};
-  ShapePath shape =
-      TraceBoundary({0, 20}, 0, rectangles, BuildNeighboursGraph(rectangles));
+  NaiveShapePath shape = TraceBoundary({0, 20}, 0, rectangles,
+                                       NaiveBuildNeighboursGraph(rectangles));
   EXPECT_THAT(shape.touching_box_index, ElementsAre(0, 0, 0, 1, 1, 1, 0, 0));
   EXPECT_THAT(shape.step_points,
               ElementsAre(std::make_pair(0, 20), std::make_pair(10, 20),
@@ -845,8 +927,8 @@ TEST(ContourTest, SimpleShapes) {
 
   rectangles = {{.x_min = 0, .x_max = 10, .y_min = 10, .y_max = 20},
                 {.x_min = 0, .x_max = 10, .y_min = 0, .y_max = 10}};
-  shape =
-      TraceBoundary({0, 20}, 0, rectangles, BuildNeighboursGraph(rectangles));
+  shape = TraceBoundary({0, 20}, 0, rectangles,
+                        NaiveBuildNeighboursGraph(rectangles));
   EXPECT_THAT(shape.touching_box_index, ElementsAre(0, 0, 1, 1, 1, 0));
   EXPECT_THAT(shape.step_points,
               ElementsAre(std::make_pair(0, 20), std::make_pair(10, 20),
@@ -855,8 +937,8 @@ TEST(ContourTest, SimpleShapes) {
 
   rectangles = {{.x_min = 0, .x_max = 10, .y_min = 10, .y_max = 20},
                 {.x_min = 0, .x_max = 15, .y_min = 0, .y_max = 10}};
-  shape =
-      TraceBoundary({0, 20}, 0, rectangles, BuildNeighboursGraph(rectangles));
+  shape = TraceBoundary({0, 20}, 0, rectangles,
+                        NaiveBuildNeighboursGraph(rectangles));
   EXPECT_THAT(shape.touching_box_index, ElementsAre(0, 0, 1, 1, 1, 1, 0));
   EXPECT_THAT(shape.step_points,
               ElementsAre(std::make_pair(0, 20), std::make_pair(10, 20),
@@ -867,8 +949,8 @@ TEST(ContourTest, SimpleShapes) {
   rectangles = {{.x_min = 0, .x_max = 10, .y_min = 10, .y_max = 20},
                 {.x_min = 0, .x_max = 10, .y_min = 0, .y_max = 10},
                 {.x_min = 10, .x_max = 20, .y_min = 0, .y_max = 10}};
-  shape =
-      TraceBoundary({0, 20}, 0, rectangles, BuildNeighboursGraph(rectangles));
+  shape = TraceBoundary({0, 20}, 0, rectangles,
+                        NaiveBuildNeighboursGraph(rectangles));
   EXPECT_THAT(shape.touching_box_index, ElementsAre(0, 0, 2, 2, 2, 1, 1, 0));
   EXPECT_THAT(shape.step_points,
               ElementsAre(std::make_pair(0, 20), std::make_pair(10, 20),
@@ -1060,10 +1142,7 @@ TEST(GetPotentialPolygonCutsTest, Random) {
     const std::vector<RectangleInRange> input_in_range =
         MakeItemsFromRectangles(other_rectangles, 0.6, bit_gen);
 
-    const Neighbours neighbours = BuildNeighboursGraph(fixed_rectangles);
-    const auto components = SplitInConnectedComponents(neighbours);
-    std::vector<SingleShape> shapes =
-        BoxesToShapes(fixed_rectangles, neighbours);
+    std::vector<SingleShape> shapes = BoxesToShapes(fixed_rectangles);
     for (auto& shape : shapes) {
       FlatShape flat_shape = BuildFlatShape(shape);
       FlatShape flat_shape_naive = BuildFlatShape(shape);
@@ -1166,8 +1245,7 @@ TEST(ContourTest, ExampleFromPaper) {
         ******              ***                          
         ******                                           
     )");
-  const Neighbours neighbours = BuildNeighboursGraph(input);
-  auto s = BoxesToShapes(input, neighbours);
+  auto s = BoxesToShapes(input);
   LOG(INFO) << RenderDot(std::nullopt, input);
   const std::vector<Rectangle> output = CutShapeIntoRectangles(s[0]);
   LOG(INFO) << RenderDot(std::nullopt, output);
@@ -1355,6 +1433,227 @@ TEST(DetectDisjointRegionIn2dPackingTest, Basic) {
 #######################################
 #######################################
 #######################################)")));
+}
+
+TEST(BoxesToShapesTest, Empty) { EXPECT_THAT(BoxesToShapes({}), IsEmpty()); }
+
+TEST(BoxesToShapesTest, InteriorPlusAndTJunctions) {
+  // Four rectangles meeting at an interior '+'-junction form one rectangle.
+  const std::vector<Rectangle> plus_grid = {
+      {.x_min = 0, .x_max = 5, .y_min = 0, .y_max = 5},
+      {.x_min = 5, .x_max = 10, .y_min = 0, .y_max = 5},
+      {.x_min = 0, .x_max = 5, .y_min = 5, .y_max = 10},
+      {.x_min = 5, .x_max = 10, .y_min = 5, .y_max = 10},
+  };
+  const std::vector<SingleShape> plus_shapes = BoxesToShapes(plus_grid);
+  ASSERT_EQ(plus_shapes.size(), 1);
+  EXPECT_THAT(plus_shapes[0].holes, IsEmpty());
+  EXPECT_THAT(plus_shapes[0].boundary.step_points,
+              ElementsAre(std::make_pair(0, 0), std::make_pair(0, 10),
+                          std::make_pair(10, 10), std::make_pair(10, 0)));
+
+  // Three rectangles meeting at an interior 'T'-junction also form one
+  // rectangle (only 3 rectangles share (5, 10), yet it is purely interior).
+  const std::vector<Rectangle> t_interior = {
+      {.x_min = 0, .x_max = 10, .y_min = 10, .y_max = 20},
+      {.x_min = 0, .x_max = 5, .y_min = 0, .y_max = 10},
+      {.x_min = 5, .x_max = 10, .y_min = 0, .y_max = 10},
+  };
+  const std::vector<SingleShape> t_shapes = BoxesToShapes(t_interior);
+  ASSERT_EQ(t_shapes.size(), 1);
+  EXPECT_THAT(t_shapes[0].holes, IsEmpty());
+  EXPECT_THAT(t_shapes[0].boundary.step_points,
+              ElementsAre(std::make_pair(0, 0), std::make_pair(0, 20),
+                          std::make_pair(10, 20), std::make_pair(10, 0)));
+
+  // Three rectangles meeting at a concave L-corner keep (5, 10) on the
+  // boundary.
+  const std::vector<Rectangle> l_concave = {
+      {.x_min = 0, .x_max = 5, .y_min = 10, .y_max = 20},
+      {.x_min = 5, .x_max = 10, .y_min = 10, .y_max = 20},
+      {.x_min = 5, .x_max = 10, .y_min = 0, .y_max = 10},
+  };
+  const std::vector<SingleShape> l_shapes = BoxesToShapes(l_concave);
+  ASSERT_EQ(l_shapes.size(), 1);
+  EXPECT_THAT(l_shapes[0].holes, IsEmpty());
+  EXPECT_THAT(l_shapes[0].boundary.step_points,
+              ElementsAre(std::make_pair(0, 10), std::make_pair(0, 20),
+                          std::make_pair(10, 20), std::make_pair(10, 0),
+                          std::make_pair(5, 0), std::make_pair(5, 10)));
+}
+
+TEST(BoxesToShapesTest, DiagonalPinchPoints) {
+  // Two disconnected boxes touching diagonally (SW | NE) stay two shapes.
+  const std::vector<Rectangle> sw_ne = {
+      {.x_min = 0, .x_max = 10, .y_min = 0, .y_max = 10},
+      {.x_min = 10, .x_max = 20, .y_min = 10, .y_max = 20},
+  };
+  const std::vector<SingleShape> sw_ne_shapes = BoxesToShapes(sw_ne);
+  ASSERT_EQ(sw_ne_shapes.size(), 2);
+  EXPECT_THAT(sw_ne_shapes[0].boundary.step_points,
+              ElementsAre(std::make_pair(0, 0), std::make_pair(0, 10),
+                          std::make_pair(10, 10), std::make_pair(10, 0)));
+  EXPECT_THAT(sw_ne_shapes[1].boundary.step_points,
+              ElementsAre(std::make_pair(10, 10), std::make_pair(10, 20),
+                          std::make_pair(20, 20), std::make_pair(20, 10)));
+
+  // Two disconnected boxes touching diagonally (NW | SE) stay two shapes.
+  const std::vector<Rectangle> nw_se = {
+      {.x_min = 0, .x_max = 10, .y_min = 10, .y_max = 20},
+      {.x_min = 10, .x_max = 20, .y_min = 0, .y_max = 10},
+  };
+  const std::vector<SingleShape> nw_se_shapes = BoxesToShapes(nw_se);
+  ASSERT_EQ(nw_se_shapes.size(), 2);
+  EXPECT_THAT(nw_se_shapes[0].boundary.step_points,
+              ElementsAre(std::make_pair(0, 10), std::make_pair(0, 20),
+                          std::make_pair(10, 20), std::make_pair(10, 10)));
+  EXPECT_THAT(nw_se_shapes[1].boundary.step_points,
+              ElementsAre(std::make_pair(10, 0), std::make_pair(10, 10),
+                          std::make_pair(20, 10), std::make_pair(20, 0)));
+
+  // Same-component diagonal pinch around a void merges cleanly into one loop.
+  const std::vector<Rectangle> pinched_loop = {
+      {.x_min = 0, .x_max = 10, .y_min = 0, .y_max = 10},
+      {.x_min = 10, .x_max = 20, .y_min = 10, .y_max = 20},
+      {.x_min = -10, .x_max = 0, .y_min = 0, .y_max = 30},
+      {.x_min = 0, .x_max = 20, .y_min = 20, .y_max = 30},
+  };
+  const std::vector<SingleShape> pinched_shapes = BoxesToShapes(pinched_loop);
+  ASSERT_EQ(pinched_shapes.size(), 1);
+  EXPECT_THAT(pinched_shapes[0].holes, IsEmpty());
+  EXPECT_TRUE(RectanglesCoverSameArea(CutShapeIntoRectangles(pinched_shapes[0]),
+                                      pinched_loop));
+}
+
+TEST(BoxesToShapesTest, NestedIslandsAndStackedHoles) {
+  // Outer frame [0, 100] x [0, 100] with:
+  // - a big hole [10, 90] x [10, 80] containing an island [20, 80] x [20, 70]
+  //   that itself has a hole [30, 70] x [30, 60];
+  // - a second hole [10, 90] x [85, 95] stacked directly above the first hole
+  //   at the exact same min_x = 10.
+  const std::vector<Rectangle> input = {
+      // Outer frame around the two stacked holes.
+      {.x_min = 0, .x_max = 10, .y_min = 0, .y_max = 100},
+      {.x_min = 90, .x_max = 100, .y_min = 0, .y_max = 100},
+      {.x_min = 10, .x_max = 90, .y_min = 0, .y_max = 10},
+      {.x_min = 10, .x_max = 90, .y_min = 80, .y_max = 85},
+      {.x_min = 10, .x_max = 90, .y_min = 95, .y_max = 100},
+      // Island inside the lower hole, with its own interior hole.
+      {.x_min = 20, .x_max = 30, .y_min = 20, .y_max = 70},
+      {.x_min = 70, .x_max = 80, .y_min = 20, .y_max = 70},
+      {.x_min = 30, .x_max = 70, .y_min = 20, .y_max = 30},
+      {.x_min = 30, .x_max = 70, .y_min = 60, .y_max = 70},
+  };
+  const std::vector<SingleShape> shapes = BoxesToShapes(input);
+  ASSERT_EQ(shapes.size(), 2);
+  // Outer frame has 2 holes; inner island has 1 hole.
+  EXPECT_EQ(shapes[0].holes.size(), 2);
+  EXPECT_EQ(shapes[1].holes.size(), 1);
+
+  std::vector<Rectangle> reconstructed;
+  for (const SingleShape& shape : shapes) {
+    const std::vector<Rectangle> cut = CutShapeIntoRectangles(shape);
+    reconstructed.insert(reconstructed.end(), cut.begin(), cut.end());
+  }
+  EXPECT_TRUE(RectanglesCoverSameArea(reconstructed, input));
+}
+
+TEST(BoxesToShapesTest, IslandPinchingHoleWallAndLargeCoords) {
+  constexpr IntegerValue kBase = 1'000'000'000'000;
+  // Frame with an inward shelf in the hole, plus an island touching the shelf
+  // at a diagonal pinch-point, shifted by 10^12.
+  const std::vector<Rectangle> input = {
+      {.x_min = kBase + 0,
+       .x_max = kBase + 10,
+       .y_min = kBase + 0,
+       .y_max = kBase + 60},
+      {.x_min = kBase + 90,
+       .x_max = kBase + 100,
+       .y_min = kBase + 0,
+       .y_max = kBase + 60},
+      {.x_min = kBase + 10,
+       .x_max = kBase + 90,
+       .y_min = kBase + 0,
+       .y_max = kBase + 10},
+      {.x_min = kBase + 10,
+       .x_max = kBase + 90,
+       .y_min = kBase + 50,
+       .y_max = kBase + 60},
+      // Shelf inside hole: [10, 30] x [10, 20].
+      {.x_min = kBase + 10,
+       .x_max = kBase + 30,
+       .y_min = kBase + 10,
+       .y_max = kBase + 20},
+      // Island touching shelf diagonally at (30, 20): [30, 70] x [20, 40].
+      {.x_min = kBase + 30,
+       .x_max = kBase + 70,
+       .y_min = kBase + 20,
+       .y_max = kBase + 40},
+  };
+  const std::vector<SingleShape> shapes = BoxesToShapes(input);
+  ASSERT_EQ(shapes.size(), 2);
+  EXPECT_EQ(shapes[0].holes.size(), 1);
+  EXPECT_THAT(shapes[1].holes, IsEmpty());
+
+  std::vector<Rectangle> reconstructed;
+  for (const SingleShape& shape : shapes) {
+    const std::vector<Rectangle> cut = CutShapeIntoRectangles(shape);
+    reconstructed.insert(reconstructed.end(), cut.begin(), cut.end());
+  }
+  EXPECT_TRUE(RectanglesCoverSameArea(reconstructed, input));
+}
+
+TEST(BoxesToShapesTest, RandomGridStressTest) {
+  // Dense random binary grids exercise '+', 'T', diagonal pinch-points,
+  // pinched holes, and nested islands inside holes far more frequently than
+  // random box packings.
+  absl::BitGen bit_gen;
+  constexpr int kGridSize = 10;
+  constexpr int kNumRuns = DEBUG_MODE ? 60 : 200;
+
+  for (int run = 0; run < kNumRuns; ++run) {
+    const double density = (run % 3 == 0) ? 0.35 : (run % 3 == 1 ? 0.5 : 0.65);
+    std::vector<Rectangle> rects;
+    for (int x = 0; x < kGridSize; ++x) {
+      for (int y = 0; y < kGridSize; ++y) {
+        if (absl::Bernoulli(bit_gen, density)) {
+          rects.push_back(
+              {.x_min = x, .x_max = x + 1, .y_min = y, .y_max = y + 1});
+        }
+      }
+    }
+    if (run % 2 == 1) {
+      std::vector<Rectangle> empty;
+      ReduceNumberofBoxesGreedy(&rects, &empty);
+    }
+    std::shuffle(rects.begin(), rects.end(), bit_gen);
+
+    const Neighbours neighbours = NaiveBuildNeighboursGraph(rects);
+    const std::vector<std::vector<int>> components =
+        SplitInConnectedComponents(rects);
+    const std::vector<SingleShape> shapes = BoxesToShapes(rects);
+    ASSERT_EQ(shapes.size(), components.size());
+
+    std::vector<Rectangle> reconstructed;
+    for (const SingleShape& shape : shapes) {
+      const auto check_path = [&](const ShapePath& path) {
+        ASSERT_GE(path.step_points.size(), 4);
+        const int start_box = FindStartingBoxForMinVertexSegment(
+            path.step_points[0], path.step_points[1], rects);
+        const NaiveShapePath expected_raw =
+            TraceBoundary(path.step_points[0], start_box, rects, neighbours);
+        EXPECT_EQ(path.step_points,
+                  SimplifyCollinearPoints(expected_raw.step_points));
+      };
+      check_path(shape.boundary);
+      for (const ShapePath& hole : shape.holes) {
+        check_path(hole);
+      }
+      const std::vector<Rectangle> cut = CutShapeIntoRectangles(shape);
+      reconstructed.insert(reconstructed.end(), cut.begin(), cut.end());
+    }
+    EXPECT_TRUE(RectanglesCoverSameArea(reconstructed, rects));
+  }
 }
 
 }  // namespace

@@ -125,25 +125,49 @@ struct VarWeight {
 
 void FillRinsNeighborhood(absl::Span<const int64_t> solution,
                           absl::Span<const double> relaxation_values,
-                          double difficulty, absl::BitGenRef random,
+                          const std::vector<bool>& skip_vars, double difficulty,
+                          absl::BitGenRef random,
                           ReducedDomainNeighborhood& reduced_domains) {
-  std::vector<VarWeight> var_lp_gap_pairs;
-  for (int model_var = 0; model_var < relaxation_values.size(); ++model_var) {
-    const double relaxation_value = relaxation_values[model_var];
-    if (relaxation_value == std::numeric_limits<double>::infinity()) continue;
+  auto collect_pairs = [&](bool apply_skip) {
+    std::vector<VarWeight> pairs;
+    for (int model_var = 0; model_var < relaxation_values.size(); ++model_var) {
+      if (apply_skip && model_var < skip_vars.size() && skip_vars[model_var]) {
+        continue;
+      }
+      const double relaxation_value = relaxation_values[model_var];
+      if (relaxation_value == std::numeric_limits<double>::infinity()) continue;
 
-    const int64_t best_solution_value = solution[model_var];
-    const double pertubation = absl::Uniform(random, -kEpsilon, kEpsilon);
-    var_lp_gap_pairs.push_back({
-        model_var,
-        std::abs(relaxation_value - static_cast<double>(best_solution_value)) +
-            pertubation,
-    });
+      const int64_t best_solution_value = solution[model_var];
+      const double pertubation = absl::Uniform(random, -kEpsilon, kEpsilon);
+      pairs.push_back({
+          model_var,
+          std::abs(relaxation_value -
+                   static_cast<double>(best_solution_value)) +
+              pertubation,
+      });
+    }
+    return pairs;
+  };
+  std::vector<VarWeight> var_lp_gap_pairs =
+      collect_pairs(/*apply_skip=*/!skip_vars.empty());
+  if (var_lp_gap_pairs.empty() && !skip_vars.empty()) {
+    var_lp_gap_pairs = collect_pairs(/*apply_skip=*/false);
   }
   std::sort(var_lp_gap_pairs.begin(), var_lp_gap_pairs.end());
 
-  const int target_size = static_cast<int>(std::round(
+  int num_agree = 0;
+  for (const auto& [model_var, weight] : var_lp_gap_pairs) {
+    if (std::abs(static_cast<double>(solution[model_var]) -
+                 relaxation_values[model_var]) <= 1e-4) {
+      ++num_agree;
+    }
+  }
+  int target_size = static_cast<int>(std::round(
       static_cast<double>(var_lp_gap_pairs.size()) * (1.0 - difficulty)));
+  if (num_agree < static_cast<int>(var_lp_gap_pairs.size()) &&
+      num_agree > target_size && absl::Bernoulli(random, 0.5)) {
+    target_size = num_agree;
+  }
   for (int i = 0; i < target_size; ++i) {
     const int model_var = var_lp_gap_pairs[i].model_var;
     reduced_domains.fixed_vars.push_back({model_var, solution[model_var]});
@@ -190,9 +214,29 @@ void FillRensNeighborhood(absl::Span<const double> relaxation_values,
     var_fractionality_pairs = collect_pairs(/*apply_skip=*/false);
   }
   std::sort(var_fractionality_pairs.begin(), var_fractionality_pairs.end());
-  const int target_size = static_cast<int>(
+  int num_integral = 0;
+  int num_integral_nonzero = 0;
+  for (const auto& [model_var, weight] : var_fractionality_pairs) {
+    const double val = relaxation_values[model_var];
+    if (std::abs(std::round(val) - val) <= 1e-4) {
+      ++num_integral;
+      if (std::abs(val) >= 0.5) ++num_integral_nonzero;
+    }
+  }
+  int target_size = static_cast<int>(
       std::round(static_cast<double>(var_fractionality_pairs.size()) *
                  (1.0 - difficulty)));
+  // Classic RENS: when most discrete variables are already integral in the LP
+  // relaxation, try fixing all integral ones directly on 50% of calls instead
+  // of waiting for difficulty to decay down to num_fractional / N. When
+  // prefer_fix_nonzero is active on continuous MIPs, fix only the nonzero
+  // integral variables so 0-valued setup/indicator variables can still open.
+  const int classic_target =
+      prefer_fix_nonzero ? num_integral_nonzero : num_integral;
+  if (num_integral < static_cast<int>(var_fractionality_pairs.size()) &&
+      classic_target > target_size && absl::Bernoulli(random, 0.5)) {
+    target_size = classic_target;
+  }
   for (int i = 0; i < var_fractionality_pairs.size(); ++i) {
     const int model_var = var_fractionality_pairs[i].model_var;
     const double relaxation_value = relaxation_values[model_var];
@@ -245,23 +289,23 @@ ReducedDomainNeighborhood GetRinsRensNeighborhood(
                         : GetIncompleteSolutionValues(incomplete_solutions);
   if (relaxation_values.empty()) return reduced_domains;  // Not generated.
 
+  const std::vector<bool> skip_vars = lp_solutions->ContinuousVariables();
   const bool has_feasible_solution =
       response_manager != nullptr && response_manager->HasFeasibleSolution();
-  std::bernoulli_distribution three_out_of_four(0.75);
-  if (has_feasible_solution && three_out_of_four(random)) {  // Rins.
+  const double rins_prob = skip_vars.empty() ? 0.75 : 0.5;
+  if (has_feasible_solution && absl::Bernoulli(random, rins_prob)) {  // Rins.
     std::shared_ptr<const SharedSolutionRepository<int64_t>::Solution>
         solution =
             response_manager->SolutionPool().GetSolutionToImprove(random);
+    reduced_domains.emphasis_lp = !skip_vars.empty();
     FillRinsNeighborhood(solution->variable_values, relaxation_values,
-                         difficulty, random, reduced_domains);
+                         skip_vars, difficulty, random, reduced_domains);
     reduced_domains.source_info = "rins_";
   } else {  // Rens.
     // Skip continuous variables in RENS so they remain free for LP completion
-    // instead of being fixed or narrowed to [floor, ceil]. Before a feasible
-    // solution exists on a continuous MIP, emphasize LP solving on the RENS
-    // subproblem; once a solution exists, keep fast level-0 RENS.
-    const std::vector<bool>& skip_vars = lp_solutions->ContinuousVariables();
-    reduced_domains.emphasis_lp = !has_feasible_solution && !skip_vars.empty();
+    // instead of being fixed or narrowed to [floor, ceil], and emphasize LP
+    // solving on the subproblem so unfixed continuous variables are optimized.
+    reduced_domains.emphasis_lp = !skip_vars.empty();
     FillRensNeighborhood(relaxation_values, skip_vars, difficulty, random,
                          reduced_domains);
     reduced_domains.source_info = "rens_";

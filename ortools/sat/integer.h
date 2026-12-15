@@ -913,8 +913,8 @@ class IntegerTrail final : public SatPropagator {
   }
   int GetFirstIndexBefore(IntegerVariable var, GlobalTrailIndex source_index,
                           int starting_integer_index) {
-    CHECK_GE(var, 0);
-    CHECK_LT(var, var_trail_index_.size());
+    DCHECK_GE(var, 0);
+    DCHECK_LT(var, var_trail_index_.size());
     int index = std::min(starting_integer_index, var_trail_index_[var]);
     DeterministicTimer<{.scale = 6.3e-08}> timer(time_limit_);
     uint64_t work_done = 0;
@@ -925,8 +925,8 @@ class IntegerTrail final : public SatPropagator {
         timer.Advance(work_done);
         return -1;
       }
-      CHECK_LT(index, integer_trail_.size());
-      CHECK_EQ(integer_trail_[index].var, var);
+      DCHECK_LT(index, integer_trail_.size());
+      DCHECK_EQ(integer_trail_[index].var, var);
       if (GlobalIndexAt(index) < source_index) {
         timer.Advance(work_done);
         return index;
@@ -936,7 +936,7 @@ class IntegerTrail final : public SatPropagator {
   }
   int PreviousTrailIndex(int integer_trail_index) const {
     if (integer_trail_index < var_lbs_.size()) {
-      CHECK_EQ(integer_trail_[integer_trail_index].prev_trail_index, -1);
+      DCHECK_EQ(integer_trail_[integer_trail_index].prev_trail_index, -1);
     }
     return integer_trail_[integer_trail_index].prev_trail_index;
   }
@@ -1440,6 +1440,14 @@ class GenericLiteralWatcher final : public SatPropagator {
   // add extra cuts at level zero.
   void AlwaysCallAtLevelZero(int id);
 
+  // Enables or disables the propagator with given id. Disabled propagators are
+  // neither enqueued on watched events nor called during Propagate(). The
+  // caller is responsible for calling CallOnNextPropagate(id) when re-enabling
+  // if propagation is needed.
+  void SetPropagatorEnabled(int id, bool enabled) {
+    id_is_disabled_[id] = !enabled;
+  }
+
   // Watches the corresponding quantity. The propagator with given id will be
   // called if it changes. Note that WatchLiteral() only trigger when the
   // literal becomes true.
@@ -1585,6 +1593,7 @@ class GenericLiteralWatcher final : public SatPropagator {
   // just one Boolean to indicate if a propagator is in one of them.
   std::vector<std::deque<int>> queue_by_priority_;
   std::vector<bool> in_queue_;
+  std::vector<bool> id_is_disabled_;
 
   // Data for each propagator.
   DEFINE_STRONG_INDEX_TYPE(IdType);

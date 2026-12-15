@@ -5141,98 +5141,92 @@ struct KnapsackReductionCandidate {
   int64_t range;  // ub - lb of the variable, > 0.
 };
 
+struct KnapsackCTerm {
+  int64_t coeff = 0;
+  int64_t range = 0;  // ub - lb of the variable.
+};
+
 // Returns an upper bound on the maximum of
-//   sum_{(var, a) in c_terms} c_sign * a * var
+//   sum_{(var, a) in var_to_c_term} c_sign * a * var
 // subject to the variable domains and to the extra knapsack constraint
 //   sum_i knapsack_sign * knapsack.coeffs(i) * knapsack.vars(i) <= rhs.
 // where c_sign and knapsack_sign are 1 or -1.
 //
 // `free_max_activity` must be the maximum activity of c_sign * c_terms under
-// the variable domains only. We start from the point achieving it, with the
-// variables of the knapsack not in C at the value minimizing the knapsack
-// activity. If the knapsack is violated by `excess`, we repair it greedily by
-// moving the variables with the smallest ratio |a| / |b| (cost in C activity
-// per unit of knapsack reduction), which solves the continuous relaxation of
-// the knapsack exactly and is thus a valid bound for the integer problem.
-//
-// Returns `free_max_activity` if the knapsack does not help or if the
-// computation would overflow.
+// the variable domains only, and `knapsack_min_activity` must be the minimum
+// activity of `knapsack_sign * knapsack` under the variable domains only, with
+// `knapsack_min_activity <= rhs`. We start from the point achieving
+// `free_max_activity`, with the variables of the knapsack not in C at the value
+// minimizing the knapsack activity. If the knapsack is violated by `excess`, we
+// repair it greedily by moving the variables with the smallest ratio |a| / |b|
+// (cost in C activity per unit of knapsack reduction), which solves the
+// continuous relaxation of the knapsack exactly and is thus a valid bound for
+// the integer problem.
 int64_t MaxActivityUnderKnapsack(
-    const PresolveContext& context,
-    const absl::flat_hash_map<int, int64_t>& c_terms, int64_t c_sign,
+    absl::Span<const KnapsackCTerm> var_to_c_term, int64_t c_sign,
     int64_t free_max_activity, const LinearConstraintProto& knapsack,
-    int64_t knapsack_sign, int64_t rhs,
+    int64_t knapsack_sign, int64_t knapsack_min_activity, int64_t rhs,
     std::vector<KnapsackReductionCandidate>* candidates) {
   DCHECK(c_sign == 1 || c_sign == -1);
   DCHECK(knapsack_sign == 1 || knapsack_sign == -1);
+  DCHECK_LE(knapsack_min_activity, rhs);
   candidates->clear();
 
-  absl::int128 knapsack_activity = 0;
+  // By CP-SAT's overflow preconditions, every constraint's activity and
+  // activity range fit in int64_t without overflow.
+  int64_t knapsack_activity = knapsack_min_activity;
+  int64_t coeff_or = 0;
   const int num_terms = knapsack.vars().size();
   for (int i = 0; i < num_terms; ++i) {
-    const int var = knapsack.vars(i);
-    if (knapsack.coeffs(i) == std::numeric_limits<int64_t>::min()) {
-      return free_max_activity;
-    }
+    const KnapsackCTerm c_term = var_to_c_term[knapsack.vars(i)];
+    if (c_term.coeff == 0 || c_term.range == 0) continue;
+    const int64_t a = c_sign * c_term.coeff;
     const int64_t b = knapsack_sign * knapsack.coeffs(i);
-    const int64_t lb = context.MinOf(var);
-    const int64_t ub = context.MaxOf(var);
-    const auto it = c_terms.find(var);
-    if (it == c_terms.end()) {
-      // Not in C: take the value minimizing the knapsack activity.
-      knapsack_activity += absl::int128(b) * (b > 0 ? lb : ub);
-      continue;
-    }
+    if ((a > 0) != (b > 0)) continue;
 
-    // In C: take the value maximizing the activity of C.
-    if (it->second == std::numeric_limits<int64_t>::min()) {
-      return free_max_activity;
-    }
-    const int64_t a = c_sign * it->second;
-    knapsack_activity += absl::int128(b) * (a > 0 ? ub : lb);
-    if ((a > 0) == (b > 0) && ub > lb) {
-      const int64_t range = CapSub(ub, lb);
-      if (range == std::numeric_limits<int64_t>::max()) {
-        return free_max_activity;
-      }
-      candidates->push_back({std::abs(a), std::abs(b), range});
-    }
+    const int64_t abs_a = std::abs(a);
+    const int64_t abs_b = std::abs(b);
+    coeff_or |= abs_a | abs_b;
+    knapsack_activity += abs_b * c_term.range;
+    candidates->push_back({abs_a, abs_b, c_term.range});
   }
   if (knapsack_activity <= rhs) return free_max_activity;
-  absl::int128 excess = knapsack_activity - rhs;
+  int64_t excess = knapsack_activity - rhs;
 
-  // Greedy by increasing |a| / |b|.
-  std::sort(candidates->begin(), candidates->end(),
-            [](const KnapsackReductionCandidate& x,
-               const KnapsackReductionCandidate& y) {
-              return absl::int128(x.c_coeff) * y.knapsack_coeff <
-                     absl::int128(y.c_coeff) * x.knapsack_coeff;
-            });
-  absl::int128 loss = 0;
+  // Greedy by increasing |a| / |b|. Cross-constraint products can exceed
+  // int64_t only when some coefficient is >= 2^31.
+  if (coeff_or < (int64_t{1} << 31)) {
+    std::sort(candidates->begin(), candidates->end(),
+              [](const KnapsackReductionCandidate& x,
+                 const KnapsackReductionCandidate& y) {
+                return x.c_coeff * y.knapsack_coeff <
+                       y.c_coeff * x.knapsack_coeff;
+              });
+  } else {
+    std::sort(candidates->begin(), candidates->end(),
+              [](const KnapsackReductionCandidate& x,
+                 const KnapsackReductionCandidate& y) {
+                return absl::int128(x.c_coeff) * y.knapsack_coeff <
+                       absl::int128(y.c_coeff) * x.knapsack_coeff;
+              });
+  }
+  int64_t loss = 0;
   for (const KnapsackReductionCandidate& cand : *candidates) {
-    const absl::int128 capacity =
-        absl::int128(cand.knapsack_coeff) * cand.range;
+    const int64_t capacity = cand.knapsack_coeff * cand.range;
     if (capacity <= excess) {
-      loss += absl::int128(cand.c_coeff) * cand.range;
+      loss += cand.c_coeff * cand.range;
       excess -= capacity;
       if (excess == 0) break;
     } else {
       // Partial move. We round down the loss to stay on the safe side.
-      loss += excess * cand.c_coeff / cand.knapsack_coeff;
-      excess = 0;
+      // Use int128 for the cross-constraint product excess * c_coeff; the
+      // quotient is bounded by cand.c_coeff * cand.range and fits in int64_t.
+      loss += static_cast<int64_t>(absl::int128(excess) * cand.c_coeff /
+                                   cand.knapsack_coeff);
       break;
     }
   }
-
-  // Note that if excess is still positive here, the knapsack cannot be
-  // satisfied given the variable domains and the model is infeasible. This
-  // should be detected by the normal propagation, and the bound we return is
-  // still valid. We clamp at -max() so callers can safely negate the result.
-  const absl::int128 result = absl::int128(free_max_activity) - loss;
-  if (result <= -absl::int128(std::numeric_limits<int64_t>::max())) {
-    return -std::numeric_limits<int64_t>::max();
-  }
-  return static_cast<int64_t>(result);
+  return free_max_activity - loss;
 }
 
 }  // namespace
@@ -5255,7 +5249,10 @@ FeasibilityStatus CpModelPresolver::DetectLinearRedundantUnderKnapsack() {
   // bound much and would be numerous).
   constexpr int kMinKnapsackSize = 3;
 
-  absl::flat_hash_map<int, int64_t> c_terms;
+  std::vector<KnapsackCTerm> var_to_c_term;
+  // Lazily cached (min_activity, max_activity) per knapsack; min > max marks
+  // uncomputed entries.
+  std::vector<std::pair<int64_t, int64_t>> knapsack_min_max;
   std::vector<KnapsackReductionCandidate> candidates;
   std::vector<int> knapsack_indices;
   const int num_constraints = context_->NumConstraints();
@@ -5324,48 +5321,59 @@ FeasibilityStatus CpModelPresolver::DetectLinearRedundantUnderKnapsack() {
     }
     if (knapsack_indices.empty()) continue;
 
+    if (var_to_c_term.empty()) {
+      var_to_c_term.resize(context_->NumVariables());
+      knapsack_min_max.resize(num_constraints, {1, 0});
+    }
+
     // Note that the order of VarToConstraints() is not deterministic.
     std::sort(knapsack_indices.begin(), knapsack_indices.end());
 
-    c_terms.clear();
     for (int i = 0; i < num_terms; ++i) {
-      c_terms[lin.vars(i)] = lin.coeffs(i);
+      const int var = lin.vars(i);
+      var_to_c_term[var] = {lin.coeffs(i),
+                            context_->MaxOf(var) - context_->MinOf(var)};
     }
 
     int64_t new_min = min_activity;
     int64_t new_max = max_activity;
     for (const int d : knapsack_indices) {
       const LinearConstraintProto& knapsack = context_->Constraint(d).linear();
-      const Domain knapsack_rhs = ReadDomainFromProto(knapsack);
+      if (knapsack_min_max[d].first > knapsack_min_max[d].second) {
+        knapsack_min_max[d] = context_->ComputeMinMaxActivity(knapsack);
+      }
+      const auto [k_min, k_max] = knapsack_min_max[d];
+      const Domain knapsack_rhs =
+          ReadDomainFromProto(knapsack).IntersectionWith(Domain(k_min, k_max));
       if (knapsack_rhs.IsEmpty()) continue;
       work_done += num_terms + knapsack.vars().size();
 
-      // Each finite side of the knapsack constraint gives a bound.
+      // Each tightening side of the knapsack constraint gives a bound.
       for (const int64_t knapsack_sign : {int64_t{1}, int64_t{-1}}) {
-        if (knapsack_sign == 1 &&
-            knapsack_rhs.Max() == std::numeric_limits<int64_t>::max()) {
-          continue;
-        }
-        if (knapsack_sign == -1 &&
-            knapsack_rhs.Min() == std::numeric_limits<int64_t>::min()) {
-          continue;
-        }
+        if (knapsack_sign == 1 && knapsack_rhs.Max() == k_max) continue;
+        if (knapsack_sign == -1 && knapsack_rhs.Min() == k_min) continue;
+        const int64_t k_min_activity = knapsack_sign == 1 ? k_min : -k_max;
         const int64_t bound =
             knapsack_sign == 1 ? knapsack_rhs.Max() : -knapsack_rhs.Min();
         if (need_max && new_max > rhs.front().end) {
-          new_max = std::min(new_max,
-                             MaxActivityUnderKnapsack(
-                                 *context_, c_terms, /*c_sign=*/1, max_activity,
-                                 knapsack, knapsack_sign, bound, &candidates));
+          new_max = std::min(
+              new_max, MaxActivityUnderKnapsack(
+                           var_to_c_term, /*c_sign=*/1, max_activity, knapsack,
+                           knapsack_sign, k_min_activity, bound, &candidates));
         }
         if (need_min && new_min < rhs.back().start) {
           new_min = std::max(
-              new_min, -MaxActivityUnderKnapsack(
-                           *context_, c_terms, /*c_sign=*/-1, -min_activity,
-                           knapsack, knapsack_sign, bound, &candidates));
+              new_min,
+              -MaxActivityUnderKnapsack(var_to_c_term, /*c_sign=*/-1,
+                                        -min_activity, knapsack, knapsack_sign,
+                                        k_min_activity, bound, &candidates));
         }
       }
       if (Domain(new_min, new_max).IsIncludedIn(rhs)) break;
+    }
+
+    for (int i = 0; i < num_terms; ++i) {
+      var_to_c_term[lin.vars(i)].coeff = 0;
     }
 
     if (Domain(new_min, new_max).IsIncludedIn(rhs)) {

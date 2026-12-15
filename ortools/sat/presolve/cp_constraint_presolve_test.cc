@@ -3009,6 +3009,235 @@ TEST(PresolveCpModelTest,
   EXPECT_EQ(presolver.PresolveOneConstraint(0), kUnsat);
 }
 
+FeasibilityStatus PresolveFirstConstraintStatus(
+    const CpModelProto& initial_model) {
+  EXPECT_THAT(ValidateCpModel(initial_model), IsEmpty());
+  CpModelProto working_model = initial_model;
+  CpModelProto mapping_model;
+  Model model;
+  PresolveContext context(&model, &working_model, &mapping_model);
+  CpConstraintPresolver presolver(&context);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+  return presolver.PresolveOneConstraint(0);
+}
+
+TEST(PresolveCpModelTest, PresolveCircuitNonCoveringFixedSubcircuitIsUnsat) {
+  // Fixed cycle 0 -> 1 -> 0 leaves mandatory nodes 2 and 3 without self-loops.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 1, 1 ] }  # 0: 0 -> 1 and 1 -> 0 (true)
+    variables { domain: [ 0, 1 ] }  # 1: 2 -> 3 and 3 -> 2
+    variables { domain: [ 0, 1 ] }  # 2: 2 -> 3 and 3 -> 2
+    constraints {
+      circuit {
+        tails: [ 0, 1, 2, 2, 3, 3 ]
+        heads: [ 1, 0, 3, 3, 2, 2 ]
+        literals: [ 0, 0, 1, 2, 1, 2 ]
+      }
+    }
+  )pb");
+  EXPECT_EQ(PresolveFirstConstraintStatus(initial_model), kUnsat);
+}
+
+TEST(PresolveCpModelTest,
+     PresolveCircuitConflictingSelfLoopsOutsideFixedSubcircuitIsUnsat) {
+  // Fixed cycle 0 -> 1 -> 0 requires both 2 -> 2 (x1) and 3 -> 3 (~x1) to be
+  // true, which is contradictory.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 1, 1 ] }  # 0: 0 -> 1 and 1 -> 0 (true)
+    variables { domain: [ 0, 1 ] }  # 1: 2 -> 2 (x1) and 3 -> 3 (~x1)
+    variables { domain: [ 0, 1 ] }  # 2: 2 -> 3 and 3 -> 2
+    constraints {
+      circuit {
+        tails: [ 3, 0, 1, 2, 2, 3 ]
+        heads: [ 3, 1, 0, 2, 3, 2 ]
+        literals: [ -2, 0, 0, 1, 2, 2 ]
+      }
+    }
+  )pb");
+  EXPECT_EQ(PresolveFirstConstraintStatus(initial_model), kUnsat);
+}
+
+TEST(PresolveCpModelTest, PresolveCircuitEmptyCircuitClearsConstraint) {
+  // Single self-loop 0 -> 0 is fixed to true and cleared as an empty circuit.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      circuit {
+        tails: [ 0 ]
+        heads: [ 0 ]
+        literals: [ 0 ]
+      }
+    }
+  )pb");
+  ASSERT_THAT(ValidateCpModel(initial_model), IsEmpty());
+
+  EXPECT_THAT(PresolveOneConstraint(initial_model, 0), EqualsProto(R"pb(
+                variables { domain: [ 1, 1 ] }
+              )pb"));
+}
+
+TEST(PresolveCpModelTest, PresolveCircuitDegree2ContradictionIsUnsat) {
+  // Outgoing degree-2 arcs on node 0 both use literal 0, so
+  // ExtractGraphDegreeTwoRelations() detects UNSAT.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      circuit {
+        tails: [ 0, 0, 1, 1 ]
+        heads: [ 0, 1, 0, 1 ]
+        literals: [ 0, 0, 1, 1 ]
+      }
+    }
+  )pb");
+  EXPECT_EQ(PresolveFirstConstraintStatus(initial_model), kUnsat);
+}
+
+TEST(PresolveCpModelTest, PresolveRoutesMultiRouteFixedPointClearsConstraint) {
+  // Two routes through depot 0 (0 -> 1 -> 0 and 0 -> 2 -> 0) must allow
+  // depot 0 to have degree 2 while fixing all singleton non-depot arcs and
+  // clearing the constraint.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }  # 0: 0 -> 1
+    variables { domain: [ 0, 1 ] }  # 1: 1 -> 0
+    variables { domain: [ 0, 1 ] }  # 2: 0 -> 2
+    variables { domain: [ 0, 1 ] }  # 3: 2 -> 0
+    constraints {
+      routes {
+        tails: [ 0, 1, 0, 2 ]
+        heads: [ 1, 0, 2, 0 ]
+        literals: [ 0, 1, 2, 3 ]
+      }
+    }
+  )pb");
+  ASSERT_THAT(ValidateCpModel(initial_model), IsEmpty());
+
+  EXPECT_THAT(PresolveOneConstraint(initial_model, 0), EqualsProto(R"pb(
+                variables { domain: [ 1, 1 ] }
+                variables { domain: [ 1, 1 ] }
+                variables { domain: [ 1, 1 ] }
+                variables { domain: [ 1, 1 ] }
+              )pb"));
+}
+
+TEST(PresolveCpModelTest, PresolveRoutesDetachedNonDepotCycleIsUnsat) {
+  // Fixed cycle 1 -> 2 -> 1 disjoint from depot 0 must be detected as UNSAT.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }  # 0: 0 -> 1
+    variables { domain: [ 0, 1 ] }  # 1: 2 -> 0
+    variables { domain: [ 1, 1 ] }  # 2: 1 -> 2 and 2 -> 1 (true)
+    constraints {
+      routes {
+        tails: [ 0, 2, 1, 2 ]
+        heads: [ 1, 0, 2, 1 ]
+        literals: [ 0, 1, 2, 2 ]
+      }
+    }
+  )pb");
+  EXPECT_EQ(PresolveFirstConstraintStatus(initial_model), kUnsat);
+}
+
+TEST(PresolveCpModelTest, PresolveRoutesDegree2Equivalences) {
+  // Non-depot node 1 has in-degree 2 ({0, 2}) and out-degree 2 ({1, 2}), while
+  // node 2 has a fixed self-loop (2 -> 2 = 1). Stage 4 skips node 2's fixed
+  // true arc and relates 0 == 1 == ~2 on node 1 without fixing them.
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }  # 0: 0 -> 1
+    variables { domain: [ 0, 1 ] }  # 1: 1 -> 0
+    variables { domain: [ 0, 1 ] }  # 2: 1 -> 1
+    variables { domain: [ 1, 1 ] }  # 3: 2 -> 2 (true)
+    constraints {
+      routes {
+        tails: [ 0, 1, 1, 2 ]
+        heads: [ 1, 0, 1, 2 ]
+        literals: [ 0, 1, 2, 3 ]
+      }
+    }
+  )pb");
+  ASSERT_THAT(ValidateCpModel(working_model), IsEmpty());
+  CpModelProto mapping_model;
+  Model model;
+  PresolveContext context(&model, &working_model, &mapping_model);
+  CpConstraintPresolver presolver(&context);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+
+  EXPECT_EQ(presolver.PresolveOneConstraint(0), kOk);
+  EXPECT_EQ(context.GetLiteralRepresentative(0),
+            context.GetLiteralRepresentative(1));
+  EXPECT_EQ(context.GetLiteralRepresentative(2),
+            NegatedRef(context.GetLiteralRepresentative(0)));
+}
+
+TEST(PresolveCpModelTest,
+     PresolveRoutesDuplicateTrueLiteralOnSameNonDepotNodeIsUnsat) {
+  // Singleton incoming arc 0 -> 2 fixes lit 1 = 1, activating both 2 -> 0 and
+  // 2 -> 1 out of non-depot node 2 with the same literal.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }  # 0: 1 -> 0
+    variables { domain: [ 0, 1 ] }  # 1: 0 -> 2, 2 -> 0, 2 -> 1
+    constraints {
+      routes {
+        tails: [ 1, 0, 2, 2 ]
+        heads: [ 0, 2, 0, 1 ]
+        literals: [ 0, 1, 1, 1 ]
+      }
+    }
+  )pb");
+  EXPECT_EQ(PresolveFirstConstraintStatus(initial_model), kUnsat);
+}
+
+TEST(PresolveCpModelTest, PresolveRoutesMissingIncidentArcIsUnsat) {
+  // All arcs unfixed so CanonicalizeGraph() skips its fixed-arc degree scan.
+  // Non-depot node 1 has out-degree 0.
+  EXPECT_EQ(PresolveFirstConstraintStatus(ParseTestProto(R"pb(
+              variables { domain: [ 0, 1 ] }
+              constraints {
+                routes {
+                  tails: [ 0 ]
+                  heads: [ 1 ]
+                  literals: [ 0 ]
+                }
+              }
+            )pb")),
+            kUnsat);
+
+  // Non-depot node 1 has in-degree 0.
+  EXPECT_EQ(PresolveFirstConstraintStatus(ParseTestProto(R"pb(
+              variables { domain: [ 0, 1 ] }
+              constraints {
+                routes {
+                  tails: [ 1 ]
+                  heads: [ 0 ]
+                  literals: [ 0 ]
+                }
+              }
+            )pb")),
+            kUnsat);
+}
+
+TEST(PresolveCpModelTest, PresolveRoutesEnforcedDelegatesToPropagator) {
+  // Enforced routes constraint with singleton arcs on node 1 must delegate to
+  // RunPropagatorsForConstraint() rather than fixing arc literals globally.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }  # 0: 0 -> 1
+    variables { domain: [ 0, 1 ] }  # 1: 1 -> 0
+    variables { domain: [ 0, 1 ] }  # 2: enforcement
+    constraints {
+      enforcement_literal: 2
+      routes {
+        tails: [ 0, 1 ]
+        heads: [ 1, 0 ]
+        literals: [ 0, 1 ]
+      }
+    }
+  )pb");
+  ASSERT_THAT(ValidateCpModel(initial_model), IsEmpty());
+  EXPECT_THAT(PresolveOneConstraint(initial_model, 0),
+              EqualsProto(initial_model));
+}
+
 TEST(PresolveCpModelTest, LowerThanCoeffStrengtheningPartialAmoEmptyPrefix) {
   // Enforced constraint: (x4 && x5) => 4*x0 + 5*x1 + 6*x2 + 10*x3 <= 7.
   // Here rhs = 7, min_magnitude = 4, so second_threshold = 3 and num_left = 0.

@@ -8206,10 +8206,290 @@ FeasibilityStatus CpConstraintPresolver::PresolveCumulative(int c) {
   return finalize_return();
 }
 
-FeasibilityStatus CpConstraintPresolver::PresolveRoutes(
-    const ConstraintProto& ct) {
+namespace {
+
+struct GraphExactlyOneRuleNames {
+  std::string_view node_with_no_arcs;
+  std::string_view set_literal_to_false;
+  std::string_view fixed_singleton_arcs;
+};
+
+// Reaches a fixed point on ExactlyOne(in) / ExactlyOne(out) degrees for nodes
+// in [first_node, incoming_arcs.size()) of graph constraint `c`. Newly-fixed
+// false arcs are left in place; callers either compact them immediately or
+// leave them for CanonicalizeGraph() when modified variables re-queue `c`.
+FeasibilityStatus PropagateGraphExactlyOneDegrees(
+    int c, int first_node, int num_arcs,
+    const CompactVectorVector<int, int>& incoming_arcs,
+    const CompactVectorVector<int, int>& outgoing_arcs,
+    const GraphExactlyOneRuleNames& rules, PresolveContext* context) {
+  TimeLimit* time_limit = context->time_limit();
+  DeterministicTimer<{.scale = 4.0e-07}> timer(time_limit);
+  const int num_nodes = incoming_arcs.size();
+  bool loop_again = true;
+  int num_fixed_at_true = 0;
+  while (loop_again) {
+    if (time_limit->LimitReached()) return kOk;
+    loop_again = false;
+    timer.Advance(num_arcs);
+    for (const auto* node_to_lits : {&incoming_arcs, &outgoing_arcs}) {
+      for (int i = first_node; i < num_nodes; ++i) {
+        int num_true = 0;
+        int num_non_false = 0;
+        int true_lit = 0;
+        int non_false_lit = 0;
+        for (const int lit : (*node_to_lits)[i]) {
+          if (context->LiteralIsFalse(lit)) continue;
+          ++num_non_false;
+          non_false_lit = lit;
+          if (context->LiteralIsTrue(lit)) {
+            ++num_true;
+            true_lit = lit;
+          }
+        }
+        if (num_non_false == 0) {
+          return context->MarkConstraintAsFalse(c, rules.node_with_no_arcs);
+        }
+        if (num_true > 1) {
+          return context->NotifyUnsat();
+        }
+        if (num_non_false == 1) {
+          if (num_true == 0) {
+            ++num_fixed_at_true;
+            loop_again = true;
+            CHECK_EQ(context->SetLiteralToTrue(non_false_lit), kOk);
+          }
+          continue;
+        }
+        if (num_true == 1) {
+          for (const int lit : (*node_to_lits)[i]) {
+            if (lit != true_lit && !context->LiteralIsFalse(lit)) {
+              if (!context->IsFixed(lit)) {
+                context->UpdateRuleStats(rules.set_literal_to_false);
+                loop_again = true;
+              }
+              if (context->SetLiteralToFalse(lit).unsat()) return kUnsat;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (num_fixed_at_true > 0) {
+    context->UpdateRuleStats(rules.fixed_singleton_arcs);
+  }
+  return kOk;
+}
+
+struct SurvivingGraphArcs {
+  int first_node = 0;
+  int surviving_arcs = 0;
+  bool all_true = true;
+  bool has_fixed_transition = false;
+  std::vector<int> next;
+};
+
+// Scans surviving (non-false) arcs after fixed-point propagation, counting
+// surviving arcs, checking whether all surviving arcs are fixed true, and
+// recording fixed successors `next[tail]` for nodes `tail >= first_node`.
+SurvivingGraphArcs ScanSurvivingGraphArcs(int first_node, int num_nodes,
+                                          absl::Span<const int32_t> tails,
+                                          absl::Span<const int32_t> heads,
+                                          absl::Span<const int32_t> literals,
+                                          const PresolveContext& context) {
+  SurvivingGraphArcs result;
+  result.first_node = first_node;
+  result.next.assign(num_nodes, -1);
+  const int num_arcs = literals.size();
+  for (int i = 0; i < num_arcs; ++i) {
+    const int lit = literals[i];
+    if (context.LiteralIsFalse(lit)) continue;
+    ++result.surviving_arcs;
+    if (context.LiteralIsTrue(lit)) {
+      const int tail = tails[i];
+      DCHECK_GE(tail, 0);
+      if (tail >= first_node) {
+        DCHECK_EQ(result.next[tail], -1);
+        result.next[tail] = heads[i];
+        result.has_fixed_transition = true;
+      }
+    } else {
+      result.all_true = false;
+    }
+  }
+  return result;
+}
+
+// Returns a node on a fixed non-self-loop cycle in
+// `surviving.next[surviving.first_node..]`, or -1 if none exists.
+int FindFixedCycle(const SurvivingGraphArcs& surviving) {
+  // NOMUTANTS -- Performance fast-path; when false, next[first_node..] is all
+  // -1 so the walk below would be a no-op.
+  if (!surviving.has_fixed_transition) return -1;
+  const int num_nodes = surviving.next.size();
+  // state: 0 = unvisited, 1 = on current walk, 2 = verified safe.
+  std::vector<int8_t> state(num_nodes, 0);
+  for (int i = surviving.first_node; i < num_nodes; ++i) {
+    if (state[i] != 0) continue;
+    if (surviving.next[i] == i) {
+      state[i] = 2;
+      continue;
+    }
+    int cur = i;
+    while (cur != -1 && state[cur] == 0) {
+      state[cur] = 1;
+      cur = surviving.next[cur];
+    }
+    if (cur != -1 && state[cur] == 1) {
+      return cur;
+    }
+    cur = i;
+    while (cur != -1 && state[cur] == 1) {
+      state[cur] = 2;
+      cur = surviving.next[cur];
+    }
+  }
+  return -1;
+}
+
+// Extracts Boolean negation equivalences on nodes in
+// [first_node, incoming_arcs.size()) that have exactly two surviving unfixed
+// incoming or outgoing arcs: ExactlyOne(u0, u1) implies u0 == ~u1.
+FeasibilityStatus ExtractGraphDegreeTwoRelations(
+    int first_node, const CompactVectorVector<int, int>& incoming_arcs,
+    const CompactVectorVector<int, int>& outgoing_arcs,
+    std::string_view rule_name, PresolveContext* context) {
+  const int num_nodes = incoming_arcs.size();
+  std::vector<int> unfixed_lits;
+  for (int i = first_node; i < num_nodes; ++i) {
+    for (const auto* node_to_lits : {&incoming_arcs, &outgoing_arcs}) {
+      unfixed_lits.clear();
+      for (const int lit : (*node_to_lits)[i]) {
+        if (context->LiteralIsFalse(lit)) continue;
+        if (context->LiteralIsTrue(lit)) {
+          unfixed_lits.clear();
+          break;
+        }
+        unfixed_lits.push_back(lit);
+      }
+      if (unfixed_lits.size() == 2 &&
+          unfixed_lits[0] != NegatedRef(unfixed_lits[1])) {
+        context->UpdateRuleStats(rule_name);
+        if (context
+                ->StoreBooleanEqualityRelation(unfixed_lits[0],
+                                               NegatedRef(unfixed_lits[1]))
+                .unsat()) {
+          return kUnsat;
+        }
+      }
+    }
+  }
+  return kOk;
+}
+}  // namespace
+
+FeasibilityStatus CpConstraintPresolver::PresolveRoutes(int c) {
+  const ConstraintProto& ct = context_->Constraint(c);
   DCHECK(context_->ConstraintIsCanonical(ct));
-  return RunPropagatorsForConstraint(ct);
+  // Delegate enforced routes to RunPropagatorsForConstraint(). Unenforced
+  // routes avoid constructing a temporary solver model and instead run
+  // dedicated linear-time graph reductions below.
+  if (HasEnforcementLiteral(ct)) {
+    return RunPropagatorsForConstraint(ct);
+  }
+  const RoutesConstraintProto& proto = ct.routes();
+  const int num_arcs = proto.literals_size();
+  DCHECK_GT(num_arcs, 0);
+
+  // Node 0 is the depot; nodes are dense in [0, num_nodes) and must not be
+  // reindexed because `dimensions` (if set) is indexed by node.
+  DeterministicTimer<{.scale = 4.0e-07, .offset = 9.4e-05}> timer(time_limit_,
+                                                                  num_arcs);
+  int num_nodes = 0;
+  for (int i = 0; i < num_arcs; ++i) {
+    num_nodes =
+        std::max(num_nodes, std::max(proto.tails(i), proto.heads(i)) + 1);
+  }
+  std::vector<int> in_degree(num_nodes, 0);
+  std::vector<int> out_degree(num_nodes, 0);
+  bool has_true_arc = false;
+  for (int i = 0; i < num_arcs; ++i) {
+    // NOMUTANTS -- Performance fast-path; when canonicalized, an all-true dense
+    // graph is already rejected by CanonicalizeGraph().
+    if (context_->LiteralIsTrue(proto.literals(i))) has_true_arc = true;
+    ++out_degree[proto.tails(i)];
+    ++in_degree[proto.heads(i)];
+  }
+
+  // Fast path for dense graphs (e.g. TSPs or loose-TW VRPs): every non-depot
+  // node must have at least one incoming and outgoing arc, and if no arc is
+  // fixed true and every non-depot node has degree >= 3, none of the
+  // reductions below can fire, so we skip building adjacency lists.
+  bool has_small_degree = false;
+  for (int i = 1; i < num_nodes; ++i) {
+    if (in_degree[i] == 0 || out_degree[i] == 0) {
+      return context_->MarkConstraintAsFalse(c, "routes: node with no arcs");
+    }
+    // NOMUTANTS -- Performance fast-path; falling through into stages 1-4 when
+    // all non-depot nodes have degree >= 3 and no arc is true is a no-op.
+    if (in_degree[i] <= 2 || out_degree[i] <= 2) {
+      has_small_degree = true;
+    }
+  }
+  if (!has_true_arc && !has_small_degree) return kOk;
+
+  CompactVectorVector<int, int> incoming_arcs;
+  CompactVectorVector<int, int> outgoing_arcs;
+  incoming_arcs.ResetFromFlatMapping(proto.heads(), proto.literals(),
+                                     num_nodes);
+  outgoing_arcs.ResetFromFlatMapping(proto.tails(), proto.literals(),
+                                     num_nodes);
+
+  // 1. Reach a fixed point on non-depot ExactlyOne(in) / ExactlyOne(out)
+  // degrees. Newly-fixed false arcs are left in place here; CanonicalizeGraph()
+  // compacts them (and resolves empty-depot self-loops) the next time this
+  // constraint is canonicalized when the modified variables re-queue it.
+  if (PropagateGraphExactlyOneDegrees(
+          c, /*first_node=*/1, num_arcs, incoming_arcs, outgoing_arcs,
+          {.node_with_no_arcs = "routes: node with no arcs",
+           .set_literal_to_false = "routes: set literal to false",
+           .fixed_singleton_arcs = "routes: fixed singleton arcs"},
+          context_)
+          .unsat()) {
+    return kUnsat;
+  }
+  if (time_limit_->LimitReached()) return kOk;
+
+  // Scan surviving arcs after fixed-point propagation to collect fixed
+  // non-depot transitions for stages 2 and 3. Stage 1's fixed point guarantees
+  // every non-depot node still has at least one surviving incoming/outgoing arc
+  // and at most one true incoming/outgoing arc.
+  const SurvivingGraphArcs surviving = ScanSurvivingGraphArcs(
+      /*first_node=*/1, num_nodes, proto.tails(), proto.heads(),
+      proto.literals(), *context_);
+
+  // 2. Detect fixed cycles disjoint from the depot (node 0). Required both for
+  // early UNSAT detection (without calling RunPropagatorsForConstraint()) and
+  // for soundness before clearing a fully-specified constraint in stage 3.
+  if (FindFixedCycle(surviving) != -1) {
+    return context_->MarkConstraintAsFalse(
+        c, "routes: fixed non-depot subcircuit");
+  }
+
+  // 3. Clear the constraint once all surviving arcs are fixed to true (since
+  // every non-depot node has exactly one true incoming and outgoing arc from
+  // stage 1, depot in/out flow is automatically balanced and stage 2 ruled out
+  // disjoint subcircuits), avoiding loading CircuitPropagator and routing cut
+  // generators for solved instances.
+  if (surviving.all_true) {
+    context_->UpdateRuleStats("routes: fully specified");
+    return context_->ClearConstraint(c);
+  }
+
+  // 4. Extract Boolean negation equivalences on non-depot nodes with degree 2.
+  return ExtractGraphDegreeTwoRelations(/*first_node=*/1, incoming_arcs,
+                                        outgoing_arcs, "routes: degree 2",
+                                        context_);
 }
 
 FeasibilityStatus CpConstraintPresolver::PresolveCircuit(int c) {
@@ -8227,116 +8507,46 @@ FeasibilityStatus CpConstraintPresolver::PresolveCircuit(int c) {
 
   // Convert the flat structure to a graph (false arcs were already removed
   // during canonicalization).
-  std::vector<std::vector<int>> incoming_arcs;
-  std::vector<std::vector<int>> outgoing_arcs;
-  int num_nodes = 0;
   const int num_arcs = proto.literals_size();
+  int num_nodes = 0;
   for (int i = 0; i < num_arcs; ++i) {
-    const int ref = proto.literals(i);
-    const int tail = proto.tails(i);
-    const int head = proto.heads(i);
-    num_nodes = std::max(num_nodes, std::max(tail, head) + 1);
-    if (std::max(tail, head) >= incoming_arcs.size()) {
-      incoming_arcs.resize(std::max(tail, head) + 1);
-      outgoing_arcs.resize(std::max(tail, head) + 1);
-    }
-    incoming_arcs[head].push_back(ref);
-    outgoing_arcs[tail].push_back(ref);
+    num_nodes =
+        std::max(num_nodes, std::max(proto.tails(i), proto.heads(i)) + 1);
   }
+  CompactVectorVector<int, int> incoming_arcs;
+  CompactVectorVector<int, int> outgoing_arcs;
+  incoming_arcs.ResetFromFlatMapping(proto.heads(), proto.literals(),
+                                     num_nodes);
+  outgoing_arcs.ResetFromFlatMapping(proto.tails(), proto.literals(),
+                                     num_nodes);
 
   // All the nodes must have some incoming and outgoing arcs.
   for (int i = 0; i < num_nodes; ++i) {
     if (incoming_arcs[i].empty() || outgoing_arcs[i].empty()) {
-      return FeasibilityStatus(
-          MarkConstraintAsFalseInternal(c, "circuit: node with no arcs"));
+      return context_->MarkConstraintAsFalse(c, "circuit: node with no arcs");
     }
   }
 
   // Note that it is important to reach the fixed point here:
   // One arc at true, then all other arcs at false. This is because we rely
   // on this in case the circuit is fully specified below.
-  //
-  // TODO(user): Use a better complexity if needed.
-  bool loop_again = true;
-  int num_fixed_at_true = 0;
-  while (loop_again) {
-    loop_again = false;
-    timer.Advance(num_arcs);
-    for (const auto* node_to_refs : {&incoming_arcs, &outgoing_arcs}) {
-      for (const std::vector<int>& refs : *node_to_refs) {
-        int num_true = 0;
-        int num_non_false = 0;
-        int true_ref = 0;
-        int non_false_ref = 0;
-        for (const int ref : refs) {
-          if (context_->LiteralIsFalse(ref)) continue;
-          ++num_non_false;
-          non_false_ref = ref;
-          if (context_->LiteralIsTrue(ref)) {
-            ++num_true;
-            true_ref = ref;
-          }
-        }
-        if (num_non_false == 0) {
-          return FeasibilityStatus(
-              MarkConstraintAsFalseInternal(c, "circuit: node with no arcs"));
-        }
-        if (num_true > 1) {
-          return context_->NotifyUnsat();
-        }
-        if (num_non_false == 1) {
-          if (num_true == 0) {
-            ++num_fixed_at_true;
-            loop_again = true;
-            if (context_->SetLiteralToTrue(non_false_ref).unsat())
-              return kUnsat;
-          }
-          continue;
-        }
-        if (num_true == 1) {
-          for (const int ref : refs) {
-            if (ref != true_ref && !context_->LiteralIsFalse(ref)) {
-              if (!context_->IsFixed(ref)) {
-                context_->UpdateRuleStats("circuit: set literal to false");
-                loop_again = true;
-              }
-              if (context_->SetLiteralToFalse(ref).unsat()) return kUnsat;
-            }
-          }
-        }
-      }
-    }
+  if (PropagateGraphExactlyOneDegrees(
+          c, /*first_node=*/0, num_arcs, incoming_arcs, outgoing_arcs,
+          {.node_with_no_arcs = "circuit: node with no arcs",
+           .set_literal_to_false = "circuit: set literal to false",
+           .fixed_singleton_arcs = "circuit: fixed singleton arcs"},
+          context_)
+          .unsat()) {
+    return kUnsat;
   }
-  if (num_fixed_at_true > 0) {
-    context_->UpdateRuleStats("circuit: fixed singleton arcs");
-  }
+  if (time_limit_->LimitReached()) return kOk;
 
-  // Remove arcs fixed to false above.
-  int new_size = 0;
-  int num_true = 0;
-  int circuit_start = -1;
-  std::vector<int> next(num_nodes, -1);
-  std::vector<int> new_in_degree(num_nodes, 0);
-  std::vector<int> new_out_degree(num_nodes, 0);
-  for (int i = 0; i < num_arcs; ++i) {
-    const int ref = proto.literals(i);
-    if (context_->LiteralIsFalse(ref)) continue;
-    if (context_->LiteralIsTrue(ref)) {
-      if (next[proto.tails(i)] != -1) {
-        return context_->NotifyUnsat();
-      }
-      next[proto.tails(i)] = proto.heads(i);
-      if (proto.tails(i) != proto.heads(i)) {
-        circuit_start = proto.tails(i);
-      }
-      ++num_true;
-    }
-    ++new_out_degree[proto.tails(i)];
-    ++new_in_degree[proto.heads(i)];
-    ++new_size;
-  }
+  // Scan surviving arcs and remove arcs fixed to false above.
+  const SurvivingGraphArcs surviving_graph_arcs = ScanSurvivingGraphArcs(
+      /*first_node=*/0, num_nodes, proto.tails(), proto.heads(),
+      proto.literals(), *context_);
   bool removed_false_arcs = false;
-  if (new_size < num_arcs) {
+  if (surviving_graph_arcs.surviving_arcs < num_arcs) {
     context_->ModifyConstraint(c, [&](ConstraintProto* mutable_ct) {
       CircuitConstraintProto* mutable_proto = mutable_ct->mutable_circuit();
       int out = 0;
@@ -8356,84 +8566,53 @@ FeasibilityStatus CpConstraintPresolver::PresolveCircuit(int c) {
     removed_false_arcs = true;
   }
 
-  // Detect infeasibility due to a node having no more incoming or outgoing arc.
-  // This is a bit tricky because for now the meaning of the constraint says
-  // that all nodes that appear in at least one of the arcs must be in the
-  // circuit or have a self-arc. So if any such node ends up with an incoming or
-  // outgoing degree of zero once we remove false arcs then the constraint is
-  // infeasible!
-  for (int i = 0; i < num_nodes; ++i) {
-    if (new_in_degree[i] == 0 || new_out_degree[i] == 0) {
-      return context_->NotifyUnsat();
+  // Test if a fixed non-self-loop subcircuit is already present.
+  if (const int cycle_start = FindFixedCycle(surviving_graph_arcs);
+      cycle_start != -1) {
+    // We have a sub-circuit! Mark all other arcs false except self-loops not
+    // in the circuit.
+    std::vector<bool> in_cycle(num_nodes, false);
+    for (int v = cycle_start; !in_cycle[v]; v = surviving_graph_arcs.next[v]) {
+      in_cycle[v] = true;
     }
-  }
-
-  // Test if a subcircuit is already present.
-  if (circuit_start != -1) {
-    std::vector<bool> visited(num_nodes, false);
-    int current = circuit_start;
-    while (current != -1 && !visited[current]) {
-      visited[current] = true;
-      current = next[current];
-    }
-    if (current == circuit_start) {
-      // We have a sub-circuit! mark all other arc false except self-loop not in
-      // circuit.
-      std::vector<bool> has_self_arc(num_nodes, false);
-      for (int i = 0; i < new_size; ++i) {
-        if (visited[proto.tails(i)]) continue;
-        if (proto.tails(i) == proto.heads(i)) {
-          has_self_arc[proto.tails(i)] = true;
-          if (context_->SetLiteralToTrue(proto.literals(i)).unsat())
-            return kUnsat;
-        } else {
-          if (context_->SetLiteralToFalse(proto.literals(i)).unsat()) {
-            return kUnsat;
-          }
+    std::vector<bool> has_self_arc(num_nodes, false);
+    for (int i = 0; i < surviving_graph_arcs.surviving_arcs; ++i) {
+      if (in_cycle[proto.tails(i)]) continue;
+      if (proto.tails(i) == proto.heads(i)) {
+        has_self_arc[proto.tails(i)] = true;
+        if (context_->SetLiteralToTrue(proto.literals(i)).unsat()) {
+          return kUnsat;
         }
-      }
-      for (int n = 0; n < num_nodes; ++n) {
-        if (!visited[n] && !has_self_arc[n]) {
-          // We have a subcircuit, but it doesn't cover all the mandatory nodes.
-          return FeasibilityStatus(MarkConstraintAsFalseInternal(
-              c, "circuit: non-covering fixed subcircuit"));
-        }
-      }
-      context_->UpdateRuleStats("circuit: fully specified");
-      return context_->ClearConstraint(c);
-    }
-  } else {
-    // All self-loops?
-    if (num_true == new_size) {
-      context_->UpdateRuleStats("circuit: empty circuit");
-      return context_->ClearConstraint(c);
-    }
-  }
-
-  // Look for in/out-degree of two, this will imply that one of the indicator
-  // Boolean is equal to the negation of the other.
-  for (int i = 0; i < num_nodes; ++i) {
-    for (const std::vector<int>* arc_literals :
-         {&incoming_arcs[i], &outgoing_arcs[i]}) {
-      std::vector<int> literals;
-      for (const int ref : *arc_literals) {
-        if (context_->LiteralIsFalse(ref)) continue;
-        if (context_->LiteralIsTrue(ref)) {
-          literals.clear();
-          break;
-        }
-        literals.push_back(ref);
-      }
-      if (literals.size() == 2 && literals[0] != NegatedRef(literals[1])) {
-        context_->UpdateRuleStats("circuit: degree 2");
-        if (context_
-                ->StoreBooleanEqualityRelation(literals[0],
-                                               NegatedRef(literals[1]))
-                .unsat()) {
+      } else {
+        if (context_->SetLiteralToFalse(proto.literals(i)).unsat()) {
           return kUnsat;
         }
       }
     }
+    for (int n = 0; n < num_nodes; ++n) {
+      if (!in_cycle[n] && !has_self_arc[n]) {
+        // We have a subcircuit, but it doesn't cover all the mandatory nodes.
+        return context_->MarkConstraintAsFalse(
+            c, "circuit: non-covering fixed subcircuit");
+      }
+    }
+    context_->UpdateRuleStats("circuit: fully specified");
+    return context_->ClearConstraint(c);
+  }
+
+  // All surviving arcs are fixed self-loops.
+  if (surviving_graph_arcs.all_true) {
+    context_->UpdateRuleStats("circuit: empty circuit");
+    return context_->ClearConstraint(c);
+  }
+
+  // Look for in/out-degree of two, this will imply that one of the indicator
+  // Boolean is equal to the negation of the other.
+  if (ExtractGraphDegreeTwoRelations(/*first_node=*/0, incoming_arcs,
+                                     outgoing_arcs, "circuit: degree 2",
+                                     context_)
+          .unsat()) {
+    return kUnsat;
   }
 
   if (removed_false_arcs) return kOk;
@@ -8991,7 +9170,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveOneConstraint(int c) {
     case ConstraintProto::kCircuit:
       return PresolveCircuit(c);
     case ConstraintProto::kRoutes:
-      return PresolveRoutes(ct);
+      return PresolveRoutes(c);
     case ConstraintProto::kAutomaton:
       return PresolveAutomaton(c);
     case ConstraintProto::kReservoir:

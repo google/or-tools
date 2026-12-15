@@ -807,11 +807,13 @@ bool PresolveContext::VariableIsActiveRepresentative(int ref) const {
 
 bool PresolveContext::ConstraintVariablesAreActiveRepresentatives(
     const ConstraintProto& ct) const {
-  const auto check_refs = [this](absl::Span<const int> refs) {
+  const auto check_refs = [this](absl::Span<const int> refs,
+                                 bool forbid_removed_vars = true) {
     for (const int ref : refs) {
       const int v = ref >= 0 ? ref : -ref - 1;
+      DCHECK_LT(v, domains_.size());
       if (!domains_.DomainOf(v).IsFixed() &&
-          (VariableWasRemoved(v) ||
+          ((forbid_removed_vars && VariableWasRemoved(v)) ||
            !domains_.VariableIsAffineRepresentative(v))) {
         LOG(ERROR) << "Non-representative variable " << v << " ("
                    << AffineRelationDebugString(v) << ")";
@@ -846,10 +848,16 @@ bool PresolveContext::ConstraintVariablesAreActiveRepresentatives(
   }
   if (ct.constraint_case() == ConstraintProto::kRoutes &&
       !ct.routes().dimensions().empty()) {
+    // Dimension expressions are not tracked in VarToConstraints, so a
+    // dimension variable may already be marked removed (it is cleared during
+    // final compaction / mini-model extraction). Non-fixed variables must still
+    // be affine representatives.
     for (const RoutesConstraintProto::NodeExpressions& node_exprs :
          ct.routes().dimensions()) {
       for (const LinearExpressionProto& expr : node_exprs.exprs()) {
-        if (!check_refs(expr.vars())) return false;
+        if (!check_refs(expr.vars(), /*forbid_removed_vars=*/false)) {
+          return false;
+        }
       }
     }
   }

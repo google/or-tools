@@ -14,6 +14,8 @@
 #ifndef ORTOOLS_SAT_LINEAR_PROGRAMMING_CONSTRAINT_H_
 #define ORTOOLS_SAT_LINEAR_PROGRAMMING_CONSTRAINT_H_
 
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -23,11 +25,13 @@
 #include <utility>
 #include <vector>
 
+#include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/numeric/int128.h"
 #include "absl/random/bit_gen_ref.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
 #include "ortools/base/strong_vector.h"
 #include "ortools/glop/parameters.pb.h"
@@ -61,6 +65,63 @@
 
 namespace operations_research {
 namespace sat {
+
+// Thread-safe coordination between a primal-simplex root LP worker and
+// dual-simplex full-LP workers (linearization_level >= 2, no lazy constraints).
+class SharedRootLpBasis {
+ public:
+  void RegisterDualSolvedAsLimit(TimeLimit* time_limit) {
+    time_limit->RegisterSecondaryExternalBooleanAsLimit(&dual_solved_root_lp_);
+  }
+
+  void ClearDualSolvedAsLimit(TimeLimit* time_limit) {
+    if (time_limit->SecondaryExternalBooleanAsLimit() ==
+        &dual_solved_root_lp_) {
+      time_limit->RegisterSecondaryExternalBooleanAsLimit(nullptr);
+    }
+  }
+
+  void RegisterPrimalBasisAsLimit(bool has_symmetry, TimeLimit* time_limit) {
+    time_limit->RegisterSecondaryExternalBooleanAsLimit(
+        &primal_basis_available_[has_symmetry]);
+  }
+
+  bool DualSolvedRootLp() const { return dual_solved_root_lp_.load(); }
+  void NotifyDualSolvedRootLp() { dual_solved_root_lp_.store(true); }
+
+  bool HasBasis(bool has_symmetry) const {
+    return primal_basis_available_[has_symmetry].load();
+  }
+
+  bool PrimalDone() const {
+    absl::MutexLock lock(mutex_);
+    return primal_done_;
+  }
+  void NotifyPrimalDone();
+
+  void AddBasis(bool has_symmetry, bool all_components_optimal,
+                std::vector<IntegerVariable> vars,
+                std::vector<size_t> row_hashes, glop::BasisState state);
+
+  std::optional<glop::BasisState> GetBasis(
+      bool has_symmetry, absl::Span<const IntegerVariable> vars,
+      absl::Span<const size_t> row_hashes) const;
+
+ private:
+  struct Entry {
+    bool has_symmetry = false;
+    std::vector<IntegerVariable> vars;
+    std::vector<size_t> row_hashes;
+    glop::BasisState state;
+  };
+
+  std::atomic<bool> dual_solved_root_lp_{false};
+  std::array<std::atomic<bool>, 2> primal_basis_available_ = {false, false};
+
+  mutable absl::Mutex mutex_;
+  bool primal_done_ ABSL_GUARDED_BY(mutex_) = false;
+  std::vector<Entry> bases_ ABSL_GUARDED_BY(mutex_);
+};
 
 // Simple class to combine linear expressions efficiently. First in a sparse
 // way that switches to dense when the number of non-zeros grows.
@@ -490,6 +551,9 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   // "/tmp/integer_lp_i.pb".
   void DumpIntegerLp();
 
+  std::vector<size_t> CurrentLpRowHashes() const;
+  bool MaybeLoadSharedRootBasis();
+
   // For ComputeIntegerLpScalingFactors().
   std::vector<double> row_factors_;
   std::vector<double> col_factors_;
@@ -805,6 +869,10 @@ class LinearProgrammingConstraint : public PropagatorInterface,
   int64_t num_exact_dual_ray_not_infeasible_ = 0;
 
   int dump_index_ = 0;
+
+  const bool use_primal_simplex_;
+  SharedRootLpBasis* shared_root_basis_ = nullptr;
+  bool has_loaded_shared_basis_ = false;
 };
 
 // Solves a standalone continuous-only LP to complete an LP relaxation solution
@@ -812,10 +880,10 @@ class LinearProgrammingConstraint : public PropagatorInterface,
 //
 // Discrete/fixed columns are substituted out at their rounded values,
 // 1-continuous-term constraints tighten column bounds directly, and remaining
-// multi-term constraints are nudged inward by 0.5 * cont_l1 (without crossing
-// 0) so nearest-integer rounding of the continuous solution stays feasible,
-// with a single warm-started fallback pass to exact bounds if inward margins
-// cause infeasibility.
+// multi-term constraints are nudged inward by half the L1 norm of their
+// continuous coefficients (without crossing 0) so nearest-integer rounding of
+// the continuous solution stays feasible, with a single warm-started fallback
+// pass to exact bounds if inward margins cause infeasibility.
 class ContinuousLpCompleter {
  public:
   // Partitions `vars` into unfixed continuous columns (`is_continuous[c]` and
@@ -855,17 +923,29 @@ class ContinuousLpCompleter {
  private:
   struct NudgedRow {
     glop::RowIndex row;
-    double orig_lb;
-    double orig_ub;
+    double original_lb;
+    double original_ub;
   };
+  struct ExactRow {
+    int64_t lb;
+    int64_t ub;
+    bool lb_trivial;
+    bool ub_trivial;
+    std::vector<std::pair<int, int64_t>> terms;
+  };
+
+  // Attempts to fix small rounding violations in exact int64_t arithmetic.
+  // Returns the number of remaining violated rows (0 if all rows are feasible).
+  int RepairRoundedSolution(std::vector<int64_t>* continuous_values) const;
 
   int num_cols_ = 0;
   std::vector<glop::ColIndex> lp_col_of_col_;
-  std::vector<IntegerValue> discrete_val_;
+  std::vector<IntegerValue> discrete_values_;
   std::vector<IntegerValue> col_lb_;
   std::vector<IntegerValue> col_ub_;
   std::vector<NudgedRow> nudged_rows_;
-  std::vector<std::pair<glop::ColIndex, IntegerValue>> cont_terms_;
+  std::vector<ExactRow> exact_rows_;
+  std::vector<std::pair<glop::ColIndex, IntegerValue>> continuous_terms_;
   glop::LinearProgram lp_;
 };
 

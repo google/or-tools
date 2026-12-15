@@ -1180,15 +1180,20 @@ TEST(LinearProgrammingConstraintTest,
   auto* x2_proto = proto.add_variables();
   x2_proto->add_domain(0);
   x2_proto->add_domain(10000);
+  // 3*y + 2*x1 - 2*x2 == 5 with min 100*y + 2*x1 + 10*x2 has LP optimum
+  // (0, 2.5, 0) where y is integer but 2*x1 - 2*x2 == 5 has no integer
+  // completion by parity (whereas (1, 1, 0) is feasible).
   auto* lin = proto.add_constraints()->mutable_linear();
   lin->add_vars(0);
-  lin->add_coeffs(2);
+  lin->add_coeffs(3);
   lin->add_vars(1);
   lin->add_coeffs(2);
   lin->add_vars(2);
-  lin->add_coeffs(-1);
+  lin->add_coeffs(-2);
   lin->add_domain(5);
   lin->add_domain(5);
+  proto.mutable_objective()->add_vars(0);
+  proto.mutable_objective()->add_coeffs(100);
   proto.mutable_objective()->add_vars(1);
   proto.mutable_objective()->add_coeffs(2);
   proto.mutable_objective()->add_vars(2);
@@ -1218,10 +1223,11 @@ TEST(LinearProgrammingConstraintTest,
       new LinearProgrammingConstraint(&m, lp_vars);
   m.TakeOwnership(lp);
   LinearConstraintBuilder ct(IntegerValue(5), IntegerValue(5));
-  ct.AddTerm(y, IntegerValue(2));
+  ct.AddTerm(y, IntegerValue(3));
   ct.AddTerm(x1_cont, IntegerValue(2));
-  ct.AddTerm(x2_cont, IntegerValue(-1));
+  ct.AddTerm(x2_cont, IntegerValue(-2));
   lp->AddLinearConstraint(ct.Build());
+  lp->SetObjectiveCoefficient(y, IntegerValue(100));
   lp->SetObjectiveCoefficient(x1_cont, IntegerValue(2));
   lp->SetObjectiveCoefficient(x2_cont, IntegerValue(10));
   lp->SetMainObjectiveVariable(obj);
@@ -1229,21 +1235,21 @@ TEST(LinearProgrammingConstraintTest,
 
   ASSERT_TRUE(lp->Propagate());
   EXPECT_TRUE(lp->HasSolution());
-  EXPECT_NEAR(lp->GetSolutionValue(y), 1.0, 1e-6);
-  EXPECT_NEAR(lp->GetSolutionValue(x1_cont), 1.5, 1e-6);
+  EXPECT_NEAR(lp->GetSolutionValue(y), 0.0, 1e-6);
+  EXPECT_NEAR(lp->GetSolutionValue(x1_cont), 2.5, 1e-6);
   EXPECT_NEAR(lp->GetSolutionValue(x2_cont), 0.0, 1e-6);
   EXPECT_TRUE(lp->SolutionIsInteger());
   EXPECT_FALSE(response_manager->HasFeasibleSolution());
   ASSERT_TRUE(incomplete_solutions->HasSolution());
   const std::vector<double> incomplete = incomplete_solutions->PopLast();
   ASSERT_EQ(incomplete.size(), 3);
-  EXPECT_DOUBLE_EQ(incomplete[0], 1.0);
+  EXPECT_DOUBLE_EQ(incomplete[0], 0.0);
   EXPECT_TRUE(std::isinf(incomplete[1]));
   EXPECT_TRUE(std::isinf(incomplete[2]));
 
   // Once a feasible solution already exists, discrete-only incomplete solutions
   // should no longer be pushed into SharedIncompleteSolutionManager.
-  response_manager->NewSolution({1, 2, 1}, "init", /*model=*/nullptr);
+  response_manager->NewSolution({1, 1, 0}, "init", /*model=*/nullptr);
   ASSERT_TRUE(response_manager->HasFeasibleSolution());
   ASSERT_TRUE(lp->Propagate());
   EXPECT_FALSE(incomplete_solutions->HasSolution());
@@ -1430,7 +1436,9 @@ TEST(LinearProgrammingConstraintTest,
   ASSERT_TRUE(lp->Propagate());
   ASSERT_TRUE(lp->HasSolution());
   EXPECT_NEAR(lp->GetSolutionValue(x1), 1.5, 1e-6);
-  EXPECT_FALSE(response_manager->HasFeasibleSolution());
+  // Pass 2 restores exact bounds after Pass 1 hits DUAL_UNBOUNDED, and
+  // rounding repair fixes (2, 0) -> (2, 1) without mutating main LP state.
+  EXPECT_TRUE(response_manager->HasFeasibleSolution());
 
   auto* integer_trail = m.GetOrCreate<IntegerTrail>();
   ASSERT_TRUE(integer_trail->Enqueue(
@@ -1608,6 +1616,74 @@ TEST(LinearProgrammingConstraintTest,
   EXPECT_NEAR(lp->GetSolutionValue(x1), 1.5, 1e-6);
   EXPECT_NEAR(lp->GetSolutionValue(x2), 0.0, 1e-6);
   EXPECT_TRUE(response_manager->HasFeasibleSolution());
+}
+
+TEST(LinearProgrammingConstraintTest,
+     ContinuousLpCompletionHandlesSymmetryOrbits) {
+  // End-to-end solve with symmetric discrete variables (folded by LpSymmetrizer
+  // so mirror_lp_variable_ assigns orbit columns >= integer_variables_.size())
+  // and continuous variables.
+  CpModelProto proto;
+  for (int i = 0; i < 4; ++i) {
+    auto* b = proto.add_variables();
+    b->add_domain(0);
+    b->add_domain(1);
+  }
+  for (int i = 0; i < 2; ++i) {
+    auto* x = proto.add_variables();
+    x->add_domain(0);
+    x->add_domain(10000);
+  }
+  // b0 + b1 + b2 + b3 >= 2.
+  {
+    auto* lin = proto.add_constraints()->mutable_linear();
+    for (int i = 0; i < 4; ++i) {
+      lin->add_vars(i);
+      lin->add_coeffs(1);
+    }
+    lin->add_domain(2);
+    lin->add_domain(4);
+  }
+  // 2*x0 + 2*x1 + sum(b_i) >= 7.
+  {
+    auto* lin = proto.add_constraints()->mutable_linear();
+    for (int i = 0; i < 4; ++i) {
+      lin->add_vars(i);
+      lin->add_coeffs(1);
+    }
+    lin->add_vars(4);
+    lin->add_coeffs(2);
+    lin->add_vars(5);
+    lin->add_coeffs(2);
+    lin->add_domain(7);
+    lin->add_domain(100000);
+  }
+  // Enforced constraints on each symmetric boolean b_i => x0 + x1 >= 10.
+  for (int i = 0; i < 4; ++i) {
+    auto* ct = proto.add_constraints();
+    ct->add_enforcement_literal(i);
+    auto* lin = ct->mutable_linear();
+    lin->add_vars(4);
+    lin->add_coeffs(1);
+    lin->add_vars(5);
+    lin->add_coeffs(1);
+    lin->add_domain(10);
+    lin->add_domain(100000);
+  }
+  proto.mutable_objective()->add_vars(4);
+  proto.mutable_objective()->add_coeffs(1);
+  proto.mutable_objective()->add_vars(5);
+  proto.mutable_objective()->add_coeffs(1);
+
+  SatParameters params;
+  params.set_num_workers(1);
+  params.set_linearization_level(2);
+  params.set_cp_model_presolve(false);
+  params.set_symmetry_level(2);
+  params.set_use_symmetry_in_lp(true);
+  const CpSolverResponse response = SolveWithParameters(proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_DOUBLE_EQ(response.objective_value(), 10.0);
 }
 
 TEST(LinearProgrammingConstraintTest, DynamicVsFixedRootCutRounds) {

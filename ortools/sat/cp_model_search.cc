@@ -541,6 +541,22 @@ absl::flat_hash_map<std::string, SatParameters> GetNamedParameters(
     strategies["max_lp_sym"] = new_params;
   }
 
+  // Root-node primal simplex LP worker (no cuts).
+  {
+    SatParameters new_params = base_params;
+    new_params.set_is_primal_lp_worker(true);
+    new_params.set_linearization_level(2);
+    new_params.set_add_lp_constraints_lazily(false);
+    new_params.set_cut_level(0);
+    new_params.set_max_cut_rounds_at_level_zero(0);
+    new_params.set_root_lp_iterations(100'000);
+    // Cap deterministic time so primal_root_lp frees the thread if neither
+    // primal nor dual can solve a very hard or degenerate root LP.
+    new_params.set_max_deterministic_time(
+        std::min(base_params.max_deterministic_time(), 60.0));
+    strategies["primal_root_lp"] = new_params;
+  }
+
   // Core. Note that we disable the lp here because it is faster on the minizinc
   // benchmark.
   //

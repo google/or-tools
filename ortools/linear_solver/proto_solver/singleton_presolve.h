@@ -102,11 +102,13 @@ class SingletonColumnsPostsolve {
 // recorded in the required `postsolve` (overwritten), which callers must
 // replay.
 //
-// When `constraint_tolerance > 0` (non-exact paths), singleton-row bound
-// tightening and infeasibility checks relax row bounds outward to
+// When `constraint_tolerance > 0` (non-exact paths), singleton-row
+// infeasibility checks and integer bound tightening relax row bounds outward to
 // `[row_lb - constraint_tolerance, row_ub + constraint_tolerance]` in
 // floating-point arithmetic, avoiding false infeasibility from representation
-// noise. Exact callers must pass `0.0`.
+// noise. Continuous variables tighten against the unrelaxed row bounds first
+// and only fall back to the relaxed bounds if tightening crosses the domain.
+// Exact callers must pass `0.0`.
 MipPresolveStatus PresolveSingletons(
     sat::MPModelProtoWrapper* model, SolverLogger* logger,
     SingletonColumnsPostsolve* absl_nonnull postsolve,

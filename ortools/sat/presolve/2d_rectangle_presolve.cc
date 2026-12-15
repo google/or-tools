@@ -15,9 +15,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <deque>
-#include <iterator>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <tuple>
 #include <utility>
@@ -34,8 +36,8 @@
 #include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
 #include "ortools/base/log_severity.h"
+#include "ortools/graph/connected_components.h"
 #include "ortools/graph/minimum_vertex_cover.h"
-#include "ortools/graph/strongly_connected_components.h"
 #include "ortools/sat/diffn_util.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/sat_status.h"
@@ -286,15 +288,6 @@ struct Edge {
     return x_start == other.x_start && y_start == other.y_start &&
            size == other.size;
   }
-
-  static bool CompareXThenY(const Edge& a, const Edge& b) {
-    return std::tie(a.x_start, a.y_start, a.size) <
-           std::tie(b.x_start, b.y_start, b.size);
-  }
-  static bool CompareYThenX(const Edge& a, const Edge& b) {
-    return std::tie(a.y_start, a.x_start, a.size) <
-           std::tie(b.y_start, b.x_start, b.size);
-  }
 };
 }  // namespace
 
@@ -425,379 +418,266 @@ ModificationStatus ReduceNumberofBoxesGreedy(
   return ModificationStatus(changed_mandatory);
 }
 
-Neighbours BuildNeighboursGraph(absl::Span<const Rectangle> rectangles) {
-  // To build a graph of neighbours, we build a sorted vector for each one of
-  // the edges (top, bottom, etc) of the rectangles. Then we merge the bottom
-  // and top vectors and iterate on it. Due to the sorting order, segments where
-  // the bottom of a rectangle touches the top of another one must be
-  // consecutive in the vector.
-  std::vector<std::pair<Edge, int>> edges_to_rectangle[4];
-  std::vector<std::tuple<int, EdgePosition, int>> neighbours;
-  neighbours.reserve(2 * rectangles.size());
-  for (int edge_int = 0; edge_int < 4; ++edge_int) {
-    const EdgePosition edge_position = static_cast<EdgePosition>(edge_int);
-    edges_to_rectangle[edge_position].reserve(rectangles.size());
-  }
-
-  for (int i = 0; i < rectangles.size(); ++i) {
-    const Rectangle& rectangle = rectangles[i];
-    for (int edge_int = 0; edge_int < 4; ++edge_int) {
-      const EdgePosition edge_position = static_cast<EdgePosition>(edge_int);
-      const Edge edge = Edge::GetEdge(rectangle, edge_position);
-      edges_to_rectangle[edge_position].push_back({edge, i});
-    }
-  }
-  for (int edge_int = 0; edge_int < 4; ++edge_int) {
-    const EdgePosition edge_position = static_cast<EdgePosition>(edge_int);
-    const bool sort_x_then_y = edge_position == EdgePosition::LEFT ||
-                               edge_position == EdgePosition::RIGHT;
-    const auto cmp =
-        sort_x_then_y
-            ? [](const std::pair<Edge, int>& a,
-                 const std::pair<Edge, int>&
-                     b) { return Edge::CompareXThenY(a.first, b.first); }
-            : [](const std::pair<Edge, int>& a, const std::pair<Edge, int>& b) {
-                return Edge::CompareYThenX(a.first, b.first);
-              };
-    absl::c_sort(edges_to_rectangle[edge_position], cmp);
-  }
-
-  for (const bool bottom_vs_top : {true, false}) {
-    //  bottom_vs_top: compare bottom of a box with top of another one.
-    // !bottom_vs_top: compare left of a box with right of another one.
-    const EdgePosition edge_position =
-        bottom_vs_top ? EdgePosition::BOTTOM : EdgePosition::LEFT;
-    const EdgePosition opposite =
-        bottom_vs_top ? EdgePosition::TOP : EdgePosition::RIGHT;
-    auto it = edges_to_rectangle[edge_position].begin();
-    const auto end = edges_to_rectangle[edge_position].end();
-
-    for (const auto& [edge, index] : edges_to_rectangle[opposite]) {
-      // Advance the main iterator only past intervals that finish completely
-      // before our current 'edge' starts.
-      while (it != end) {
-        if (bottom_vs_top) {  // BOTTOM vs TOP.
-          if (it->first.y_start < edge.y_start ||
-              (it->first.y_start == edge.y_start &&
-               it->first.x_start + it->first.size <= edge.x_start)) {
-            ++it;
-            continue;
-          }
-        } else {  // LEFT vs RIGHT.
-          if (it->first.x_start < edge.x_start ||
-              (it->first.x_start == edge.x_start &&
-               it->first.y_start + it->first.size <= edge.y_start)) {
-            ++it;
-            continue;
-          }
-        }
-        break;  // Stop advancing main iterator.
-      }
-
-      // Use a temporary scan iterator to find all overlaps for this specific
-      // edge.
-      auto scan_it = it;
-      if (bottom_vs_top) {  // Vertical edges.
-        while (scan_it != end && scan_it->first.y_start == edge.y_start &&
-               scan_it->first.x_start < edge.x_start + edge.size) {
-          neighbours.push_back({index, opposite, scan_it->second});
-          neighbours.push_back({scan_it->second, edge_position, index});
-          ++scan_it;
-        }
-      } else {  // Horizontal edges.
-        while (scan_it != end && scan_it->first.x_start == edge.x_start &&
-               scan_it->first.y_start < edge.y_start + edge.size) {
-          neighbours.push_back({index, opposite, scan_it->second});
-          neighbours.push_back({scan_it->second, edge_position, index});
-          ++scan_it;
-        }
-      }
-    }
-  }
-
-  using EdgeTuple = std::tuple<int, EdgePosition, int>;
-  // We don't expect any duplicate neighbours.
-  DCHECK_EQ(neighbours.size(),
-            absl::flat_hash_set<EdgeTuple>(neighbours.begin(), neighbours.end())
-                .size());
-  return Neighbours(rectangles, neighbours);
-}
-
 std::vector<std::vector<int>> SplitInConnectedComponents(
-    const Neighbours& neighbours) {
-  class GraphView {
-   public:
-    explicit GraphView(const Neighbours& neighbours)
-        : neighbours_(neighbours) {}
-    absl::Span<const int> operator[](int node) const {
-      temp_.clear();
-      for (int edge = 0; edge < 4; ++edge) {
-        const auto edge_neighbors = neighbours_.GetSortedNeighbors(
-            node, static_cast<EdgePosition>(edge));
-        for (int neighbor : edge_neighbors) {
-          temp_.push_back(neighbor);
-        }
-      }
-      return temp_;
-    }
+    absl::Span<const Rectangle> rectangles) {
+  DenseConnectedComponentsFinder union_find;
+  union_find.SetNumberOfNodes(rectangles.size());
 
-   private:
-    const Neighbours& neighbours_;
-    mutable std::vector<int> temp_;
+  struct AxisEdge {
+    IntegerValue pos;    // Shared line (y for H-edges, x for V-edges).
+    IntegerValue start;  // Interval start (x_min or y_min).
+    IntegerValue end;    // Interval end (x_max or y_max).
+    int box_index;
+    bool is_upper;  // false = BOTTOM/LEFT, true = TOP/RIGHT.
+  };
+  std::vector<AxisEdge> edges;
+  edges.reserve(2 * rectangles.size());
+
+  // Sweep edges sorted by (pos, start) along one axis, tracking the single
+  // active interval on each side. Because same-side intervals at the same `pos`
+  // are interior-disjoint, any overlapping pair (A, B) has the earlier-starting
+  // interval still active when the later-starting one is visited.
+  const auto connect_touching = [&]() {
+    absl::c_sort(edges, [](const AxisEdge& a, const AxisEdge& b) {
+      return std::tie(a.pos, a.start) < std::tie(b.pos, b.start);
+    });
+    int active_box[2] = {-1, -1};
+    IntegerValue active_end[2] = {0, 0};
+    IntegerValue cur_pos = 0;
+    for (int i = 0; i < edges.size(); ++i) {
+      const AxisEdge& e = edges[i];
+      if (i == 0 || e.pos != cur_pos) {
+        active_box[0] = active_box[1] = -1;
+        cur_pos = e.pos;
+      }
+      const int side = e.is_upper ? 1 : 0;
+      const int opp = 1 - side;
+      DCHECK(active_box[side] == -1 || active_end[side] <= e.start);
+      if (active_box[opp] != -1 && active_end[opp] > e.start) {
+        union_find.AddEdge(e.box_index, active_box[opp]);
+      }
+      active_box[side] = e.box_index;
+      active_end[side] = e.end;
+    }
   };
 
-  std::vector<std::vector<int>> components;
-  FindStronglyConnectedComponents(neighbours.NumRectangles(),
-                                  GraphView(neighbours), &components);
+  // Horizontal contacts (BOTTOM vs TOP).
+  for (int i = 0; i < rectangles.size(); ++i) {
+    const Rectangle& r = rectangles[i];
+    DCHECK_LT(r.x_min, r.x_max);
+    DCHECK_LT(r.y_min, r.y_max);
+    edges.push_back({r.y_min, r.x_min, r.x_max, i, false});
+    edges.push_back({r.y_max, r.x_min, r.x_max, i, true});
+  }
+  connect_touching();
+
+  // Vertical contacts (LEFT vs RIGHT).
+  edges.clear();
+  for (int i = 0; i < rectangles.size(); ++i) {
+    const Rectangle& r = rectangles[i];
+    edges.push_back({r.x_min, r.y_min, r.y_max, i, false});
+    edges.push_back({r.x_max, r.y_min, r.y_max, i, true});
+  }
+  connect_touching();
+
+  std::vector<std::vector<int>> components(union_find.GetNumberOfComponents());
+  const std::vector<int> component_ids = union_find.GetComponentIds();
+  for (int i = 0; i < rectangles.size(); ++i) {
+    components[component_ids[i]].push_back(i);
+  }
   return components;
 }
 
-namespace {
-// Given a list of rectangles and their neighbours graph, find the list of
-// vertical and horizontal segments that touch a single rectangle edge. Or,
-// viewed in another way, the pieces of an edge that are touching the empty
-// space. For example, this corresponds to the "0" segments in the example
-// below:
-//
-//   000000
-//   0****0    000000
-//   0****0    0****0
-//   0****0    0****0
-// 00******00000****00000
-// 0********************0
-// 0********************0
-// 0000000000000000000000
-void GetAllSegmentsTouchingVoid(
-    absl::Span<const Rectangle> rectangles, const Neighbours& neighbours,
-    std::vector<std::pair<Edge, int>>& vertical_edges_on_boundary,
-    std::vector<std::pair<Edge, int>>& horizontal_edges_on_boundary) {
-  for (int i = 0; i < rectangles.size(); ++i) {
-    const Rectangle& rect = rectangles[i];
+std::vector<SingleShape> BoxesToShapes(absl::Span<const Rectangle> rectangles) {
+  // Quadrants around a corner point (x, y) occupied by an abutting rectangle.
+  constexpr uint8_t kNE = 1 << 0;
+  constexpr uint8_t kNW = 1 << 1;
+  constexpr uint8_t kSW = 1 << 2;
+  constexpr uint8_t kSE = 1 << 3;
+  constexpr uint8_t kAll = kNE | kNW | kSW | kSE;
 
-    auto process_edge = [&](EdgePosition pos, IntegerValue min_bound,
-                            IntegerValue max_bound, IntegerValue fixed_pos) {
-      absl::Span<const int> neighbors = neighbours.GetSortedNeighbors(i, pos);
-
-      // GetSortedNeighbors() returns the neighbors in clockwise order.
-      const bool is_descending =
-          (pos == EdgePosition::BOTTOM || pos == EdgePosition::RIGHT);
-      const bool is_vertical =
-          (pos == EdgePosition::LEFT || pos == EdgePosition::RIGHT);
-      IntegerValue current_min = min_bound;
-
-      auto add_result = [&](IntegerValue start, IntegerValue end) {
-        const Edge e = is_vertical ? Edge{.x_start = fixed_pos,
-                                          .y_start = start,
-                                          .size = end - start}
-                                   : Edge{.x_start = start,
-                                          .y_start = fixed_pos,
-                                          .size = end - start};
-        std::vector<std::pair<Edge, int>>& edges =
-            is_vertical ? vertical_edges_on_boundary
-                        : horizontal_edges_on_boundary;
-        edges.push_back({e, i});
-      };
-
-      auto process_neighbor = [&](int neighbor_idx) {
-        const Rectangle& neighbor = rectangles[neighbor_idx];
-        const IntegerValue n_min =
-            is_vertical ? neighbor.y_min : neighbor.x_min;
-        const IntegerValue n_max =
-            is_vertical ? neighbor.y_max : neighbor.x_max;
-
-        if (n_min > current_min) {
-          add_result(current_min, n_min);
-        }
-        current_min = std::max(current_min, n_max);
-      };
-
-      if (is_descending) {
-        for (auto it = neighbors.rbegin(); it != neighbors.rend(); ++it) {
-          process_neighbor(*it);
-        }
-      } else {
-        for (const int neighbor_idx : neighbors) {
-          process_neighbor(neighbor_idx);
-        }
-      }
-
-      if (current_min < max_bound) {
-        add_result(current_min, max_bound);
-      }
-    };
-
-    process_edge(EdgePosition::LEFT, rect.y_min, rect.y_max, rect.x_min);
-    process_edge(EdgePosition::RIGHT, rect.y_min, rect.y_max, rect.x_max);
-    process_edge(EdgePosition::BOTTOM, rect.x_min, rect.x_max, rect.y_min);
-    process_edge(EdgePosition::TOP, rect.x_min, rect.x_max, rect.y_max);
+  struct CornerEvent {
+    IntegerValue x;
+    IntegerValue y;
+    uint8_t quad;
+  };
+  std::vector<CornerEvent> corners;
+  corners.reserve(4 * rectangles.size());
+  for (const Rectangle& r : rectangles) {
+    DCHECK_GT(r.SizeX(), 0);
+    DCHECK_GT(r.SizeY(), 0);
+    corners.push_back({r.x_min, r.y_min, kNE});
+    corners.push_back({r.x_max, r.y_min, kNW});
+    corners.push_back({r.x_max, r.y_max, kSW});
+    corners.push_back({r.x_min, r.y_max, kSE});
   }
-}
 
-using Point = std::pair<IntegerValue, IntegerValue>;
+  absl::c_sort(corners, [](const CornerEvent& a, const CornerEvent& b) {
+    return std::tie(a.x, a.y) < std::tie(b.x, b.y);
+  });
 
-// A directed rectangle edge.
-struct BoundarySegment {
-  Point start;
-  Point destination;
-  int box_index;
-};
-
-// Unified transparent comparator for sorting and binary searching.
-struct CompareBoundarySegment {
-  using is_transparent = void;
-
-  bool operator()(const BoundarySegment& a, const BoundarySegment& b) const {
-    return std::tie(a.start, a.destination) < std::tie(b.start, b.destination);
-  }
-  bool operator()(const BoundarySegment& e, const Point& p) const {
-    return e.start < p;
-  }
-  bool operator()(const Point& p, const BoundarySegment& e) const {
-    return p < e.start;
-  }
-};
-
-// Trace a boundary (interior or exterior) that contains the edge described by
-// `initial_edge_idx`. This method sets to true in `edge_used` the indexes of
-// the edges that were added to the boundary and skips edges that have been used
-// before.
-ShapePath TraceBoundary(int initial_edge_idx,
-                        const std::vector<BoundarySegment>& sorted_edges,
-                        std::vector<bool>& edge_used) {
-  ShapePath path;
-  int current_idx = initial_edge_idx;
-  const Point start_point = sorted_edges[current_idx].start;
-  Point prev = start_point;
-
-  while (true) {
-    const BoundarySegment& current_seg = sorted_edges[current_idx];
-    path.step_points.push_back(prev);
-    path.touching_box_index.push_back(current_seg.box_index);
-
-    const Point cur = current_seg.destination;
-
-    edge_used[current_idx] = true;
-
-    if (cur == start_point) {
-      break;
+  // Merge duplicate coordinates into a 4-bit corner mask and keep only true
+  // polygon turns (plus split diagonal pinch-points). Emitting the south copy
+  // before the north copy at each pinch-point leaves `vertices` sorted by
+  // (x, y, is_north_pinch), which directly gives the vertical edge pairing.
+  struct Vertex {
+    IntegerValue x;
+    IntegerValue y;
+    uint8_t mask;
+    bool is_east_pinch;
+  };
+  std::vector<Vertex> vertices;
+  vertices.reserve(corners.size());
+  for (int i = 0; i < corners.size();) {
+    const IntegerValue x = corners[i].x;
+    const IntegerValue y = corners[i].y;
+    uint8_t mask = 0;
+    for (; i < corners.size() && corners[i].x == x && corners[i].y == y; ++i) {
+      // Disjoint rectangles cannot occupy the same quadrant at the same point.
+      DCHECK_EQ(mask & corners[i].quad, 0);
+      mask |= corners[i].quad;
     }
 
-    const auto lower_it =
-        std::lower_bound(sorted_edges.begin(), sorted_edges.end(), cur,
-                         CompareBoundarySegment());
-    const int start_idx =
-        static_cast<int>(std::distance(sorted_edges.begin(), lower_it));
-
-    // We should have typically one outgoing edge, and at most two in case of a
-    // pinch-point like the one in the example below:
-    // ********
-    // ********
-    // ********
-    // ********
-    //       ^ +++++++++
-    //       | +++++++++
-    //       | +++++++++
-    //         +++++++++
-    //
-    int outgoing_edges = 0;
-    while (start_idx + outgoing_edges < sorted_edges.size() &&
-           sorted_edges[start_idx + outgoing_edges].start == cur) {
-      ++outgoing_edges;
+    if (mask == kAll || mask == (kNE | kNW) || mask == (kSW | kSE) ||
+        mask == (kNE | kSE) || mask == (kNW | kSW)) {
+      // Pure interior '+'-junction, pure interior 'T'-junction, or collinear
+      // boundary handoff: never a turn of the union boundary.
+      continue;
     }
-
-    DCHECK_LE(outgoing_edges, 2);
-
-    // If we are in a pinch-point and have two options, prefer the one that
-    // keeps following the same box.
-    const int next_idx =
-        (outgoing_edges == 2 &&
-                 sorted_edges[start_idx].box_index != current_seg.box_index
-             ? start_idx + 1
-             : start_idx);
-
-    DCHECK(!edge_used[next_idx]);
-
-    prev = cur;
-    current_idx = next_idx;
-  }
-
-  return path;
-}
-
-}  // namespace
-
-std::vector<SingleShape> BoxesToShapes(absl::Span<const Rectangle> rectangles,
-                                       const Neighbours& neighbours) {
-  std::vector<std::pair<Edge, int>> vertical_edges_on_boundary;
-  std::vector<std::pair<Edge, int>> horizontal_edges_on_boundary;
-
-  GetAllSegmentsTouchingVoid(rectangles, neighbours, vertical_edges_on_boundary,
-                             horizontal_edges_on_boundary);
-
-  std::vector<BoundarySegment> sorted_edges;
-  sorted_edges.reserve(vertical_edges_on_boundary.size() +
-                       horizontal_edges_on_boundary.size());
-
-  // We pick the right orientation for each edge so that we only produce
-  // paths in the clockwise direction.
-  for (const auto& [edge, box_index] : vertical_edges_on_boundary) {
-    const Rectangle& rect = rectangles[box_index];
-    if (edge.x_start == rect.x_max) {
-      sorted_edges.push_back({{edge.x_start, edge.y_start + edge.size},
-                              {edge.x_start, edge.y_start},
-                              box_index});
+    if (mask == (kNW | kSE)) {
+      // Diagonal pinch-point: keep contour on the same rectangle by pairing
+      // SE with (South, East) and NW with (North, West).
+      vertices.push_back({x, y, kSE, /*is_east_pinch=*/true});
+      vertices.push_back({x, y, kNW, /*is_east_pinch=*/false});
+    } else if (mask == (kSW | kNE)) {
+      // Diagonal pinch-point: pair SW with (South, West) and NE with
+      // (North, East).
+      vertices.push_back({x, y, kSW, /*is_east_pinch=*/false});
+      vertices.push_back({x, y, kNE, /*is_east_pinch=*/true});
     } else {
-      sorted_edges.push_back({{edge.x_start, edge.y_start},
-                              {edge.x_start, edge.y_start + edge.size},
-                              box_index});
+      vertices.push_back({x, y, mask, /*is_east_pinch=*/false});
     }
   }
 
-  for (const auto& [edge, box_index] : horizontal_edges_on_boundary) {
-    const Rectangle& rect = rectangles[box_index];
-    if (edge.y_start == rect.y_max) {
-      sorted_edges.push_back({{edge.x_start, edge.y_start},
-                              {edge.x_start + edge.size, edge.y_start},
-                              box_index});
+  const int num_vertices = vertices.size();
+  DCHECK_EQ(num_vertices % 2, 0);
+  for (int i = 0; i < num_vertices; i += 2) {
+    DCHECK_EQ(vertices[i].x, vertices[i + 1].x);
+    DCHECK_LT(vertices[i].y, vertices[i + 1].y);
+  }
+
+  std::vector<int> horiz_order(num_vertices);
+  std::iota(horiz_order.begin(), horiz_order.end(), 0);
+  absl::c_sort(horiz_order, [&vertices](int a, int b) {
+    return std::tie(vertices[a].y, vertices[a].x, vertices[a].is_east_pinch) <
+           std::tie(vertices[b].y, vertices[b].x, vertices[b].is_east_pinch);
+  });
+  std::vector<int> horiz_neighbor(num_vertices);
+  for (int i = 0; i < num_vertices; i += 2) {
+    const int u = horiz_order[i];
+    const int v = horiz_order[i + 1];
+    DCHECK_EQ(vertices[u].y, vertices[v].y);
+    DCHECK_LT(vertices[u].x, vertices[v].x);
+    horiz_neighbor[u] = v;
+    horiz_neighbor[v] = u;
+  }
+
+  // Trace all alternating H/V cycles in (x, y) order. The first unvisited
+  // vertex of each cycle is its lexicographically smallest (min_x, min_y)
+  // vertex, where NE is solid iff the cycle is an exterior boundary.
+  std::vector<SingleShape> result;
+  std::vector<int> vertex_to_cycle(num_vertices, -1);
+  std::vector<int> cycle_to_shape;
+  struct PendingHole {
+    ShapePath path;
+    int cycle_id;
+  };
+  std::vector<PendingHole> pending_holes;
+
+  for (int start = 0; start < num_vertices; ++start) {
+    if (vertex_to_cycle[start] != -1) continue;
+    const int cycle_id = cycle_to_shape.size();
+    const bool is_exterior = (vertices[start].mask & kNE) != 0;
+
+    ShapePath path;
+    // Exterior boundaries go CW (North first); holes go CCW (East first),
+    // keeping the solid region on the right in both cases. Vertical pairs are
+    // adjacent in `vertices`, so `cur ^ 1` is the vertical neighbor of `cur`.
+    int cur = start;
+    bool take_vertical = is_exterior;
+    do {
+      DCHECK_EQ(vertex_to_cycle[cur], -1);
+      vertex_to_cycle[cur] = cycle_id;
+      path.step_points.push_back({vertices[cur].x, vertices[cur].y});
+      cur = take_vertical ? (cur ^ 1) : horiz_neighbor[cur];
+      take_vertical = !take_vertical;
+    } while (cur != start);
+
+    if (is_exterior) {
+      cycle_to_shape.push_back(result.size());
+      result.emplace_back().boundary = std::move(path);
     } else {
-      sorted_edges.push_back({{edge.x_start + edge.size, edge.y_start},
-                              {edge.x_start, edge.y_start},
-                              box_index});
+      cycle_to_shape.push_back(-1);
+      pending_holes.push_back({std::move(path), cycle_id});
     }
   }
+  if (pending_holes.empty()) return result;
 
-  absl::c_sort(sorted_edges, CompareBoundarySegment());
-  std::vector<bool> edge_used(sorted_edges.size(), false);
-
-  const auto components = SplitInConnectedComponents(neighbours);
-  std::vector<SingleShape> result(components.size());
-  std::vector<int> box_to_component(rectangles.size());
-  for (int i = 0; i < components.size(); ++i) {
-    for (const int box_index : components[i]) {
-      box_to_component[box_index] = i;
-    }
+  // Assign each hole to its enclosing SingleShape via a left-to-right sweep
+  // over horizontal edges. For a hole with bottom-left vertex (x, y), the
+  // region (x + eps, y - eps) is solid, so the highest active horizontal edge
+  // strictly below y at x + eps belongs to the same connected component and
+  // to a cycle whose shape has already been assigned.
+  enum class SweepKind : uint8_t { kRemove = 0, kAdd = 1, kQuery = 2 };
+  struct HoleSweepEvent {
+    IntegerValue x;
+    SweepKind kind;
+    IntegerValue y;
+    int index;  // `cycle_id` for kAdd, `pending_holes` index for kQuery.
+  };
+  std::vector<HoleSweepEvent> events;
+  events.reserve(num_vertices + pending_holes.size());
+  for (int i = 0; i < num_vertices; i += 2) {
+    const int u = horiz_order[i];
+    const int v = horiz_order[i + 1];
+    DCHECK_EQ(vertex_to_cycle[u], vertex_to_cycle[v]);
+    events.push_back(
+        {vertices[u].x, SweepKind::kAdd, vertices[u].y, vertex_to_cycle[u]});
+    events.push_back({vertices[v].x, SweepKind::kRemove, vertices[v].y, -1});
   }
+  for (int h = 0; h < pending_holes.size(); ++h) {
+    const auto [min_x, min_y] = pending_holes[h].path.step_points[0];
+    events.push_back({min_x, SweepKind::kQuery, min_y, h});
+  }
+  absl::c_sort(events, [](const HoleSweepEvent& a, const HoleSweepEvent& b) {
+    return std::tie(a.x, a.kind, a.y) < std::tie(b.x, b.kind, b.y);
+  });
 
-  for (int i = 0; i < sorted_edges.size(); ++i) {
-    if (edge_used[i]) continue;
-
-    const int box_index = sorted_edges[i].box_index;
-    const int component_index = box_to_component[box_index];
-
-    // The lexicographical sort (min X, min Y) acts as a free topological test.
-    // For any given component, the very first unvisited edge we encounter is
-    // mathematically guaranteed to be its absolute bottom-left extremity.
-    // Because an extreme outer point cannot exist inside a hole, the first
-    // path we extract for a component is always its exterior boundary.
-    // Any subsequent paths found for this component must therefore be holes.
-    const bool is_hole = !result[component_index].boundary.step_points.empty();
-    ShapePath& path = is_hole ? result[component_index].holes.emplace_back()
-                              : result[component_index].boundary;
-
-    // Note that by keeping the solid on the right we are getting the exterior
-    // boundary with clockwise orientation and the interior holes with
-    // counter-clockwise orientation naturally.
-    path = TraceBoundary(i, sorted_edges, edge_used);
+  absl::btree_map<IntegerValue, int> active_edges;
+  for (const HoleSweepEvent& event : events) {
+    switch (event.kind) {
+      case SweepKind::kRemove: {
+        const size_t erased = active_edges.erase(event.y);
+        DCHECK_EQ(erased, 1);
+        break;
+      }
+      case SweepKind::kAdd: {
+        const bool inserted = active_edges.emplace(event.y, event.index).second;
+        DCHECK(inserted);
+        break;
+      }
+      case SweepKind::kQuery: {
+        auto it = active_edges.lower_bound(event.y);
+        DCHECK(it != active_edges.begin());
+        --it;
+        const int shape_idx = cycle_to_shape[it->second];
+        DCHECK_NE(shape_idx, -1);
+        PendingHole& hole = pending_holes[event.index];
+        cycle_to_shape[hole.cycle_id] = shape_idx;
+        result[shape_idx].holes.push_back(std::move(hole.path));
+        break;
+      }
+    }
   }
 
   return result;
@@ -1247,7 +1127,7 @@ ModificationStatus ReduceNumberOfBoxesExactMandatory(
       mandatory_empty_holes.push_back(space.rect);
     }
     const std::vector<std::vector<int>> mandatory_holes_components =
-        SplitInConnectedComponents(BuildNeighboursGraph(mandatory_empty_holes));
+        SplitInConnectedComponents(mandatory_empty_holes);
 
     // Now for every connected component of the holes in the mandatory area, see
     // if we can fill them with optional boxes.
@@ -1269,8 +1149,7 @@ ModificationStatus ReduceNumberOfBoxesExactMandatory(
       }
     }
   }
-  const Neighbours neighbours = BuildNeighboursGraph(result);
-  std::vector<SingleShape> shapes = BoxesToShapes(result, neighbours);
+  std::vector<SingleShape> shapes = BoxesToShapes(result);
 
   std::vector<Rectangle> original_result;
   if (DEBUG_MODE) {
@@ -1326,7 +1205,7 @@ Disjoint2dPackingResult DetectDisjointRegionIn2dPacking(
   std::vector<Rectangle> empty;
   ReduceNumberofBoxesGreedy(&occupiable_space, &empty);
   std::vector<std::vector<int>> space_components =
-      SplitInConnectedComponents(BuildNeighboursGraph(occupiable_space));
+      SplitInConnectedComponents(occupiable_space);
 
   if (space_components.size() == 1 ||
       space_components.size() > max_num_components) {

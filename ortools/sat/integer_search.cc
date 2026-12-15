@@ -2432,7 +2432,9 @@ SatSolver::Status IntegerSearchHelper::SolveIntegerProblem() {
     if (model_->Get<SharedLPSolutionRepository>() != nullptr &&
         parameters_.linearization_level() >= 2) {
       num_decisions_since_last_lp_record_++;
-      if (num_decisions_since_last_lp_record_ >= 100) {
+      if (num_decisions_since_last_lp_record_ >= 100 ||
+          (sat_solver_->CurrentDecisionLevel() == 0 &&
+           num_decisions_since_last_lp_record_ >= 10)) {
         // NOTE: We can actually record LP solutions more frequently. However
         // this process is time consuming and workers waste a lot of time doing
         // this. To avoid this we don't record solutions after each decision.
