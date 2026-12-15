@@ -15,17 +15,13 @@
 #define ORTOOLS_SAT_PRESOLVE_2D_RECTANGLE_PRESOLVE_H_
 
 #include <array>
-#include <tuple>
 #include <utility>
 #include <vector>
 
-#include "absl/algorithm/container.h"
-#include "absl/log/log.h"
 #include "absl/types/span.h"
 #include "ortools/sat/diffn_util.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/sat_status.h"
-#include "ortools/sat/util.h"
 
 namespace operations_research {
 namespace sat {
@@ -149,12 +145,10 @@ void AbslStringify(Sink& sink, EdgePosition e) {
   }
 }
 
-// Given a set of non-overlapping rectangles, precomputes a data-structure that
-// allows each rectangle to find the adjacent rectangle along an edge.
-//
-// Note that it only considers adjacent rectangles whose segments have an
-// intersection of non-zero size. In particular, rectangles such as the
-// following are not considered adjacent:
+// Given a set of non-overlapping rectangles, splits their indices into
+// connected components, where two rectangles are adjacent if their edges share
+// a segment of non-zero length. In particular, rectangles touching only at a
+// corner are not considered adjacent:
 //
 // ********
 // ********
@@ -165,87 +159,15 @@ void AbslStringify(Sink& sink, EdgePosition e) {
 //         +++++++++
 //         +++++++++
 //
-// Precondition: All rectangles must be disjoint.
-class Neighbours {
- public:
-  class CompareClockwise {
-   public:
-    explicit CompareClockwise(EdgePosition edge) : edge_(edge) {}
-
-    bool operator()(const Rectangle& a, const Rectangle& b) const {
-      switch (edge_) {
-        case EdgePosition::BOTTOM:
-          return std::tie(a.x_min, a.x_max) > std::tie(b.x_min, b.x_max);
-        case EdgePosition::TOP:
-          return std::tie(a.x_min, a.x_max) < std::tie(b.x_min, b.x_max);
-        case EdgePosition::LEFT:
-          return std::tie(a.y_min, a.y_max) < std::tie(b.y_min, b.y_max);
-        case EdgePosition::RIGHT:
-          return std::tie(a.y_min, a.y_max) > std::tie(b.y_min, b.y_max);
-      }
-      LOG(FATAL) << "Invalid edge position: " << static_cast<int>(edge_);
-    }
-    EdgePosition edge_;
-  };
-
-  explicit Neighbours(
-      absl::Span<const Rectangle> rectangles,
-      absl::Span<const std::tuple<int, EdgePosition, int>> neighbors)
-      : size_(rectangles.size()) {
-    int total_neighbors_per_position[4] = {0};
-    for (const auto& [box_index, edge, neighbor] : neighbors) {
-      total_neighbors_per_position[edge]++;
-    }
-    CompactVectorVectorBuilder<int, int> builders[4];
-    for (int edge = 0; edge < 4; ++edge) {
-      builders[edge].ReserveNumItems(total_neighbors_per_position[edge]);
-    }
-    for (const auto& [box_index, edge, neighbor] : neighbors) {
-      builders[edge].Add(box_index, neighbor);
-    }
-    for (int edge = 0; edge < 4; ++edge) {
-      neighbors_[edge].ResetFromBuilder(builders[edge], size_);
-      for (int box_index = 0; box_index < size_; ++box_index) {
-        absl::Span<int> neighbors = neighbors_[edge][box_index];
-        absl::c_sort(neighbors, [&rectangles, edge](int a, int b) {
-          return CompareClockwise(static_cast<EdgePosition>(edge))(
-              rectangles[a], rectangles[b]);
-        });
-      }
-    }
-  }
-
-  int NumRectangles() const { return size_; }
-
-  // Neighbors are sorted in the clockwise order.
-  absl::Span<const int> GetSortedNeighbors(int rectangle_index,
-                                           EdgePosition edge) const {
-    return neighbors_[edge][rectangle_index];
-  }
-
- private:
-  CompactVectorVector<int, int> neighbors_[4];
-  int size_;
-};
-
-Neighbours BuildNeighboursGraph(absl::Span<const Rectangle> rectangles);
-
+// Precondition: All rectangles must be disjoint and have positive area.
 std::vector<std::vector<int>> SplitInConnectedComponents(
-    const Neighbours& neighbours);
+    absl::Span<const Rectangle> rectangles);
 
-// Generally, given a set of non-overlapping rectangles and a path that doesn't
-// cross itself, the path can be cut into segments that touch only one single
-// rectangle in the interior of the region delimited by the path. This struct
-// holds a path cut into such segments. In particular, for the contour of a
-// union of rectangles, the path is a subset of the union of all the rectangle's
-// edges.
+// Represents a closed cyclic orthogonal contour loop. The last point
+// conceptually connects back to the first point, and consecutive edges
+// alternate between horizontal and vertical segments.
 struct ShapePath {
-  // The two vectors have exactly the same size, representing a closed cyclic
-  // loop. The last point conceptually connects back to the first point.
   std::vector<std::pair<IntegerValue, IntegerValue>> step_points;
-  // touching_box_index[i] contains the index of the unique interior rectangle
-  // touching the segment step_points[i]->step_points[(i+1)%size].
-  std::vector<int> touching_box_index;
 };
 
 // Represents a single contiguous orthogonal shape (a connected component of
@@ -261,16 +183,14 @@ struct SingleShape {
 };
 
 // Given a set of non-overlapping rectangles, splits them into connected
-// components with two rectangles being connected if they share a side of
-// non-zero length and transforms each set into a shape described by its
-// boundary and hole paths. Then, for each component, converts the set of
-// rectangles into a single shape with a boundary and zero or more holes.
+// components (with two rectangles being connected if they share a side of
+// non-zero length) and converts each component into a single shape with an
+// exterior boundary and zero or more holes.
 //
 // Note that if two rectangles touch only at a single diagonal point, there are
 // two possible ways to continue the contour. We make the choice of continuing
 // on the same rectangle it was touching before the pinch-point.
-std::vector<SingleShape> BoxesToShapes(absl::Span<const Rectangle> rectangles,
-                                       const Neighbours& neighbours);
+std::vector<SingleShape> BoxesToShapes(absl::Span<const Rectangle> rectangles);
 
 // Given a single shape, returns a set of non-overlapping rectangles that
 // is a paving of the shape. This function always returns the minimum possible

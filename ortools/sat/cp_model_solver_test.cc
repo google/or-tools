@@ -8660,6 +8660,52 @@ TEST(SolveCpModelTest, LnsFragmentDropsFixedTrueIntervalEnforcement) {
   EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
 }
 
+TEST(SolveCpModelTest, EnforcedRoutesWithRemovedDimensionVar) {
+  // Duplicate routes constraints enforced by `e` and `~e` trigger
+  // SetEnforcementLiterals() -> ModifyConstraint() after singleton-column
+  // presolve has removed an auto-detected dimension variable (`t0`/`t2`).
+  CpModelProto model_proto;
+  const int e = AddVariable(0, 1, &model_proto);
+  const int arc_01 = AddVariable(0, 1, &model_proto);
+  const int arc_12 = AddVariable(0, 1, &model_proto);
+  const int arc_20 = AddVariable(0, 1, &model_proto);
+  const int t0 = AddVariable(0, 10, &model_proto);
+  const int t1 = AddVariable(0, 10, &model_proto);
+  const int t2 = AddVariable(0, 10, &model_proto);
+
+  for (const int enf_lit : {e, NegatedRef(e)}) {
+    ConstraintProto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(enf_lit);
+    RoutesConstraintProto* routes = ct->mutable_routes();
+    routes->add_tails(0);
+    routes->add_heads(1);
+    routes->add_literals(arc_01);
+    routes->add_tails(1);
+    routes->add_heads(2);
+    routes->add_literals(arc_12);
+    routes->add_tails(2);
+    routes->add_heads(0);
+    routes->add_literals(arc_20);
+  }
+  const int arc_lits[2] = {arc_01, arc_12};
+  const int times[3] = {t0, t1, t2};
+  for (int i = 0; i < 2; ++i) {
+    ConstraintProto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(arc_lits[i]);
+    LinearConstraintProto* linear = ct->mutable_linear();
+    linear->add_vars(times[i + 1]);
+    linear->add_vars(times[i]);
+    linear->add_coeffs(1);
+    linear->add_coeffs(-1);
+    linear->add_domain(1);
+    linear->add_domain(10);
+  }
+
+  const CpSolverResponse response = Solve(model_proto);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

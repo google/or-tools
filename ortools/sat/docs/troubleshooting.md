@@ -65,7 +65,7 @@ To get reproducible results, use the following parameters:
     may make different choices during the search.
 
 These parameters are described in
-[sat_parameters.proto](/ortools/sat/sat_parameters.proto).
+[sat_parameters.proto](../sat_parameters.proto).
 
 Note that the model must be the same too. The code that builds a model is not
 always deterministic, as it can depend on the order of a hash table. To check

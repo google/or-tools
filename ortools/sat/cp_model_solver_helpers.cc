@@ -2328,6 +2328,12 @@ SharedClasses::SharedClasses(const CpModelProto* proto, Model* global_model)
         incomplete_solutions.get());
   }
 
+  if (params.num_workers() > 1 && !params.interleave_search() &&
+      params.linearization_level() > 0 && !params.check_lrat_proof() &&
+      !params.output_lrat_proof()) {
+    root_lp_basis = std::make_unique<SharedRootLpBasis>();
+  }
+
   // Set up synchronization mode in parallel.
   const bool always_synchronize =
       !params.interleave_search() || params.num_workers() <= 1;
@@ -2376,6 +2382,9 @@ void SharedClasses::RegisterSharedClassesInLocalModel(Model* local_model) {
   }
   if (linear2_bounds != nullptr) {
     local_model->Register<SharedLinear2Bounds>(linear2_bounds.get());
+  }
+  if (root_lp_basis != nullptr) {
+    local_model->Register<SharedRootLpBasis>(root_lp_basis.get());
   }
 }
 

@@ -222,30 +222,34 @@ TEST(GetRinsRensNeighborhoodTest, GetRENSNeighborhoodSkipsContinuousVariables) {
   ASSERT_EQ(rens_neighborhood.reduced_domain_vars.size(), 1);
   EXPECT_EQ(rens_neighborhood.reduced_domain_vars[0].first, 1);
 
-  // Once a feasible solution exists, RENS should revert to fast level-0 mode
-  // without emphasis_lp.
+  // Once a feasible solution exists, both RINS and RENS should still skip
+  // continuous variables and keep emphasis_lp enabled so continuous variables
+  // are optimized by the subproblem LP.
   auto* response_manager = model.GetOrCreate<SharedResponseManager>();
   response_manager->InitializeObjective(proto);
   response_manager->NewSolution({1, 0, 0}, "init", &model);
   response_manager->Synchronize();
   bool saw_rens = false;
-  for (int i = 0; i < 100; ++i) {
+  bool saw_rins = false;
+  for (int i = 0; i < 100 && (!saw_rens || !saw_rins); ++i) {
     const ReducedDomainNeighborhood post_sol = GetRinsRensNeighborhood(
         response_manager, lp_solutions, &incomplete_solutions,
         /*difficulty=*/0.5, random);
     if (absl::StartsWith(post_sol.source_info, "rens")) {
       saw_rens = true;
-      EXPECT_FALSE(post_sol.emphasis_lp);
-      for (const auto& [var, val] : post_sol.fixed_vars) {
-        EXPECT_NE(var, 2);
-      }
-      for (const auto& [var, dom] : post_sol.reduced_domain_vars) {
-        EXPECT_NE(var, 2);
-      }
-      break;
+    } else if (absl::StartsWith(post_sol.source_info, "rins")) {
+      saw_rins = true;
+    }
+    EXPECT_TRUE(post_sol.emphasis_lp);
+    for (const auto& [var, val] : post_sol.fixed_vars) {
+      EXPECT_NE(var, 2);
+    }
+    for (const auto& [var, dom] : post_sol.reduced_domain_vars) {
+      EXPECT_NE(var, 2);
     }
   }
   EXPECT_TRUE(saw_rens);
+  EXPECT_TRUE(saw_rins);
 }
 
 TEST(DetectContinuousVariablesTest, ClassifiesLinearOnlyLargeDomainVars) {

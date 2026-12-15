@@ -147,7 +147,7 @@ class CpConstraintPresolver {
   FeasibilityStatus PresolveReservoir(int c);
 
   FeasibilityStatus PresolveCircuit(int c);
-  FeasibilityStatus PresolveRoutes(const ConstraintProto& ct);
+  FeasibilityStatus PresolveRoutes(int c);
 
   FeasibilityStatus PresolveEnforcementLiteral(int c);
   FeasibilityStatus PresolveAtMostOrExactlyOne(int c);

@@ -233,6 +233,8 @@ void LinearPropagator::PushPendingLin2Bounds() {
 }
 
 bool LinearPropagator::Propagate() {
+  ++analysis_epoch_;
+
   // Initial addition.
   //
   // We will clear modified_vars_ on exit since everything we propagate here
@@ -334,6 +336,9 @@ bool LinearPropagator::Propagate() {
           return handle_bool_abort();
         }
       } else if (num_to_push > 0) {
+        if (!only_propagate_unit_linear_) {
+          cached_analysis_[id] = {slack, num_to_push, analysis_epoch_};
+        }
         // Note that the last constraint added in to_propagate_ should never
         // be "skipped" and have any variable marked as var_will_change_.
         const auto vars = GetVariables(infos_[id]);
@@ -345,6 +350,8 @@ bool LinearPropagator::Propagate() {
           const IntegerValue new_ub = integer_trail_->LowerBound(var) + div;
           order_.Register(id, NegationOf(var), -new_ub);
         }
+      } else {
+        cached_analysis_[id].epoch = -1;
       }
 
       // Look at linear3 and update our "linear2 affine upper bound". If we are
@@ -371,13 +378,12 @@ bool LinearPropagator::Propagate() {
     }
     if (!propagation_queue_.empty()) break;
 
-    const int next_id =
-        order_.NextId([this](int id) { return GetVariables(infos_[id]); });
+    const int next_id = order_.NextId([this](int id) {
+      const ConstraintInfo& info = infos_[id];
+      return absl::MakeSpan(&variables_buffer_[info.start], info.rev_size);
+    });
     if (next_id == -1) break;
 
-    // We can probably save the AnalyzeConstraint() cost, but then we only do
-    // that when the constraint propagates, and the context might have changed
-    // since we computed it above.
     if (!PropagateOneConstraint(next_id)) return false;
     if (num_terms_for_dtime_update_ > 100000) {
       timer.Advance(num_terms_for_dtime_update_);
@@ -429,11 +435,10 @@ void LinearPropagator::AddConstraint(
     }
   }
 
-  // Make sure max_variations_ is of correct size.
+  // Make sure buffer_of_ones_ is of correct size.
   // Note that we also have a hard limit of 1 << 29 on the size.
   CHECK_LT(vars.size(), 1 << 29);
-  if (vars.size() > max_variations_.size()) {
-    max_variations_.resize(vars.size(), 0);
+  if (vars.size() > buffer_of_ones_.size()) {
     buffer_of_ones_.resize(vars.size(), IntegerValue(1));
   }
 
@@ -449,6 +454,7 @@ void LinearPropagator::AddConstraint(
     info.rev_size = vars.size();
     infos_.push_back(std::move(info));
     initial_rhs_.push_back(upper_bound);
+    cached_analysis_.push_back({});
   }
 
   id_to_propagation_count_.push_back(0);
@@ -677,7 +683,6 @@ std::pair<IntegerValue, int> LinearPropagator::AnalyzeConstraint(int id) {
   num_terms_for_dtime_update_ += rev_size;
 
   IntegerVariable* const vars = &variables_buffer_[info.start];
-  IntegerValue* const max_variations = max_variations_.data();
   const IntegerValue* const lower_bounds = integer_trail_->LowerBoundsData();
   if (info.all_coeffs_are_one) {
     // TODO(user): Avoid duplication?
@@ -699,7 +704,6 @@ std::pair<IntegerValue, int> LinearPropagator::AnalyzeConstraint(int id) {
         rev_rhs -= lb;
       } else {
         implied_lb += lb;
-        max_variations[i] = diff;
         max_variation = std::max(max_variation, diff);
         ++i;
       }
@@ -726,9 +730,7 @@ std::pair<IntegerValue, int> LinearPropagator::AnalyzeConstraint(int id) {
         rev_rhs -= coeff * lb;
       } else {
         implied_lb += coeff * lb;
-        const IntegerValue var_variation = diff * coeff;
-        max_variations[i] = var_variation;
-        max_variation = std::max(max_variation, var_variation);
+        max_variation = std::max(max_variation, diff * coeff);
         ++i;
       }
     }
@@ -751,14 +753,20 @@ std::pair<IntegerValue, int> LinearPropagator::AnalyzeConstraint(int id) {
     int num_to_push = 0;
     if (info.all_coeffs_are_one) {
       for (int i = 0; i < rev_size; ++i) {
-        if (max_variations[i] <= slack) continue;
+        const IntegerVariable var = vars[i];
+        const IntegerValue diff =
+            -lower_bounds[NegationOf(var).value()] - lower_bounds[var.value()];
+        if (diff <= slack) continue;
         std::swap(vars[i], vars[num_to_push]);
         ++num_to_push;
       }
     } else {
       IntegerValue* const coeffs = &coeffs_buffer_[info.start];
       for (int i = 0; i < rev_size; ++i) {
-        if (max_variations[i] <= slack) continue;
+        const IntegerVariable var = vars[i];
+        const IntegerValue diff =
+            -lower_bounds[NegationOf(var).value()] - lower_bounds[var.value()];
+        if (diff * coeffs[i] <= slack) continue;
         std::swap(vars[i], vars[num_to_push]);
         std::swap(coeffs[i], coeffs[num_to_push]);
         ++num_to_push;
@@ -809,7 +817,29 @@ void LinearPropagator::Explain(int id, IntegerLiteral /*to_explain*/,
 }
 
 bool LinearPropagator::PropagateOneConstraint(int id) {
-  const auto [slack, num_to_push] = AnalyzeConstraint(id);
+  IntegerValue slack;
+  int num_to_push;
+  CachedAnalysis& cache = cached_analysis_[id];
+  if (cache.epoch == analysis_epoch_) {
+    slack = cache.slack;
+    num_to_push = cache.num_to_push;
+    cache.epoch = -1;
+    if (DEBUG_MODE) {
+      const ConstraintInfo& info = infos_[id];
+      const auto vars = GetVariables(info);
+      const auto coeffs = GetCoeffs(info);
+      IntegerValue implied_lb(0);
+      for (int i = 0; i < info.rev_size; ++i) {
+        implied_lb += coeffs[i] * integer_trail_->LowerBound(vars[i]);
+      }
+      DCHECK_EQ(slack, info.rev_rhs - implied_lb);
+    }
+  } else {
+    cache.epoch = -1;
+    const auto [analyzed_slack, analyzed_num_to_push] = AnalyzeConstraint(id);
+    slack = analyzed_slack;
+    num_to_push = analyzed_num_to_push;
+  }
   if (slack < 0) return PropagateInfeasibleConstraint(id, slack);
   if (num_to_push == 0) return true;
 
@@ -1107,6 +1137,7 @@ bool LinearPropagator::DisassembleSubtree(int root_id, int num_tight) {
           // value so that it does not block any earlier propagation.
           // Hopefully, adding this "dependency" should help find a better
           // propagation order.
+          cached_analysis_[id].epoch = -1;
           order_.Register(id, next_var, kMinIntegerValue);
         }
       }
@@ -1123,6 +1154,7 @@ bool LinearPropagator::DisassembleSubtree(int root_id, int num_tight) {
       return true;
     }
     const IntegerVariable root_var = NegationOf(root_vars[root_i]);
+    if (!order_.VarShouldBePushedById(root_var, root_id)) continue;
     const auto& root_var_ids = var_to_constraint_ids_[root_var];
     {
       DeterministicTimer<{.scale = 4.0e-09, .offset = 3.5e-08}> timer(

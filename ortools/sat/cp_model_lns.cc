@@ -2172,8 +2172,15 @@ Neighborhood LocalBranchingLpBasedNeighborhoodGenerator::Generate(
 
   // These are candidates for relaxation. The score will be filled later. Active
   // variables not kept in candidate will be added to other_variables.
+  // Continuous-like variables are always relaxed and never added to the
+  // local-branching distance constraint.
   std::vector<std::pair<int, double>> candidates_with_score;
   std::vector<int> other_variables;
+  std::vector<int> continuous_variables;
+  const std::vector<bool> is_continuous =
+      (shared_ != nullptr && shared_->lp_solutions != nullptr)
+          ? shared_->lp_solutions->ContinuousVariables()
+          : std::vector<bool>{};
 
   // Our extra relaxation constraint will be: sums of distance to the respective
   // bound smaller than a constant that depends on the difficulty.
@@ -2193,6 +2200,10 @@ Neighborhood LocalBranchingLpBasedNeighborhoodGenerator::Generate(
   for (const int var : active_variables) {
     DCHECK_LT(var, initial_solution.solution().size());
     DCHECK_LT(var, local_cp_model.variables().size());
+    if (var < is_continuous.size() && is_continuous[var]) {
+      continuous_variables.push_back(var);
+      continue;
+    }
     const IntegerVariableProto& var_proto = local_cp_model.variables(var);
     const int64_t base_value = initial_solution.solution(var);
     const bool is_binary = var_proto.domain_size() == 2 &&
@@ -2382,12 +2393,14 @@ Neighborhood LocalBranchingLpBasedNeighborhoodGenerator::Generate(
     vars_to_relax.push_back(candidates_with_score[i].first);
   }
 
-  // We will also relax all "other variables". We assume their values are likely
-  // tied to the other ones.
+  // We will also relax all "other variables" and all continuous-like variables.
   vars_to_relax.insert(vars_to_relax.end(), other_variables.begin(),
                        other_variables.end());
+  vars_to_relax.insert(vars_to_relax.end(), continuous_variables.begin(),
+                       continuous_variables.end());
   Neighborhood result =
       helper_.RelaxGivenVariables(initial_solution, vars_to_relax);
+  result.emphasis_lp = !continuous_variables.empty();
 
   // Let the name reflect the type.
   //
@@ -3140,7 +3153,7 @@ Neighborhood RelaxationInducedNeighborhoodGenerator::Generate(
     if (!helper_.IsActive(var)) continue;
 
     if (!DomainInProtoContains(neighborhood.delta.variables(var), value)) {
-      // TODO(user): Instead of aborting, pick the closest point in the domain?
+      // TODO(user): Check why the values are not in the domain.
       return neighborhood;
     }
 

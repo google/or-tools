@@ -220,7 +220,7 @@ bool FeasibilityPump::Solve() {
     lp_solution_is_integer_ = false;
     integer_solution_is_set_ = false;
     integer_solution_is_feasible_ = false;
-    mixing_factor_ = 1.0;
+    mixing_factor_ = objective_is_defined_ ? 1.0 : 0.0;
     seen_rounded_hashes_.clear();
     num_consecutive_cycles_ = 0;
   }
@@ -257,10 +257,15 @@ bool FeasibilityPump::Solve() {
     if (mixing_factor_ < 0.05) mixing_factor_ = 0.0;
     if (lp_solution_is_integer_) break;
     if (time_limit_->LimitReached() ||
-        time_limit_->GetElapsedDeterministicTime() >= chunk_dtime_end) {
+        (i > 0 &&
+         time_limit_->GetElapsedDeterministicTime() >= chunk_dtime_end)) {
       break;
     }
-    if (!Round(chunk_dtime_end)) break;
+    const double round_dtime_end =
+        i == 0 ? std::max(chunk_dtime_end,
+                          time_limit_->GetElapsedDeterministicTime() + 1.0)
+               : chunk_dtime_end;
+    if (!Round(round_dtime_end)) break;
 
     // Check for cycling on the discrete rounded solution. While mixing_factor_
     // is still positive, a repeat simply means the original objective still
@@ -283,8 +288,17 @@ bool FeasibilityPump::Solve() {
 
     // We don't end this loop if the integer solution is feasible in hope to
     // get a better solution.
-    if (integer_solution_is_set_ && integer_solution_is_feasible_) {
-      made_progress |= MaybePushToRepo();
+    if (integer_solution_is_set_) {
+      if (integer_solution_is_feasible_) {
+        made_progress |= MaybePushToRepo();
+      } else if (lp_data_.IntegerVariablesList().size() <
+                 integer_variables_.size()) {
+        std::vector<double> discrete_vals(integer_solution_.begin(),
+                                          integer_solution_.end());
+        if (TryCompleteContinuousLpSolution(discrete_vals)) {
+          made_progress = true;
+        }
+      }
     }
   }
 
@@ -383,7 +397,8 @@ bool FeasibilityPump::CheckAndReportSolution(
   return true;
 }
 
-bool FeasibilityPump::TryCompleteContinuousLpSolution() {
+bool FeasibilityPump::TryCompleteContinuousLpSolution(
+    absl::Span<const double> discrete_values) {
   const int num_cols = integer_variables_.size();
   if (shared_response_manager_ == nullptr ||
       sat_parameters_.enumerate_all_solutions() ||
@@ -398,7 +413,7 @@ bool FeasibilityPump::TryCompleteContinuousLpSolution() {
   }
 
   ContinuousLpCompleter completer;
-  if (!completer.Init(integer_variables_, is_continuous, lp_solution_,
+  if (!completer.Init(integer_variables_, is_continuous, discrete_values,
                       *integer_trail_, last_completion_discrete_hash_)) {
     return false;
   }
@@ -505,7 +520,7 @@ bool FeasibilityPump::MaybePushToRepo() {
     bool directly_feasible =
         CheckAndReportSolution(proto_solution, "feasibility_pump");
     if (!directly_feasible && has_continuous_vars) {
-      directly_feasible = TryCompleteContinuousLpSolution();
+      directly_feasible = TryCompleteContinuousLpSolution(lp_solution_);
     } else if (!directly_feasible) {
       AddToNearFeasibleRepo(rounded_cols, std::move(proto_solution));
     }
@@ -571,6 +586,9 @@ bool FeasibilityPump::MaybePushToRepo() {
 
 void FeasibilityPump::InitializeWorkingLP() {
   lp_data_.Clear();
+  simplex_.ClearStateForNextSolve();
+  simplex_state_is_clean_ = true;
+  simplex_has_feasible_basis_ = false;
   bool has_discrete_vars = false;
   for (int i = 0; i < integer_variables_.size(); ++i) {
     if (continuous_vars_ == nullptr ||
@@ -604,7 +622,6 @@ void FeasibilityPump::InitializeWorkingLP() {
   }
 
   const int num_vars = integer_variables_.size();
-  glop::ColIndexVector integer_variables;
   const ColIndex num_cols = lp_data_.num_variables();
   for (int i = 0; i < num_vars; i++) {
     const IntegerVariable cp_var = integer_variables_[i];
@@ -613,36 +630,14 @@ void FeasibilityPump::InitializeWorkingLP() {
     lp_data_.SetVariableBounds(ColIndex(i), lb, ub);
   }
 
+  norm_variables_.assign(num_cols, ColIndex(-1));
+  norm_lhs_constraints_.assign(num_cols, RowIndex(-1));
+  norm_rhs_constraints_.assign(num_cols, RowIndex(-1));
+  has_norm_var_.resize(num_vars, false);
+
   for (ColIndex col : lp_data_.IntegerVariablesList()) {
     var_is_binary_[col.value()] = lp_data_.IsVariableBinary(col);
-    if (!var_is_binary_[col.value()]) {
-      integer_variables.push_back(col);
-    }
-  }
-  CHECK_GT(lp_data_.IntegerVariablesList().size(), 0);
-
-  if (!integer_variables.empty()) {
-    // Update the LpProblem with norm variables and constraints.
-    norm_variables_.assign(num_cols, ColIndex(-1));
-    norm_lhs_constraints_.assign(num_cols, RowIndex(-1));
-    norm_rhs_constraints_.assign(num_cols, RowIndex(-1));
-    // For each integer non-binary variable x_i we introduce one new variable
-    // d_i subject to two new constraints:
-    //   d_i - x_i >= -round(x'_i)
-    //   d_i + x_i >= +round(x'_i)
-    // That's round(x'_i) - d_i <= x_i <= round(x'_i) + d_i, where d_i is an
-    // unbounded non-negative, and x'_i is the value of variable i from the
-    // previous solution obtained during the projection step. Consequently
-    // coefficients of the constraints are set here, but bounds of the
-    // constraints are updated at each iteration of the feasibility pump. Also
-    // coefficients of the objective are set here: x_i's are not present in the
-    // objective (i.e., coefficients set to 0.0), and d_i's are present in the
-    // objective with coefficients set to 1.0.
-    // Note that the treatment of integer non-binary variables is different
-    // from the treatment of binary variables. Binary variables do not impose
-    // any extra variables, nor extra constraints, but their objective
-    // coefficients are changed in the linear projection steps.
-    for (const ColIndex col : integer_variables) {
+    if (!var_is_binary_[col.value()] && has_norm_var_[col.value()]) {
       const ColIndex norm_variable = lp_data_.CreateNewVariable();
       norm_variables_[col] = norm_variable;
       lp_data_.SetVariableBounds(norm_variable, 0.0, glop::kInfinity);
@@ -656,6 +651,7 @@ void FeasibilityPump::InitializeWorkingLP() {
       lp_data_.SetCoefficient(row_b, col, 1.0);
     }
   }
+  CHECK_GT(lp_data_.IntegerVariablesList().size(), 0);
 
   scaler_.Scale(&lp_data_);
 
@@ -681,6 +677,29 @@ void FeasibilityPump::InitializeWorkingLP() {
 }
 
 void FeasibilityPump::L1DistanceMinimize() {
+  const bool apply_l1 = mixing_factor_ < 1.0 && integer_solution_is_set_;
+  if (apply_l1) {
+    // Lazily add norm variables and rows only for general integers whose
+    // rounded target lies strictly inside (lb, ub); boundary targets have an
+    // exact linear L1 term without extra rows.
+    bool need_rebuild = false;
+    for (const ColIndex col : lp_data_.IntegerVariablesList()) {
+      if (var_is_binary_[col.value()] || has_norm_var_[col.value()]) continue;
+      const IntegerVariable cp_var = integer_variables_[col.value()];
+      const int64_t lb = integer_trail_->LevelZeroLowerBound(cp_var).value();
+      const int64_t ub = integer_trail_->LevelZeroUpperBound(cp_var).value();
+      const int64_t target = integer_solution_[col.value()];
+      if (target > lb && target < ub) {
+        has_norm_var_[col.value()] = true;
+        need_rebuild = true;
+      }
+    }
+    if (need_rebuild) {
+      InitializeWorkingLP();
+      UpdateBoundsOfLpVariables();
+    }
+  }
+
   const int total_cols = lp_data_.num_variables().value();
   std::vector<double> new_obj_coeffs(total_cols, 0.0);
 
@@ -689,12 +708,12 @@ void FeasibilityPump::L1DistanceMinimize() {
     new_obj_coeffs[c] = mixing_factor_ * scaled_original_objective_[c];
   }
 
-  const bool apply_l1 = mixing_factor_ < 1.0 && integer_solution_is_set_;
   if (!apply_l1) {
-    // On iter 0 (pure original objective), relax norm constraints so they are
-    // inactive.
+    // On iter 0 (pure original objective), relax any created norm constraints.
     for (const ColIndex col : lp_data_.IntegerVariablesList()) {
-      if (var_is_binary_[col.value()]) continue;
+      if (var_is_binary_[col.value()] || norm_variables_[col] == ColIndex(-1)) {
+        continue;
+      }
       lp_data_.SetVariableBounds(
           lp_data_.GetSlackVariable(norm_lhs_constraints_[col]),
           -glop::kInfinity, glop::kInfinity);
@@ -711,36 +730,67 @@ void FeasibilityPump::L1DistanceMinimize() {
     double l1_norm_sq = 0.0;
     bool modified_norm_bounds = false;
     for (const ColIndex col : lp_data_.IntegerVariablesList()) {
+      const double scale = scaler_.VariableScalingFactor(col);
+      DCHECK_GT(scale, 0.0);
       if (var_is_binary_[col.value()]) {
-        const double scale = scaler_.VariableScalingFactor(col);
-        DCHECK_GT(scale, 0.0);
+        // Binary variable in {0, 1}: |x - target| is linear in x (+x when
+        // target == 0, -x when target == 1, up to a constant), so add
+        // (1 - 2 * target) directly in scaled variable space.
         const double coeff =
             (1.0 - 2.0 * integer_solution_[col.value()]) / scale;
         l1_terms.push_back({col.value(), coeff});
         l1_norm_sq += coeff * coeff;
       } else {
-        const ColIndex norm_var = norm_variables_[col];
-        const double scale = scaler_.VariableScalingFactor(norm_var);
-        DCHECK_GT(scale, 0.0);
-        const double coeff = 1.0 / scale;
-        l1_terms.push_back({norm_var.value(), coeff});
-        l1_norm_sq += coeff * coeff;
+        const IntegerVariable cp_var = integer_variables_[col.value()];
+        const int64_t lb = integer_trail_->LevelZeroLowerBound(cp_var).value();
+        const int64_t ub = integer_trail_->LevelZeroUpperBound(cp_var).value();
+        const int64_t target = integer_solution_[col.value()];
+        if (target <= lb || target >= ub) {
+          // General integer at a domain bound: |x - target| is linear in x
+          // (+x when target <= lb, -x when target >= ub), so no auxiliary norm
+          // variable is needed. Relax any previously created norm rows so they
+          // cannot constrain the LP.
+          const double coeff = (target <= lb ? 1.0 : -1.0) / scale;
+          l1_terms.push_back({col.value(), coeff});
+          l1_norm_sq += coeff * coeff;
+          if (norm_variables_[col] != ColIndex(-1)) {
+            lp_data_.SetVariableBounds(
+                lp_data_.GetSlackVariable(norm_lhs_constraints_[col]),
+                -glop::kInfinity, glop::kInfinity);
+            lp_data_.SetVariableBounds(
+                lp_data_.GetSlackVariable(norm_rhs_constraints_[col]),
+                -glop::kInfinity, glop::kInfinity);
+            modified_norm_bounds = true;
+          }
+        } else {
+          // General integer with a strictly interior target (lb < target < ub):
+          // minimize the auxiliary variable d >= |x - target| enforced by the
+          // two rows (d - x + s_lhs = 0 with s_lhs <= target, and
+          // d + x + s_rhs = 0 with s_rhs <= -target) in scaled space.
+          const ColIndex norm_var = norm_variables_[col];
+          DCHECK_NE(norm_var, ColIndex(-1));
+          const double norm_scale = scaler_.VariableScalingFactor(norm_var);
+          DCHECK_GT(norm_scale, 0.0);
+          const double coeff = 1.0 / norm_scale;
+          l1_terms.push_back({norm_var.value(), coeff});
+          l1_norm_sq += coeff * coeff;
 
-        const ColIndex norm_lhs_slack_variable =
-            lp_data_.GetSlackVariable(norm_lhs_constraints_[col]);
-        const double lhs_scaling_factor =
-            scaler_.VariableScalingFactorWithSlack(norm_lhs_slack_variable);
-        lp_data_.SetVariableBounds(
-            norm_lhs_slack_variable, -glop::kInfinity,
-            lhs_scaling_factor * integer_solution_[col.value()]);
-        const ColIndex norm_rhs_slack_variable =
-            lp_data_.GetSlackVariable(norm_rhs_constraints_[col]);
-        const double rhs_scaling_factor =
-            scaler_.VariableScalingFactorWithSlack(norm_rhs_slack_variable);
-        lp_data_.SetVariableBounds(
-            norm_rhs_slack_variable, -glop::kInfinity,
-            -rhs_scaling_factor * integer_solution_[col.value()]);
-        modified_norm_bounds = true;
+          const ColIndex norm_lhs_slack_variable =
+              lp_data_.GetSlackVariable(norm_lhs_constraints_[col]);
+          const double lhs_scaling_factor =
+              scaler_.VariableScalingFactorWithSlack(norm_lhs_slack_variable);
+          lp_data_.SetVariableBounds(
+              norm_lhs_slack_variable, -glop::kInfinity,
+              lhs_scaling_factor * static_cast<double>(target));
+          const ColIndex norm_rhs_slack_variable =
+              lp_data_.GetSlackVariable(norm_rhs_constraints_[col]);
+          const double rhs_scaling_factor =
+              scaler_.VariableScalingFactorWithSlack(norm_rhs_slack_variable);
+          lp_data_.SetVariableBounds(
+              norm_rhs_slack_variable, -glop::kInfinity,
+              -rhs_scaling_factor * static_cast<double>(target));
+          modified_norm_bounds = true;
+        }
       }
     }
     if (modified_norm_bounds) {
@@ -784,9 +834,10 @@ bool FeasibilityPump::SolveLp(double dtime_limit) {
   };
 
   const bool was_clean = simplex_state_is_clean_;
+  const bool tried_dual = !simplex_has_feasible_basis_;
   auto status =
-      solve_once(/*use_dual=*/!simplex_has_feasible_basis_,
-                 /*max_iters=*/simplex_has_feasible_basis_ ? 2000 : 5000);
+      solve_once(/*use_dual=*/tried_dual,
+                 /*max_iters=*/simplex_has_feasible_basis_ ? 2000 : 20000);
   if (!was_clean && !nested_limit.GetTimeLimit().LimitReached() &&
       (status.Is<glop::SolveStatus::Abnormal>() ||
        status.Is<glop::SolveStatus::Imprecise>())) {
@@ -795,7 +846,17 @@ bool FeasibilityPump::SolveLp(double dtime_limit) {
     simplex_.ClearStateForNextSolve();
     simplex_state_is_clean_ = true;
     simplex_has_feasible_basis_ = false;
-    status = solve_once(/*use_dual=*/true, /*max_iters=*/5000);
+    status = solve_once(/*use_dual=*/true, /*max_iters=*/20000);
+  }
+  if (tried_dual && !nested_limit.GetTimeLimit().LimitReached() &&
+      (status.Is<glop::SolveStatus::Imprecise>() ||
+       status.Is<glop::SolveStatus::DualUnbounded>())) {
+    VLOG(2) << "Dual simplex returned " << status
+            << ", retrying with primal simplex.";
+    simplex_.ClearStateForNextSolve();
+    simplex_state_is_clean_ = true;
+    simplex_has_feasible_basis_ = false;
+    status = solve_once(/*use_dual=*/false, /*max_iters=*/20000);
   }
   if (status.Is<glop::SolveStatus::Abnormal>()) {
     VLOG(2) << "The LP solver encountered an error: " << status;

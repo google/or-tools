@@ -2583,6 +2583,66 @@ TEST(PresolveSingletonsTest,
                                  /*constraint_tolerance=*/1e-8),
               MipPresolveStatus::kReduced);
   }
+
+  // Continuous singleton rows with `constraint_tolerance > 0` keep exact
+  // unrelaxed bounds when they do not cross the variable domain (preserving
+  // exact integer bounds like `x >= 90` instead of `90 - 1e-8`), while still
+  // falling back to relaxed bounds when rounding noise crosses the domain.
+  {
+    const sat::MipModelProto exact_model = MakeMipModel(
+        {{0, 1000, 0.0, /*is_integer=*/false}}, {{{{0, 1.0}}, 90.0}},
+        /*default_tol=*/1e-6);
+    sat::MPModelProtoWrapper wrapper = MakeWrapper(exact_model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*constraint_tolerance=*/1e-8),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(wrapper.num_constraints(), 0);
+    EXPECT_EQ(wrapper.variables(0).lower_bound(), 90.0);
+    EXPECT_EQ(wrapper.variables(0).upper_bound(), 1000.0);
+  }
+  {
+    const sat::MipModelProto neg_coeff_model =
+        MakeMipModel({{0, 1000, 0.0, /*is_integer=*/false}},
+                     {{{{0, -1.0}}, -kInfinity, -20.0}}, /*default_tol=*/1e-6);
+    sat::MPModelProtoWrapper wrapper = MakeWrapper(neg_coeff_model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*constraint_tolerance=*/1e-8),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(wrapper.num_constraints(), 0);
+    EXPECT_EQ(wrapper.variables(0).lower_bound(), 20.0);
+    EXPECT_EQ(wrapper.variables(0).upper_bound(), 1000.0);
+  }
+  {
+    const sat::MipModelProto noisy_crossing_model = MakeMipModel(
+        {{0, 10, 0.0, /*is_integer=*/false}}, {{{{0, 1.0}}, 10.0 + 1e-12}},
+        /*default_tol=*/1e-6);
+    sat::MPModelProtoWrapper wrapper = MakeWrapper(noisy_crossing_model);
+    SingletonColumnsPostsolve postsolve;
+    ASSERT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*constraint_tolerance=*/1e-8),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(wrapper.num_constraints(), 0);
+    EXPECT_LE(wrapper.variables(0).lower_bound(), 10.0);
+    EXPECT_EQ(wrapper.variables(0).upper_bound(), 10.0);
+    EXPECT_TRUE(IsFeasible(noisy_crossing_model, {10.0},
+                           /*use_tolerance=*/true));
+  }
+  {
+    const sat::MipModelProto infeasible_model = MakeMipModel(
+        {{0, 10, 0.0, /*is_integer=*/false}}, {{{{0, 1.0}}, 10.0 + 1e-5}},
+        /*default_tol=*/1e-4);
+    sat::MPModelProtoWrapper wrapper = MakeWrapper(infeasible_model);
+    SingletonColumnsPostsolve postsolve;
+    EXPECT_EQ(PresolveSingletons(&wrapper, /*logger=*/nullptr, &postsolve,
+                                 /*max_objective_error=*/0.0,
+                                 /*constraint_tolerance=*/1e-8),
+              MipPresolveStatus::kInfeasible);
+  }
 }
 
 }  // namespace

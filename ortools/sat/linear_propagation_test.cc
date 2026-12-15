@@ -499,6 +499,49 @@ TEST(AddWeightedSumLowerOrEqual, PushAffineUbForUnenforcedLinear3Only) {
   EXPECT_EQ(lin3_bounds->GetUpperBoundFromLinear3(xw_index), 6);
 }
 
+TEST(ConstraintPropagationOrderTest, SelectsMinDegreeAndSmallestSize) {
+  absl::BitGen random;
+  TimeLimit time_limit;
+  ConstraintPropagationOrder order(random, &time_limit);
+  order.Resize(/*num_vars=*/10, /*num_ids=*/4);
+
+  const IntegerVariable v0(0);
+  const IntegerVariable v1(2);
+  const IntegerVariable v2(4);
+  const IntegerVariable v3(6);
+  const IntegerVariable v4(8);
+
+  // Register pending bounds on v0, v1, v2.
+  order.Register(/*id=*/0, v0, IntegerValue(1));
+  order.Register(/*id=*/1, v1, IntegerValue(1));
+  order.Register(/*id=*/2, v2, IntegerValue(1));
+  order.Register(/*id=*/3, v3, IntegerValue(1));
+
+  // Constraint 0: degree 2 (v1, v2), size 4.
+  // Constraint 1: degree 1 (v0), size 3.
+  // Constraint 2: degree 1 (v0), size 2  <-- should win (smaller size).
+  // Constraint 3: degree 2 (v0, v1), size 2.
+  std::vector<std::vector<IntegerVariable>> id_to_vars = {
+      {v1, v2, v4, NegationOf(v0)},
+      {v0, v4, NegationOf(v1)},
+      {v0, NegationOf(v2)},
+      {v0, v1},
+  };
+  auto get_vars = [&](int id) { return absl::MakeConstSpan(id_to_vars[id]); };
+
+  EXPECT_EQ(order.NextId(get_vars), 2);
+  // Updating v0 clears its pending entry, making constraints 1 and 3 degree 0
+  // / degree 1 respectively.
+  order.UpdateBound(v0, IntegerValue(1));
+  EXPECT_EQ(order.NextId(get_vars), 1);
+  // Only constraints 3 and 0 remain; updating v1 leaves 3 with degree 0.
+  order.UpdateBound(v1, IntegerValue(1));
+  EXPECT_EQ(order.NextId(get_vars), 3);
+  // Single remaining element fast path.
+  EXPECT_EQ(order.NextId(get_vars), 0);
+  EXPECT_EQ(order.NextId(get_vars), -1);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

@@ -111,6 +111,12 @@ class ConstraintPropagationOrder {
   template <typename IdToVars>
   int NextId(const IdToVars& id_to_vars) {
     if (ids_.empty()) return -1;
+    if (ids_.size() == 1 || to_clear_.empty()) {
+      const int id = ids_.front();
+      ids_.pop_front();
+      in_ids_.Clear(id);
+      return id;
+    }
 
     DeterministicTimer<{.scale = 6.3e-09, .offset = 2.0e-07}> timer(
         time_limit_);
@@ -132,8 +138,12 @@ class ConstraintPropagationOrder {
       // lower bounds are up to date (i.e. degree == 0).
       int degree = 0;
       const absl::Span<const IntegerVariable> vars = id_to_vars(id);
-      work_done += vars.size();
+      const int num_vars = vars.size();
+      const int max_degree =
+          num_vars < best_num_vars ? best_degree : best_degree - 1;
+      int scanned = 0;
       for (const IntegerVariable var : vars) {
+        ++scanned;
         if (var_has_entry[var]) {
           if (var_has_entry[NegationOf(var)] &&
               var_to_id_[NegationOf(var)] == id) {
@@ -146,15 +156,16 @@ class ConstraintPropagationOrder {
 
           DCHECK_NE(var_to_id_[var], id);
           ++degree;
+          if (degree > max_degree) break;
         }
       }
+      work_done += scanned;
 
       // We select the min-degree and prefer lower constraint size.
       // We however stop at the first degree zero.
-      if (degree < best_degree ||
-          (degree == best_degree && vars.size() < best_num_vars)) {
+      if (degree <= max_degree) {
         best_degree = degree;
-        best_num_vars = vars.size();
+        best_num_vars = num_vars;
         best_id = id;
         if (best_degree == 0) {
           in_ids_.Clear(best_id);
@@ -364,8 +375,15 @@ class LinearPropagator : public PropagatorInterface,
   std::vector<IntegerValue> coeffs_buffer_;
   std::vector<IntegerValue> buffer_of_ones_;
 
-  // Filled by PropagateOneConstraint().
-  std::vector<IntegerValue> max_variations_;
+  // Cached result of AnalyzeConstraint(id) during the current Propagate()
+  // call, avoiding a redundant second scan in PropagateOneConstraint().
+  struct CachedAnalysis {
+    IntegerValue slack;
+    int num_to_push;
+    int64_t epoch = -1;
+  };
+  std::vector<CachedAnalysis> cached_analysis_;
+  int64_t analysis_epoch_ = 0;
 
   // For reasons computation. Parallel vectors.
   std::vector<IntegerLiteral> integer_reason_;

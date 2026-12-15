@@ -779,31 +779,60 @@ SingletonStepOutcome SingletonPresolver::ProcessRow(const int row) {
   const int var = constraint.vars(pos);
   const double coeff = constraint.coeffs(pos);
 
-  const double row_lb = constraint.lower_bound() - constraint_tolerance_;
-  const double row_ub = constraint.upper_bound() + constraint_tolerance_;
-  if (row_lb > row_ub) return SingletonStepOutcome::kInfeasible;
-  const double tolerance = constraint.tolerance();
+  const double original_constraint_lb = constraint.lower_bound();
+  const double original_constraint_ub = constraint.upper_bound();
+  const double relaxed_constraint_lb =
+      original_constraint_lb - constraint_tolerance_;
+  const double relaxed_constraint_ub =
+      original_constraint_ub + constraint_tolerance_;
+  if (relaxed_constraint_lb > relaxed_constraint_ub) {
+    return SingletonStepOutcome::kInfeasible;
+  }
+  const double row_tolerance = constraint.tolerance();
 
   const sat::MipVariableProto& variable = model_->variables(var);
   const bool is_integer = variable.is_integer();
-  const double old_lb = variable.lower_bound();
-  const double old_ub = variable.upper_bound();
-  SingletonDomain domain{.lb = old_lb, .ub = old_ub};
-  const bool lower_redundant =
-      domain.Tighten(coeff, row_lb, tolerance, is_integer, RowSide::kLower);
-  const bool upper_redundant =
-      domain.Tighten(coeff, row_ub, tolerance, is_integer, RowSide::kUpper);
-  if (domain.ub < domain.lb) return SingletonStepOutcome::kInfeasible;
+  const double old_var_lb = variable.lower_bound();
+  const double old_var_ub = variable.upper_bound();
+  SingletonDomain var_domain{.lb = old_var_lb, .ub = old_var_ub};
+  bool lower_redundant = false;
+  bool upper_redundant = false;
+  const auto tighten_var_domain = [&](const double constraint_lb,
+                                      const double constraint_ub) {
+    var_domain = {.lb = old_var_lb, .ub = old_var_ub};
+    lower_redundant = var_domain.Tighten(coeff, constraint_lb, row_tolerance,
+                                         is_integer, RowSide::kLower);
+    upper_redundant = var_domain.Tighten(coeff, constraint_ub, row_tolerance,
+                                         is_integer, RowSide::kUpper);
+  };
+  // For continuous variables with a positive `constraint_tolerance_`, tighten
+  // against the original constraint bounds first so exact (e.g., integer)
+  // bounds are not shifted by `constraint_tolerance_`, which can prevent
+  // downstream integrality detection or perturb integer-valued objectives. Fall
+  // back to the relaxed bounds only when tightening against the original bounds
+  // crosses the variable domain.
+  if (!is_integer && constraint_tolerance_ > 0.0 &&
+      original_constraint_lb <= original_constraint_ub) {
+    tighten_var_domain(original_constraint_lb, original_constraint_ub);
+    if (var_domain.ub < var_domain.lb) {
+      tighten_var_domain(relaxed_constraint_lb, relaxed_constraint_ub);
+    }
+  } else {
+    tighten_var_domain(relaxed_constraint_lb, relaxed_constraint_ub);
+  }
+  if (var_domain.ub < var_domain.lb) return SingletonStepOutcome::kInfeasible;
   if (!(lower_redundant && upper_redundant) &&
-      IsSingletonRowInfeasible(coeff, domain.lb, domain.ub, row_lb, row_ub)) {
+      IsSingletonRowInfeasible(coeff, var_domain.lb, var_domain.ub,
+                               relaxed_constraint_lb, relaxed_constraint_ub)) {
     return SingletonStepOutcome::kInfeasible;
   }
 
   const bool bounds_changed =
-      WriteRoundedVarBounds(var, domain.lb, domain.ub, model_, &stats_);
+      WriteRoundedVarBounds(var, var_domain.lb, var_domain.ub, model_, &stats_);
   if (lower_redundant && upper_redundant) RemoveRow(row);
   if (bounds_changed) {
-    UpdateRowActivityForVar(var, old_lb, old_ub, domain.lb, domain.ub);
+    UpdateRowActivityForVar(var, old_var_lb, old_var_ub, var_domain.lb,
+                            var_domain.ub);
   }
   if (bounds_changed && col_count_[var] == 1) col_queue_.Push(var);
   return SingletonStepOutcome::kContinue;

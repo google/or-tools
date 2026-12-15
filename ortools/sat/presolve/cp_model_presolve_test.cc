@@ -4229,17 +4229,10 @@ TEST(PresolveCpModelTest, RouteConstraint) {
   )pb");
   const CpModelProto presolved_model =
       PresolveForTest(initial_model, SatParameters());
-  const CpModelProto expected_model = ParseTestProto(R"pb(
-    variables { domain: [ 1, 1 ] }
-    constraints {
-      routes {
-        tails: [ 0, 1, 2 ]
-        heads: [ 1, 2, 0 ]
-        literals: [ 0, 0, 0 ]
-      }
-    }
-  )pb");
-  EXPECT_THAT(presolved_model, testing::EqualsProto(expected_model));
+  // The fixed arcs uniquely force the single route 0 -> 1 -> 2 -> 0 (literals
+  // 0, 3, 5 true and 1, 2, 4 false), so PresolveRoutes() clears the
+  // fully-specified constraint and all now-unused variables are removed.
+  EXPECT_THAT(presolved_model, testing::EqualsProto(CpModelProto()));
 }
 
 // The presolve used to fail by removing all arcs incident to node 2 and thus
@@ -6101,6 +6094,76 @@ TEST(PresolveCpModelTest,
   )pb");
   EXPECT_THAT(PresolveForTest(initial_model, params),
               EqualsProto(expected_presolved_model));
+}
+
+TEST(PresolveCpModelTest, LinearRedundantUnderMixedSignFractionalKnapsack) {
+  // Knapsack K: 2*x0 + 3*x1 + 2*x2 - 2*x3 - 3*x4 + x5 in [-5, 5], x_i in [0,3].
+  //
+  // Target C1 (same-sign overlap with K, including equal ratios 5/2 and 9/3):
+  //   5*x0 + 9*x1 + 5*x2 - 4*x3 - 9*x4
+  // Free activity is [-39, 57]; under K in [-5, 5] the continuous relaxation
+  // tightens it to [-25, 20].
+  //
+  // Target C2 (mixed same-sign and opposite-sign overlap with K):
+  //   x0 - 5*x1 - 4*x2 + 4*x3 + 9*x4
+  // Free activity is [-27, 42]; under K in [-5, 5] the continuous relaxation
+  // tightens it to [-10, 41].
+  const CpModelProto base_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2, 3, 4, 5 ]
+        coeffs: [ 2, 3, 2, -2, -3, 1 ]
+        domain: [ -5, 5 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2, 3, 4 ]
+        coeffs: [ 5, 9, 5, -4, -9 ]
+        domain: [ -25, 20 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2, 3, 4 ]
+        coeffs: [ 1, -5, -4, 4, 9 ]
+        domain: [ -10, 41 ]
+      }
+    }
+  )pb");
+  SatParameters params;
+  params.set_keep_all_feasible_solutions_in_presolve(true);
+
+  // Both C1 and C2 are redundant at the exact fractional bounds.
+  EXPECT_EQ(PresolveForTest(base_model, params).constraints_size(), 1);
+
+  // Tightening any of the four bounds by 1 makes that constraint non-redundant.
+  {
+    CpModelProto m = base_model;
+    m.mutable_constraints(1)->mutable_linear()->set_domain(1, 19);
+    EXPECT_EQ(PresolveForTest(m, params).constraints_size(), 2);
+  }
+  {
+    CpModelProto m = base_model;
+    m.mutable_constraints(1)->mutable_linear()->set_domain(0, -24);
+    EXPECT_EQ(PresolveForTest(m, params).constraints_size(), 2);
+  }
+  {
+    CpModelProto m = base_model;
+    m.mutable_constraints(2)->mutable_linear()->set_domain(1, 40);
+    EXPECT_EQ(PresolveForTest(m, params).constraints_size(), 2);
+  }
+  {
+    CpModelProto m = base_model;
+    m.mutable_constraints(2)->mutable_linear()->set_domain(0, -9);
+    EXPECT_EQ(PresolveForTest(m, params).constraints_size(), 2);
+  }
 }
 
 TEST(PresolveCpModelTest, SetPPCFixVariables) {
@@ -8792,25 +8855,21 @@ TEST(PresolveCpModelTest, CanonicalizeAndRemapRoutesConstraintNodeVariables) {
   const CpModelProto expected_presolved_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 1 ] }
     variables { domain: [ 0, 1 ] }
-    variables { domain: [ 0, 1 ] }
-    variables { domain: [ 0, 1 ] }
-    variables { domain: [ 0, 1 ] }
-    variables { domain: [ 0, 1 ] }
     variables { domain: [ 0, 8 ] }
     variables { domain: [ 0, 4 ] }
     constraints {
       routes {
-        tails: [ 0, 1, 1, 2, 2, 0 ]
-        heads: [ 1, 0, 2, 1, 0, 2 ]
-        literals: [ 0, 1, 2, 3, 4, 5 ]
+        tails: [ 1, 2, 0, 2, 0, 1 ]
+        heads: [ 2, 1, 1, 0, 2, 0 ]
+        literals: [ -2, -1, 0, 0, 1, 1 ]
         dimensions: {
           exprs { offset: 5 }
           exprs {
-            vars: [ 6 ]
+            vars: [ 2 ]
             coeffs: [ 1 ]
           }
           exprs {
-            vars: [ 7 ]
+            vars: [ 3 ]
             coeffs: [ 2 ]
           }
         }

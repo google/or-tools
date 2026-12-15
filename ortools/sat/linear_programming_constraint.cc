@@ -25,6 +25,7 @@
 #include <numeric>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -41,6 +42,7 @@
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/string_view.h"
+#include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
 #include "ortools/base/log_severity.h"
 #include "ortools/base/mathutil.h"
@@ -68,6 +70,7 @@
 #include "ortools/sat/linear_constraint_manager.h"
 #include "ortools/sat/linear_propagation.h"
 #include "ortools/sat/model.h"
+#include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_trail.h"
@@ -377,9 +380,11 @@ LinearProgrammingConstraint::LinearProgrammingConstraint(
       expanded_lp_solution_(*model->GetOrCreate<ModelLpValues>()),
       expanded_reduced_costs_(*model->GetOrCreate<ModelReducedCosts>()),
       incomplete_solutions_(model->Mutable<SharedIncompleteSolutionManager>()),
-      near_feasible_(model->Mutable<SharedNearFeasibleSolutionRepository>()) {
+      near_feasible_(model->Mutable<SharedNearFeasibleSolutionRepository>()),
+      use_primal_simplex_(parameters_.is_primal_lp_worker()),
+      shared_root_basis_(model->Mutable<SharedRootLpBasis>()) {
   // Tweak the default parameters to make the solve incremental.
-  simplex_params_.set_use_dual_simplex(true);
+  simplex_params_.set_use_dual_simplex(!use_primal_simplex_);
   simplex_params_.set_primal_feasibility_tolerance(
       parameters_.lp_primal_tolerance());
   simplex_params_.set_dual_feasibility_tolerance(
@@ -1294,6 +1299,69 @@ void LinearProgrammingConstraint::UpdateBoundsOfLpVariables() {
   }
 }
 
+void SharedRootLpBasis::NotifyPrimalDone() {
+  absl::MutexLock lock(mutex_);
+  primal_done_ = true;
+  for (const Entry& entry : bases_) {
+    primal_basis_available_[entry.has_symmetry].store(true);
+  }
+}
+
+void SharedRootLpBasis::AddBasis(bool has_symmetry, bool all_components_optimal,
+                                 std::vector<IntegerVariable> vars,
+                                 std::vector<size_t> row_hashes,
+                                 glop::BasisState state) {
+  {
+    absl::MutexLock lock(mutex_);
+    bases_.push_back(Entry{has_symmetry, std::move(vars), std::move(row_hashes),
+                           std::move(state)});
+  }
+  if (all_components_optimal) {
+    primal_basis_available_[has_symmetry].store(true);
+  }
+}
+
+std::optional<glop::BasisState> SharedRootLpBasis::GetBasis(
+    bool has_symmetry, absl::Span<const IntegerVariable> vars,
+    absl::Span<const size_t> row_hashes) const {
+  if (!HasBasis(has_symmetry)) return std::nullopt;
+  absl::MutexLock lock(mutex_);
+  for (const Entry& entry : bases_) {
+    if (entry.has_symmetry == has_symmetry && entry.vars == vars &&
+        entry.row_hashes == row_hashes) {
+      return entry.state;
+    }
+  }
+  return std::nullopt;
+}
+
+std::vector<size_t> LinearProgrammingConstraint::CurrentLpRowHashes() const {
+  const auto& all_constraints = constraint_manager_.AllConstraints();
+  const auto& lp_constraints = constraint_manager_.LpConstraints();
+  std::vector<size_t> hashes;
+  hashes.reserve(lp_constraints.size());
+  for (const auto index : lp_constraints) {
+    hashes.push_back(all_constraints[index].hash);
+  }
+  return hashes;
+}
+
+bool LinearProgrammingConstraint::MaybeLoadSharedRootBasis() {
+  if (shared_root_basis_ == nullptr) return false;
+  const std::optional<glop::BasisState> shared_state =
+      shared_root_basis_->GetBasis(symmetrizer_->HasSymmetry(),
+                                   integer_variables_, CurrentLpRowHashes());
+  if (!shared_state.has_value()) return false;
+  has_loaded_shared_basis_ = true;
+  LoadBasisState(*shared_state);
+  shared_stats_->AddStats(
+      {{"LinearProgrammingConstraint/num_shared_root_basis_loaded", 1}});
+  VLOG(1) << model_->Name() << " loaded shared primal root basis ("
+          << integer_lp_.size() << " rows, " << integer_variables_.size()
+          << " cols).";
+  return true;
+}
+
 bool LinearProgrammingConstraint::SolveLp() {
   pending_continuous_completion_ = false;
   const int level = trail_->CurrentDecisionLevel();
@@ -1301,13 +1369,57 @@ bool LinearProgrammingConstraint::SolveLp() {
     lp_at_level_zero_is_final_ = false;
   }
 
+  const bool has_sym = symmetrizer_->HasSymmetry();
+  const bool is_full_dual_worker = !use_primal_simplex_ &&
+                                   shared_root_basis_ != nullptr &&
+                                   parameters_.linearization_level() >= 2 &&
+                                   !parameters_.add_lp_constraints_lazily();
+  const bool can_use_shared_basis =
+      is_full_dual_worker && !has_loaded_shared_basis_ && level == 0 &&
+      num_lp_changes_ == 0 && !integer_lp_.empty();
+  if (can_use_shared_basis && shared_root_basis_->HasBasis(has_sym)) {
+    MaybeLoadSharedRootBasis();
+  }
+
   const double factor =
       scaler_.ObjectiveScalingFactor() * scaler_.BoundsScalingFactor();
   const double unscaling_factor = 1.0 / factor;
   const double offset_before_unscaling =
       ToDouble(integer_objective_offset_) * factor;
-  auto status = simplex_.MinimizeFromTransposedMatrixWithSlack(
-      obj_with_slack_, unscaling_factor, offset_before_unscaling, *time_limit_);
+  auto status = [&]() {
+    if (can_use_shared_basis && !has_loaded_shared_basis_ && !lp_at_optimal_ &&
+        time_limit_->SecondaryExternalBooleanAsLimit() == nullptr &&
+        !shared_root_basis_->PrimalDone()) {
+      TimeLimit simplex_time_limit;
+      simplex_time_limit.MergeWithGlobalTimeLimit(time_limit_);
+      shared_root_basis_->RegisterPrimalBasisAsLimit(has_sym,
+                                                     &simplex_time_limit);
+      ScopedDeterministicTimeAccounting dtime_accounting(time_limit_,
+                                                         &simplex_time_limit);
+      auto first_status = simplex_.MinimizeFromTransposedMatrixWithSlack(
+          obj_with_slack_, unscaling_factor, offset_before_unscaling,
+          simplex_time_limit);
+      dtime_accounting.AccountNow();
+      if (!first_status.Is<glop::SolveStatus::Optimal>() &&
+          shared_root_basis_->HasBasis(has_sym) &&
+          !time_limit_->LimitReached()) {
+        total_num_simplex_iterations_ += simplex_.GetNumberOfIterations();
+        // If no matching basis exists for this component (e.g., multi-component
+        // LP where primal solved another component), avoid retrying and resume
+        // the interrupted dual solve.
+        if (!MaybeLoadSharedRootBasis()) {
+          has_loaded_shared_basis_ = true;
+        }
+        return simplex_.MinimizeFromTransposedMatrixWithSlack(
+            obj_with_slack_, unscaling_factor, offset_before_unscaling,
+            *time_limit_);
+      }
+      return first_status;
+    }
+    return simplex_.MinimizeFromTransposedMatrixWithSlack(
+        obj_with_slack_, unscaling_factor, offset_before_unscaling,
+        *time_limit_);
+  }();
   DCHECK_EQ(simplex_.GetProblemNumRows(), integer_lp_.size());
 
   // Let's resolve from scratch if we encounter an error.
@@ -1350,6 +1462,37 @@ bool LinearProgrammingConstraint::SolveLp() {
     lp_objective_lower_bound_ = simplex_.GetObjectiveValue();
   }
   lp_at_optimal_ = status.Is<glop::SolveStatus::Optimal>();
+  if (lp_at_optimal_) {
+    has_loaded_shared_basis_ = true;
+    if (level == 0 && shared_root_basis_ != nullptr && !integer_lp_.empty()) {
+      const auto* lps = model_->Get<LinearProgrammingConstraintCollection>();
+      const bool all_components_optimal =
+          lps != nullptr &&
+          absl::c_all_of(*lps, [](const LinearProgrammingConstraint* lp) {
+            return lp->AtOptimal();
+          });
+      if (use_primal_simplex_ && parameters_.linearization_level() >= 2 &&
+          !parameters_.add_lp_constraints_lazily()) {
+        if (all_components_optimal) {
+          // Avoid letting a newly woken dual worker set DualSolvedRootLp() and
+          // cut short post-solve LP completion, relaxation recording, or
+          // level-zero bound export.
+          shared_root_basis_->ClearDualSolvedAsLimit(time_limit_);
+        }
+        shared_root_basis_->AddBasis(has_sym, all_components_optimal,
+                                     integer_variables_, CurrentLpRowHashes(),
+                                     state_);
+        shared_stats_->AddStats(
+            {{"LinearProgrammingConstraint/num_shared_root_basis_added", 1}});
+        VLOG(1) << model_->Name() << " shared optimal root basis ("
+                << integer_lp_.size() << " rows, " << integer_variables_.size()
+                << " cols) in " << simplex_.GetNumberOfIterations()
+                << " iters.";
+      } else if (is_full_dual_worker && all_components_optimal) {
+        shared_root_basis_->NotifyDualSolvedRootLp();
+      }
+    }
+  }
 
   // If stop_after_root_propagation() is true, we still copy whatever we have as
   // these values will be used for the local-branching lns heuristic.
@@ -1585,10 +1728,11 @@ bool ContinuousLpCompleter::Init(absl::Span<const IntegerVariable> vars,
   }
 
   lp_col_of_col_.assign(num_cols_, glop::kInvalidCol);
-  discrete_val_.assign(num_cols_, IntegerValue(0));
+  discrete_values_.assign(num_cols_, IntegerValue(0));
   col_lb_.clear();
   col_ub_.clear();
   nudged_rows_.clear();
+  exact_rows_.clear();
   lp_.Clear();
   std::vector<int64_t> discrete_key;
 
@@ -1596,9 +1740,9 @@ bool ContinuousLpCompleter::Init(absl::Span<const IntegerVariable> vars,
     const IntegerVariable var = vars[c];
     const IntegerValue lb = integer_trail.LowerBound(var);
     const IntegerValue ub = integer_trail.UpperBound(var);
-    const bool is_cont =
+    const bool is_unfixed_continuous =
         c < is_continuous.size() && is_continuous[c] && lb < ub;
-    if (is_cont) {
+    if (is_unfixed_continuous) {
       lp_col_of_col_[c] = glop::ColIndex(col_lb_.size());
       col_lb_.push_back(lb);
       col_ub_.push_back(ub);
@@ -1608,7 +1752,7 @@ bool ContinuousLpCompleter::Init(absl::Span<const IntegerVariable> vars,
                    : IntegerValue(std::clamp<int64_t>(
                          SafeDoubleToInt64(std::round(lp_values[c])),
                          lb.value(), ub.value()));
-      discrete_val_[c] = val;
+      discrete_values_[c] = val;
       discrete_key.push_back(val.value());
     }
   }
@@ -1629,9 +1773,9 @@ bool ContinuousLpCompleter::AddConstraint(
     absl::Span<const std::pair<glop::ColIndex, IntegerValue>> terms) {
   if (lb_is_trivial && ub_is_trivial) return true;
 
-  IntegerValue discrete_act(0);
-  double cont_l1 = 0.0;
-  cont_terms_.clear();
+  IntegerValue discrete_activity(0);
+  double continuous_l1_norm = 0.0;
+  continuous_terms_.clear();
   for (const auto [col, coeff] : terms) {
     if (coeff == 0) continue;
     const int c = col.value();
@@ -1639,84 +1783,224 @@ bool ContinuousLpCompleter::AddConstraint(
     DCHECK_LT(c, num_cols_);
     const glop::ColIndex lp_col = lp_col_of_col_[c];
     if (lp_col != glop::kInvalidCol) {
-      cont_terms_.push_back({lp_col, coeff});
-      cont_l1 += std::abs(ToDouble(coeff));
+      continuous_terms_.push_back({lp_col, coeff});
+      continuous_l1_norm += std::abs(ToDouble(coeff));
     } else {
-      discrete_act += coeff * discrete_val_[c];
+      discrete_activity += coeff * discrete_values_[c];
     }
   }
 
-  if (cont_terms_.empty()) {
-    return (lb_is_trivial || discrete_act >= lb) &&
-           (ub_is_trivial || discrete_act <= ub);
+  if (continuous_terms_.empty()) {
+    return (lb_is_trivial || discrete_activity >= lb) &&
+           (ub_is_trivial || discrete_activity <= ub);
   }
 
-  if (cont_terms_.size() == 1) {
-    const int k = cont_terms_[0].first.value();
-    const IntegerValue coeff = cont_terms_[0].second;
+  const IntegerValue remaining_lb =
+      lb_is_trivial ? kMinIntegerValue : lb - discrete_activity;
+  const IntegerValue remaining_ub =
+      ub_is_trivial ? kMaxIntegerValue : ub - discrete_activity;
+  if (!lb_is_trivial && !ub_is_trivial && remaining_lb > remaining_ub) {
+    return false;
+  }
+
+  if (continuous_terms_.size() == 1) {
+    const int k = continuous_terms_[0].first.value();
+    const IntegerValue coeff = continuous_terms_[0].second;
     if (coeff > 0) {
       if (!lb_is_trivial) {
-        col_lb_[k] = std::max(col_lb_[k], CeilRatio(lb - discrete_act, coeff));
+        col_lb_[k] = std::max(col_lb_[k], CeilRatio(remaining_lb, coeff));
       }
       if (!ub_is_trivial) {
-        col_ub_[k] = std::min(col_ub_[k], FloorRatio(ub - discrete_act, coeff));
+        col_ub_[k] = std::min(col_ub_[k], FloorRatio(remaining_ub, coeff));
       }
     } else {
       if (!ub_is_trivial) {
-        col_lb_[k] = std::max(col_lb_[k], CeilRatio(discrete_act - ub, -coeff));
+        col_lb_[k] = std::max(col_lb_[k], CeilRatio(-remaining_ub, -coeff));
       }
       if (!lb_is_trivial) {
-        col_ub_[k] =
-            std::min(col_ub_[k], FloorRatio(discrete_act - lb, -coeff));
+        col_ub_[k] = std::min(col_ub_[k], FloorRatio(-remaining_lb, -coeff));
       }
     }
     return col_lb_[k] <= col_ub_[k];
   }
 
-  const double rem_lb =
-      lb_is_trivial ? -glop::kInfinity : ToDouble(lb - discrete_act);
-  const double rem_ub =
-      ub_is_trivial ? glop::kInfinity : ToDouble(ub - discrete_act);
+  const double original_lb = lb_is_trivial
+                                 ? -glop::kInfinity
+                                 : static_cast<double>(remaining_lb.value());
+  const double original_ub = ub_is_trivial
+                                 ? glop::kInfinity
+                                 : static_cast<double>(remaining_ub.value());
 
-  // Tighten inequalities and narrow eps-equalities inward by 0.5 * cont_l1
-  // (without crossing 0) so rounding continuous variables to the nearest
-  // integer stays inside [rem_lb, rem_ub].
-  double eff_lb = rem_lb;
-  double eff_ub = rem_ub;
-  if (rem_lb < rem_ub) {
-    const double margin = 0.5 * cont_l1;
-    if (!lb_is_trivial && rem_lb != 0.0) {
-      eff_lb += margin;
-      if (rem_lb < 0.0 && eff_lb > 0.0) eff_lb = 0.0;
+  double nudged_lb = original_lb;
+  double nudged_ub = original_ub;
+  if (original_lb < original_ub) {
+    // Tighten inequalities and narrow epsilon-equalities inward by
+    // 0.5 * continuous_l1_norm (without crossing 0) so rounding continuous
+    // variables to the nearest integer stays inside [original_lb, original_ub].
+    // On wide constraints, also include a small relative tolerance margin so
+    // Glop's primal feasibility tolerance does not leave large scaled
+    // activities slightly outside exact bounds.
+    const double bound_scale =
+        std::max(lb_is_trivial ? 0.0 : std::abs(original_lb),
+                 ub_is_trivial ? 0.0 : std::abs(original_ub));
+    double margin = 0.5 * continuous_l1_norm + 1e-7 * bound_scale;
+    if (!lb_is_trivial && !ub_is_trivial) {
+      // Leave at least 10% of the width on two-sided constraints so
+      // discretization discrepancies in epsilon-equality cycles stay feasible.
+      margin = std::min(margin, 0.45 * (original_ub - original_lb));
     }
-    if (!ub_is_trivial && rem_ub != 0.0) {
-      eff_ub -= margin;
-      if (rem_ub > 0.0 && eff_ub < 0.0) eff_ub = 0.0;
+    if (!lb_is_trivial && original_lb != 0.0) {
+      nudged_lb += margin;
+      if (original_lb < 0.0 && nudged_lb > 0.0) nudged_lb = 0.0;
     }
-    if (!lb_is_trivial && !ub_is_trivial && eff_lb > eff_ub) {
-      const double mid = 0.5 * (rem_lb + rem_ub);
-      eff_lb = mid;
-      eff_ub = mid;
+    if (!ub_is_trivial && original_ub != 0.0) {
+      nudged_ub -= margin;
+      if (original_ub > 0.0 && nudged_ub < 0.0) nudged_ub = 0.0;
     }
   }
 
   const glop::RowIndex row = lp_.CreateNewConstraint();
-  for (const auto [lp_col, coeff] : cont_terms_) {
+  ExactRow exact_row{
+      .lb = remaining_lb.value(),
+      .ub = remaining_ub.value(),
+      .lb_trivial = lb_is_trivial,
+      .ub_trivial = ub_is_trivial,
+  };
+  exact_row.terms.reserve(continuous_terms_.size());
+  for (const auto [lp_col, coeff] : continuous_terms_) {
     lp_.SetCoefficient(row, lp_col, ToDouble(coeff));
+    exact_row.terms.push_back({lp_col.value(), coeff.value()});
   }
-  lp_.SetConstraintBounds(row, eff_lb, eff_ub);
-  if (eff_lb != rem_lb || eff_ub != rem_ub) {
-    nudged_rows_.push_back({row, rem_lb, rem_ub});
+  exact_rows_.push_back(std::move(exact_row));
+  lp_.SetConstraintBounds(row, nudged_lb, nudged_ub);
+  if (nudged_lb != original_lb || nudged_ub != original_ub) {
+    nudged_rows_.push_back({row, original_lb, original_ub});
   }
   return true;
+}
+
+int ContinuousLpCompleter::RepairRoundedSolution(
+    std::vector<int64_t>* continuous_values) const {
+  const int num_rows = exact_rows_.size();
+  const int num_continuous_cols = continuous_values->size();
+  if (num_rows == 0 || num_continuous_cols == 0) return 0;
+
+  const auto is_row_violated = [&](int r, int64_t activity) {
+    const ExactRow& row = exact_rows_[r];
+    return (!row.lb_trivial && activity < row.lb) ||
+           (!row.ub_trivial && activity > row.ub);
+  };
+
+  std::vector<int64_t> row_activity(num_rows, 0);
+  int num_violated = 0;
+  for (int r = 0; r < num_rows; ++r) {
+    int64_t activity = 0;
+    for (const auto [k, coeff] : exact_rows_[r].terms) {
+      activity += coeff * (*continuous_values)[k];
+    }
+    row_activity[r] = activity;
+    if (is_row_violated(r, activity)) ++num_violated;
+  }
+  if (num_violated == 0) return 0;
+
+  std::vector<std::vector<std::pair<int, int64_t>>> col_to_rows(
+      num_continuous_cols);
+  for (int r = 0; r < num_rows; ++r) {
+    for (const auto [k, coeff] : exact_rows_[r].terms) {
+      col_to_rows[k].push_back({r, coeff});
+    }
+  }
+
+  // Greedy single-variable coordinate repair: on each pass, scan all violated
+  // rows and look for a single continuous variable whose minimal exact integer
+  // shift (`step = ceil(deficit / |coeff|)`) fixes that row without leaving its
+  // bounds or increasing the total number of violated rows across adjacent
+  // constraints. For equalities, only shifts that hit the exact target
+  // (`deficit % |coeff| == 0`) are considered. Zero-net-change sideways moves
+  // are allowed up to 4 times per variable to traverse chains of coupled rows.
+  // Among valid moves, prefer the largest reduction in violated rows, breaking
+  // ties by fewest prior moves and smallest step size.
+  const int initial_violated = num_violated;
+  std::vector<int> move_count(num_continuous_cols, 0);
+  for (int pass = 0; pass < 20 && num_violated > 0; ++pass) {
+    bool moved = false;
+    for (int r = 0; r < num_rows; ++r) {
+      const ExactRow& row = exact_rows_[r];
+      const int64_t activity = row_activity[r];
+      if (!is_row_violated(r, activity)) continue;
+
+      const bool too_low = !row.lb_trivial && activity < row.lb;
+      const int64_t deficit =
+          too_low ? (row.lb - activity) : (activity - row.ub);
+      const bool is_equality =
+          !row.lb_trivial && !row.ub_trivial && row.lb == row.ub;
+
+      int best_col = -1;
+      int64_t best_delta = 0;
+      int best_net_violation_delta = 1;
+      int best_moves = std::numeric_limits<int>::max();
+      int64_t best_step = std::numeric_limits<int64_t>::max();
+
+      for (const auto [k, coeff] : row.terms) {
+        if (coeff == 0) continue;
+        const int64_t abs_coeff = std::abs(coeff);
+        if (is_equality && (deficit % abs_coeff) != 0) continue;
+        const int64_t step =
+            CeilRatio(IntegerValue(deficit), IntegerValue(abs_coeff)).value();
+        const bool move_up = (coeff > 0) == too_low;
+        const int64_t room =
+            move_up ? (col_ub_[k].value() - (*continuous_values)[k])
+                    : ((*continuous_values)[k] - col_lb_[k].value());
+        if (step > room) continue;
+        const int64_t delta = move_up ? step : -step;
+        if (is_row_violated(r, activity + coeff * delta)) continue;
+
+        int net_violation_delta = 0;
+        for (const auto [adjacent_row, adjacent_coeff] : col_to_rows[k]) {
+          const bool was_violated =
+              is_row_violated(adjacent_row, row_activity[adjacent_row]);
+          const bool now_violated =
+              is_row_violated(adjacent_row, row_activity[adjacent_row] +
+                                                adjacent_coeff * delta);
+          net_violation_delta +=
+              static_cast<int>(now_violated) - static_cast<int>(was_violated);
+        }
+        if (net_violation_delta > 0) continue;
+        if (net_violation_delta == 0 && move_count[k] >= 4) continue;
+        if (std::tie(net_violation_delta, move_count[k], step) <
+            std::tie(best_net_violation_delta, best_moves, best_step)) {
+          best_net_violation_delta = net_violation_delta;
+          best_moves = move_count[k];
+          best_step = step;
+          best_col = k;
+          best_delta = delta;
+        }
+      }
+
+      if (best_col >= 0) {
+        (*continuous_values)[best_col] += best_delta;
+        ++move_count[best_col];
+        for (const auto [adjacent_row, adjacent_coeff] :
+             col_to_rows[best_col]) {
+          row_activity[adjacent_row] += adjacent_coeff * best_delta;
+        }
+        num_violated += best_net_violation_delta;
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  VLOG(2) << "ContinuousLpCompleter repair: " << initial_violated << " -> "
+          << num_violated << " violated rows";
+  return num_violated;
 }
 
 bool ContinuousLpCompleter::Solve(
     absl::Span<const std::pair<glop::ColIndex, IntegerValue>> integer_objective,
     TimeLimit* time_limit, absl::BitGenRef random,
     std::vector<int64_t>* col_values, int64_t* num_simplex_iterations) {
-  const int num_cont_cols = col_lb_.size();
-  for (int k = 0; k < num_cont_cols; ++k) {
+  const int num_continuous_cols = col_lb_.size();
+  for (int k = 0; k < num_continuous_cols; ++k) {
     lp_.SetVariableBounds(glop::ColIndex(k), ToDouble(col_lb_[k]),
                           ToDouble(col_ub_[k]));
   }
@@ -1731,7 +2015,7 @@ bool ContinuousLpCompleter::Solve(
 
   col_values->resize(num_cols_);
   for (int c = 0; c < num_cols_; ++c) {
-    (*col_values)[c] = discrete_val_[c].value();
+    (*col_values)[c] = discrete_values_[c].value();
   }
 
   if (lp_.num_constraints() == glop::RowIndex(0)) {
@@ -1739,9 +2023,9 @@ bool ContinuousLpCompleter::Solve(
       const glop::ColIndex lp_col = lp_col_of_col_[c];
       if (lp_col == glop::kInvalidCol) continue;
       const int k = lp_col.value();
-      const double obj_coeff = lp_.objective_coefficients()[lp_col];
+      const double objective_coeff = lp_.objective_coefficients()[lp_col];
       (*col_values)[c] =
-          obj_coeff < 0.0 ? col_ub_[k].value() : col_lb_[k].value();
+          objective_coeff < 0.0 ? col_ub_[k].value() : col_lb_[k].value();
     }
     return true;
   }
@@ -1767,13 +2051,15 @@ bool ContinuousLpCompleter::Solve(
 
   bool exact_bounds_restored = false;
   const auto restore_exact_bounds = [&]() {
-    for (const NudgedRow& nr : nudged_rows_) {
+    for (const NudgedRow& nudged_row : nudged_rows_) {
       const double scale = scaler.VariableScalingFactorWithSlack(
-          glop::ColIndex(num_cont_cols + nr.row.value()));
+          glop::ColIndex(num_continuous_cols + nudged_row.row.value()));
       lp_.SetConstraintBounds(
-          nr.row,
-          std::isinf(nr.orig_lb) ? -glop::kInfinity : nr.orig_lb * scale,
-          std::isinf(nr.orig_ub) ? glop::kInfinity : nr.orig_ub * scale);
+          nudged_row.row,
+          std::isinf(nudged_row.original_lb) ? -glop::kInfinity
+                                             : nudged_row.original_lb * scale,
+          std::isinf(nudged_row.original_ub) ? glop::kInfinity
+                                             : nudged_row.original_ub * scale);
     }
     exact_bounds_restored = true;
   };
@@ -1794,19 +2080,35 @@ bool ContinuousLpCompleter::Solve(
   };
   if (!is_usable(status)) return false;
 
+  const auto extract_and_repair = [&](std::vector<int64_t>* continuous_values) {
+    continuous_values->resize(num_continuous_cols);
+    for (int k = 0; k < num_continuous_cols; ++k) {
+      const glop::ColIndex lp_col(k);
+      const double val = scaler.UnscaleVariableValue(
+          lp_col, completion_simplex.GetVariableValue(lp_col));
+      (*continuous_values)[k] =
+          std::clamp<int64_t>(SafeDoubleToInt64(std::round(val)),
+                              col_lb_[k].value(), col_ub_[k].value());
+    }
+    return RepairRoundedSolution(continuous_values);
+  };
+
   // Glop can return IMPRECISE with a point that is far from satisfying the
   // rows. Rounding such a point is useless, so we check the row activities of
-  // the unrounded point against the row bounds, in integer units.
+  // the unrounded point against the original row bounds, in integer units.
   const auto lp_point_satisfies_rows = [&]() {
     int num_rows_off = 0;
     double max_violation = 0.0;
     for (glop::RowIndex row(0); row < lp_.num_constraints(); ++row) {
       const double activity = scaler.UnscaleConstraintActivity(
           row, completion_simplex.GetConstraintActivity(row));
-      const double lb = scaler.UnscaleConstraintActivity(
-          row, lp_.constraint_lower_bounds()[row]);
-      const double ub = scaler.UnscaleConstraintActivity(
-          row, lp_.constraint_upper_bounds()[row]);
+      const ExactRow& exact_row = exact_rows_[row.value()];
+      const double lb = exact_row.lb_trivial
+                            ? -glop::kInfinity
+                            : static_cast<double>(exact_row.lb);
+      const double ub = exact_row.ub_trivial
+                            ? glop::kInfinity
+                            : static_cast<double>(exact_row.ub);
       double violation = 0.0;
       double tolerance = 0.5;
       if (activity < lb) {
@@ -1827,28 +2129,39 @@ bool ContinuousLpCompleter::Solve(
     }
     return num_rows_off == 0;
   };
-  bool point_is_ok = lp_point_satisfies_rows();
-  if (!point_is_ok && !exact_bounds_restored && !nudged_rows_.empty() &&
-      !time_limit->LimitReached()) {
-    // The inward margins can be what makes the LP numerically hard. Retry from
-    // scratch with the exact bounds.
-    restore_exact_bounds();
-    completion_simplex.ClearStateForNextSolve();
-    status = solve_lp();
-    if (!is_usable(status)) return false;
-    point_is_ok = lp_point_satisfies_rows();
+
+  // Try rounding and repairing the Pass 1 (nudged) solution directly first,
+  // even when Glop flags IMPRECISE on a few rows: if exact repair succeeds,
+  // all rows are feasible and we avoid throwing away the inward margins.
+  std::vector<int64_t> best_continuous_values;
+  int best_num_violated = extract_and_repair(&best_continuous_values);
+  if (best_num_violated > 0) {
+    bool point_is_ok = lp_point_satisfies_rows();
+    if (!exact_bounds_restored && !nudged_rows_.empty() &&
+        !time_limit->LimitReached()) {
+      restore_exact_bounds();
+      completion_simplex.ClearStateForNextSolve();
+      status = solve_lp();
+      if (is_usable(status)) {
+        std::vector<int64_t> pass2_values;
+        const int pass2_num_violated = extract_and_repair(&pass2_values);
+        const bool pass2_is_ok =
+            pass2_num_violated == 0 || lp_point_satisfies_rows();
+        if (pass2_is_ok &&
+            (!point_is_ok || pass2_num_violated < best_num_violated)) {
+          best_num_violated = pass2_num_violated;
+          best_continuous_values = std::move(pass2_values);
+          point_is_ok = true;
+        }
+      }
+    }
+    if (best_num_violated > 0 && !point_is_ok) return false;
   }
-  if (!point_is_ok) return false;
 
   for (int c = 0; c < num_cols_; ++c) {
     const glop::ColIndex lp_col = lp_col_of_col_[c];
     if (lp_col == glop::kInvalidCol) continue;
-    const int k = lp_col.value();
-    const double val = scaler.UnscaleVariableValue(
-        lp_col, completion_simplex.GetVariableValue(lp_col));
-    (*col_values)[c] =
-        std::clamp<int64_t>(SafeDoubleToInt64(std::round(val)),
-                            col_lb_[k].value(), col_ub_[k].value());
+    (*col_values)[c] = best_continuous_values[lp_col.value()];
   }
   return true;
 }
@@ -1886,7 +2199,6 @@ void LinearProgrammingConstraint::MaybeTryCompleteContinuousLpSolution() {
       return;
     }
   }
-
   ++num_continuous_completions_;
   std::vector<int64_t> col_values;
   if (!completer.Solve(integer_objective_, time_limit_, random_, &col_values)) {
@@ -1895,25 +2207,52 @@ void LinearProgrammingConstraint::MaybeTryCompleteContinuousLpSolution() {
 
   // Reconstruct full CpModelProto solution: keep discrete values (including
   // substituted Booleans and symmetry orbits) from expanded_lp_solution_, and
-  // substitute the completed continuous values.
+  // substitute the completed continuous values. `mirror_lp_variable_` is shared
+  // across LP components and assigns columns >= integer_variables_.size() to
+  // unfolded symmetry orbit variables, so verify local ownership.
+  const auto get_local_col = [this](IntegerVariable pos_var) -> glop::ColIndex {
+    if (pos_var == kNoIntegerVariable ||
+        pos_var >= mirror_lp_variable_.size()) {
+      return glop::kInvalidCol;
+    }
+    const glop::ColIndex col = mirror_lp_variable_[pos_var];
+    if (col == glop::kInvalidCol || col >= integer_variables_.size() ||
+        integer_variables_[col.value()] != pos_var) {
+      return glop::kInvalidCol;
+    }
+    return col;
+  };
   const int num_proto_vars = cp_model_mapping_->NumProtoVariables();
   absl::Span<const IntegerVariable> proto_vars =
       cp_model_mapping_->GetVariableMapping();
   std::vector<int64_t> solution(num_proto_vars, 0);
   for (int i = 0; i < num_proto_vars; ++i) {
     const IntegerVariable var = proto_vars[i];
+    if (var == kNoIntegerVariable) {
+      if (cp_model_mapping_->IsBoolean(i)) {
+        const Literal lit = cp_model_mapping_->Literal(i);
+        if (trail_->Assignment().VariableIsAssigned(lit.Variable())) {
+          solution[i] = trail_->Assignment().LiteralIsTrue(lit) ? 1 : 0;
+          continue;
+        }
+      }
+      solution[i] = cp_model_mapping_->ModelProto()->variables(i).domain(0);
+      continue;
+    }
     const IntegerVariable pos_var = PositiveVariable(var);
-    const glop::ColIndex col = GetMirrorVariable(pos_var);
+    const glop::ColIndex col = get_local_col(pos_var);
     if (col != glop::kInvalidCol && completer.IsContinuousCol(col.value())) {
       const int64_t val = col_values[col.value()];
       solution[i] = VariableIsPositive(var) ? val : -val;
     } else if (integer_trail_->IsFixed(var)) {
       solution[i] = integer_trail_->LowerBound(var).value();
-    } else {
+    } else if (var < expanded_lp_solution_.size()) {
       solution[i] = std::clamp<int64_t>(
           SafeDoubleToInt64(std::round(expanded_lp_solution_[var])),
           integer_trail_->LowerBound(var).value(),
           integer_trail_->UpperBound(var).value());
+    } else {
+      solution[i] = integer_trail_->LowerBound(var).value();
     }
   }
 
@@ -1946,8 +2285,10 @@ void LinearProgrammingConstraint::MaybeTryCompleteContinuousLpSolution() {
 }
 
 bool LinearProgrammingConstraint::AnalyzeLp() {
-  // A dual-unbounded problem is infeasible. We use the dual ray reason.
-  if (simplex_.GetProblemStatus() == glop::ProblemStatus::DUAL_UNBOUNDED) {
+  // A dual-unbounded (or primal-infeasible) problem is infeasible. We use the
+  // dual ray reason.
+  if (simplex_.GetProblemStatus() == glop::ProblemStatus::DUAL_UNBOUNDED ||
+      simplex_.GetProblemStatus() == glop::ProblemStatus::PRIMAL_INFEASIBLE) {
     if (parameters_.use_exact_lp_reason()) {
       return PropagateExactDualRay();
     }

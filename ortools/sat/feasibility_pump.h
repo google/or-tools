@@ -170,7 +170,8 @@ class FeasibilityPump {
   // and reports the rounded solution if feasible. If the rounded solution still
   // violates some rows, it is posted to near_feasible_ so that a violation LS
   // worker can try to repair it.
-  bool TryCompleteContinuousLpSolution();
+  bool TryCompleteContinuousLpSolution(
+      absl::Span<const double> discrete_values);
 
   void PrintStats();
 
@@ -223,6 +224,7 @@ class FeasibilityPump {
   glop::ColMapping norm_variables_;
   glop::ColToRowMapping norm_lhs_constraints_;
   glop::ColToRowMapping norm_rhs_constraints_;
+  std::vector<bool> has_norm_var_;
 
   // For the scaling.
   glop::LpScalingHelper scaler_;
@@ -291,7 +293,7 @@ class FeasibilityPump {
 
   static constexpr double kMaxChunkDeterministicTime = 5.0;
   static constexpr double kMaxDtimeBeforeFeasible = 150.0;
-  static constexpr double kMaxDtimeAfterFeasible = 5.0;
+  static constexpr double kMaxDtimeAfterFeasible = 15.0;
 
   bool is_done_ = false;
   double dtime_before_feasible_ = 0.0;

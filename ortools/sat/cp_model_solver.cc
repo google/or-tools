@@ -88,6 +88,7 @@
 #include "ortools/sat/presolve/presolve_context.h"
 #include "ortools/sat/presolve/solution_crush.h"
 #include "ortools/sat/primary_variables.h"
+#include "ortools/sat/rins.h"
 #include "ortools/sat/routing_cuts.h"
 #include "ortools/sat/sat_inprocessing.h"
 #include "ortools/sat/sat_literal.h"
@@ -1331,6 +1332,88 @@ class FullProblemSolver : public SubSolver {
 #if defined(ORTOOLS_TARGET_OS_SUPPORTS_THREADS)
 static_assert(operations_research::kTargetOsSupportsThreads);
 
+// Runs a single root-node LP solve with linearization_level=2,
+// add_lp_constraints_lazily=false, and primal simplex. Interrupts as soon as
+// any dual-simplex full-LP worker reaches OPTIMAL at the root; if primal
+// finishes first, shares the optimal basis, objective bound, and LP solution.
+class PrimalRootLpSolver : public SubSolver {
+ public:
+  PrimalRootLpSolver(const SatParameters& local_params, SharedClasses* shared)
+      : SubSolver("primal_root_lp", INCOMPLETE),
+        local_params_(local_params),
+        shared_(shared) {}
+
+  ~PrimalRootLpSolver() override {
+    shared_->root_lp_basis->NotifyPrimalDone();
+    shared_->stat_tables->AddTimingStat(*this);
+  }
+
+  bool IsDone() override {
+    return started_ || shared_->SearchIsDone() ||
+           shared_->root_lp_basis->DualSolvedRootLp();
+  }
+
+  bool TaskIsAvailable() override { return !IsDone(); }
+
+  std::function<void()> GenerateTask(int64_t /*task_id*/) override {
+    started_ = true;
+    return [this]() {
+      double delta_dtime = 0.0;
+      {
+        Model local_model(name());
+        *(local_model.GetOrCreate<SatParameters>()) = local_params_;
+        TimeLimit* time_limit = local_model.GetOrCreate<TimeLimit>();
+        time_limit->ResetLimitFromParameters(local_params_);
+        shared_->time_limit->UpdateLocalLimit(time_limit);
+        shared_->root_lp_basis->RegisterDualSolvedAsLimit(time_limit);
+        shared_->RegisterSharedClassesInLocalModel(&local_model);
+        const double init_dtime = time_limit->GetElapsedDeterministicTime();
+        absl::Cleanup finish = [&]() {
+          shared_->root_lp_basis->NotifyPrimalDone();
+          delta_dtime = std::max(
+              0.0, time_limit->GetElapsedDeterministicTime() - init_dtime);
+          shared_->stat_tables->AddLpStat(name(), &local_model);
+        };
+
+        LoadCpModel(shared_->model_proto, &local_model);
+        if (local_model.GetOrCreate<SatSolver>()->ModelIsUnsat()) {
+          shared_->response->NotifyThatImprovingProblemIsInfeasible(name());
+        } else if (!time_limit->LimitReached()) {
+          const auto* lps =
+              local_model.Get<LinearProgrammingConstraintCollection>();
+          if (lps != nullptr &&
+              absl::c_any_of(*lps, [](const LinearProgrammingConstraint* lp) {
+                return lp->HasSolution();
+              })) {
+            RecordLPRelaxationValues(&local_model);
+          }
+          if (shared_->bounds != nullptr) {
+            RegisterVariableBoundsLevelZeroExport(
+                shared_->model_proto, shared_->bounds.get(), &local_model);
+          }
+        }
+      }
+      absl::MutexLock mutex_lock(mutex_);
+      dtime_since_last_sync_ += delta_dtime;
+    };
+  }
+
+  void Synchronize() override {
+    absl::MutexLock mutex_lock(mutex_);
+    AddTaskDeterministicDuration(dtime_since_last_sync_);
+    shared_->time_limit->AdvanceDeterministicTime(dtime_since_last_sync_);
+    dtime_since_last_sync_ = 0.0;
+  }
+
+ private:
+  const SatParameters local_params_;
+  SharedClasses* shared_;
+  bool started_ = false;
+
+  absl::Mutex mutex_;
+  double dtime_since_last_sync_ ABSL_GUARDED_BY(mutex_) = 0.0;
+};
+
 class FeasibilityPumpSolver : public SubSolver {
  public:
   FeasibilityPumpSolver(const SatParameters& local_parameters,
@@ -1699,6 +1782,8 @@ class LnsSolver : public SubSolver {
       local_params.set_max_deterministic_time(data.deterministic_limit);
       if (neighborhood.emphasis_lp) {
         local_params.set_linearization_level(2);
+        local_params.set_cut_level(0);
+        local_params.set_root_lp_iterations(10000);
         if (lns_fragment.constraints_size() < 50'000) {
           local_params.set_add_lp_constraints_lazily(false);
         }
@@ -2282,6 +2367,15 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
     ++num_interleaved_subsolver_that_do_not_need_solution;
     interleaved_subsolvers.push_back(
         std::make_unique<FeasibilityPumpSolver>(params, shared));
+  }
+  if (shared->root_lp_basis != nullptr) {
+    if (name_filter.Keep("primal_root_lp")) {
+      ++num_interleaved_subsolver_that_do_not_need_solution;
+      interleaved_subsolvers.push_back(std::make_unique<PrimalRootLpSolver>(
+          name_to_params.at("primal_root_lp"), shared));
+    } else {
+      shared->root_lp_basis->NotifyPrimalDone();
+    }
   }
 
   // Add variables shaving if enabled.

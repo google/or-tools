@@ -4407,6 +4407,70 @@ TEST(PresolveContextTest, CanSubstituteEncodedVariableInObjective) {
       /*var=*/0, /*base_value=*/100'000, {0, 1000}));
 }
 
+TEST(PresolveContextTest, ModifyRoutesConstraintAllowsRemovedDimensionVar) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }   # 0: arc 0 -> 1
+    variables { domain: [ 0, 1 ] }   # 1: arc 1 -> 0
+    variables { domain: [ 0, 1 ] }   # 2: self-loop 1 -> 1
+    variables { domain: [ 0, 10 ] }  # 3: dimension var (untracked)
+    variables { domain: [ 0, 10 ] }  # 4: dimension var (later affine-linked)
+    variables { domain: [ 0, 10 ] }  # 5: representative for var 4
+    constraints {
+      routes {
+        tails: [ 0, 1, 1 ]
+        heads: [ 1, 0, 1 ]
+        literals: [ 0, 1, 2 ]
+        dimensions {
+          exprs {
+            vars: [ 3 ]
+            coeffs: [ 1 ]
+          }
+          exprs {
+            vars: [ 4 ]
+            coeffs: [ 1 ]
+          }
+        }
+      }
+    }
+  )pb");
+  PresolveContext context(&model, &working_model, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+
+  // Dimension expressions are not tracked in VarToConstraints, so var 3 can be
+  // marked removed while still referenced by routes.dimensions().
+  ASSERT_TRUE(context.VariableIsNotUsedAnymore(3));
+  context.MarkVariableAsRemoved(3);
+  ASSERT_TRUE(context.VariableWasRemoved(3));
+
+  // Modifying the routes constraint must allow the removed dimension variable.
+  context.ModifyConstraint(0, [](ConstraintProto* ct) {
+    RoutesConstraintProto* routes = ct->mutable_routes();
+    routes->mutable_tails()->RemoveLast();
+    routes->mutable_heads()->RemoveLast();
+    routes->mutable_literals()->RemoveLast();
+  });
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+  EXPECT_TRUE(context.ModelProtoIsCanonical());
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+
+  // Non-representative dimension variables are still rejected until
+  // canonicalized.
+  ASSERT_EQ(context.StoreAffineRelation(4, 5, 2, 1), kOk);
+  ASSERT_EQ(context.GetAffineRelation(4).representative, 5);
+#ifndef NDEBUG
+  EXPECT_DEATH(context.ModifyConstraint(0, [](ConstraintProto*) {}),
+               "Non-representative variable 4");
+#endif
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+  EXPECT_THAT(context.Constraint(0).routes().dimensions(0).exprs(1).vars(),
+              testing::ElementsAre(5));
+  context.ModifyConstraint(0, [](ConstraintProto*) {});
+  ASSERT_EQ(context.CanonicalizeConstraintsLazily(), kOk);
+  EXPECT_TRUE(context.ModelProtoIsCanonical());
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

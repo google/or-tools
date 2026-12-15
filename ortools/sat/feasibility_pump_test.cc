@@ -230,13 +230,15 @@ TEST(FPTest, StopsAtIterZeroFixedPointAndDeduplicatesIncompleteSolutions) {
   AddVariable(1, 1, &model_proto);      // y = 1 (discrete)
   AddVariable(0, 10000, &model_proto);  // x1_cont
   AddVariable(0, 10000, &model_proto);  // x2_cont
+  // 2*y + 2*x1 - 2*x2 == 5 has LP optimum (1, 1.5, 0) but no integer solution
+  // (parity), so continuous completion cannot repair the rounded point.
   auto* lin = model_proto.add_constraints()->mutable_linear();
   lin->add_vars(0);
   lin->add_coeffs(2);
   lin->add_vars(1);
   lin->add_coeffs(2);
   lin->add_vars(2);
-  lin->add_coeffs(-1);
+  lin->add_coeffs(-2);
   lin->add_domain(5);
   lin->add_domain(5);
   model_proto.mutable_objective()->add_vars(1);
@@ -261,7 +263,7 @@ TEST(FPTest, StopsAtIterZeroFixedPointAndDeduplicatesIncompleteSolutions) {
   LinearConstraintBuilder ct(IntegerValue(5), IntegerValue(5));
   ct.AddTerm(y, IntegerValue(2));
   ct.AddTerm(x1, IntegerValue(2));
-  ct.AddTerm(x2, IntegerValue(-1));
+  ct.AddTerm(x2, IntegerValue(-2));
   fp->AddLinearConstraint(ct.Build());
   fp->SetObjectiveCoefficient(x1, IntegerValue(2));
   fp->SetObjectiveCoefficient(x2, IntegerValue(10));
@@ -283,15 +285,15 @@ TEST(FPTest, FailedContinuousCompletionIsPostedToNearFeasiblePool) {
   AddVariable(1, 1, &model_proto);      // y = 1 (discrete)
   AddVariable(0, 10000, &model_proto);  // x1 (continuous)
   AddVariable(0, 10000, &model_proto);  // x2 (continuous)
-  // 2*y + 2*x1 - x2 == 5 -> the LP gives x1 = 1.5, x2 = 0. The completion LP
-  // has the same vertex, and rounding it gives (1, 2, 0) with activity 6.
+  // 2*y + 2*x1 - 2*x2 == 5 -> the LP gives x1 = 1.5, x2 = 0. Rounding gives
+  // (1, 2, 0) with activity 6, and parity prevents any integer repair.
   auto* lin = model_proto.add_constraints()->mutable_linear();
   lin->add_vars(0);
   lin->add_coeffs(2);
   lin->add_vars(1);
   lin->add_coeffs(2);
   lin->add_vars(2);
-  lin->add_coeffs(-1);
+  lin->add_coeffs(-2);
   lin->add_domain(5);
   lin->add_domain(5);
   model_proto.mutable_objective()->add_vars(1);
@@ -316,7 +318,7 @@ TEST(FPTest, FailedContinuousCompletionIsPostedToNearFeasiblePool) {
   LinearConstraintBuilder ct(IntegerValue(5), IntegerValue(5));
   ct.AddTerm(y, IntegerValue(2));
   ct.AddTerm(x1, IntegerValue(2));
-  ct.AddTerm(x2, IntegerValue(-1));
+  ct.AddTerm(x2, IntegerValue(-2));
   fp->AddLinearConstraint(ct.Build());
   fp->SetObjectiveCoefficient(x1, IntegerValue(2));
   fp->SetObjectiveCoefficient(x2, IntegerValue(10));
@@ -516,6 +518,60 @@ TEST(FPTest, ReportsFeasibleRoundedIntegerSolutionDirectly) {
   EXPECT_TRUE(fp->Solve());
   EXPECT_TRUE(fp->IntegerSolutionIsFeasible());
   EXPECT_TRUE(response_manager->HasFeasibleSolution());
+}
+
+TEST(FPTest, ContinuousCompletionRepairsEquality) {
+  Model model;
+  CpModelProto model_proto;
+  AddVariable(1, 1, &model_proto);      // y = 1 (discrete)
+  AddVariable(0, 10000, &model_proto);  // x1 (continuous)
+  AddVariable(0, 10000, &model_proto);  // x2 (continuous)
+  // 2*y + 2*x1 - x2 == 5: LP optimum is (1, 1.5, 0); naive rounding (1, 2, 0)
+  // violates the equality by 1, and rounding repair fixes x2 = 1 -> (1, 2, 1).
+  {
+    auto* lin = model_proto.add_constraints()->mutable_linear();
+    lin->add_vars(0);
+    lin->add_coeffs(2);
+    lin->add_vars(1);
+    lin->add_coeffs(2);
+    lin->add_vars(2);
+    lin->add_coeffs(-1);
+    lin->add_domain(5);
+    lin->add_domain(5);
+  }
+  model_proto.mutable_objective()->add_vars(1);
+  model_proto.mutable_objective()->add_coeffs(2);
+  model_proto.mutable_objective()->add_vars(2);
+  model_proto.mutable_objective()->add_coeffs(10);
+
+  auto* response_manager = model.GetOrCreate<SharedResponseManager>();
+  response_manager->InitializeObjective(model_proto);
+  response_manager->SetSynchronizationMode(/*always_synchronize=*/true);
+  auto* mapping = model.GetOrCreate<CpModelMapping>();
+  LoadVariables(model_proto, /*view_all_booleans_as_integers=*/true, &model);
+  const IntegerVariable y = mapping->Integer(0);
+  const IntegerVariable x1 = mapping->Integer(1);
+  const IntegerVariable x2 = mapping->Integer(2);
+  auto* continuous = model.GetOrCreate<ContinuousVariables>();
+  continuous->MarkContinuous(x1);
+  continuous->MarkContinuous(x2);
+
+  FeasibilityPump* fp = model.Create<FeasibilityPump>();
+  LinearConstraintBuilder ct(IntegerValue(5), IntegerValue(5));
+  ct.AddTerm(y, IntegerValue(2));
+  ct.AddTerm(x1, IntegerValue(2));
+  ct.AddTerm(x2, IntegerValue(-1));
+  fp->AddLinearConstraint(ct.Build());
+  fp->SetObjectiveCoefficient(x1, IntegerValue(2));
+  fp->SetObjectiveCoefficient(x2, IntegerValue(10));
+
+  EXPECT_TRUE(fp->Solve());
+  ASSERT_TRUE(response_manager->HasFeasibleSolution());
+  const CpSolverResponse response = response_manager->GetResponse();
+  ASSERT_EQ(response.solution_size(), 3);
+  EXPECT_EQ(response.solution(0), 1);
+  EXPECT_EQ(response.solution(1), 2);
+  EXPECT_EQ(response.solution(2), 1);
 }
 
 }  // namespace
