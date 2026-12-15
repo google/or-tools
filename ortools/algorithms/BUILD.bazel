@@ -513,6 +513,34 @@ or_cc_library(
 )
 
 or_cc_library(
+    name = "mode_free_rounding_ops",
+    hdrs = ["mode_free_rounding_ops.h"],
+    deps = ["@abseil-cpp//absl/log:check"],
+)
+
+or_cc_test(
+    name = "mode_free_rounding_ops_test",
+    srcs = ["mode_free_rounding_ops_test.cc"],
+    deps = [
+        ":mode_free_rounding_ops",
+        "//ortools/base:gmock_main",
+        "@abseil-cpp//absl/base:core_headers",
+        "@abseil-cpp//absl/log:check",
+    ],
+)
+
+or_cc_binary(
+    name = "mode_free_rounding_ops_benchmark",
+    testonly = True,
+    srcs = ["mode_free_rounding_ops_benchmark.cc"],
+    deps = [
+        ":mode_free_rounding_ops",
+        "@abseil-cpp//absl/base:core_headers",
+        "@google_benchmark//:benchmark_main",
+    ],
+)
+
+or_cc_library(
     name = "float_ordinal_bijection",
     hdrs = ["float_ordinal_bijection.h"],
     deps = ["@abseil-cpp//absl/log:check"],
