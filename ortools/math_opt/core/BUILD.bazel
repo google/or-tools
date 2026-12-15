@@ -401,7 +401,7 @@ or_cc_test(
 )
 
 # A minimal, proto-free representation of LPs, used by binary size sensitive
-# LP solver paths (e.g. labs/lite_glop_solve.h). See
+# LP solver paths. See
 # //third_party/ortools/ortools/math_opt/validators:lp_model_validator for
 # validation.
 or_cc_library(
