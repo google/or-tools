@@ -90,7 +90,7 @@ Here the list of supported solvers:
 *   GLOP
 *   GLPK\*
 *   Gurobi
-*   HiGHS\*
+*   HiGHS
 *   PDLP
 *   SCIP
 *   XPRESS
@@ -99,10 +99,10 @@ Here the list of supported solvers:
 
 ## Dependencies
 
-OR-Tools depends on several mandatory librariess, either as infrastructure or as
-optimization solvers. You can either compile them all at configure time using
-the option `-DBUILD_DEPS=ON` (`OFF` by default) or compile some of them using
-the options below (see [CMake Options](#cmake-options) below).
+Use `-DBUILD_DEPS=ON` to build bundled dependencies, subject to the solver
+options below. `BUILD_DEPS` defaults to `ON` when building the Python, Java or
+.Net wrapper, and to `OFF` otherwise. See [CMake Options](#cmake-options) to
+select individual dependencies.
 
 *   zlib (`BUILD_ZLIB`),
 *   bzip2 (`BUILD_BZip2`),
@@ -117,8 +117,8 @@ the options below (see [CMake Options](#cmake-options) below).
         note: You can disable the support of COIN-OR solvers
         (i.e. Cbc and Clp solver) by using `-DUSE_COINOR=OFF` (`ON` by default).
 *   HIGHS (`BUILD_HIGHS`),<br>
-    note: You must enable the support of HiGHS solver by using `-DUSE_HIGHS=ON`
-    (`OFF` by default).
+    note: You can disable the support of HiGHS solver by using `-DUSE_HIGHS=OFF`
+    (`ON` by default).
 *   SCIP (`BUILD_SCIP`),<br>
     note: You can disable the support of SCIP solver by using `-DUSE_SCIP=OFF`
     (`ON` by default).
@@ -182,7 +182,7 @@ CMake Option                    | Default Value   | Note
 `BUILD_JAVA`                    | OFF             | Build Java wrapper and packages
 `BUILD_PYTHON`                  | OFF             | Build Python wrapper and package
 | |
-`BUILD_FLATZINC`                | ON\*            | Build the flatzinc library
+`BUILD_FLATZINC`                | ON\*            | Build the flatzinc library<br>**Forced** to OFF if targeting Emscripten
 | **Dependencies** |
 `BUILD_DEPS`                    | OFF*            | Default to ON if `BUILD_JAVA=ON` or `BUILD_PYTHON=ON` or `BUILD_DOTNET=ON`
 `BUILD_ZLIB`                    | `BUILD_DEPS`    | Build the zlib dynamic library<br>**Forced** to ON if `BUILD_DEPS=ON`
@@ -193,31 +193,31 @@ CMake Option                    | Default Value   | Note
 `BUILD_Eigen3`                  | `BUILD_DEPS`    | Build the Eigen3 libraries<br>**Forced** to ON if `BUILD_DEPS=ON`
 | Coin-OR |
 `USE_COINOR`                    | ON\*            | Enable Coin-OR support
-`BUILD_CoinUtils`               | `BUILD_DEPS`    | Build the CoinUtils dynamic library<br>**Forced** to ON if `USE_COINOR=ON` **and** `BUILD_DEPS=ON`
-`BUILD_Osi`                     | `BUILD_DEPS`    | Build the Osi dynamic library<br>**Forced** to ON if `USE_COINOR=ON` **and** `BUILD_DEPS=ON`
-`BUILD_Clp`                     | `BUILD_DEPS`    | Build the Clp dynamic library<br>**Forced** to ON if `USE_COINOR=ON` **and** `BUILD_DEPS=ON`
-`BUILD_Cgl`                     | `BUILD_DEPS`    | Build the Cgl dynamic library<br>**Forced** to ON if `USE_COINOR=ON` **and** `BUILD_DEPS=ON`
-`BUILD_Cbc`                     | `BUILD_DEPS`    | Build the Cbc dynamic library<br>**Forced** to ON if `USE_COINOR=ON` **and** `BUILD_DEPS=ON`
+`BUILD_CoinUtils`               | `BUILD_DEPS`    | Build the CoinUtils library<br>**Forced** to ON if `USE_COINOR=ON` **and** `BUILD_DEPS=ON`<br>**Forced** to OFF if `USE_COINOR=OFF`
+`BUILD_Osi`                     | `BUILD_DEPS`    | Build the Osi library<br>**Forced** to ON if `USE_COINOR=ON` **and** `BUILD_DEPS=ON`<br>**Forced** to OFF if `USE_COINOR=OFF`
+`BUILD_Clp`                     | `BUILD_DEPS`    | Build the Clp library<br>**Forced** to ON if `USE_COINOR=ON` **and** `BUILD_DEPS=ON`<br>**Forced** to OFF if `USE_COINOR=OFF`
+`BUILD_Cgl`                     | `BUILD_DEPS`    | Build the Cgl library<br>**Forced** to ON if `USE_COINOR=ON` **and** `BUILD_DEPS=ON`<br>**Forced** to OFF if `USE_COINOR=OFF`
+`BUILD_Cbc`                     | `BUILD_DEPS`    | Build the Cbc library<br>**Forced** to ON if `USE_COINOR=ON` **and** `BUILD_DEPS=ON`<br>**Forced** to OFF if `USE_COINOR=OFF`
 | GLPK |
 `USE_GLPK`                      | OFF\*           | Enable GLPK support
-`BUILD_GLPK`                    | `BUILD_DEPS`    | Build the GLPK dynamic libraries<br>**Forced** to ON if `USE_GLPK=ON` **and** `BUILD_DEPS=ON`
+`BUILD_GLPK`                    | `BUILD_DEPS`    | Build the GLPK dynamic libraries<br>**Forced** to ON if `USE_GLPK=ON` **and** `BUILD_DEPS=ON`<br>**Forced** to OFF if `USE_GLPK=OFF`
 | GUROBI |
 `USE_GUROBI`                    | ON\*            | Enable GUROBI support<br>OFF is still experimental.
 | HiGHS |
 `USE_HIGHS`                     | ON\*            | Enable HIGHS support
-`BUILD_HIGHS`                   | `BUILD_DEPS`    | Build the HiGHS dynamic libraries<br>**Forced** to ON if `USE_HIGHS=ON` **and** `BUILD_DEPS=ON`
+`BUILD_HIGHS`                   | `BUILD_DEPS`    | Build the HiGHS dynamic libraries<br>**Forced** to ON if `USE_HIGHS=ON` **and** `BUILD_DEPS=ON`<br>**Forced** to OFF if `USE_HIGHS=OFF`
 | SCIP |
 `USE_SCIP`                      | ON\*            | Enable SCIP support
-`BUILD_SCIP`                    | `BUILD_DEPS`    | Build the SCIP dynamic libraries<br>**Forced** to ON if `USE_SCIP=ON` **and** `BUILD_DEPS=ON`
+`BUILD_SCIP`                    | `BUILD_DEPS`    | Build the SCIP dynamic libraries<br>**Forced** to ON if `USE_SCIP=ON` **and** `BUILD_DEPS=ON`<br>**Forced** to OFF if `USE_SCIP=OFF`
 | CPLEX
 `USE_CPLEX`                     | OFF             | Enable CPLEX support
 | **Documentation** |
 `BUILD_DOC`                     | OFF\*           | Build all documentations
-`BUILD_CXX_DOC`                 | OFF\*           | Build C++ documentation<br>**Forced** to ON if `BUILD_DOC=ON`
-`BUILD_DOTNET_DOC`              | OFF\*           | Build .Net documentation<br>**Forced** to ON if `BUILD_DOC=ON`
-`BUILD_JAVA_DOC`                | OFF\*           | Build Java documentation<br>**Forced** to ON if `BUILD_DOC=ON`
-`BUILD_PYTHON_DOC`              | OFF\*           | Build Python documentation<br>**Forced** to ON if `BUILD_DOC=ON`
-`INSTALL_DOC`                   | OFF\*           | Install all documentations<br>**Forced** to OFF if `BUILD_DOC=OFF`
+`BUILD_CXX_DOC`                 | ON\*            | Build C++ documentation<br>**Forced** to OFF if `BUILD_DOC=OFF`
+`BUILD_DOTNET_DOC`              | ON\*            | Build .Net documentation<br>**Forced** to OFF if `BUILD_DOTNET=OFF` or `BUILD_DOC=OFF`
+`BUILD_JAVA_DOC`                | ON\*            | Build Java documentation<br>**Forced** to OFF if `BUILD_JAVA=OFF` or `BUILD_DOC=OFF`
+`BUILD_PYTHON_DOC`              | ON\*            | Build Python documentation<br>**Forced** to OFF if `BUILD_PYTHON=OFF` or `BUILD_DOC=OFF`
+`INSTALL_DOC`                   | ON\*            | Install Markdown docs from the SAT, constraint solver and routing directories<br>**Forced** to OFF if `BUILD_DOC=OFF`
 | **Testing** |
 `BUILD_TESTING`                 | ON\*            | Build and add to ctest all test units.
 `BUILD_CXX_TESTING`             | ON\*            | Build all C++ tests<br>**Forced** to OFF if `BUILD_TESTING=OFF`
@@ -225,25 +225,25 @@ CMake Option                    | Default Value   | Note
 `BUILD_JAVA_TESTING`            | ON\*            | Build all Java tests<br>**Forced** to OFF if `BUILD_JAVA=OFF` or `BUILD_TESTING=OFF`
 `BUILD_PYTHON_TESTING`          | ON\*            | Build all Python tests<br>**Forced** to OFF if `BUILD_PYTHON=OFF` or `BUILD_TESTING=OFF`
 | **Samples** |
-`BUILD_SAMPLES`                 | ON\*            | Build all samples<br>Default to ON if `BUILD_DEPS=ON`
-`BUILD_CXX_SAMPLES`             | ON\*            | Build all C++ samples<br>**Forced** to OFF if `BUILD_SAMPLE=OFF`
-`BUILD_DOTNET_SAMPLES`          | ON\*            | Build all .Net samples<br>**Forced** to OFF if `BUILD_DOTNET=OFF` or `BUILD_SAMPLE=OFF`
-`BUILD_JAVA_SAMPLES`            | ON\*            | Build all Java samples<br>**Forced** to OFF if `BUILD_JAVA=OFF` or `BUILD_SAMPLE=OFF`
-`BUILD_PYTHON_SAMPLES`          | ON\*            | Build all Python samples<br>**Forced** to OFF if `BUILD_PYTHON=OFF` or `BUILD_SAMPLE=OFF`
+`BUILD_SAMPLES`                 | ON\*            | Build all samples
+`BUILD_CXX_SAMPLES`             | ON\*            | Build all C++ samples<br>**Forced** to OFF if `BUILD_SAMPLES=OFF`
+`BUILD_DOTNET_SAMPLES`          | ON\*            | Build all .Net samples<br>**Forced** to OFF if `BUILD_DOTNET=OFF` or `BUILD_SAMPLES=OFF`
+`BUILD_JAVA_SAMPLES`            | ON\*            | Build all Java samples<br>**Forced** to OFF if `BUILD_JAVA=OFF` or `BUILD_SAMPLES=OFF`
+`BUILD_PYTHON_SAMPLES`          | ON\*            | Build all Python samples<br>**Forced** to OFF if `BUILD_PYTHON=OFF` or `BUILD_SAMPLES=OFF`
 | **Examples** |
-`BUILD_EXAMPLES`                | ON\*            | Build all examples<br>Default to ON if `BUILD_DEPS=ON`
-`BUILD_CXX_EXAMPLES`            | ON\*            | Build all C++ examples<br>**Forced** to OFF if `BUILD_SAMPLE=OFF`
-`BUILD_DOTNET_EXAMPLES`         | ON\*            | Build all .Net examples<br>**Forced** to OFF if `BUILD_DOTNET=OFF` or `BUILD_SAMPLE=OFF`
-`BUILD_JAVA_EXAMPLES`           | ON\*            | Build all Java examples<br>**Forced** to OFF if `BUILD_JAVA=OFF` or `BUILD_SAMPLE=OFF`
-`BUILD_PYTHON_EXAMPLES`         | ON\*            | Build all Python examples<br>**Forced** to OFF if `BUILD_PYTHON=OFF` or `BUILD_SAMPLE=OFF`
+`BUILD_EXAMPLES`                | ON\*            | Build all examples
+`BUILD_CXX_EXAMPLES`            | ON\*            | Build all C++ examples<br>**Forced** to OFF if `BUILD_EXAMPLES=OFF`
+`BUILD_DOTNET_EXAMPLES`         | ON\*            | Build all .Net examples<br>**Forced** to OFF if `BUILD_DOTNET=OFF` or `BUILD_EXAMPLES=OFF`
+`BUILD_JAVA_EXAMPLES`           | ON\*            | Build all Java examples<br>**Forced** to OFF if `BUILD_JAVA=OFF` or `BUILD_EXAMPLES=OFF`
+`BUILD_PYTHON_EXAMPLES`         | ON\*            | Build all Python examples<br>**Forced** to OFF if `BUILD_PYTHON=OFF` or `BUILD_EXAMPLES=OFF`
 | **.Net** |
 `USE_DOTNET_46`                 | OFF             | Enable .Net Framework 4.6 support<br>Only available if `BUILD_DOTNET=ON`
 `USE_DOTNET_461`                | OFF             | Enable .Net Framework 4.6.1 support<br>Only available if `BUILD_DOTNET=ON`
 `USE_DOTNET_462`                | OFF             | Enable .Net Framework 4.6.2 support<br>Only available if `BUILD_DOTNET=ON`
 `USE_DOTNET_472`                | OFF             | Enable .Net Framework 4.7.2 support<br>Only available if `BUILD_DOTNET=ON`
 `USE_DOTNET_48`                 | OFF             | Enable .Net Framework 4.8 support<br>Only available if `BUILD_DOTNET=ON`
-`USE_DOTNET_STD_21`             | OFF             | Enable .Net Standard 2.1 support<br>Only available if `BUILD_DOTNET=ON` and not targeting arm64 platform
-`USE_DOTNET_CORE_31`            | OFF             | Enable .Net Core 3.1 LTS support<br>Only available if `BUILD_DOTNET=ON` and not targeting arm64 platform
+`USE_DOTNET_STD_21`             | OFF             | Enable .Net Standard 2.1 support<br>Only available if `BUILD_DOTNET=ON`
+`USE_DOTNET_CORE_31`            | OFF             | Enable .Net Core 3.1 LTS support<br>**Forced** to OFF if `APPLE` is true and `CMAKE_SYSTEM_PROCESSOR` starts with `aarch64` or `arm64`<br>Only available if `BUILD_DOTNET=ON`
 `USE_DOTNET_6`                  | OFF             | Enable .Net 6 LTS support<br>Only available if `BUILD_DOTNET=ON`
 `USE_DOTNET_7`                  | OFF             | Enable .Net 7 support<br>Only available if `BUILD_DOTNET=ON`
 `USE_DOTNET_8`                  | ON              | Enable .Net 8 LTS support<br>Only available if `BUILD_DOTNET=ON`
@@ -258,7 +258,7 @@ CMake Option                    | Default Value   | Note
 `BUILD_pybind11_abseil`         | `BUILD_DEPS`    | Static build the pybind11_abseil libraries<br>**Forced** to ON if `BUILD_DEPS=ON`<br>Only available if `BUILD_PYTHON=ON`
 `BUILD_pybind11_protobuf`       | `BUILD_DEPS`    | Static build the pybind11_protobuf libraries<br>**Forced** to ON if `BUILD_DEPS=ON`<br>Only available if `BUILD_PYTHON=ON`
 `GENERATE_PYTHON_STUB`          | ON              | Generate python stub files<br>Only available if `BUILD_PYTHON=ON`
-`BUILD_VENV`                    | `BUILD_TESTING` | Create python venv in `BINARY_DIR/python/venv`<br>**Forced** to ON if `BUILD_TESTING=ON`<br>Only available if `BUILD_PYTHON=ON`
+`BUILD_VENV`                    | `BUILD_PYTHON_TESTING` | Create python venv in `BINARY_DIR/python/venv`<br>**Forced** to ON if `BUILD_PYTHON_TESTING=ON`<br>Only available if `BUILD_PYTHON=ON`
 `VENV_USE_SYSTEM_SITE_PACKAGES` | OFF             | Python venv can use system site package (e.g. `py3-numpy` on Alpine)<br>Only available if `BUILD_PYTHON=ON` and `BUILD_VENV=ON`
 `FETCH_PYTHON_DEPS`             | `BUILD_DEPS`    | Fetch python modules needed to build ortools package<br>Only available if `BUILD_PYTHON=ON`
 | |
