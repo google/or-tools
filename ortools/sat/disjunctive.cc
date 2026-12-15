@@ -1817,30 +1817,29 @@ bool DisjunctiveEdgeFinding::Propagate() {
 bool DisjunctiveEdgeFinding::PropagateSubwindow(
     IntegerValue window_end_min, absl::Span<const TaskTime> window,
     FixedCapacityVector<TaskTime>& task_by_increasing_end_max) {
-  // Only present tasks with end-max below window_end_min can trigger
-  // propagation or overload. The others start gray but can still be pushed.
-  // TODO(user): Initialize the tree in bulk instead of updating each leaf.
+  // The sweep only queries the tree once all leaves are in place.
+  // Populate the deadline list and the leaves in the same pass.
   const int window_size = static_cast<int>(window.size());
   task_by_increasing_end_max.clear();
   event_size_.clear();
-  theta_tree_.Reset(window_size);
-  for (int event = 0; event < window_size; ++event) {
+  using Builder = internal_scheduling::ThetaLambdaTreeBuilder<IntegerValue>;
+  Builder::Build(&theta_tree_, window_size, [&](int event) {
     const auto [task, shifted_start] = window[static_cast<std::size_t>(event)];
     const auto index = static_cast<std::size_t>(task);
     DCHECK(!helper_->IsAbsent(task));
     const IntegerValue size = helper_->SizeMin(task);
     event_size_.push_back(size);
+
+    // Gray tasks can be pushed, but start outside the non-gray envelope.
     const IntegerValue end_max = helper_->EndMax(task);
-    if (end_max < window_end_min && helper_->IsPresent(task)) {
-      is_gray_[index] = false;
+    const bool gray = end_max >= window_end_min || !helper_->IsPresent(task);
+    is_gray_[index] = gray;
+    if (!gray) {
       task_by_increasing_end_max.push_back({task, end_max});
       non_gray_task_to_event_[index] = event;
-      theta_tree_.AddOrUpdateEvent(event, shifted_start, size, size);
-    } else {
-      is_gray_[index] = true;
-      theta_tree_.AddOrUpdateOptionalEvent(event, shifted_start, size);
     }
-  }
+    return Builder::Event{shifted_start, size, gray};
+  });
   DCHECK_GE(task_by_increasing_end_max.size(), 2);
   std::sort(task_by_increasing_end_max.begin(),
             task_by_increasing_end_max.end());
