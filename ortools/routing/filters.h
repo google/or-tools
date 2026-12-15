@@ -26,7 +26,6 @@
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "ortools/base/types.h"
-#include "ortools/constraint_solver/assignment.h"
 #include "ortools/constraint_solver/constraint_solver.h"
 #include "ortools/constraint_solver/local_search.h"
 #include "ortools/routing/filter_committables.h"
@@ -35,7 +34,6 @@
 #include "ortools/routing/path_state.h"
 #include "ortools/routing/routing.h"
 #include "ortools/routing/types.h"
-#include "ortools/util/bitset.h"
 #include "ortools/util/range_minimum_query.h"
 
 namespace operations_research::routing {
@@ -623,74 +621,6 @@ void AppendDimensionCumulFilters(
     const PathState* path_state, const std::vector<Dimension*>& dimensions,
     const RoutingSearchParameters& parameters, bool filter_objective_cost,
     std::vector<LocalSearchFilterManager::FilterEvent>* filters);
-
-/// Generic path-based filter class.
-
-class BasePathFilter : public IntVarLocalSearchFilter {
- public:
-  BasePathFilter(const std::vector<IntVar*>& nexts, int next_domain_size,
-                 const PathsMetadata& paths_metadata);
-  ~BasePathFilter() override = default;
-  bool Accept(const Assignment* delta, const Assignment* deltadelta,
-              int64_t objective_min, int64_t objective_max) override;
-  void OnSynchronize(const Assignment* delta) override;
-
- protected:
-  static const int64_t kUnassigned;
-
-  int64_t GetNext(int64_t node) const {
-    return (new_nexts_[node] == kUnassigned)
-               ? (IsVarSynced(node) ? Value(node) : kUnassigned)
-               : new_nexts_[node];
-  }
-  bool HasAnySyncedPath() const {
-    for (int64_t start : paths_metadata_.Starts()) {
-      if (IsVarSynced(start)) return true;
-    }
-    return false;
-  }
-  int NumPaths() const { return paths_metadata_.NumPaths(); }
-  int64_t Start(int i) const { return paths_metadata_.Start(i); }
-  int64_t End(int i) const { return paths_metadata_.End(i); }
-  int GetPath(int64_t node) const { return paths_metadata_.GetPath(node); }
-  int Rank(int64_t node) const { return ranks_[node]; }
-  const std::vector<int64_t>& GetTouchedPathStarts() const {
-    return touched_paths_.PositionsSetAtLeastOnce();
-  }
-  bool PathStartTouched(int64_t start) const { return touched_paths_[start]; }
-  const std::vector<int64_t>& GetNewSynchronizedUnperformedNodes() const {
-    return new_synchronized_unperformed_nodes_.PositionsSetAtLeastOnce();
-  }
-
-  bool lns_detected() const { return lns_detected_; }
-
- private:
-  virtual void OnBeforeSynchronizePaths(bool) {}
-  virtual void OnAfterSynchronizePaths() {}
-  virtual void OnSynchronizePathFromStart(int64_t) {}
-  virtual bool InitializeAcceptPath() { return true; }
-  virtual bool AcceptPath(int64_t path_start, int64_t chain_start,
-                          int64_t chain_end) = 0;
-  virtual bool FinalizeAcceptPath(int64_t, int64_t) { return true; }
-  /// Detects path starts, used to track which node belongs to which path.
-  void ComputePathStarts(std::vector<int64_t>* path_starts,
-                         std::vector<int>* index_to_path);
-  bool HavePathsChanged();
-  void SynchronizeFullAssignment();
-  void UpdateAllRanks();
-  void UpdatePathRanksFromStart(int start);
-
-  const PathsMetadata& paths_metadata_;
-  std::vector<int64_t> node_path_starts_;
-  SparseBitset<int64_t> new_synchronized_unperformed_nodes_;
-  std::vector<int64_t> new_nexts_;
-  std::vector<int> delta_touched_;
-  SparseBitset<> touched_paths_;
-  std::vector<std::pair<int64_t, int64_t>> touched_path_chain_start_ends_;
-  std::vector<int> ranks_;
-
-  bool lns_detected_;
-};
 
 }  // namespace operations_research::routing
 
