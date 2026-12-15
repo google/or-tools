@@ -285,6 +285,42 @@ TEST(DisjunctiveEdgeFindingTest, ShiftedStartBeyondEnvelope) {
   EXPECT_EQ(model.GetOrCreate<IntegerTrail>()->LowerBound(start), 6);
 }
 
+TEST(DisjunctiveEdgeFindingTest, OptionalTasksActivateTwoWindows) {
+  Model model;
+  auto* intervals = model.GetOrCreate<IntervalsRepository>();
+  auto* solver = model.GetOrCreate<SatSolver>();
+  const Literal present(model.Add(NewBooleanVariable()), true);
+  const IntervalVariable first = model.Add(NewInterval(2, 12, 2));
+  const IntervalVariable second = model.Add(NewInterval(22, 32, 2));
+  const std::vector<IntervalVariable> tasks = {
+      model.Add(NewInterval(0, 7, 3)),
+      model.Add(NewOptionalInterval(1, 7, 3, present)),
+      first,
+      model.Add(NewInterval(20, 27, 3)),
+      model.Add(NewOptionalInterval(21, 27, 3, present)),
+      second};
+  auto* helper = intervals->GetOrCreateHelper({}, tasks);
+  auto* trail = model.GetOrCreate<IntegerTrail>();
+  DisjunctiveEdgeFinding edge_finding(/*time_direction=*/true, helper, &model);
+  ASSERT_TRUE(solver->Propagate());
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_EQ(trail->LowerBound(intervals->Start(first)), 2);
+  EXPECT_EQ(trail->LowerBound(intervals->Start(second)), 22);
+
+  // Both windows now have two present tasks with the same deadline.
+  // The second sweep must not see any events left over from the first.
+  ASSERT_TRUE(solver->EnqueueDecisionIfNotConflicting(present));
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_EQ(trail->LowerBound(intervals->Start(first)), 6);
+  EXPECT_EQ(trail->LowerBound(intervals->Start(second)), 26);
+
+  solver->Backtrack(0);
+  ASSERT_TRUE(solver->EnqueueDecisionIfNotConflicting(present.Negated()));
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_EQ(trail->LowerBound(intervals->Start(first)), 2);
+  EXPECT_EQ(trail->LowerBound(intervals->Start(second)), 22);
+}
+
 // 0123456789012345678901234567890123456789
 // (-----------              )
 //  (                ----------)
