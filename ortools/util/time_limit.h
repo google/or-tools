@@ -295,6 +295,13 @@ class OR_DLL TimeLimit {
   }
 
   /**
+   * Returns the current secondary external Boolean limit.
+   */
+  std::atomic<bool>* SecondaryExternalBooleanAsLimit() const {
+    return secondary_external_boolean_as_limit_;
+  }
+
+  /**
    * Sets new time limits. Note that this does not reset the running max nor
    * any registered external Boolean.
    */
