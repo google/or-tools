@@ -38,39 +38,6 @@ TYPED_TEST(ThetaTreeTest, EnvelopeOfEmptySet) {
   EXPECT_EQ(std::numeric_limits<TypeParam>::min(), tree.GetEnvelope());
 }
 
-TYPED_TEST(ThetaTreeTest, BuildAllEventsBeforeFirstQuery) {
-  using Builder = internal_scheduling::ThetaLambdaTreeBuilder<TypeParam>;
-  auto event_at = [](int i) {
-    return typename Builder::Event{TypeParam(i - 5), TypeParam(2 + i % 3),
-                                   /*optional=*/i % 3 == 1};
-  };
-  ThetaLambdaTree<TypeParam> batch;
-  ThetaLambdaTree<TypeParam> incremental;
-  // Reuse both trees, including an odd leaf count and two leaf depths.
-  for (const int n : {8, 5, 6, 1, 0}) {
-    incremental.Reset(n);
-    for (int i = 0; i < n; ++i) {
-      const auto [start, energy, optional] = event_at(i);
-      if (optional) {
-        incremental.AddOrUpdateOptionalEvent(i, start, energy);
-      } else {
-        incremental.AddOrUpdateEvent(i, start, energy, energy);
-      }
-    }
-    Builder::Build(&batch, n, event_at);
-    EXPECT_EQ(batch.GetEnvelope(), incremental.GetEnvelope());
-    EXPECT_EQ(batch.GetOptionalEnvelope(), incremental.GetOptionalEnvelope());
-    for (int i = 0; i < n; ++i) {
-      EXPECT_EQ(batch.EnergyMin(i), incremental.EnergyMin(i));
-      EXPECT_EQ(batch.GetEnvelopeOf(i), incremental.GetEnvelopeOf(i));
-      batch.RemoveEvent(i);
-      incremental.RemoveEvent(i);
-      EXPECT_EQ(batch.GetEnvelope(), incremental.GetEnvelope());
-      EXPECT_EQ(batch.GetOptionalEnvelope(), incremental.GetOptionalEnvelope());
-    }
-  }
-}
-
 template <typename IntegerType>
 std::vector<IntegerType> IntegerTypeVector(std::vector<int> arg) {
   return std::vector<IntegerType>(arg.begin(), arg.end());

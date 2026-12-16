@@ -233,6 +233,27 @@ TEST(DisjunctiveConstraintTest, EdgeFindingFromVilimPhd) {
 }
 
 // Run only edge finding so that other propagators cannot mask missed pushes.
+TEST(DisjunctiveEdgeFindingTest, CertifiedWindowSkipsMaterialization) {
+  Model model;
+  auto* intervals = model.GetOrCreate<IntervalsRepository>();
+  // The window ends at 8, so both tasks due at 7 are non-gray. Each
+  // gray task alone fits exactly in the remaining unit of slack.
+  const IntervalVariable gray = model.Add(NewInterval(2, 12, 1));
+  const std::vector<IntervalVariable> tasks = {
+      model.Add(NewInterval(0, 7, 3)), model.Add(NewInterval(1, 7, 3)), gray,
+      model.Add(NewInterval(3, 12, 1))};
+  auto* helper = intervals->GetOrCreateHelper({}, tasks);
+  ASSERT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
+  DisjunctiveEdgeFinding edge_finding(/*time_direction=*/true, helper, &model);
+  // Unchanged bounds alone would also pass with the certificate disabled.
+  // The fallback always fills this scratch vector before building the tree.
+  const auto& window = helper->GetScratchTaskTimeVector1();
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_TRUE(window.empty());
+  EXPECT_EQ(
+      model.GetOrCreate<IntegerTrail>()->LowerBound(intervals->Start(gray)), 2);
+}
+
 TEST(DisjunctiveEdgeFindingTest, GrayBeforeLastNonGray) {
   Model model;
   auto* intervals = model.GetOrCreate<IntervalsRepository>();

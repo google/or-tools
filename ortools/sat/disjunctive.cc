@@ -1691,9 +1691,12 @@ bool CanSkipEdgeFinding(absl::Span<const CachedTaskBounds> window,
   // is at least max(end_max[i], smallest earlier non-gray end-max), since
   // we stop before there is only one non-gray task left.
   //
-  // Compute two envelopes of each prefix: without and with at most one
-  // initially gray task. The latter covers all possible overloads and any
-  // gray task at or before i, even one that only turns gray during the sweep.
+  // end_min includes ALL initially non-gray tasks through i, even those
+  // later removed or turned gray. It therefore upper-bounds the current
+  // non-gray envelope. optional_end_min also allows at most one initially
+  // gray task, so it bounds the envelope with any one gray task through i.
+  // Comparing this upper bound to the deadline lower bound is conservative:
+  // a failed check requires a sweep, not necessarily a push or conflict.
   IntegerValue end_min = kMinIntegerValue;
   IntegerValue optional_end_min = kMinIntegerValue;
   IntegerValue earliest_deadline = kMaxIntegerValue;
@@ -1758,9 +1761,11 @@ bool DisjunctiveEdgeFinding::Propagate() {
     // more than detectable precedences. Count equal deadlines separately.
     if (window_size < 3 || second_earliest >= window_end) return true;
     const auto candidates = tasks.subspan(window_begin, end - window_begin);
-    // Keep charging the same number of non-absent tasks on both paths.
-    DeterministicTimer<{.scale = 7.3e-08}> timer(time_limit_, window_size);
-    if (CanSkipEdgeFinding(candidates, *helper_, window_end)) return true;
+    if (CanSkipEdgeFinding(candidates, *helper_, window_end)) {
+      // Charge the same deterministic time as the skipped tree setup.
+      DeterministicTimer<{.scale = 7.3e-08}> timer(time_limit_, window_size);
+      return true;
+    }
 
     if (window == nullptr) {
       window = &helper_->GetScratchTaskTimeVector1();
@@ -1817,32 +1822,63 @@ bool DisjunctiveEdgeFinding::Propagate() {
 bool DisjunctiveEdgeFinding::PropagateSubwindow(
     IntegerValue window_end_min, absl::Span<const TaskTime> window,
     FixedCapacityVector<TaskTime>& task_by_increasing_end_max) {
-  // The sweep only queries the tree once all leaves are in place.
-  // Populate the deadline list and the leaves in the same pass.
-  const int window_size = static_cast<int>(window.size());
+  // Cache the task end-max and abort early if possible.
   task_by_increasing_end_max.clear();
-  event_size_.clear();
-  using Builder = internal_scheduling::ThetaLambdaTreeBuilder<IntegerValue>;
-  Builder::Build(&theta_tree_, window_size, [&](int event) {
-    const auto [task, shifted_start] = window[static_cast<std::size_t>(event)];
-    const auto index = static_cast<std::size_t>(task);
+  for (const auto task_time : window) {
+    const int task = task_time.task_index;
     DCHECK(!helper_->IsAbsent(task));
-    const IntegerValue size = helper_->SizeMin(task);
-    event_size_.push_back(size);
 
-    // Gray tasks can be pushed, but start outside the non-gray envelope.
+    // We already mark all the non-present tasks as gray.
+    //
+    // Same for tasks with an end-max that is too large: Tasks that are not
+    // present can never trigger propagation or an overload checking failure.
+    // theta_tree_.GetOptionalEnvelope() is always <= window_end, so tasks whose
+    // end_max is >= window_end can never trigger propagation or failure either.
+    // Thus, those tasks can be marked as gray, which removes their contribution
+    // to theta right away.
     const IntegerValue end_max = helper_->EndMax(task);
-    const bool gray = end_max >= window_end_min || !helper_->IsPresent(task);
-    is_gray_[index] = gray;
-    if (!gray) {
+    if (helper_->IsPresent(task) && end_max < window_end_min) {
+      is_gray_[task] = false;
       task_by_increasing_end_max.push_back({task, end_max});
-      non_gray_task_to_event_[index] = event;
+    } else {
+      is_gray_[task] = true;
     }
-    return Builder::Event{shifted_start, size, gray};
-  });
-  DCHECK_GE(task_by_increasing_end_max.size(), 2);
+  }
+
+  // If we have just 1 non-gray task, then this propagator does not propagate
+  // more than the detectable precedences, so we abort early.
+  if (task_by_increasing_end_max.size() < 2) return true;
   std::sort(task_by_increasing_end_max.begin(),
             task_by_increasing_end_max.end());
+
+  // Set up theta tree.
+  //
+  // Some tasks in the theta tree will be considered "gray".
+  // When computing the end-min of the sorted tasks, we will compute it for:
+  // - All the non-gray tasks
+  // - All the non-gray tasks + at most one gray task.
+  //
+  // TODO(user): it should be faster to initialize it all at once rather
+  // than calling AddOrUpdate() n times.
+  const int window_size = window.size();
+  {
+    DeterministicTimer<{.scale = 7.3e-08}> timer(time_limit_, window_size);
+    event_size_.clear();
+    theta_tree_.Reset(window_size);
+    for (int event = 0; event < window_size; ++event) {
+      const TaskTime task_time = window[event];
+      const int task = task_time.task_index;
+      const IntegerValue energy_min = helper_->SizeMin(task);
+      event_size_.push_back(energy_min);
+      if (is_gray_[task]) {
+        theta_tree_.AddOrUpdateOptionalEvent(event, task_time.time, energy_min);
+      } else {
+        non_gray_task_to_event_[task] = event;
+        theta_tree_.AddOrUpdateEvent(event, task_time.time, energy_min,
+                                     energy_min);
+      }
+    }
+  }
 
   // At each iteration we either transform a non-gray task into a gray one or
   // remove a gray task, so this loop is linear in complexity.
