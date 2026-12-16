@@ -142,6 +142,7 @@ or_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":reversible_engine",
+        ":utilities",
         "//ortools/util:bitset",
         "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/strings",
@@ -155,6 +156,7 @@ or_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//ortools/base:types",
+        "//ortools/util:bitset",
         "@abseil-cpp//absl/log:check",
     ],
 )
@@ -1117,6 +1119,18 @@ or_cc_test(
         ":core",
         ":reversible_data",
         "//ortools/base:gmock_main",
+    ],
+)
+
+or_cc_test(
+    name = "utilities_test",
+    size = "small",
+    srcs = ["utilities_test.cc"],
+    deps = [
+        ":utilities",
+        "//ortools/base:gmock_main",
+        "//ortools/util:bitset",
+        "@abseil-cpp//absl/random",
     ],
 )
 

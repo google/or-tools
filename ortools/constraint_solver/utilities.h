@@ -175,6 +175,25 @@ void ForAll(const std::vector<T*>& objects, MethodPointer method,
   }
 }
 
+// ----- Bitset range operations -----
+
+// Returns the number of bits set in `bitset` in the inclusive range
+// `[start, end]`.
+uint64_t BitCountRange64(const uint64_t* bitset, uint64_t start, uint64_t end);
+
+// Returns the position of the first bit set in `bitset` in the inclusive range
+// `[start, end]`, or -1 if none is set.
+int64_t LeastSignificantBitPosition64(const uint64_t* bitset, uint64_t start,
+                                      uint64_t end);
+
+// Unsafe versions returning the first (respectively last) bit set in `bitset`
+// in the inclusive range `[start, end]`, assuming `end` (respectively `start`)
+// is set.
+int64_t UnsafeLeastSignificantBitPosition64(const uint64_t* bitset,
+                                            uint64_t start, uint64_t end);
+int64_t UnsafeMostSignificantBitPosition64(const uint64_t* bitset,
+                                           uint64_t start, uint64_t end);
+
 }  // namespace operations_research
 
 #endif  // ORTOOLS_CONSTRAINT_SOLVER_UTILITIES_H_

@@ -19,6 +19,7 @@
 
 #include "absl/log/check.h"
 #include "ortools/constraint_solver/reversible_engine.h"
+#include "ortools/constraint_solver/utilities.h"
 #include "ortools/util/bitset.h"
 
 namespace operations_research {
