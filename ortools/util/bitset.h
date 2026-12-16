@@ -251,28 +251,6 @@ inline void ClearBit64(uint64_t* const bitset, uint64_t pos) {
   bitset[BitOffset64(pos)] &= ~OneBit64(BitPos64(pos));
 }
 
-// Returns the number of bits set in bitset between positions start and end.
-uint64_t BitCountRange64(const uint64_t* bitset, uint64_t start, uint64_t end);
-
-// Returns true if no bits are set in bitset between start and end.
-bool IsEmptyRange64(const uint64_t* bitset, uint64_t start, uint64_t end);
-
-// Returns the first bit set in bitset between start and max_bit.
-int64_t LeastSignificantBitPosition64(const uint64_t* bitset, uint64_t start,
-                                      uint64_t end);
-
-// Returns the last bit set in bitset between min_bit and start.
-int64_t MostSignificantBitPosition64(const uint64_t* bitset, uint64_t start,
-                                     uint64_t end);
-
-// Unsafe versions of the functions above where respectively end and start
-// are supposed to be set.
-int64_t UnsafeLeastSignificantBitPosition64(const uint64_t* bitset,
-                                            uint64_t start, uint64_t end);
-
-int64_t UnsafeMostSignificantBitPosition64(const uint64_t* bitset,
-                                           uint64_t start, uint64_t end);
-
 // A dynamically sized bitset indexed by `IndexType` (an integral or strong
 // index type) and providing an efficient way to iterate over the true
 // positions. It is tuned for maximum speed, bound checking is performed though

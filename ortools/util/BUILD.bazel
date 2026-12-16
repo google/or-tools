@@ -81,7 +81,6 @@ or_cc_library(
 
 or_cc_library(
     name = "bitset",
-    srcs = ["bitset.cc"],
     hdrs = ["bitset.h"],
     deps = [
         "@abseil-cpp//absl/algorithm:container",

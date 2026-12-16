@@ -13,10 +13,29 @@
 
 #include "ortools/constraint_solver/utilities.h"
 
+#include <bit>
 #include <cstdint>
 #include <vector>
 
+#include "absl/log/check.h"
+#include "ortools/util/bitset.h"
+
 namespace operations_research {
+namespace {
+
+// Clears bits strictly below `start % 64` in `bucket` (keeps [start % 64, 63]).
+uint64_t ClearBitsBefore(uint64_t bucket, uint64_t start) {
+  const int shift = BitPos64(start);
+  return (bucket >> shift) << shift;
+}
+
+// Clears bits strictly above `end % 64` in `bucket` (keeps [0, end % 64]).
+uint64_t ClearBitsAfter(uint64_t bucket, uint64_t end) {
+  const int shift = 63 - BitPos64(end);
+  return (bucket << shift) >> shift;
+}
+
+}  // namespace
 
 // ----- Vector manipulations -----
 
@@ -27,4 +46,62 @@ std::vector<int64_t> ToInt64Vector(const std::vector<int>& input) {
   }
   return result;
 }
+
+// ----- Bitset range operations -----
+
+uint64_t BitCountRange64(const uint64_t* const bits, uint64_t start,
+                         uint64_t end) {
+  DCHECK_LE(start, end);
+  uint64_t offset = BitOffset64(start);
+  const uint64_t offset_end = BitOffset64(end);
+  uint64_t bucket = ClearBitsBefore(bits[offset], start);
+  uint64_t bit_count = 0;
+  while (offset < offset_end) {
+    bit_count += std::popcount(bucket);
+    bucket = bits[++offset];
+  }
+  bucket = ClearBitsAfter(bucket, end);
+  return bit_count + std::popcount(bucket);
+}
+
+int64_t LeastSignificantBitPosition64(const uint64_t* const bits,
+                                      uint64_t start, uint64_t end) {
+  DCHECK_LE(start, end);
+  uint64_t offset = BitOffset64(start);
+  const uint64_t offset_end = BitOffset64(end);
+  uint64_t bucket = ClearBitsBefore(bits[offset], start);
+  while (bucket == 0 && offset < offset_end) {
+    bucket = bits[++offset];
+  }
+  if (offset == offset_end) {
+    bucket = ClearBitsAfter(bucket, end);
+  }
+  if (bucket == 0) return -1;
+  return BitShift64(offset) + LeastSignificantBitPosition64(bucket);
+}
+
+int64_t UnsafeLeastSignificantBitPosition64(const uint64_t* const bits,
+                                            uint64_t start, uint64_t end) {
+  DCHECK_LE(start, end);
+  DCHECK(IsBitSet64(bits, end));
+  uint64_t offset = BitOffset64(start);
+  uint64_t bucket = ClearBitsBefore(bits[offset], start);
+  while (bucket == 0) {
+    bucket = bits[++offset];
+  }
+  return BitShift64(offset) + LeastSignificantBitPosition64(bucket);
+}
+
+int64_t UnsafeMostSignificantBitPosition64(const uint64_t* const bits,
+                                           uint64_t start, uint64_t end) {
+  DCHECK_LE(start, end);
+  DCHECK(IsBitSet64(bits, start));
+  uint64_t offset = BitOffset64(end);
+  uint64_t bucket = ClearBitsAfter(bits[offset], end);
+  while (bucket == 0) {
+    bucket = bits[--offset];
+  }
+  return BitShift64(offset) + MostSignificantBitPosition64(bucket);
+}
+
 }  // namespace operations_research
