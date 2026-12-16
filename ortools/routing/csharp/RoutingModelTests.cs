@@ -13,6 +13,7 @@
 
 using System;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Xunit;
 using Google.OrTools.ConstraintSolver;
 using Google.OrTools.Routing;
@@ -1488,6 +1489,409 @@ namespace Google.OrTools.Tests {
       Assert.NotNull(compactedChecked);
       Assert.True(model.IsVehicleUsed(compactedChecked, 0));
       Assert.False(model.IsVehicleUsed(compactedChecked, 1));
+    }
+
+    [Fact]
+    public void TestCheckIfAssignmentIsFeasibleAndAreRoutesInterdependentValidation() {
+      IndexManager manager = new IndexManager(5, 1, 0);
+      Model model = new Model(manager);
+      int cost = model.RegisterTransitCallback(CreateManhattanCostCallback(manager));
+      model.SetArcCostEvaluatorOfAllVehicles(cost);
+      Assert.True(model.AddDimension(cost, 100, 100, true, "time"));
+
+      RoutingSearchParameters parameters = RoutingGlobals.DefaultRoutingSearchParameters();
+      Assignment modelAssignment = new Assignment(model.solver());
+
+      Assert.Throws<InvalidOperationException>(() => model.AreRoutesInterdependent(parameters));
+      Assert.Throws<InvalidOperationException>(
+          () => model.CheckIfAssignmentIsFeasible(modelAssignment, false));
+      Assert.Throws<ArgumentNullException>(() => model.CheckIfAssignmentIsFeasible(null, false));
+
+      model.CloseModelWithParameters(parameters);
+      Assert.False(model.AreRoutesInterdependent(parameters));
+      Assert.Throws<ArgumentNullException>(() => model.CheckIfAssignmentIsFeasible(null, false));
+
+      IndexManager otherManager = new IndexManager(5, 1, 0);
+      Model otherModel = new Model(otherManager);
+      Assignment otherAssignment = new Assignment(otherModel.solver());
+      Assert.Throws<ArgumentException>(
+          () => model.CheckIfAssignmentIsFeasible(otherAssignment, false));
+
+      Assignment solution = model.SolveWithParameters(parameters);
+      Assert.NotNull(solution);
+      Assert.True(model.CheckIfAssignmentIsFeasible(solution, false));
+    }
+
+    [Fact]
+    public void TestVisitTypeValidation() {
+      IndexManager manager = new IndexManager(5, 2, 0);
+      Model model = new Model(manager);
+      int cost = model.RegisterTransitCallback((long from, long to) => 1);
+      model.SetArcCostEvaluatorOfAllVehicles(cost);
+
+      int numIndices = (int)model.Size() + model.vehicles();
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.GetVisitType(-1));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.GetVisitType(numIndices));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.GetVisitTypePolicy(-1));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.GetVisitTypePolicy(numIndices));
+
+      Assert.Equal(-1, model.GetVisitType(1));
+      Assert.Equal(-1, model.GetVisitType(model.End(0)));
+
+      model.SetVisitType(1, 0, Model.TYPE_ADDED_TO_VEHICLE);
+      model.SetVisitType(2, 1, Model.ADDED_TYPE_REMOVED_FROM_VEHICLE);
+      Assert.Equal(0, model.GetVisitType(1));
+      Assert.Equal(1, model.GetVisitType(2));
+      Assert.Equal(Model.TYPE_ADDED_TO_VEHICLE, model.GetVisitTypePolicy(1));
+      Assert.Equal(Model.ADDED_TYPE_REMOVED_FROM_VEHICLE, model.GetVisitTypePolicy(2));
+
+      // Getters require the model to be closed.
+      Assert.Throws<InvalidOperationException>(() => model.GetHardTypeIncompatibilitiesOfType(0));
+      Assert.Throws<InvalidOperationException>(() =>
+                                                   model.GetTemporalTypeIncompatibilitiesOfType(0));
+      Assert.Throws<InvalidOperationException>(
+          () => model.GetSameVehicleRequiredTypeAlternativesOfType(0));
+      Assert.Throws<InvalidOperationException>(
+          () => model.GetRequiredTypeAlternativesWhenAddingType(0));
+      Assert.Throws<InvalidOperationException>(
+          () => model.GetRequiredTypeAlternativesWhenRemovingType(0));
+
+      // Mutators validate type indices against [0, GetNumberOfVisitTypes()).
+      int numTypes = model.GetNumberOfVisitTypes();
+      Assert.Equal(2, numTypes);
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.AddHardTypeIncompatibility(-1, 0));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.AddHardTypeIncompatibility(0, -1));
+      Assert.Throws<ArgumentOutOfRangeException>(() =>
+                                                     model.AddHardTypeIncompatibility(numTypes, 0));
+      Assert.Throws<ArgumentOutOfRangeException>(() =>
+                                                     model.AddHardTypeIncompatibility(0, numTypes));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.AddTemporalTypeIncompatibility(-1, 0));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.AddTemporalTypeIncompatibility(0, -1));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddTemporalTypeIncompatibility(numTypes, 0));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddTemporalTypeIncompatibility(0, numTypes));
+
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddSameVehicleRequiredTypeAlternatives(-1, new int[] { 0 }));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddSameVehicleRequiredTypeAlternatives(numTypes, new int[] { 0 }));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddSameVehicleRequiredTypeAlternatives(0, new int[] { -1 }));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddSameVehicleRequiredTypeAlternatives(0, new int[] { numTypes }));
+
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddRequiredTypeAlternativesWhenAddingType(-1, new int[] { 0 }));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddRequiredTypeAlternativesWhenAddingType(numTypes, new int[] { 0 }));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddRequiredTypeAlternativesWhenAddingType(0, new int[] { -1 }));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddRequiredTypeAlternativesWhenAddingType(0, new int[] { numTypes }));
+
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddRequiredTypeAlternativesWhenRemovingType(-1, new int[] { 0 }));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddRequiredTypeAlternativesWhenRemovingType(numTypes, new int[] { 0 }));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddRequiredTypeAlternativesWhenRemovingType(0, new int[] { -1 }));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddRequiredTypeAlternativesWhenRemovingType(0, new int[] { numTypes }));
+
+      // Valid mutations before closing.
+      model.AddHardTypeIncompatibility(0, 1);
+      model.AddTemporalTypeIncompatibility(0, 1);
+      model.AddSameVehicleRequiredTypeAlternatives(1, new int[] { 0 });
+      model.AddRequiredTypeAlternativesWhenAddingType(1, new int[] { 0 });
+      model.AddRequiredTypeAlternativesWhenRemovingType(1, new int[] { 0 });
+
+      model.CloseModel();
+
+      // Mutators reject calls after closing.
+      Assert.Throws<InvalidOperationException>(() => model.AddHardTypeIncompatibility(0, 1));
+      Assert.Throws<InvalidOperationException>(() => model.AddTemporalTypeIncompatibility(0, 1));
+      Assert.Throws<InvalidOperationException>(
+          () => model.AddSameVehicleRequiredTypeAlternatives(1, new int[] { 0 }));
+      Assert.Throws<InvalidOperationException>(
+          () => model.AddRequiredTypeAlternativesWhenAddingType(1, new int[] { 0 }));
+      Assert.Throws<InvalidOperationException>(
+          () => model.AddRequiredTypeAlternativesWhenRemovingType(1, new int[] { 0 }));
+
+      // Closed getters validate type index bounds.
+      Assert.Throws<ArgumentOutOfRangeException>(() =>
+                                                     model.GetHardTypeIncompatibilitiesOfType(-1));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.GetHardTypeIncompatibilitiesOfType(numTypes));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.GetTemporalTypeIncompatibilitiesOfType(-1));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.GetTemporalTypeIncompatibilitiesOfType(numTypes));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.GetSameVehicleRequiredTypeAlternativesOfType(-1));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.GetSameVehicleRequiredTypeAlternativesOfType(numTypes));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.GetRequiredTypeAlternativesWhenAddingType(-1));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.GetRequiredTypeAlternativesWhenAddingType(numTypes));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.GetRequiredTypeAlternativesWhenRemovingType(-1));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.GetRequiredTypeAlternativesWhenRemovingType(numTypes));
+
+      Assert.Equal(new int[] { 1 }, model.GetHardTypeIncompatibilitiesOfType(0));
+      Assert.Equal(new int[] { 1 }, model.GetTemporalTypeIncompatibilitiesOfType(0));
+      Assert.Equal(new int[][] { new int[] { 0 } },
+                   model.GetSameVehicleRequiredTypeAlternativesOfType(1));
+      Assert.Equal(new int[][] { new int[] { 0 } },
+                   model.GetRequiredTypeAlternativesWhenAddingType(1));
+      Assert.Equal(new int[][] { new int[] { 0 } },
+                   model.GetRequiredTypeAlternativesWhenRemovingType(1));
+    }
+
+    [Fact]
+    public void TestActiveVarAndActiveVehicleVarValidation() {
+      IndexManager manager = new IndexManager(5, 2, 0);
+      Model model = new Model(manager);
+
+      Assert.NotNull(model.ActiveVar(0));
+      Assert.NotNull(model.ActiveVar(model.Size() - 1));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.ActiveVar(-1));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.ActiveVar(model.Size()));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.ActiveVar(model.End(0)));
+
+      Assert.NotNull(model.ActiveVehicleVar(0));
+      Assert.NotNull(model.ActiveVehicleVar(1));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.ActiveVehicleVar(-1));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.ActiveVehicleVar(2));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference AttachTransientFirstSolutionHint(Model model) {
+      Assignment hint = new Assignment(model.solver());
+      Assert.True(
+          model.RoutesToAssignment(new long[][] { new long[] { 1, 2, 3, 4 } }, false, true, hint));
+      model.SetFirstSolutionHint(hint);
+      return new WeakReference(hint);
+    }
+
+    [Fact]
+    public void TestFirstSolutionHintGcRetentionAndValidation() {
+      IndexManager manager = new IndexManager(5, 1, 0);
+      Model model = new Model(manager);
+      int cost = model.RegisterTransitCallback(CreateManhattanCostCallback(manager));
+      model.SetArcCostEvaluatorOfAllVehicles(cost);
+      model.CloseModel();
+
+      WeakReference weakHint = AttachTransientFirstSolutionHint(model);
+      GC.Collect();
+      GC.WaitForPendingFinalizers();
+      GC.Collect();
+
+      Assert.True(weakHint.IsAlive);
+      Assert.NotNull(model.GetFirstSolutionHint());
+
+      // Rejecting a hint from another solver must not clobber the retained hint.
+      IndexManager otherManager = new IndexManager(5, 1, 0);
+      Model otherModel = new Model(otherManager);
+      Assignment otherAssignment = new Assignment(otherModel.solver());
+      Assert.Throws<ArgumentException>(() => model.SetFirstSolutionHint(otherAssignment));
+      Assert.True(weakHint.IsAlive);
+      Assert.NotNull(model.GetFirstSolutionHint());
+
+      RoutingSearchParameters hintParams = RoutingGlobals.DefaultRoutingSearchParameters();
+      hintParams.FirstSolutionStrategy = FirstSolutionStrategy.Types.Value.LocalCheapestInsertion;
+      Assignment hintedSolution = model.SolveWithParameters(hintParams);
+      Assert.NotNull(hintedSolution);
+      Assert.Equal(10, hintedSolution.ObjectiveValue());
+
+      // Passing null clears both native and managed hint references.
+      model.SetFirstSolutionHint(null);
+      Assert.Null(model.GetFirstSolutionHint());
+      GC.Collect();
+      GC.WaitForPendingFinalizers();
+      GC.Collect();
+      Assert.False(weakHint.IsAlive);
+
+      Assignment unhintedSolution = model.SolveWithParameters(hintParams);
+      Assert.NotNull(unhintedSolution);
+      Assert.Equal(10, unhintedSolution.ObjectiveValue());
+    }
+
+    [Fact]
+    public void TestIntervalAndFinalizerNullAndSolverValidation() {
+      IndexManager manager = new IndexManager(5, 1, 0);
+      Model model = new Model(manager);
+      int cost = model.RegisterTransitCallback(CreateManhattanCostCallback(manager));
+      model.SetArcCostEvaluatorOfAllVehicles(cost);
+      Assert.True(model.AddDimension(cost, 100, 100, false, "time"));
+      Dimension timeDim = model.GetMutableDimension("time");
+
+      Assert.Throws<ArgumentNullException>(() => model.AddToAssignment(null));
+      Assert.Throws<ArgumentNullException>(() => model.AddIntervalToAssignment(null));
+      Assert.Throws<ArgumentNullException>(() => model.AddVariableMaximizedByFinalizer(null));
+      Assert.Throws<ArgumentNullException>(() => model.AddVariableMinimizedByFinalizer(null));
+      Assert.Throws<ArgumentNullException>(() => model.AddVariableTargetToFinalizer(null, 5));
+      Assert.Throws<ArgumentNullException>(
+          () => model.AddWeightedVariableMaximizedByFinalizer(null, 2));
+      Assert.Throws<ArgumentNullException>(
+          () => model.AddWeightedVariableMinimizedByFinalizer(null, 2));
+      Assert.Throws<ArgumentNullException>(
+          () => model.AddWeightedVariableTargetToFinalizer(null, 5, 2));
+
+      IndexManager otherManager = new IndexManager(5, 1, 0);
+      Model otherModel = new Model(otherManager);
+      IntVar otherVar = otherModel.solver().MakeIntVar(0, 10, "other_var");
+      IntervalVar otherInterval =
+          otherModel.solver().MakeFixedDurationIntervalVar(0, 10, 2, false, "other_interval");
+
+      Assert.Throws<ArgumentException>(() => model.AddToAssignment(otherVar));
+      Assert.Throws<ArgumentException>(() => model.AddIntervalToAssignment(otherInterval));
+      Assert.Throws<ArgumentException>(() => model.AddVariableMaximizedByFinalizer(otherVar));
+      Assert.Throws<ArgumentException>(() => model.AddVariableMinimizedByFinalizer(otherVar));
+      Assert.Throws<ArgumentException>(() => model.AddVariableTargetToFinalizer(otherVar, 5));
+      Assert.Throws<ArgumentException>(
+          () => model.AddWeightedVariableMaximizedByFinalizer(otherVar, 2));
+      Assert.Throws<ArgumentException>(
+          () => model.AddWeightedVariableMinimizedByFinalizer(otherVar, 2));
+      Assert.Throws<ArgumentException>(
+          () => model.AddWeightedVariableTargetToFinalizer(otherVar, 5, 2));
+
+      // Verify valid interval & finalizer calls succeed through Solve().
+      IntervalVar interval =
+          model.solver().MakeFixedDurationIntervalVar(0, 20, 5, false, "extra_interval");
+      model.AddIntervalToAssignment(interval);
+      model.AddVariableMinimizedByFinalizer(timeDim.CumulVar(model.End(0)));
+      model.AddVariableMaximizedByFinalizer(timeDim.CumulVar(model.Start(0)));
+      model.AddVariableTargetToFinalizer(timeDim.CumulVar(1), 5);
+
+      Assignment solution = model.Solve();
+      Assert.NotNull(solution);
+      Assert.True(solution.Contains(interval));
+    }
+
+    [Fact]
+    public void TestSoftSameVehicleAndIgnoreDisjunctionsValidation() {
+      IndexManager manager = new IndexManager(5, 2, 0);
+      Model model = new Model(manager);
+      int cost = model.RegisterTransitCallback((long from, long to) => 1);
+      model.SetArcCostEvaluatorOfAllVehicles(cost);
+
+      int numIndices = (int)model.Size() + model.vehicles();
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddSoftSameVehicleConstraint(new long[] { -1, 1 }, 10));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.AddSoftSameVehicleConstraint(new long[] { 1, numIndices }, 10));
+
+      model.AddSoftSameVehicleConstraint(new long[] { 1, 2 }, 10);
+      Assert.Equal(1, model.GetNumberOfSoftSameVehicleConstraints());
+
+      model.AddDisjunction(new long[] { 3 }, 100);
+      model.ActiveVar(3).SetMax(0);
+      model.IgnoreDisjunctionsAlreadyForcedToZero();
+
+      model.CloseModel();
+      Assert.Throws<InvalidOperationException>(
+          () => model.AddSoftSameVehicleConstraint(new long[] { 1, 2 }, 10));
+      Assert.Throws<InvalidOperationException>(() => model.IgnoreDisjunctionsAlreadyForcedToZero());
+    }
+
+    [Fact]
+    public void TestArcIsMoreConstrainedThanArcValidation() {
+      IndexManager manager = new IndexManager(5, 1, 0);
+      Model model = new Model(manager);
+      int cost = model.RegisterTransitCallback(CreateManhattanCostCallback(manager));
+      model.SetArcCostEvaluatorOfAllVehicles(cost);
+
+      Assert.Throws<InvalidOperationException>(() => model.ArcIsMoreConstrainedThanArc(0, 1, 2));
+
+      model.CloseModel();
+      int numIndices = (int)model.Size() + model.vehicles();
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.ArcIsMoreConstrainedThanArc(-1, 1, 2));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.ArcIsMoreConstrainedThanArc(numIndices, 1, 2));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.ArcIsMoreConstrainedThanArc(0, -1, 2));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.ArcIsMoreConstrainedThanArc(0, numIndices, 2));
+      Assert.Throws<ArgumentOutOfRangeException>(() => model.ArcIsMoreConstrainedThanArc(0, 1, -1));
+      Assert.Throws<ArgumentOutOfRangeException>(
+          () => model.ArcIsMoreConstrainedThanArc(0, 1, numIndices));
+
+      // Non-end destination is preferred over vehicle end.
+      Assert.True(model.ArcIsMoreConstrainedThanArc(0, 1, model.End(0)));
+      Assert.False(model.ArcIsMoreConstrainedThanArc(0, model.End(0), 1));
+
+      // Zero-vehicle model must be rejected even after CloseModel().
+      IndexManager zeroVehManager = new IndexManager(3, 0, Array.Empty<int>(), Array.Empty<int>());
+      Model zeroVehModel = new Model(zeroVehManager);
+      zeroVehModel.CloseModel();
+      Assert.Throws<InvalidOperationException>(
+          () => zeroVehModel.ArcIsMoreConstrainedThanArc(0, 1, 2));
+    }
+
+    [Fact]
+    public void TestCumulOptimizerValidation() {
+      IndexManager manager = new IndexManager(5, 1, 0);
+      Model model = new Model(manager);
+      int cost = model.RegisterTransitCallback(CreateManhattanCostCallback(manager));
+      model.SetArcCostEvaluatorOfAllVehicles(cost);
+      Assert.True(model.AddDimension(cost, 100, 100, false, "time"));
+      Dimension timeDim = model.GetMutableDimension("time");
+      timeDim.SetSpanCostCoefficientForAllVehicles(1);
+      timeDim.SetCumulVarSoftUpperBound(1, 5, 2);
+      Assert.True(model.AddDimension(cost, 100, 100, false, "global_time"));
+      Dimension globalDim = model.GetMutableDimension("global_time");
+      globalDim.SetGlobalSpanCostCoefficient(1);
+
+      IndexManager otherManager = new IndexManager(5, 1, 0);
+      Model otherModel = new Model(otherManager);
+      int otherCost = otherModel.RegisterTransitCallback((long from, long to) => 1);
+      Assert.True(otherModel.AddDimension(otherCost, 100, 100, false, "other_time"));
+      Dimension otherDim = otherModel.GetMutableDimension("other_time");
+
+      Assert.Throws<InvalidOperationException>(() =>
+                                                   model.GetDimensionsWithGlobalCumulOptimizers());
+      Assert.Throws<InvalidOperationException>(() => model.GetDimensionsWithLocalCumulOptimizers());
+      Assert.Throws<ArgumentNullException>(() => model.HasGlobalCumulOptimizer(null));
+      Assert.Throws<ArgumentNullException>(() => model.HasLocalCumulOptimizer(null));
+      Assert.Throws<ArgumentException>(() => model.HasGlobalCumulOptimizer(otherDim));
+      Assert.Throws<ArgumentException>(() => model.HasLocalCumulOptimizer(otherDim));
+      Assert.False(model.HasGlobalCumulOptimizer(timeDim));
+      Assert.False(model.HasLocalCumulOptimizer(timeDim));
+
+      model.CloseModel();
+      Assert.Single(model.GetDimensionsWithGlobalCumulOptimizers());
+      Assert.NotEmpty(model.GetDimensionsWithLocalCumulOptimizers());
+      Assert.True(model.HasGlobalCumulOptimizer(globalDim));
+      Assert.False(model.HasGlobalCumulOptimizer(timeDim));
+      Assert.True(model.HasLocalCumulOptimizer(timeDim));
+      Assert.Throws<ArgumentException>(() => model.HasGlobalCumulOptimizer(otherDim));
+      Assert.Throws<ArgumentException>(() => model.HasLocalCumulOptimizer(otherDim));
+    }
+
+    [Fact]
+    public void TestInsertAndSolveFromAssignmentCrossSolverValidation() {
+      IndexManager manager = new IndexManager(5, 1, 0);
+      Model model = new Model(manager);
+      int cost = model.RegisterTransitCallback(CreateManhattanCostCallback(manager));
+      model.SetArcCostEvaluatorOfAllVehicles(cost);
+
+      IndexManager otherManager = new IndexManager(5, 1, 0);
+      Model otherModel = new Model(otherManager);
+      Assignment otherAssignment = new Assignment(otherModel.solver());
+      RoutingSearchParameters parameters = RoutingGlobals.DefaultRoutingSearchParameters();
+
+      Assert.Throws<ArgumentNullException>(
+          () => model.InsertNodesInAssignmentWithParameters(null, parameters));
+      Assert.Throws<ArgumentException>(
+          () => model.InsertNodesInAssignmentWithParameters(otherAssignment, parameters));
+      Assert.Throws<ArgumentException>(
+          () => model.SolveFromAssignmentWithParameters(otherAssignment, parameters));
+      Assert.Throws<ArgumentException>(() => model.SolveFromAssignmentsWithParameters(
+                                           new Assignment[] { otherAssignment }, parameters));
+      Assert.Throws<ArgumentException>(
+          () => model.FastSolveFromAssignmentWithParameters(otherAssignment, parameters, false));
     }
   }
 

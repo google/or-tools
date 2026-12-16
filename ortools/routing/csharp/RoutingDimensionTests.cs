@@ -267,8 +267,24 @@ namespace Google.OrTools.Tests {
 
       dimension.SetGlobalSpanCostCoefficient(1);
       Assert.Equal(1, dimension.GetGlobalSpanCostCoefficient());
-      model.CloseModel();
+      model.CloseModelWithParameters(RoutingGlobals.DefaultRoutingSearchParameters());
       Assert.True(dimension.GetGlobalOptimizerOffset() >= 0);
+    }
+
+    [Fact]
+    public void TestAddNodePrecedence() {
+      IndexManager manager = new IndexManager(4, 1, 0);
+      Model model = new Model(manager);
+      int transitIndex = model.RegisterTransitCallback((long from, long to) => 5);
+      model.SetArcCostEvaluatorOfAllVehicles(transitIndex);
+      Assert.True(model.AddDimension(transitIndex, 100, 100, true, "time"));
+      Dimension dimension = model.GetMutableDimension("time");
+
+      dimension.AddNodePrecedence(2, 1, 10);
+      Assignment solution = model.Solve();
+      Assert.NotNull(solution);
+      Assert.True(solution.Value(dimension.CumulVar(1)) >=
+                  solution.Value(dimension.CumulVar(2)) + 10);
     }
 
     [Fact]
@@ -355,8 +371,17 @@ namespace Google.OrTools.Tests {
           () => dim.SetCumulVarDomain(cumulsCount, validDomain));
       Assert.Throws<InvalidOperationException>(() => dim.ShortestTransitionSlack(0));
 
-      model.CloseModel();
+      int modelSize = (int)model.Size();
+      Assert.Throws<ArgumentOutOfRangeException>(() => dim.AddNodePrecedence(-1, 1, 0));
+      Assert.Throws<ArgumentOutOfRangeException>(() => dim.AddNodePrecedence(modelSize, 1, 0));
+      Assert.Throws<ArgumentOutOfRangeException>(() => dim.AddNodePrecedence(model.End(0), 1, 0));
+      Assert.Throws<ArgumentOutOfRangeException>(() => dim.AddNodePrecedence(1, -1, 0));
+      Assert.Throws<ArgumentOutOfRangeException>(() => dim.AddNodePrecedence(1, modelSize, 0));
+      Assert.Throws<ArgumentOutOfRangeException>(() => dim.AddNodePrecedence(1, model.End(0), 0));
+
+      model.CloseModelWithParameters(RoutingGlobals.DefaultRoutingSearchParameters());
       Assert.Throws<InvalidOperationException>(() => dim.SetCumulVarDomain(0, validDomain));
+      Assert.Throws<InvalidOperationException>(() => dim.AddNodePrecedence(1, 2, 0));
     }
   }
 }  // namespace Google.OrTools.Tests
