@@ -14,6 +14,7 @@
 #include "ortools/sat/disjunctive.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -1678,62 +1679,125 @@ bool DisjunctiveNotLast::Push(const TaskSet& task_set, int t,
   return helper_->DecreaseEndMax(t, largest_ct_start_max);
 }
 
+namespace {
+
+// Sufficient condition for the entire edge-finding sweep to do nothing.
+bool CanSkipEdgeFinding(absl::Span<const CachedTaskBounds> window,
+                        const SchedulingConstraintHelper& helper,
+                        IntegerValue window_end_min) {
+  // Consider any iteration of the sweep below. Let i be its last non-gray
+  // task in shifted start-min order (not end-max order). Its non-gray set
+  // is contained in the initially non-gray prefix through i. Its deadline
+  // is at least max(end_max[i], smallest earlier non-gray end-max), since
+  // we stop before there is only one non-gray task left.
+  //
+  // end_min includes ALL initially non-gray tasks through i, even those
+  // later removed or turned gray. It therefore upper-bounds the current
+  // non-gray envelope. optional_end_min also allows at most one initially
+  // gray task, so it bounds the envelope with any one gray task through i.
+  // Comparing this upper bound to the deadline lower bound is conservative:
+  // a failed check requires a sweep, not necessarily a push or conflict.
+  IntegerValue end_min = kMinIntegerValue;
+  IntegerValue optional_end_min = kMinIntegerValue;
+  IntegerValue earliest_deadline = kMaxIntegerValue;
+  IntegerValue min_slack = kMaxIntegerValue;
+  for (const auto [task, presence, shifted_start] : window) {
+    if (helper.IsAbsent(presence)) continue;
+    const IntegerValue size = helper.SizeMin(task);
+
+    // As a candidate after i, this task can only be pushed if its real
+    // start-min is below the non-gray envelope. In that case appending it
+    // costs just its size, unless its shifted start is later. Use the full
+    // algorithm in that case, or if an earlier prefix might lack the slack.
+    const IntegerValue start = helper.StartMin(task);
+    if (start < end_min && (shifted_start > start || size > min_slack)) {
+      return false;
+    }
+
+    const IntegerValue new_end =
+        CapAddI(std::max(end_min, shifted_start), size);
+    const IntegerValue end_max = helper.EndMax(task);
+    if (end_max >= window_end_min || !helper.IsPresent(presence)) {
+      optional_end_min = std::max(optional_end_min, new_end);
+    } else {
+      end_min = new_end;
+      optional_end_min =
+          CapAddI(std::max(optional_end_min, shifted_start), size);
+      const IntegerValue deadline = std::max(end_max, earliest_deadline);
+      if (optional_end_min > deadline) return false;
+      min_slack = std::min(min_slack, CapSubI(deadline, end_min));
+      earliest_deadline = std::min(earliest_deadline, end_max);
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 bool DisjunctiveEdgeFinding::Propagate() {
   if (helper_->FixedSearchFirstSolutionMode()) return true;
   if (!helper_->IsEnforced()) return true;
   stats_.OnPropagate();
-  const int num_tasks = helper_->NumTasks();
   if (!helper_->SynchronizeAndSetTimeDirection(time_direction_)) {
     ++stats_.num_conflicts;
     return false;
   }
-  is_gray_.resize(num_tasks, false);
-  non_gray_task_to_event_.resize(num_tasks);
 
-  FixedCapacityVector<TaskTime>& window = helper_->GetScratchTaskTimeVector1();
-
-  // This only contains non-gray tasks.
-  FixedCapacityVector<TaskTime>& task_by_increasing_end_max =
-      helper_->GetScratchTaskTimeVector2();
-
+  // Keep a view of the window. It may contain absent tasks, which do
+  // not contribute to window_size, window_end or the two deadlines.
+  // Acquire scratch storage only if a window actually needs a sweep.
+  const auto tasks = helper_->TaskByIncreasingShiftedStartMin();
+  FixedCapacityVector<TaskTime>* deadlines = nullptr;
+  std::size_t window_begin = 0;
+  std::size_t window_size = 0;
   IntegerValue window_end = kMinIntegerValue;
-  for (const auto [task, presence_lit, shifted_smin] :
-       helper_->TaskByIncreasingShiftedStartMin()) {
-    if (helper_->IsAbsent(presence_lit)) continue;
+  IntegerValue earliest = kMaxIntegerValue + 1;
+  IntegerValue second_earliest = kMaxIntegerValue + 1;
 
-    // Note that we use the real start min here not the shifted one. This is
-    // because we might be able to push it if it is smaller than window end.
-    if (helper_->StartMin(task) < window_end) {
-      window.push_back({task, shifted_smin});
-      window_end += helper_->SizeMin(task);
-      continue;
+  auto propagate_window = [&](std::size_t end) {
+    // We need at least three tasks, of which at least two are present
+    // with end-max strictly below window_end. Otherwise we cannot do
+    // more than detectable precedences. Count equal deadlines separately.
+    if (window_size < 3 || second_earliest >= window_end) return true;
+    const auto candidates = tasks.subspan(window_begin, end - window_begin);
+    // The same windows pay the same deterministic cost on either path.
+    DeterministicTimer<{.scale = 7.3e-08, .offset = 0.0}> timer(time_limit_,
+                                                                window_size);
+    if (CanSkipEdgeFinding(candidates, *helper_, window_end)) return true;
+    if (deadlines == nullptr) {
+      deadlines = &helper_->GetScratchTaskTimeVector2();
     }
+    return Sweep(candidates, window_end, second_earliest, *deadlines);
+  };
 
-    // We need at least 3 tasks for the edge-finding to be different from
-    // detectable precedences.
-    if (window.size() > 2 &&
-        !PropagateSubwindow(window_end, absl::MakeSpan(window),
-                            task_by_increasing_end_max)) {
-      ++stats_.num_conflicts;
-      return false;
-    }
+  for (std::size_t i = 0; i < tasks.size(); ++i) {
+    const auto [task, presence, shifted_start] = tasks[i];
+    if (helper_->IsAbsent(presence)) continue;
 
-    // Corner case: The propagation of the previous window might have made the
-    // current task absent even if it wasn't at the loop beginning.
-    if (helper_->IsAbsent(presence_lit)) {
-      window.clear();
+    // Use the real start-min, not the shifted one. We may be able to
+    // push a start-min that is smaller than the current window end.
+    if (helper_->StartMin(task) >= window_end) {
+      if (!propagate_window(i)) {
+        ++stats_.num_conflicts;
+        return false;
+      }
+      window_size = 0;
       window_end = kMinIntegerValue;
-      continue;
+      earliest = second_earliest = kMaxIntegerValue + 1;
+      // Propagating the previous window may have made this task absent.
+      if (helper_->IsAbsent(presence)) continue;
+      window_begin = i;
+      window_end = shifted_start;
     }
-
-    // Start of the next window.
-    window.clear();
-    window.push_back({task, shifted_smin});
-    window_end = shifted_smin + helper_->SizeMin(task);
+    ++window_size;
+    window_end += helper_->SizeMin(task);
+    if (helper_->IsPresent(presence)) {
+      const IntegerValue end_max = helper_->EndMax(task);
+      second_earliest = std::min(second_earliest, std::max(earliest, end_max));
+      earliest = std::min(earliest, end_max);
+    }
   }
-  if (window.size() > 2 &&
-      !PropagateSubwindow(window_end, absl::MakeSpan(window),
-                          task_by_increasing_end_max)) {
+  if (!propagate_window(tasks.size())) {
     ++stats_.num_conflicts;
     return false;
   }
@@ -1742,253 +1806,234 @@ bool DisjunctiveEdgeFinding::Propagate() {
   return true;
 }
 
-bool DisjunctiveEdgeFinding::PropagateSubwindow(
-    IntegerValue window_end_min, absl::Span<const TaskTime> window,
-    FixedCapacityVector<TaskTime>& task_by_increasing_end_max) {
-  // Cache the task end-max and abort early if possible.
-  task_by_increasing_end_max.clear();
-  for (const auto task_time : window) {
-    const int task = task_time.task_index;
-    DCHECK(!helper_->IsAbsent(task));
-
-    // We already mark all the non-present tasks as gray.
-    //
-    // Same for tasks with an end-max that is too large: Tasks that are not
-    // present can never trigger propagation or an overload checking failure.
-    // theta_tree_.GetOptionalEnvelope() is always <= window_end, so tasks whose
-    // end_max is >= window_end can never trigger propagation or failure either.
-    // Thus, those tasks can be marked as gray, which removes their contribution
-    // to theta right away.
-    const IntegerValue end_max = helper_->EndMax(task);
-    if (helper_->IsPresent(task) && end_max < window_end_min) {
-      is_gray_[task] = false;
-      task_by_increasing_end_max.push_back({task, end_max});
-    } else {
-      is_gray_[task] = true;
+bool DisjunctiveEdgeFinding::Sweep(absl::Span<const CachedTaskBounds> window,
+                                   IntegerValue cutoff,
+                                   IntegerValue second_deadline,
+                                   FixedCapacityVector<TaskTime>& deadlines) {
+  // Compact only once. TaskTime::task_index here is the local event, not
+  // the helper's task id. The initial order for deadline ties is unchanged.
+  events_.clear();
+  deadlines.clear();
+  IntegerValue latest_deadline = kMinIntegerValue;
+  IntegerValue theta_end = kMinIntegerValue;
+  for (const auto [task, presence, shifted_start] : window) {
+    if (helper_->IsAbsent(presence)) continue;
+    const IntegerValue deadline = helper_->EndMax(task);
+    const IntegerValue size = helper_->SizeMin(task);
+    const bool gray = deadline >= cutoff || !helper_->IsPresent(presence);
+    if (!gray) {
+      deadlines.push_back({static_cast<int>(events_.size()), deadline});
+      latest_deadline = std::max(latest_deadline, deadline);
+      theta_end = CapAddI(std::max(theta_end, shifted_start), size);
     }
+    events_.push_back({task, gray, shifted_start, size});
   }
+  DCHECK_GE(deadlines.size(), 2);
+  const int window_size = static_cast<int>(events_.size());
+  Event* const events = events_.data();
+  using Builder = internal_scheduling::ThetaLambdaTreeBuilder<IntegerValue>;
+  Builder::Build(&theta_tree_, window_size, [&](int event) {
+    const Event& e = events[event];
+    // The mandatory envelope can only decrease. A gray task already
+    // starting at or beyond it can never be pushed. Leave its leaf empty
+    // rather than renumbering the remaining events (witness tie breaking).
+    if (e.gray && helper_->StartMin(e.task) >= theta_end) {
+      return Builder::Event::Empty();
+    }
+    return Builder::Event{e.shifted_start, e.size, e.gray};
+  });
+  DCHECK_EQ(theta_tree_.GetEnvelope(), theta_end);
 
-  // If we have just 1 non-gray task, then this propagator does not propagate
-  // more than the detectable precedences, so we abort early.
-  if (task_by_increasing_end_max.size() < 2) return true;
-  std::sort(task_by_increasing_end_max.begin(),
-            task_by_increasing_end_max.end());
-
-  // Set up theta tree.
-  //
-  // Some tasks in the theta tree will be considered "gray".
-  // When computing the end-min of the sorted tasks, we will compute it for:
-  // - All the non-gray tasks
-  // - All the non-gray tasks + at most one gray task.
-  const int window_size = window.size();
-  {
-    DeterministicTimer<{.scale = 7.3e-08}> timer(time_limit_, window_size);
-    event_size_.clear();
-    using Builder = internal_scheduling::ThetaLambdaTreeBuilder<IntegerValue>;
-    Builder::Build(&theta_tree_, window_size, [&](int event) {
-      const TaskTime task_time = window[event];
-      const int task = task_time.task_index;
-      const IntegerValue energy_min = helper_->SizeMin(task);
-      event_size_.push_back(energy_min);
-      const bool gray = is_gray_[task];
-      if (!gray) non_gray_task_to_event_[task] = event;
-      return Builder::Event{task_time.time, energy_min, gray};
-    });
-  }
-
-  // At each iteration we either transform a non-gray task into a gray one or
-  // remove a gray task, so this loop is linear in complexity.
+  // The first round needs only the latest deadline. Sort once, and only
+  // when we actually need to turn a non-gray task gray.
+  bool sorted = false;
   while (true) {
-    DCHECK(!is_gray_[task_by_increasing_end_max.back().task_index]);
-    const IntegerValue non_gray_end_max =
-        task_by_increasing_end_max.back().time;
+    if (!PropagateAtDeadline(latest_deadline)) return false;
 
-    // Overload checking.
-    const IntegerValue non_gray_end_min = theta_tree_.GetEnvelope();
-    if (non_gray_end_min > non_gray_end_max) {
-      helper_->ResetReason();
+    // Stop before we get just one non-gray task.
+    if (deadlines.size() <= 2) break;
 
-      // We need the reasons for the critical tasks to fall in:
-      const int critical_event =
-          theta_tree_.GetMaxEventWithEnvelopeGreaterThan(non_gray_end_max);
-      const IntegerValue window_start = window[critical_event].time;
-      const IntegerValue window_end =
-          theta_tree_.GetEnvelopeOf(critical_event) - 1;
-      for (int event = critical_event; event < window_size; event++) {
-        const int task = window[event].task_index;
-        if (is_gray_[task]) continue;
-        helper_->AddPresenceReason(task);
-        helper_->AddEnergyAfterReason(task, event_size_[event], window_start);
-        helper_->AddEndMaxReason(task, window_end);
-      }
-      return helper_->ReportConflict();
+    // Each remaining round keeps at least two non-gray tasks. Even with
+    // ties its deadline is at least second_deadline, while the optional
+    // envelope can only decrease.
+    if (theta_tree_.GetOptionalEnvelope() <= second_deadline) break;
+    if (!sorted) {
+      std::sort(deadlines.begin(), deadlines.end());
+      sorted = true;
     }
+    const int event = deadlines.back().task_index;
+    deadlines.pop_back();
+    latest_deadline = deadlines.back().time;
+    Event& e = events[event];
+    DCHECK(!e.gray);
+    e.gray = true;
+    theta_tree_.AddOrUpdateOptionalEvent(event, e.shifted_start, e.size);
+  }
+  return true;
+}
 
-    // Edge-finding.
-    // If we have a situation like:
-    //     [(critical_task_with_gray_task)
-    //                           ]
-    //                           ^ end-max without the gray task.
-    //
-    // Then the gray task must be after all the critical tasks (all the non-gray
-    // tasks in the tree actually), otherwise there will be no way to schedule
-    // the critical_tasks inside their time window.
-    while (theta_tree_.GetOptionalEnvelope() > non_gray_end_max) {
-      // Pick a gray event and a critical set of tasks that are enough to have
-      // an end_min > non_gray_end_max.
-      int critical_event_with_gray;
-      int gray_event;
-      IntegerValue available_energy;
-      theta_tree_.GetEventsWithOptionalEnvelopeGreaterThan(
-          non_gray_end_max, &critical_event_with_gray, &gray_event,
-          &available_energy);
+bool DisjunctiveEdgeFinding::PropagateAtDeadline(
+    IntegerValue non_gray_end_max) {
+  const Event* const events = events_.data();
+  const int window_size = static_cast<int>(events_.size());
+  // Overload checking.
+  const IntegerValue non_gray_end_min = theta_tree_.GetEnvelope();
+  if (non_gray_end_min > non_gray_end_max) {
+    helper_->ResetReason();
 
-      // We use the returned 'available_energy' to infer the end_min of that
-      // set.
-      const int gray_task = window[gray_event].task_index;
-      const IntegerValue gray_size = event_size_[gray_event];
-      DCHECK_LE(available_energy, gray_size);
-      IntegerValue window_end =
-          non_gray_end_max + (gray_size - available_energy) - 1;
-      DCHECK_GE(window_end, non_gray_end_max);
-      DCHECK_LT(window_end, theta_tree_.GetOptionalEnvelope());
-      DCHECK(is_gray_[gray_task]);
+    // We need the reasons for the critical tasks to fall in:
+    const int critical_event =
+        theta_tree_.GetMaxEventWithEnvelopeGreaterThan(non_gray_end_max);
+    const IntegerValue window_start = events[critical_event].shifted_start;
+    const IntegerValue window_end =
+        theta_tree_.GetEnvelopeOf(critical_event) - 1;
+    for (int event = critical_event; event < window_size; event++) {
+      const int task = events[event].task;
+      if (events[event].gray) continue;
+      helper_->AddPresenceReason(task);
+      helper_->AddEnergyAfterReason(task, events[event].size, window_start);
+      helper_->AddEndMaxReason(task, window_end);
+    }
+    return helper_->ReportConflict();
+  }
 
-      // This might happen in the corner case where more than one interval are
-      // controlled by the same Boolean.
-      if (helper_->IsAbsent(gray_task)) {
-        theta_tree_.RemoveEvent(gray_event);
-        continue;
+  // Including a gray task would overload the mandatory set, so that
+  // task must follow it. Remove each witness after considering its bound.
+  int mandatory_critical = -1;
+  while (theta_tree_.GetOptionalEnvelope() > non_gray_end_max) {
+    // Pick a gray event and a critical set of tasks that are enough to have
+    // an end_min > non_gray_end_max.
+    int critical_event_with_gray;
+    int gray_event;
+    IntegerValue available_energy;
+    theta_tree_.GetEventsWithOptionalEnvelopeGreaterThan(
+        non_gray_end_max, &critical_event_with_gray, &gray_event,
+        &available_energy);
+
+    // We use the returned 'available_energy' to infer the end_min of that
+    // set.
+    const int gray_task = events[gray_event].task;
+    const IntegerValue gray_size = events[gray_event].size;
+    DCHECK_LE(available_energy, gray_size);
+    IntegerValue window_end =
+        non_gray_end_max + (gray_size - available_energy) - 1;
+    DCHECK_GE(window_end, non_gray_end_max);
+    DCHECK_LT(window_end, theta_tree_.GetOptionalEnvelope());
+    DCHECK(events[gray_event].gray);
+
+    // A previous push may have made another task with the same
+    // presence literal absent. Neither case needs a reason.
+    if (!helper_->IsAbsent(gray_task) &&
+        helper_->StartMin(gray_task) < non_gray_end_min) {
+      // Removing gray leaves does not change the mandatory envelope or
+      // its rightmost critical event. Find it once per deadline round.
+      if (mandatory_critical < 0) {
+        mandatory_critical = theta_tree_.GetMaxEventWithEnvelopeGreaterThan(
+            non_gray_end_min - 1);
       }
+      if (!PushGray(gray_event, critical_event_with_gray, mandatory_critical,
+                    non_gray_end_min, non_gray_end_max, window_end)) {
+        return false;
+      }
+    }
+    theta_tree_.RemoveEvent(gray_event);
+  }
+  return true;
+}
 
-      // Since the gray task is after all the others, we have a new lower bound.
-      if (helper_->StartMin(gray_task) < non_gray_end_min) {
-        // The API is not ideal here. We just want the start of the critical
-        // tasks that explain the non_gray_end_min computed above.
-        const int critical_event =
-            theta_tree_.GetMaxEventWithEnvelopeGreaterThan(non_gray_end_min -
-                                                           1);
+bool DisjunctiveEdgeFinding::PushGray(int gray_event,
+                                      int critical_event_with_gray,
+                                      int critical_event,
+                                      IntegerValue non_gray_end_min,
+                                      IntegerValue non_gray_end_max,
+                                      IntegerValue window_end) {
+  const Event* const events = events_.data();
+  const int window_size = static_cast<int>(events_.size());
+  const int gray_task = events[gray_event].task;
+  const IntegerValue gray_size = events[gray_event].size;
+  // Even if we need fewer tasks to explain the overload, because we are
+  // going to explain the full non_gray_end_min, we can relax the
+  // explanation.
+  if (critical_event_with_gray > critical_event) {
+    if (events[gray_event].shifted_start <= non_gray_end_min) {
+      const IntegerValue new_end = non_gray_end_min + gray_size - 1;
+      CHECK_GE(new_end, window_end);
+      window_end = new_end;
+    } else {
+      // Note that technically we cannot relax the start of the gray task
+      // here, but we will fall back in the "use_energy_reason = false"
+      // case below.
+      CHECK_GT(helper_->EndMin(gray_task), non_gray_end_max);
+      CHECK_GT(helper_->EndMin(gray_task), window_end);
+    }
+  }
 
-        // Even if we need fewer tasks to explain the overload, because we are
-        // going to explain the full non_gray_end_min, we can relax the
-        // explanation.
-        if (critical_event_with_gray > critical_event) {
-          if (window[gray_event].time <= non_gray_end_min) {
-            const IntegerValue new_end = non_gray_end_min + gray_size - 1;
-            CHECK_GE(new_end, window_end);
-            window_end = new_end;
-          } else {
-            // Note that technically we cannot relax the start of the gray task
-            // here, but we will fall back in the "use_energy_reason = false"
-            // case below.
-            CHECK_GT(helper_->EndMin(gray_task), non_gray_end_max);
-            CHECK_GT(helper_->EndMin(gray_task), window_end);
-          }
-        }
+  const int first_event = std::min(critical_event, critical_event_with_gray);
+  const int second_event = critical_event;
+  const IntegerValue first_start = events[first_event].shifted_start;
+  const IntegerValue second_start = events[second_event].shifted_start;
 
-        const int first_event =
-            std::min(critical_event, critical_event_with_gray);
-        const int second_event = critical_event;
-        const IntegerValue first_start = window[first_event].time;
-        const IntegerValue second_start = window[second_event].time;
+  // window_end is chosen to be as big as possible and still have an
+  // overload if the gray task is not last.
+  //
+  // If gray_task is with variable duration, it is possible that it must
+  // be last just because its end-min is large.
+  bool use_energy_reason = true;
+  if (helper_->EndMin(gray_task) > non_gray_end_max) {
+    // This is actually a form of detectable precedence.
+    //
+    // TODO(user): We could relax the reason more, but this happen really
+    // rarely it seems.
+    use_energy_reason = false;
+    window_end = helper_->EndMin(gray_task) - 1;
+  }
+  CHECK_GE(window_end, non_gray_end_max);
 
-        // window_end is chosen to be as big as possible and still have an
-        // overload if the gray task is not last.
-        //
-        // If gray_task is with variable duration, it is possible that it must
-        // be last just because its end-min is large.
-        bool use_energy_reason = true;
-        if (helper_->EndMin(gray_task) > non_gray_end_max) {
-          // This is actually a form of detectable precedence.
-          //
-          // TODO(user): We could relax the reason more, but this happen really
-          // rarely it seems.
-          use_energy_reason = false;
-          window_end = helper_->EndMin(gray_task) - 1;
-        }
-        CHECK_GE(window_end, non_gray_end_max);
+  // The non-gray part of the explanation as detailed above.
+  helper_->ResetReason();
+  bool all_before = true;
+  for (int event = first_event; event < window_size; event++) {
+    const int task = events[event].task;
+    if (events[event].gray) continue;
+    helper_->AddPresenceReason(task);
+    helper_->AddEnergyAfterReason(
+        task, events[event].size,
+        event >= second_event ? second_start : first_start);
 
-        // The non-gray part of the explanation as detailed above.
-        helper_->ResetReason();
-        bool all_before = true;
-        for (int event = first_event; event < window_size; event++) {
-          const int task = window[event].task_index;
-          if (is_gray_[task]) continue;
-          helper_->AddPresenceReason(task);
-          helper_->AddEnergyAfterReason(
-              task, event_size_[event],
-              event >= second_event ? second_start : first_start);
+    const IntegerValue dist =
+        helper_->GetCurrentMinDistanceBetweenTasks(task, gray_task);
+    if (dist >= 0) {
+      helper_->AddReasonForBeingBeforeAssumingNoOverlap(task, gray_task);
+    } else {
+      all_before = false;
+      helper_->AddEndMaxReason(task, window_end);
+    }
+  }
 
-          const IntegerValue dist =
-              helper_->GetCurrentMinDistanceBetweenTasks(task, gray_task);
-          if (dist >= 0) {
-            helper_->AddReasonForBeingBeforeAssumingNoOverlap(task, gray_task);
-          } else {
-            all_before = false;
-            helper_->AddEndMaxReason(task, window_end);
-          }
-        }
+  // Add the reason for the gray_task (we don't need the end-max or
+  // presence reason) needed for the precedences.
+  if (!all_before) {
+    if (use_energy_reason) {
+      helper_->AddEnergyAfterReason(gray_task, gray_size, first_start);
+    } else {
+      helper_->AddEndMinReason(gray_task, helper_->EndMin(gray_task));
+    }
+  }
 
-        // Add the reason for the gray_task (we don't need the end-max or
-        // presence reason) needed for the precedences.
-        if (!all_before) {
-          if (use_energy_reason) {
-            helper_->AddEnergyAfterReason(gray_task, event_size_[gray_event],
-                                          first_start);
-          } else {
-            helper_->AddEndMinReason(gray_task, helper_->EndMin(gray_task));
-          }
-        }
-
-        // Process detected precedence.
-        if (helper_->CurrentDecisionLevel() == 0 &&
-            helper_->IsPresent(gray_task)) {
-          for (int i = first_event; i < window_size; ++i) {
-            const int task = window[i].task_index;
-            if (!is_gray_[task]) {
-              if (!helper_->NotifyLevelZeroPrecedence(task, gray_task)) {
-                return false;
-              }
-            }
-          }
-        }
-
-        // Enqueue the new start-min for gray_task.
-        //
-        // TODO(user): propagate the precedence Boolean here too? I think it
-        // will be more powerful. Even if eventually all these precedence will
-        // become detectable (see Petr Vilim's PhD).
-        ++stats_.num_propagations;
-        if (!helper_->IncreaseStartMin(gray_task, non_gray_end_min)) {
+  // Process detected precedence.
+  if (helper_->CurrentDecisionLevel() == 0 && helper_->IsPresent(gray_task)) {
+    for (int i = first_event; i < window_size; ++i) {
+      const int task = events[i].task;
+      if (!events[i].gray) {
+        if (!helper_->NotifyLevelZeroPrecedence(task, gray_task)) {
           return false;
         }
       }
-
-      // Remove the gray_task.
-      theta_tree_.RemoveEvent(gray_event);
     }
-
-    // Stop before we get just one non-gray task.
-    if (task_by_increasing_end_max.size() <= 2) break;
-
-    // Stop if the min of end_max is too big.
-    if (task_by_increasing_end_max[0].time >=
-        theta_tree_.GetOptionalEnvelope()) {
-      break;
-    }
-
-    // Make the non-gray task with larger end-max gray.
-    const int new_gray_task = task_by_increasing_end_max.back().task_index;
-    task_by_increasing_end_max.pop_back();
-    const int new_gray_event = non_gray_task_to_event_[new_gray_task];
-    DCHECK(!is_gray_[new_gray_task]);
-    is_gray_[new_gray_task] = true;
-    theta_tree_.AddOrUpdateOptionalEvent(new_gray_event,
-                                         window[new_gray_event].time,
-                                         event_size_[new_gray_event]);
   }
 
-  return true;
+  ++stats_.num_propagations;
+  return helper_->IncreaseStartMin(gray_task, non_gray_end_min);
 }
 
 }  // namespace sat
