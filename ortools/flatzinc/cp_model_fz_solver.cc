@@ -2241,7 +2241,7 @@ void CpModelProtoWithMapping::OrToolsCumulativeOpt(const fz::Constraint& fz_ct,
       LookupVarsOrValues(fz_ct.arguments[3]);
 
   auto* arg = ct->mutable_cumulative();
-  if (fz_ct.arguments[3].HasOneValue()) {
+  if (fz_ct.arguments[4].HasOneValue()) {
     arg->mutable_capacity()->set_offset(fz_ct.arguments[4].Value());
   } else {
     arg->mutable_capacity()->add_vars(LookupVar(fz_ct.arguments[4]));
