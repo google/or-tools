@@ -50,8 +50,8 @@
 %typemap(csvarout, excode=SWIGEXCODE)  IndexT
 %{
   get {
-        int ret = $imcall;$excode
-        return ret;
+    int ret = $imcall;$excode
+    return ret;
   }
 %}
 

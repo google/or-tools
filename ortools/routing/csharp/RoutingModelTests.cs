@@ -1182,6 +1182,37 @@ namespace Google.OrTools.Tests {
       Assert.Throws<ArgumentException>(
           () => RoutingGlobals.SolveModelWithSat(model, stats, parameters, wrongSolverAssignment,
                                                  solution));
+
+      // Partial, unbound, and out-of-range same-solver initial_solution must be rejected.
+      Assignment partialInit = new Assignment(model.solver());
+      Assert.Throws<ArgumentException>(
+          () => RoutingGlobals.SolveModelWithSat(model, stats, parameters, partialInit, solution));
+
+      Assignment unboundInit = new Assignment(model.solver());
+      for (int i = 0; i < model.Size(); ++i) {
+        IntVar nextVar = model.NextVar(i);
+        unboundInit.Add(nextVar);
+        if (i < model.Size() - 1) {
+          unboundInit.SetValue(nextVar, model.End(0));
+        }
+      }
+      Assert.Throws<ArgumentException>(
+          () => RoutingGlobals.SolveModelWithSat(model, stats, parameters, unboundInit, solution));
+
+      Assignment outOfRangeInit = new Assignment(model.solver());
+      for (int i = 0; i < model.Size(); ++i) {
+        IntVar nextVar = model.NextVar(i);
+        outOfRangeInit.Add(nextVar);
+        outOfRangeInit.SetValue(nextVar, i == 0 ? -1 : model.End(0));
+      }
+      Assert.Throws<ArgumentException>(() => RoutingGlobals.SolveModelWithSat(
+                                           model, stats, parameters, outOfRangeInit, solution));
+
+      // Valid bound initial_solution succeeds as a CP-SAT hint.
+      Assignment validInit = model.SolveWithParameters(parameters);
+      Assert.NotNull(validInit);
+      Assert.True(RoutingGlobals.SolveModelWithSat(model, stats, parameters, validInit, solution));
+      Assert.Equal(10, solution.ObjectiveValue());
     }
 
     [Fact]
@@ -1354,7 +1385,7 @@ namespace Google.OrTools.Tests {
       Assert.Throws<InvalidOperationException>(() => model.GetHomogeneousCost(0, 1));
       Assert.Throws<InvalidOperationException>(() => model.GetArcCostForFirstSolution(0, 1));
 
-      // Assignment null / solver-mismatch / unbound checks.
+      // Assignment null / pre-close checks.
       Assignment otherAssignment = new Assignment(otherModel.solver());
       Assignment emptyAssignment = new Assignment(model.solver());
       Assert.Throws<ArgumentNullException>(
@@ -1364,22 +1395,53 @@ namespace Google.OrTools.Tests {
                                          otherAssignment));
       Assert.Throws<ArgumentNullException>(() => model.CompactAssignment(null));
       Assert.Throws<ArgumentNullException>(() => model.CompactAndCheckAssignment(null));
-      Assert.Throws<ArgumentException>(() => model.CompactAssignment(otherAssignment));
-      Assert.Throws<ArgumentException>(() => model.CompactAndCheckAssignment(otherAssignment));
-      Assert.Throws<ArgumentException>(() => model.CompactAndCheckAssignment(emptyAssignment));
+      Assert.Throws<InvalidOperationException>(() => model.CompactAssignment(emptyAssignment));
+      Assert.Throws<InvalidOperationException>(
+          () => model.CompactAndCheckAssignment(emptyAssignment));
+      Assert.Throws<InvalidOperationException>(() => model.AssignmentToRoutes(emptyAssignment));
+      Assert.Throws<InvalidOperationException>(() => model.SetAssignmentFromOtherModelAssignment(
+                                                   emptyAssignment, otherModel, otherAssignment));
+
+      int d1 = model.MakeDisjunction(new long[] { 3 });
 
       // Post-close checks.
       model.CloseModel();
+      Assert.Throws<ArgumentException>(() => model.CompactAssignment(otherAssignment));
+      Assert.Throws<ArgumentException>(() => model.CompactAndCheckAssignment(otherAssignment));
+      Assert.Throws<ArgumentException>(() => model.CompactAndCheckAssignment(emptyAssignment));
+      Assert.Throws<ArgumentException>(() => model.AssignmentToRoutes(otherAssignment));
+      Assert.Throws<ArgumentException>(() => model.AssignmentToRoutes(emptyAssignment));
+
       Assert.Throws<InvalidOperationException>(() => rg.AddResource(attrs, timeDim));
       Assert.Throws<InvalidOperationException>(() => rg.NotifyVehicleRequiresAResource(1));
       Assert.Throws<InvalidOperationException>(
           () => rg.SetAllowedResourcesForVehicle(0, new int[] { 0 }));
       Assert.Throws<InvalidOperationException>(() => rg.ClearAllowedResourcesForVehicle(0));
+      Assert.Throws<InvalidOperationException>(() => model.AddResourceGroup());
       Assert.Throws<InvalidOperationException>(() => model.AddDisjunction(new long[] { 3 }));
       Assert.Throws<InvalidOperationException>(() => model.MakeDisjunction(new long[] { 3 }));
+      Assert.Throws<InvalidOperationException>(() => model.SetDisjunctionHardMaximum(d0, 1));
+      Assert.Throws<InvalidOperationException>(() => model.SetDisjunctionHardMinimum(d0, 0));
+      Assert.Throws<InvalidOperationException>(
+          () => model.SetDisjunctionSoftMaximum(d0, 1, 10, Model.PENALIZE_ONCE));
+      Assert.Throws<InvalidOperationException>(
+          () => model.SetDisjunctionSoftMinimum(d0, 0, 10, Model.PENALIZE_ONCE));
+      Assert.Throws<InvalidOperationException>(() => model.AddPickupAndDeliverySets(d0, d1));
+      Assert.Throws<InvalidOperationException>(
+          () => model.SetPickupAndDeliveryPolicyOfVehicle(Model.PICKUP_AND_DELIVERY_FIFO, 0));
+      Assert.Throws<InvalidOperationException>(
+          () => model.SetPickupAndDeliveryPolicyOfAllVehicles(Model.PICKUP_AND_DELIVERY_FIFO));
       Assert.Throws<InvalidOperationException>(
           () => model.SetAllowedVehiclesForIndex(new int[] { 0 }, 1));
       Assert.Throws<InvalidOperationException>(() => model.AddSameActivityGroup(new int[] { 1 }));
+      Assert.Throws<InvalidOperationException>(() => model.SetMaximumNumberOfActiveVehicles(1));
+      Assert.Throws<InvalidOperationException>(
+          () => model.SetPathEnergyCostOfVehicle("time", "load", 1, 0));
+      Assert.Throws<InvalidOperationException>(
+          () => model.SetPathEnergyCostsOfVehicle("time", "load", 5, 1, 2, 0));
+      Assert.Throws<InvalidOperationException>(() =>
+                                                   model.AddRouteConstraint((long[] route) => 0L));
+      Assert.Throws<InvalidOperationException>(() => model.SetVehicleUsedWhenEmpty(true, 0));
 
       Assert.Throws<ArgumentOutOfRangeException>(() => model.GetCostClassIndexOfVehicle(-1));
       Assert.Throws<ArgumentOutOfRangeException>(() => model.GetCostClassIndexOfVehicle(2));
@@ -1825,6 +1887,9 @@ namespace Google.OrTools.Tests {
       // Zero-vehicle model must be rejected even after CloseModel().
       IndexManager zeroVehManager = new IndexManager(3, 0, Array.Empty<int>(), Array.Empty<int>());
       Model zeroVehModel = new Model(zeroVehManager);
+      Assert.Throws<InvalidOperationException>(
+          () =>
+              zeroVehModel.SetPickupAndDeliveryPolicyOfAllVehicles(Model.PICKUP_AND_DELIVERY_FIFO));
       zeroVehModel.CloseModel();
       Assert.Throws<InvalidOperationException>(
           () => zeroVehModel.ArcIsMoreConstrainedThanArc(0, 1, 2));
@@ -1892,6 +1957,53 @@ namespace Google.OrTools.Tests {
                                            new Assignment[] { otherAssignment }, parameters));
       Assert.Throws<ArgumentException>(
           () => model.FastSolveFromAssignmentWithParameters(otherAssignment, parameters, false));
+
+      // Unbound, out-of-range, and cyclic route NextVars in InsertNodesInAssignmentWithParameters.
+      long numIndices = model.Size() + model.vehicles();
+      Assignment unboundRoute = new Assignment(model.solver());
+      unboundRoute.Add(model.NextVar(model.Start(0)));
+      Assert.Throws<ArgumentException>(
+          () => model.InsertNodesInAssignmentWithParameters(unboundRoute, parameters));
+
+      Assignment negNextRoute = new Assignment(model.solver());
+      negNextRoute.Add(model.NextVar(model.Start(0)));
+      negNextRoute.SetValue(model.NextVar(model.Start(0)), -1);
+      Assert.Throws<ArgumentException>(
+          () => model.InsertNodesInAssignmentWithParameters(negNextRoute, parameters));
+
+      Assignment oobNextRoute = new Assignment(model.solver());
+      oobNextRoute.Add(model.NextVar(model.Start(0)));
+      oobNextRoute.SetValue(model.NextVar(model.Start(0)), numIndices);
+      Assert.Throws<ArgumentException>(
+          () => model.InsertNodesInAssignmentWithParameters(oobNextRoute, parameters));
+
+      Assignment cyclicRoute = new Assignment(model.solver());
+      cyclicRoute.Add(model.NextVar(model.Start(0)));
+      cyclicRoute.SetValue(model.NextVar(model.Start(0)), 1);
+      cyclicRoute.Add(model.NextVar(1));
+      cyclicRoute.SetValue(model.NextVar(1), 1);
+      Assert.Throws<ArgumentException>(
+          () => model.InsertNodesInAssignmentWithParameters(cyclicRoute, parameters));
+
+      Assignment unboundUnvisited = new Assignment(model.solver());
+      unboundUnvisited.Add(model.NextVar(model.Start(0)));
+      unboundUnvisited.SetValue(model.NextVar(model.Start(0)), model.End(0));
+      unboundUnvisited.Add(model.NextVar(1));
+      Assert.Throws<ArgumentException>(
+          () => model.InsertNodesInAssignmentWithParameters(unboundUnvisited, parameters));
+
+      Assignment oobUnvisited = new Assignment(model.solver());
+      oobUnvisited.Add(model.NextVar(model.Start(0)));
+      oobUnvisited.SetValue(model.NextVar(model.Start(0)), model.End(0));
+      oobUnvisited.Add(model.NextVar(1));
+      oobUnvisited.SetValue(model.NextVar(1), -1);
+      Assert.Throws<ArgumentException>(
+          () => model.InsertNodesInAssignmentWithParameters(oobUnvisited, parameters));
+
+      // AssignmentToRoutes must also reject cyclic/out-of-range assignments on a closed model.
+      model.CloseModelWithParameters(parameters);
+      Assert.Throws<ArgumentException>(() => model.AssignmentToRoutes(cyclicRoute));
+      Assert.Throws<ArgumentException>(() => model.AssignmentToRoutes(negNextRoute));
     }
   }
 

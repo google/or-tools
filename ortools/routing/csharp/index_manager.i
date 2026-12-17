@@ -45,14 +45,13 @@ namespace operations_research::routing {
 %unignore IndexManager::NodeToIndex;
 %unignore IndexManager::IndicesToNodes(const std::vector<int64_t>&);
 %extend IndexManager {
-  std::vector<NodeIndex> IndicesToNodes(
-    const std::vector<int64_t>& indices) {
-      for (const int64_t index : indices) {
-        if (index < 0 || index >= $self->num_indices()) {
-          throw std::out_of_range("index out of range");
-        }
+  std::vector<NodeIndex> IndicesToNodes(const std::vector<int64_t>& indices) {
+    for (const int64_t index : indices) {
+      if (index < 0 || index >= $self->num_indices()) {
+        throw std::out_of_range("index out of range");
       }
-      return $self->IndicesToNodes(absl::Span<const int64_t>(indices));
+    }
+    return $self->IndicesToNodes(absl::Span<const int64_t>(indices));
   }
 }
 %unignore IndexManager::NodesToIndices;
