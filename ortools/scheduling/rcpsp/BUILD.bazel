@@ -1,0 +1,181 @@
+# Copyright 2010-2025 Google LLC
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Format-specific RCPSP benchmark protos, parsers, and converters.
+
+load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
+load("@protobuf//bazel:proto_library.bzl", "proto_library")
+load("//bazel:or_cc_rules.bzl", "or_cc_library", "or_cc_test")
+
+proto_library(
+    name = "patterson_proto",
+    srcs = ["patterson.proto"],
+    visibility = ["//visibility:public"],
+)
+
+cc_proto_library(
+    name = "patterson_cc_proto",
+    visibility = ["//visibility:public"],
+    deps = [":patterson_proto"],
+)
+
+or_cc_library(
+    name = "patterson_parser",
+    srcs = ["patterson_parser.cc"],
+    hdrs = ["patterson_parser.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":patterson_cc_proto",
+        "//ortools/scheduling:rcpsp_cc_proto",
+        "//ortools/util:line_reader",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+    ],
+)
+
+or_cc_test(
+    name = "patterson_parser_test",
+    size = "small",
+    srcs = ["patterson_parser_test.cc"],
+    data = [
+        "//ortools/scheduling/testdata:rg300_1.rcp",
+        "//ortools/scheduling/testdata:rg30_set1_pat1.rcp",
+    ],
+    deps = [
+        ":patterson_cc_proto",
+        ":patterson_parser",
+        "//ortools/base:gmock_main",
+        "//ortools/base:parse_text_proto",
+        "//ortools/scheduling:rcpsp_cc_proto",
+        "//ortools/util:data_path_resolver",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+    ],
+)
+
+proto_library(
+    name = "progen_max_proto",
+    srcs = ["progen_max.proto"],
+    visibility = ["//visibility:public"],
+)
+
+cc_proto_library(
+    name = "progen_max_cc_proto",
+    visibility = ["//visibility:public"],
+    deps = [":progen_max_proto"],
+)
+
+or_cc_library(
+    name = "progen_max_parser",
+    srcs = ["progen_max_parser.cc"],
+    hdrs = ["progen_max_parser.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":progen_max_cc_proto",
+        "//ortools/scheduling:rcpsp_cc_proto",
+        "//ortools/util:line_reader",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "progen_max_parser_test",
+    size = "small",
+    srcs = ["progen_max_parser_test.cc"],
+    data = [
+        "//ortools/scheduling/testdata:psp1.sch",
+        "//ortools/scheduling/testdata:psp10_1.sch",
+        "//ortools/scheduling/testdata:rip1.sch",
+        "//ortools/scheduling/testdata:testset_mm30_psp3.sch",
+        "//ortools/scheduling/testdata:ubo_10_psp2.sch",
+    ],
+    deps = [
+        ":progen_max_cc_proto",
+        ":progen_max_parser",
+        "//ortools/base:gmock_main",
+        "//ortools/base:parse_text_proto",
+        "//ortools/scheduling:rcpsp_cc_proto",
+        "//ortools/util:data_path_resolver",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+    ],
+)
+
+proto_library(
+    name = "psplib_proto",
+    srcs = ["psplib.proto"],
+    visibility = ["//visibility:public"],
+)
+
+cc_proto_library(
+    name = "psplib_cc_proto",
+    visibility = ["//visibility:public"],
+    deps = [":psplib_proto"],
+)
+
+or_cc_library(
+    name = "psplib_parser",
+    srcs = ["psplib_parser.cc"],
+    hdrs = ["psplib_parser.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":psplib_cc_proto",
+        "//ortools/scheduling:rcpsp_cc_proto",
+        "//ortools/util:line_reader",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/base:core_headers",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_macros",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "psplib_parser_test",
+    size = "small",
+    srcs = ["psplib_parser_test.cc"],
+    data = [
+        "//ortools/scheduling/testdata:c1510_1.mm.txt",
+        "//ortools/scheduling/testdata:j301_1.sm",
+        "//ortools/scheduling/testdata:mmlib100_j100100_1.mm.txt",
+    ],
+    deps = [
+        ":psplib_cc_proto",
+        ":psplib_parser",
+        "//ortools/base:gmock_main",
+        "//ortools/base:parse_text_proto",
+        "//ortools/scheduling:rcpsp_cc_proto",
+        "//ortools/util:data_path_resolver",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:string_view",
+    ],
+)
