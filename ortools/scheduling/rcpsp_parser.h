@@ -11,67 +11,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// A Project Scheduling Library parser.
-// See: http://www.om-db.wi.tum.de/psplib/  # PSP-Lib homepage.
+// A Resource-Constrained Project Scheduling Problem (RCPSP) file parser.
+// Supports PSPLIB/MMLIB (.sm/.mm), ProGen/max (.sch), and Patterson (.rcp)
+// formats (see rcpsp/psplib_parser.h, rcpsp/progen_max_parser.h, and
+// rcpsp/patterson_parser.h).
 
 #ifndef ORTOOLS_SCHEDULING_RCPSP_PARSER_H_
 #define ORTOOLS_SCHEDULING_RCPSP_PARSER_H_
 
-#include <cstdint>
-#include <vector>
-
-#include "absl/status/status.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
 #include "ortools/scheduling/rcpsp.pb.h"
 
-namespace operations_research {
-namespace scheduling {
-namespace rcpsp {
+namespace operations_research::scheduling::rcpsp {
 
 // RCPSP parser.
-// Parse a RCPSP problem and load it into a RcpspProblem proto.
-// See description of the problem in ./rcpsp.proto
+// Parses an RCPSP problem and loads it into an RcpspProblem proto.
+// See description of the problem in ./rcpsp.proto.
 class RcpspParser {
  public:
-  // Parses a RCPSP problem from `file_name`.
+  RcpspParser() = delete;
+
+  // Parses an RCPSP problem from `file_name`.
   static absl::StatusOr<RcpspProblem> ParseFile(absl::string_view file_name);
-
- private:
-  enum LoadStatus {
-    HEADER_SECTION,
-    PROJECT_SECTION,
-    INFO_SECTION,
-    PRECEDENCE_SECTION,
-    REQUEST_SECTION,
-    RESOURCE_SECTION,
-    RESOURCE_MIN_SECTION,
-    PARSING_FINISHED
-  };
-
-  RcpspParser();
-
-  absl::Status ProcessRcpspLine(absl::string_view line);
-  absl::Status ProcessPattersonLine(absl::string_view line);
-  absl::Status ProcessRcpspMaxLine(absl::string_view line);
-  absl::Status ReportError(absl::string_view line) const;
-  // Sets the number of declared tasks, and initialize data structures
-  // accordingly.
-  void SetNumDeclaredTasks(int t);
-  int strtoint32(absl::string_view word);
-  int64_t strtoint64(absl::string_view word);
-
-  LoadStatus load_status_;
-  int num_declared_tasks_;
-  int current_task_;
-  std::vector<std::vector<int> > temp_delays_;
-  std::vector<int> recipe_sizes_;
-  int unreads_;
-  RcpspProblem rcpsp_;
 };
 
-}  // namespace rcpsp
-}  // namespace scheduling
-}  // namespace operations_research
+}  // namespace operations_research::scheduling::rcpsp
 
 #endif  // ORTOOLS_SCHEDULING_RCPSP_PARSER_H_

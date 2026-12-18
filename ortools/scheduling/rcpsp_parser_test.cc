@@ -24,10 +24,7 @@
 #include "ortools/scheduling/rcpsp.pb.h"
 #include "ortools/util/data_path_resolver.h"
 
-namespace operations_research {
-namespace scheduling {
-namespace rcpsp {
-
+namespace operations_research::scheduling::rcpsp {
 namespace {
 
 using ::absl_testing::StatusIs;
@@ -108,12 +105,19 @@ TEST(RcpspParserTest, MultiModeMmLib) {
   EXPECT_EQ(4, problem.resources_size());
 }
 
+TEST(RcpspParserTest, MultiModeMaxLarge) {
+  ASSERT_OK_AND_ASSIGN(
+      const RcpspProblem problem,
+      RcpspParser::ParseFile(GetPath("testset_mm30_psp3.sch")));
+  EXPECT_EQ(32, problem.tasks_size());
+  EXPECT_EQ(6, problem.resources_size());
+  EXPECT_TRUE(problem.is_rcpsp_max());
+}
+
 TEST(RcpspParserTest, NonExistentFile) {
   EXPECT_THAT(RcpspParser::ParseFile(GetPath("nonexistent_rcpsp_file.sm")),
               StatusIs(absl::StatusCode::kNotFound));
 }
 
 }  // namespace
-}  // namespace rcpsp
-}  // namespace scheduling
-}  // namespace operations_research
+}  // namespace operations_research::scheduling::rcpsp

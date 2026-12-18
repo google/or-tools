@@ -1,0 +1,94 @@
+// Copyright 2010-2025 Google LLC
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Protocol buffer representation of a ProGen/max (.sch / .SCH) benchmark file
+// (Schwindt, 1998; Neumann & Schwindt, 2002). Covers RCPSP/max, MRCPSP/max,
+// RIP/max, and RCPSP/max-CR (consumer-producer). See progen_max_parser.h for
+// the file grammar.
+
+syntax = "proto3";
+
+package operations_research.scheduling.rcpsp;
+
+// Raw representation of a ProGen/max (.sch / .SCH) problem file.
+// Task IDs are 0-based (0 = source, 1..num_real_tasks = real,
+// num_real_tasks + 1 = sink); mode IDs are 1-based as written in the file.
+message ProgenMaxProblem {
+  // Standard RCPSP/max or MRCPSP/max (4-integer header, max capacities footer).
+  message StandardVariant {
+    int32 num_renewable_resources = 1;
+    int32 num_nonrenewable_resources = 2;
+    int32 num_doubly_constrained_resources = 3;
+    repeated int32 max_capacities = 4;
+  }
+
+  // Resource Investment Problem with max lags (5-integer header with deadline,
+  // unit costs footer).
+  message ResourceInvestmentVariant {
+    int32 num_renewable_resources = 1;
+    int32 num_nonrenewable_resources = 2;
+    int32 num_doubly_constrained_resources = 3;
+    // Project deadline in dimensionless scheduling time steps.
+    int32 deadline = 4;
+    repeated int32 unit_costs = 5;
+  }
+
+  // Consumer-producer / cumulative resources (2-integer header, no duration
+  // column in requests, min and max capacity footer lines).
+  message ConsumerProducerVariant {
+    int32 num_cumulative_resources = 1;
+    repeated int32 min_capacities = 2;
+    repeated int32 max_capacities = 3;
+  }
+
+  // A successor edge with its associated delays.
+  // For task i with M_i modes and successor j with M_j modes, `delays` has
+  // M_i * M_j signed ints (in dimensionless scheduling time steps) in row-major
+  // order (r1 in [0..M_i), r2 in [0..M_j)).
+  message Successor {
+    int32 task_id = 1;
+    repeated int32 delays = 2;
+  }
+
+  // One row from the precedence / time-lag section (0-based task_id).
+  message TaskPrecedence {
+    int32 task_id = 1;
+    int32 num_modes = 2;
+    repeated Successor successors = 3;
+  }
+
+  // One mode row from the requests / durations section (1-based mode_id).
+  message Mode {
+    int32 mode_id = 1;
+    // Mode duration in dimensionless scheduling time steps (always 0 for
+    // consumer_producer, where the duration column is omitted in the file).
+    int32 duration = 2;
+    // Dense resource demands (may be negative for consumer_producer).
+    repeated int32 demands = 3;
+  }
+
+  // All modes for one task from the requests section (0-based task_id).
+  message TaskRequests {
+    int32 task_id = 1;
+    repeated Mode modes = 2;
+  }
+
+  int32 num_real_tasks = 1;
+  oneof variant {
+    StandardVariant standard = 2;
+    ResourceInvestmentVariant resource_investment = 3;
+    ConsumerProducerVariant consumer_producer = 4;
+  }
+  repeated TaskPrecedence precedences = 5;
+  repeated TaskRequests task_requests = 6;
+}
