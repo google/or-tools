@@ -41,6 +41,9 @@ endif()
 
 if(@USE_COINOR@)
   # COIN-OR packages don't provide CMake config files
+  if(NOT TARGET Coin::CoinUtils)
+    find_dependency(CoinUtils REQUIRED)
+  endif()
   if(NOT TARGET Coin::ClpSolver)
     find_dependency(Clp REQUIRED)
   endif()

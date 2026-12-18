@@ -856,7 +856,10 @@ if(USE_COINOR)
   install(
     FILES
     "${PROJECT_SOURCE_DIR}/cmake/FindCbc.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/FindCgl.cmake"
     "${PROJECT_SOURCE_DIR}/cmake/FindClp.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/FindOsi.cmake"
+    "${PROJECT_SOURCE_DIR}/cmake/FindCoinUtils.cmake"
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}/modules"
     COMPONENT Devel)
 endif()
