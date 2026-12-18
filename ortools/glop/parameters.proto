@@ -24,7 +24,7 @@ package operations_research.glop;
 option java_package = "com.google.ortools.glop";
 option java_multiple_files = true;
 option csharp_namespace = "Google.OrTools.Glop";
-// next id = 90
+// next id = 96
 message GlopParameters {
   // Supported algorithms for scaling:
   // EQUILIBRATION - progressive scaling by row and column norms until the
@@ -515,4 +515,34 @@ message GlopParameters {
   optional bool use_singleton_column_sign_preprocessor = 87 [default = true];
   optional bool use_dualizer_preprocessor = 88 [default = true];
   optional bool use_bound_propagation_preprocessor = 89 [default = true];
+
+  // Whether to use the sifting algorithm when solving large wide LPs (many
+  // more columns than rows) without a warm-start basis. Sifting iteratively
+  // solves smaller sub-LPs over a working subset of columns, pricing the
+  // remaining columns against the dual solution (or dual ray) and adding
+  // violating columns until optimality or infeasibility is proven.
+  // - NEVER_DO: never use sifting.
+  // - ALWAYS_DO: force sifting regardless of the dimension thresholds below.
+  // - LET_SOLVER_DECIDE: use sifting when the presolved LP satisfies the
+  //   dimension and aspect-ratio thresholds below.
+  optional SolverBehavior use_sifting = 90 [default = LET_SOLVER_DECIDE];
+
+  // Triggering thresholds for `use_sifting = LET_SOLVER_DECIDE`: sifting is
+  // enabled when `num_rows >= sifting_min_rows`,
+  // `num_cols >= sifting_min_columns`, and
+  // `num_cols >= sifting_min_col_to_row_ratio * num_rows`.
+  optional int32 sifting_min_rows = 91 [default = 50];
+  optional int32 sifting_min_columns = 92 [default = 5000];
+  optional double sifting_min_col_to_row_ratio = 93 [default = 18.0];
+
+  // Maximum number of sifting pricing rounds before falling back to full
+  // RevisedSimplex.
+  optional int32 sifting_max_rounds = 94 [default = 100];
+
+  // Reduced-cost slack threshold used when compacting (evicting columns from)
+  // the sifting working set. A non-basic column sitting at its inactive bound
+  // is eligible for eviction only when its reduced-cost slack exceeds
+  // `sifting_eviction_reduced_cost_threshold * max(1, |c_j|)`, ensuring that
+  // only columns safely far from entering the basis are evicted.
+  optional double sifting_eviction_reduced_cost_threshold = 95 [default = 1e-4];
 }
