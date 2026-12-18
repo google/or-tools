@@ -179,6 +179,7 @@ endif()
 #  FILE_NAME: the python filename
 #  COMPONENT_NAME: name of the ortools/ subdir where the test is located
 #  note: automatically determined if located in ortools/<component>/python/
+#  [DISABLED]: register the CTest entry as DISABLED
 # e.g.:
 # add_python_test(
 #   FILE_NAME
@@ -187,7 +188,7 @@ endif()
 #     foo
 # )
 function(add_python_test)
-  set(options "")
+  set(options "DISABLED")
   set(oneValueArgs FILE_NAME COMPONENT_NAME)
   set(multiValueArgs "")
   cmake_parse_arguments(TEST
@@ -217,8 +218,68 @@ function(add_python_test)
       NAME python_${COMPONENT_NAME}_${TEST_NAME}
       COMMAND ${VENV_Python3_EXECUTABLE} -m pytest ${TEST_FILE_NAME}
       WORKING_DIRECTORY ${VENV_DIR})
+    if(TEST_DISABLED)
+      set_tests_properties(python_${COMPONENT_NAME}_${TEST_NAME}
+        PROPERTIES DISABLED TRUE)
+    endif()
   endif()
   message(STATUS "Configuring test ${TEST_FILE_NAME} ...DONE")
+endfunction()
+
+#####################
+##  Python Sample  ##
+#####################
+# add_python_sample()
+# CMake function to generate and build python sample.
+# Parameters:
+#  FILE_NAME: the Python filename
+#  COMPONENT_NAME: name of the ortools/ subdir where the test is located
+#  note: automatically determined if located in ortools/<component>/samples/
+#  [DISABLED]: register the CTest entry as DISABLED
+# e.g.:
+# add_python_sample(
+#   FILE_NAME
+#     ${PROJECT_SOURCE_DIR}/ortools/foo/sample/bar.py
+#   COMPONENT_NAME
+#     foo
+# )
+function(add_python_sample)
+  set(options "DISABLED")
+  set(oneValueArgs FILE_NAME COMPONENT_NAME)
+  set(multiValueArgs "")
+  cmake_parse_arguments(SAMPLE
+    "${options}"
+    "${oneValueArgs}"
+    "${multiValueArgs}"
+    ${ARGN}
+  )
+  if(NOT SAMPLE_FILE_NAME)
+    message(FATAL_ERROR "no FILE_NAME provided")
+  endif()
+  get_filename_component(SAMPLE_NAME ${SAMPLE_FILE_NAME} NAME_WE)
+
+  message(STATUS "Configuring sample ${SAMPLE_FILE_NAME} ...")
+
+  if(NOT SAMPLE_COMPONENT_NAME)
+    # sample is located in ortools/<component_name>/sample/
+    get_filename_component(SAMPLE_DIR ${SAMPLE_FILE_NAME} DIRECTORY)
+    get_filename_component(COMPONENT_DIR ${SAMPLE_DIR} DIRECTORY)
+    get_filename_component(COMPONENT_NAME ${COMPONENT_DIR} NAME)
+  else()
+    set(COMPONENT_NAME ${SAMPLE_COMPONENT_NAME})
+  endif()
+
+  if(BUILD_PYTHON_TESTING)
+    add_test(
+      NAME python_${COMPONENT_NAME}_${SAMPLE_NAME}
+      COMMAND ${VENV_Python3_EXECUTABLE} ${SAMPLE_FILE_NAME}
+      WORKING_DIRECTORY ${VENV_DIR})
+    if(SAMPLE_DISABLED)
+      set_tests_properties(python_${COMPONENT_NAME}_${SAMPLE_NAME}
+        PROPERTIES DISABLED TRUE)
+    endif()
+  endif()
+  message(STATUS "Configuring sample ${SAMPLE_FILE_NAME} ...DONE")
 endfunction()
 
 #######################
@@ -887,57 +948,6 @@ if(BUILD_PYTHON_DOC)
     message(WARNING "cmd `pdoc` not found, Python doc generation is disable!")
   endif()
 endif()
-
-#####################
-##  Python Sample  ##
-#####################
-# add_python_sample()
-# CMake function to generate and build python sample.
-# Parameters:
-#  FILE_NAME: the Python filename
-#  COMPONENT_NAME: name of the ortools/ subdir where the test is located
-#  note: automatically determined if located in ortools/<component>/samples/
-# e.g.:
-# add_python_sample(
-#   FILE_NAME
-#     ${PROJECT_SOURCE_DIR}/ortools/foo/sample/bar.py
-#   COMPONENT_NAME
-#     foo
-# )
-function(add_python_sample)
-  set(options "")
-  set(oneValueArgs FILE_NAME COMPONENT_NAME)
-  set(multiValueArgs "")
-  cmake_parse_arguments(SAMPLE
-    "${options}"
-    "${oneValueArgs}"
-    "${multiValueArgs}"
-    ${ARGN}
-  )
-  if(NOT SAMPLE_FILE_NAME)
-    message(FATAL_ERROR "no FILE_NAME provided")
-  endif()
-  get_filename_component(SAMPLE_NAME ${SAMPLE_FILE_NAME} NAME_WE)
-
-  message(STATUS "Configuring sample ${SAMPLE_FILE_NAME} ...")
-
-  if(NOT SAMPLE_COMPONENT_NAME)
-    # sample is located in ortools/<component_name>/sample/
-    get_filename_component(SAMPLE_DIR ${SAMPLE_FILE_NAME} DIRECTORY)
-    get_filename_component(COMPONENT_DIR ${SAMPLE_DIR} DIRECTORY)
-    get_filename_component(COMPONENT_NAME ${COMPONENT_DIR} NAME)
-  else()
-    set(COMPONENT_NAME ${SAMPLE_COMPONENT_NAME})
-  endif()
-
-  if(BUILD_PYTHON_TESTING)
-    add_test(
-      NAME python_${COMPONENT_NAME}_${SAMPLE_NAME}
-      COMMAND ${VENV_Python3_EXECUTABLE} ${SAMPLE_FILE_NAME}
-      WORKING_DIRECTORY ${VENV_DIR})
-  endif()
-  message(STATUS "Configuring sample ${SAMPLE_FILE_NAME} ...DONE")
-endfunction()
 
 ######################
 ##  Python Example  ##
