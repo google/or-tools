@@ -290,8 +290,273 @@ message(STATUS "Python project: ${PYTHON_PROJECT}")
 set(PYTHON_PROJECT_DIR ${PROJECT_BINARY_DIR}/python/${PYTHON_PROJECT})
 message(STATUS "Python project build path: ${PYTHON_PROJECT_DIR}")
 
+# Register a Python package directory (relative to `${PROJECT_BINARY_DIR}/python`)
+# and all of its ancestor directories so `__init__.py` files are generated
+# automatically for `setuptools.find_packages()`.
+function(_ortools_register_python_dir rel_dir)
+  set(_cur "${rel_dir}")
+  while(_cur AND NOT _cur STREQUAL "." AND NOT _cur STREQUAL "/")
+    get_property(_dirs GLOBAL PROPERTY ORTOOLS_PYTHON_INIT_DIRS)
+    if(NOT _cur IN_LIST _dirs)
+      set_property(GLOBAL APPEND PROPERTY ORTOOLS_PYTHON_INIT_DIRS "${_cur}")
+    endif()
+    cmake_path(GET _cur PARENT_PATH _parent)
+    if(_parent STREQUAL _cur)
+      break()
+    endif()
+    set(_cur "${_parent}")
+  endwhile()
+endfunction()
+
+# ortools_python_copy()
+# Stages pure-Python (`.py`) or stub (`.pyi`) files into
+# `${PYTHON_PROJECT_DIR}/${DESTINATION}` and registers the directory for
+# `__init__.py` generation.
+function(ortools_python_copy)
+  set(options "")
+  set(oneValueArgs DESTINATION)
+  set(multiValueArgs FILES)
+  cmake_parse_arguments(COPY
+    "${options}"
+    "${oneValueArgs}"
+    "${multiValueArgs}"
+    ${ARGN}
+  )
+  if(NOT COPY_DESTINATION)
+    message(FATAL_ERROR "ortools_python_copy: no DESTINATION provided")
+  endif()
+  _ortools_register_python_dir("${PYTHON_PROJECT}/${COPY_DESTINATION}")
+  foreach(_src IN LISTS COPY_FILES)
+    cmake_path(GET _src FILENAME _name)
+    set(_dst "${PYTHON_PROJECT_DIR}/${COPY_DESTINATION}/${_name}")
+    configure_file("${_src}" "${_dst}" COPYONLY)
+    set_property(GLOBAL APPEND PROPERTY ORTOOLS_PYTHON_STAGED_FILES "${_dst}")
+  endforeach()
+endfunction()
+
+# ortools_python_extension()
+# Builds a pybind11 extension module, configures RPATH relative to
+# `${PYTHON_PROJECT}/${PACKAGE}`, and registers it for wheel staging and
+# optional stubgen.
+function(ortools_python_extension)
+  set(options "TESTING;NO_STUBGEN")
+  set(oneValueArgs NAME OUTPUT_NAME PACKAGE)
+  set(multiValueArgs SOURCES LINK_LIBRARIES COMPILE_OPTIONS)
+  cmake_parse_arguments(EXT
+    "${options}"
+    "${oneValueArgs}"
+    "${multiValueArgs}"
+    ${ARGN}
+  )
+  if(NOT EXT_NAME OR NOT EXT_OUTPUT_NAME OR NOT EXT_PACKAGE)
+    message(FATAL_ERROR "ortools_python_extension: NAME, OUTPUT_NAME, and PACKAGE are required")
+  endif()
+  if(EXT_TESTING AND NOT BUILD_PYTHON_TESTING)
+    return()
+  endif()
+
+  pybind11_add_module(${EXT_NAME} MODULE ${EXT_SOURCES})
+  set_target_properties(${EXT_NAME} PROPERTIES
+    LIBRARY_OUTPUT_NAME "${EXT_OUTPUT_NAME}")
+
+  string(REPLACE "/" ";" _pkg_segs "${EXT_PACKAGE}")
+  set(_rel_root "..")
+  foreach(_seg IN LISTS _pkg_segs)
+    string(APPEND _rel_root "/..")
+  endforeach()
+  # note: macOS is APPLE and also UNIX !
+  if(APPLE)
+    set_target_properties(${EXT_NAME} PROPERTIES
+      SUFFIX ".so"
+      INSTALL_RPATH "@loader_path;@loader_path/${_rel_root}/${PYTHON_PROJECT}/.libs;@loader_path/${_rel_root}/pybind11_abseil")
+  elseif(UNIX)
+    set_target_properties(${EXT_NAME} PROPERTIES
+      INSTALL_RPATH "$ORIGIN:$ORIGIN/${_rel_root}/${PYTHON_PROJECT}/.libs:$ORIGIN/${_rel_root}/pybind11_abseil")
+  endif()
+
+  target_include_directories(${EXT_NAME} PRIVATE
+    ${PROJECT_SOURCE_DIR}
+    ${PROJECT_BINARY_DIR})
+  if(DEFINED protobuf_SOURCE_DIR)
+    target_include_directories(${EXT_NAME} PRIVATE ${protobuf_SOURCE_DIR})
+  endif()
+  if(EXT_COMPILE_OPTIONS)
+    target_compile_options(${EXT_NAME} PRIVATE ${EXT_COMPILE_OPTIONS})
+  endif()
+  target_link_libraries(${EXT_NAME} PRIVATE
+    ${PROJECT_NAMESPACE}::ortools
+    ${EXT_LINK_LIBRARIES})
+  add_library(${PROJECT_NAMESPACE}::${EXT_NAME} ALIAS ${EXT_NAME})
+
+  _ortools_register_python_dir("${PYTHON_PROJECT}/${EXT_PACKAGE}")
+  set_property(GLOBAL APPEND PROPERTY ORTOOLS_PYTHON_EXTENSIONS
+    "${EXT_NAME}|${PYTHON_PROJECT}/${EXT_PACKAGE}")
+  if(NOT EXT_TESTING AND NOT EXT_NO_STUBGEN)
+    string(REPLACE "/" "." _pkg_dotted "${EXT_PACKAGE}")
+    set_property(GLOBAL APPEND PROPERTY ORTOOLS_PYTHON_STUB_MODULES
+      "${PYTHON_PROJECT}.${_pkg_dotted}.${EXT_OUTPUT_NAME}")
+  endif()
+endfunction()
+
+# ortools_codegen_py_library()
+# Keep in sync with `or_codegen_py_library` in `bazel/or_codegen_rules.bzl`.
+# Generates a single Python module into
+# `${PYTHON_PROJECT_DIR}/${PACKAGE}/${OUTPUT}` by redirecting a codegen tool's
+# stdout and registers it for `__init__.py` generation and wheel staging.
+function(ortools_codegen_py_library)
+  set(options "")
+  set(oneValueArgs PACKAGE OUTPUT TOOL)
+  set(multiValueArgs ARGS)
+  cmake_parse_arguments(GEN
+    "${options}"
+    "${oneValueArgs}"
+    "${multiValueArgs}"
+    ${ARGN}
+  )
+  if(NOT GEN_PACKAGE OR NOT GEN_OUTPUT OR NOT GEN_TOOL)
+    message(FATAL_ERROR "ortools_codegen_py_library: PACKAGE, OUTPUT, and TOOL are required")
+  endif()
+
+  _ortools_register_python_dir("${PYTHON_PROJECT}/${GEN_PACKAGE}")
+  set(_out_dir "${PYTHON_PROJECT_DIR}/${GEN_PACKAGE}")
+  set(_out "${_out_dir}/${GEN_OUTPUT}")
+  add_custom_command(
+    OUTPUT "${_out}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_out_dir}"
+    COMMAND $<TARGET_FILE:${GEN_TOOL}> ${GEN_ARGS} > "${_out}"
+    DEPENDS ${GEN_TOOL}
+    COMMENT "Generate ${GEN_PACKAGE}/${GEN_OUTPUT}"
+    VERBATIM)
+  set_property(GLOBAL APPEND PROPERTY ORTOOLS_PYTHON_STAGED_FILES "${_out}")
+endfunction()
+
+# ortools_pybind_proto_library()
+# Keep in sync with `or_pybind_proto_library` in `bazel/or_codegen_rules.bzl`.
+# Emits a proto descriptor set with protoc, invokes `gen_proto_pybind11` to
+# generate `<OUTPUT_BASE>.{h,cc}`, and compiles them into a STATIC library.
+function(ortools_pybind_proto_library)
+  set(options "INCLUDE_IMPORTS")
+  set(oneValueArgs NAME OUTPUT_BASE PROTO TOOL WRAPPER_NAME NAMESPACE)
+  set(multiValueArgs ROOTS LINK_LIBRARIES)
+  cmake_parse_arguments(GEN
+    "${options}"
+    "${oneValueArgs}"
+    "${multiValueArgs}"
+    ${ARGN}
+  )
+  if(NOT GEN_NAME OR NOT GEN_OUTPUT_BASE OR NOT GEN_PROTO OR NOT GEN_TOOL
+     OR NOT GEN_WRAPPER_NAME OR NOT GEN_NAMESPACE OR NOT GEN_ROOTS)
+    message(FATAL_ERROR
+      "ortools_pybind_proto_library: NAME, OUTPUT_BASE, PROTO, TOOL, WRAPPER_NAME, NAMESPACE, and ROOTS are required")
+  endif()
+
+  cmake_path(GET GEN_OUTPUT_BASE PARENT_PATH _out_dir)
+  set(_desc "${GEN_OUTPUT_BASE}-descriptor-set.proto.bin")
+  set(_hdr "${GEN_OUTPUT_BASE}.h")
+  set(_src "${GEN_OUTPUT_BASE}.cc")
+  set(_protoc_extra "")
+  if(GEN_INCLUDE_IMPORTS)
+    list(APPEND _protoc_extra "--include_imports")
+  endif()
+  add_custom_command(
+    OUTPUT "${_desc}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_out_dir}"
+    COMMAND ${PROTOC_PRG}
+      "--proto_path=${PROJECT_SOURCE_DIR}"
+      ${PROTO_DIRS}
+      "--descriptor_set_out=${_desc}"
+      ${_protoc_extra}
+      "${GEN_PROTO}"
+    DEPENDS "${PROJECT_SOURCE_DIR}/${GEN_PROTO}" ${PROTOC_PRG}
+    COMMENT "Generate proto descriptor set for ${GEN_PROTO}"
+    VERBATIM)
+
+  list(JOIN GEN_ROOTS "," _roots)
+  add_custom_command(
+    OUTPUT "${_hdr}" "${_src}"
+    COMMAND $<TARGET_FILE:${GEN_TOOL}>
+      "--name=${GEN_WRAPPER_NAME}"
+      "--namespace_name=${GEN_NAMESPACE}"
+      "--roots=${_roots}"
+      "--descriptor_set=${_desc}"
+      "--output_filebase=${GEN_OUTPUT_BASE}"
+    DEPENDS ${GEN_TOOL} "${_desc}"
+    COMMENT "Generate C++ ${GEN_OUTPUT_BASE}.{h,cc}"
+    VERBATIM)
+
+  add_custom_target(${GEN_NAME}_gen DEPENDS "${_hdr}" "${_src}")
+  # Omit TESTING: callers live under `if(BUILD_PYTHON_TESTING)`, whereas
+  # ortools_cxx_library's TESTING flag gates on BUILD_CXX_TESTING.
+  ortools_cxx_library(
+    NAME ${GEN_NAME}
+    TYPE STATIC
+    SOURCES "${_hdr}" "${_src}"
+    LINK_LIBRARIES ${GEN_LINK_LIBRARIES}
+    NO_INSTALL)
+  add_dependencies(${GEN_NAME} ${GEN_NAME}_gen)
+endfunction()
+
+# Recursively collects in-tree Abseil SHARED_LIBRARY targets transitively linked
+# by the given root targets.
+function(_ortools_collect_absl_shared_libs out_var)
+  set(_queue ${ARGN})
+  set(_visited "")
+  set(_shared "")
+  while(_queue)
+    list(POP_FRONT _queue _item)
+    set(_skip FALSE)
+    set(_prev "")
+    while(NOT _item STREQUAL _prev)
+      set(_prev "${_item}")
+      if(_item MATCHES "^\\$<\\$<BOOL:([^>]*)>:(.+)>$")
+        set(_cond "${CMAKE_MATCH_1}")
+        if(_cond)
+          set(_item "${CMAKE_MATCH_2}")
+        else()
+          set(_skip TRUE)
+          break()
+        endif()
+      else()
+        string(REGEX REPLACE "^\\$<(LINK_ONLY|BUILD_INTERFACE|TARGET_NAME_IF_EXISTS):(.+)>$" "\\2" _item "${_item}")
+      endif()
+    endwhile()
+    if(_skip OR NOT TARGET "${_item}")
+      continue()
+    endif()
+    get_target_property(_aliased "${_item}" ALIASED_TARGET)
+    if(_aliased)
+      set(_item "${_aliased}")
+    endif()
+    if(_item IN_LIST _visited)
+      continue()
+    endif()
+    list(APPEND _visited "${_item}")
+    get_target_property(_type "${_item}" TYPE)
+    get_target_property(_imported "${_item}" IMPORTED)
+    if(_type STREQUAL "SHARED_LIBRARY" AND NOT _imported)
+      get_target_property(_out_name "${_item}" OUTPUT_NAME)
+      if(_out_name MATCHES "^absl_")
+        list(APPEND _shared "${_item}")
+      endif()
+    endif()
+    set(_props INTERFACE_LINK_LIBRARIES)
+    if(NOT _type STREQUAL "INTERFACE_LIBRARY")
+      list(APPEND _props LINK_LIBRARIES)
+    endif()
+    foreach(_prop IN LISTS _props)
+      get_target_property(_deps "${_item}" "${_prop}")
+      if(_deps)
+        list(APPEND _queue ${_deps})
+      endif()
+    endforeach()
+  endwhile()
+  list(SORT _shared)
+  set(${out_var} "${_shared}" PARENT_SCOPE)
+endfunction()
+
 # Pybind11 wrap all libraries
 foreach(SUBPROJECT IN ITEMS
+ util
  init
  algorithms
  graph
@@ -301,8 +566,7 @@ foreach(SUBPROJECT IN ITEMS
  routing
  sat
  scheduling
- set_cover
- util)
+ set_cover)
   add_subdirectory(ortools/${SUBPROJECT}/python)
 endforeach()
 
@@ -325,129 +589,121 @@ file(GENERATE
   OUTPUT ${PYTHON_PROJECT_DIR}/__init__.py
   INPUT ${PROJECT_BINARY_DIR}/python/__init__.py.in)
 
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/../pybind11_abseil/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/algorithms/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/algorithms/python/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/bop/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/constraint_solver/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/constraint_solver/python/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/glop/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/graph/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/graph/python/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/init/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/init/python/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/linear_solver/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/linear_solver/python/__init__.py CONTENT "")
+# Register proto and legacy subdirectory package directories for `__init__.py`.
+foreach(_proto_file IN LISTS ORTOOLS_PYTHON_PROTOS)
+  get_filename_component(_proto_dir "${_proto_file}" DIRECTORY)
+  _ortools_register_python_dir("${_proto_dir}")
+endforeach()
+if(TARGET status_py_extension_stub)
+  _ortools_register_python_dir("pybind11_abseil")
+endif()
+foreach(_subproject IN ITEMS
+    init
+    algorithms
+    graph
+    linear_solver
+    ${PDLP_DIR}
+    constraint_solver
+    routing
+    sat
+    scheduling
+    set_cover
+    util)
+  _ortools_register_python_dir("${PYTHON_PROJECT}/${_subproject}/python")
+endforeach()
 if(BUILD_MATH_OPT)
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/core/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/core/python/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/elemental/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/elemental/python/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/io/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/io/python/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/python/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/python/elemental/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/python/ipc/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/python/testing/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/solvers/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/math_opt/solvers/gscip/__init__.py CONTENT "")
-
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/service/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/service/v1/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/service/v1/mathopt/__init__.py CONTENT "")
+  _ortools_register_python_dir("${PYTHON_PROJECT}/math_opt/core/python")
+  _ortools_register_python_dir("${PYTHON_PROJECT}/math_opt/elemental/python")
+  _ortools_register_python_dir("${PYTHON_PROJECT}/math_opt/io/python")
+  _ortools_register_python_dir("${PYTHON_PROJECT}/math_opt/python")
 endif()
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/packing/__init__.py CONTENT "")
-if(USE_PDLP OR BUILD_MATH_OPT)
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/pdlp/__init__.py CONTENT "")
-  file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/pdlp/python/__init__.py CONTENT "")
-endif()
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/routing/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/routing/python/__init__.py CONTENT "")
 
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/sat/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/sat/python/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/sat/colab/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/scheduling/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/scheduling/python/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/set_cover/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/set_cover/python/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/util/__init__.py CONTENT "")
-file(GENERATE OUTPUT ${PYTHON_PROJECT_DIR}/util/python/__init__.py CONTENT "")
-
-file(COPY
-  ortools/linear_solver/python/model_builder.py
-  ortools/linear_solver/python/model_builder_numbers.py
-  DESTINATION ${PYTHON_PROJECT_DIR}/linear_solver/python)
+ortools_python_copy(
+  DESTINATION linear_solver/python
+  FILES
+    ortools/linear_solver/python/model_builder.py
+    ortools/linear_solver/python/model_builder_numbers.py)
 if(BUILD_MATH_OPT)
   configure_file(
     ortools/math_opt/elemental/python/enums.py.in
     ${PYTHON_PROJECT_DIR}/math_opt/elemental/python/enums.py
     COPYONLY)
-  file(COPY
-    ortools/math_opt/python/bounded_expressions.py
-    ortools/math_opt/python/callback.py
-    ortools/math_opt/python/compute_infeasible_subsystem_result.py
-    ortools/math_opt/python/errors.py
-    ortools/math_opt/python/expressions.py
-    ortools/math_opt/python/from_model.py
-    ortools/math_opt/python/indicator_constraints.py
-    ortools/math_opt/python/init_arguments.py
-    ortools/math_opt/python/linear_constraints.py
-    ortools/math_opt/python/mathopt.py
-    ortools/math_opt/python/message_callback.py
-    ortools/math_opt/python/model.py
-    ortools/math_opt/python/model_parameters.py
-    ortools/math_opt/python/normalized_inequality.py
-    ortools/math_opt/python/normalize.py
-    ortools/math_opt/python/objectives.py
-    ortools/math_opt/python/parameters.py
-    ortools/math_opt/python/quadratic_constraints.py
-    ortools/math_opt/python/result.py
-    ortools/math_opt/python/solution.py
-    ortools/math_opt/python/solve.py
-    ortools/math_opt/python/solver_resources.py
-    ortools/math_opt/python/sparse_containers.py
-    ortools/math_opt/python/statistics.py
-    ortools/math_opt/python/variables.py
-    DESTINATION ${PYTHON_PROJECT_DIR}/math_opt/python)
-  file(COPY
-    ortools/math_opt/python/elemental/elemental.py
-    DESTINATION ${PYTHON_PROJECT_DIR}/math_opt/python/elemental)
-  file(COPY
-    ortools/math_opt/python/ipc/proto_converter.py
-    ortools/math_opt/python/ipc/remote_http_solve.py
-    DESTINATION ${PYTHON_PROJECT_DIR}/math_opt/python/ipc)
-  file(COPY
-    ortools/math_opt/python/testing/compare_proto.py
-    ortools/math_opt/python/testing/proto_matcher.py
-    DESTINATION ${PYTHON_PROJECT_DIR}/math_opt/python/testing)
+  set_property(GLOBAL APPEND PROPERTY ORTOOLS_PYTHON_STAGED_FILES
+    "${PYTHON_PROJECT_DIR}/math_opt/elemental/python/enums.py")
+  ortools_python_copy(
+    DESTINATION math_opt/python
+    FILES
+      ortools/math_opt/python/bounded_expressions.py
+      ortools/math_opt/python/callback.py
+      ortools/math_opt/python/compute_infeasible_subsystem_result.py
+      ortools/math_opt/python/errors.py
+      ortools/math_opt/python/expressions.py
+      ortools/math_opt/python/from_model.py
+      ortools/math_opt/python/indicator_constraints.py
+      ortools/math_opt/python/init_arguments.py
+      ortools/math_opt/python/linear_constraints.py
+      ortools/math_opt/python/mathopt.py
+      ortools/math_opt/python/message_callback.py
+      ortools/math_opt/python/model.py
+      ortools/math_opt/python/model_parameters.py
+      ortools/math_opt/python/normalized_inequality.py
+      ortools/math_opt/python/normalize.py
+      ortools/math_opt/python/objectives.py
+      ortools/math_opt/python/parameters.py
+      ortools/math_opt/python/quadratic_constraints.py
+      ortools/math_opt/python/result.py
+      ortools/math_opt/python/solution.py
+      ortools/math_opt/python/solve.py
+      ortools/math_opt/python/solver_resources.py
+      ortools/math_opt/python/sparse_containers.py
+      ortools/math_opt/python/statistics.py
+      ortools/math_opt/python/variables.py)
+  ortools_python_copy(
+    DESTINATION math_opt/python/elemental
+    FILES
+      ortools/math_opt/python/elemental/elemental.py)
+  ortools_python_copy(
+    DESTINATION math_opt/python/ipc
+    FILES
+      ortools/math_opt/python/ipc/proto_converter.py
+      ortools/math_opt/python/ipc/remote_http_solve.py)
+  ortools_python_copy(
+    DESTINATION math_opt/python/testing
+    FILES
+      ortools/math_opt/python/testing/compare_proto.py
+      ortools/math_opt/python/testing/proto_matcher.py)
 endif()
-file(COPY
-  ortools/sat/python/cp_model.py
-  DESTINATION ${PYTHON_PROJECT_DIR}/sat/python)
-file(COPY
-  ortools/sat/colab/visualization.py
-  DESTINATION ${PYTHON_PROJECT_DIR}/sat/colab)
-file(COPY
-  ortools/util/python/solve_interrupter.py
-  ortools/util/python/status_streaming.py
-  DESTINATION ${PYTHON_PROJECT_DIR}/util/python)
+ortools_python_copy(
+  DESTINATION sat/python
+  FILES
+    ortools/sat/python/cp_model.py)
+ortools_python_copy(
+  DESTINATION sat/colab
+  FILES
+    ortools/sat/colab/visualization.py)
+ortools_python_copy(
+  DESTINATION util/python
+  FILES
+    ortools/util/python/solve_interrupter.py
+    ortools/util/python/status_streaming.py)
+
+get_property(_init_dirs GLOBAL PROPERTY ORTOOLS_PYTHON_INIT_DIRS)
+list(SORT _init_dirs)
+foreach(_dir IN LISTS _init_dirs)
+  if(NOT _dir STREQUAL "${PYTHON_PROJECT}")
+    file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/python/${_dir}/__init__.py" CONTENT "")
+  endif()
+endforeach()
 
 # Adds py.typed to make typed packages.
 file(TOUCH ${PYTHON_PROJECT_DIR}/linear_solver/python/py.typed)
 file(TOUCH ${PYTHON_PROJECT_DIR}/sat/py.typed)
 file(TOUCH ${PYTHON_PROJECT_DIR}/sat/python/py.typed)
 
-# setup.py.in contains cmake variable e.g. @PYTHON_PROJECT@ and
-# generator expression e.g. $<TARGET_FILE_NAME:pyFoo>
 configure_file(
   ${PROJECT_SOURCE_DIR}/ortools/python/setup.py.in
-  ${PROJECT_BINARY_DIR}/python/setup.py.in
+  ${PROJECT_BINARY_DIR}/python/setup.py
   @ONLY)
-file(GENERATE
-  OUTPUT ${PROJECT_BINARY_DIR}/python/setup.py
-  INPUT ${PROJECT_BINARY_DIR}/python/setup.py.in)
 
 #add_custom_command(
 #  OUTPUT python/setup.py
@@ -474,9 +730,6 @@ set(need_windows_zlib_lib "$<AND:${is_windows},$<BOOL:${BUILD_ZLIB}>>")
 set(need_unix_bzip2_lib "$<AND:${is_not_windows},$<BOOL:${BUILD_BZip2}>>")
 set(need_windows_bzip2_lib "$<AND:${is_windows},$<BOOL:${BUILD_BZip2}>>")
 
-set(need_unix_absl_lib "$<AND:${is_not_windows},$<BOOL:${BUILD_absl}>>")
-set(need_windows_absl_lib "$<AND:${is_windows},$<BOOL:${BUILD_absl}>>")
-
 set(need_unix_re2_lib "$<AND:${is_not_windows},$<BOOL:${BUILD_re2}>>")
 set(need_windows_re2_lib "$<AND:${is_windows},$<BOOL:${BUILD_re2}>>")
 
@@ -499,6 +752,108 @@ set(is_ortools_shared "$<STREQUAL:$<TARGET_PROPERTY:ortools_core,TYPE>,SHARED_LI
 set(need_unix_ortools_lib "$<AND:${is_not_windows},${is_ortools_shared}>")
 set(need_windows_ortools_lib "$<AND:${is_windows},${is_ortools_shared}>")
 
+set(_pybind11_abseil_libs)
+if(TARGET status_py_extension_stub)
+  list(APPEND _pybind11_abseil_libs status_py_extension_stub)
+endif()
+
+# TODO(b/581295568): Remove the hardcoded legacy list once `add_subdirectory()`
+# is replaced by `include(generated/python)` (which registers extensions via
+# `ortools_python_extension()`). Until then `ORTOOLS_PYTHON_EXTENSIONS` is empty.
+set(_ortools_pybind11_libs)
+foreach(_py_ext IN ITEMS
+    init_pybind11
+    knapsack_solver_pybind11
+    linear_sum_assignment_pybind11
+    max_flow_pybind11
+    min_cost_flow_pybind11
+    dag_shortest_path_pybind11
+    constraint_solver_pybind11
+    routing_pybind11
+    pywraplp_pybind11
+    model_builder_helper_pybind11
+    math_opt_core_pybind11
+    math_opt_elemental_pybind11
+    math_opt_io_pybind11
+    pdlp_pybind11
+    cp_model_helper_pybind11
+    rcpsp_pybind11
+    set_cover_pybind11
+    piecewise_linear_function_pybind11
+    sorted_interval_list_pybind11
+    solve_interrupter_pybind11
+    solve_interrupter_testing_pybind11)
+  if(TARGET ${_py_ext})
+    list(APPEND _ortools_pybind11_libs ${_py_ext})
+  endif()
+endforeach()
+get_property(_registered_exts GLOBAL PROPERTY ORTOOLS_PYTHON_EXTENSIONS)
+foreach(_entry IN LISTS _registered_exts)
+  string(REPLACE "|" ";" _parts "${_entry}")
+  list(GET _parts 0 _ext_target)
+  list(APPEND _ortools_pybind11_libs ${_ext_target})
+endforeach()
+
+set(_absl_shared_libs)
+set(_absl_copy_cmd)
+if(BUILD_absl)
+  if(WIN32)
+    if(TARGET absl::abseil_dll)
+      set(_absl_shared_libs absl::abseil_dll)
+      set(_absl_copy_cmd
+        COMMAND ${CMAKE_COMMAND} -E copy
+          $<TARGET_FILE:absl::abseil_dll>
+          ${PYTHON_PROJECT}/.libs)
+    endif()
+  else()
+    # These targets are BFS roots (not copied into `_absl_shared_libs`): walk
+    # their transitive link deps (including `INTERFACE_LINK_LIBRARIES` on the
+    # `ortools` umbrella) so every `libabsl_*.so` loaded from
+    # `${PYTHON_PROJECT}/.libs` by OR-Tools and Python extensions is bundled.
+    _ortools_collect_absl_shared_libs(_absl_shared_libs
+      ${PROJECT_NAMESPACE}::ortools
+      ${_pybind11_abseil_libs}
+      ${_ortools_pybind11_libs})
+    if(_absl_shared_libs)
+      set(_absl_soname_files)
+      foreach(_t IN LISTS _absl_shared_libs)
+        list(APPEND _absl_soname_files "$<TARGET_SONAME_FILE:${_t}>")
+      endforeach()
+      set(_absl_copy_cmd
+        COMMAND ${CMAKE_COMMAND} -E copy
+          ${_absl_soname_files}
+          ${PYTHON_PROJECT}/.libs)
+    endif()
+  endif()
+endif()
+
+set(_ortools_shared_libs)
+set(_ortools_shared_libs_files)
+foreach(_lib IN ITEMS
+    ortools_proto
+    ortools_core
+    ortools_packing
+    ortools_scheduling
+    ortools_routing
+    ortools_math_opt)
+  if(TARGET ${PROJECT_NAMESPACE}::${_lib})
+    list(APPEND _ortools_shared_libs ${PROJECT_NAMESPACE}::${_lib})
+    list(APPEND _ortools_shared_libs_files
+      $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::${_lib}>>
+      $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::${_lib}>>)
+  endif()
+endforeach()
+set(_ortools_copy_cmd)
+if(_ortools_shared_libs_files)
+  set(_ortools_copy_cmd
+    COMMAND ${CMAKE_COMMAND} -E
+      $<IF:${is_ortools_shared},copy,true>
+      ${_ortools_shared_libs_files}
+      ${PYTHON_PROJECT}/.libs)
+endif()
+
+get_property(_python_staged_files GLOBAL PROPERTY ORTOOLS_PYTHON_STAGED_FILES)
+
 add_custom_command(
   OUTPUT python/ortools_timestamp
   COMMAND ${CMAKE_COMMAND} -E remove -f ortools_timestamp
@@ -516,95 +871,7 @@ add_custom_command(
     $<${need_windows_bzip2_lib}:$<TARGET_FILE:BZip2::BZip2>>
     ${PYTHON_PROJECT}/.libs
 
-  COMMAND ${CMAKE_COMMAND} -E
-    $<IF:$<BOOL:${BUILD_absl}>,copy,true>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::base>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::base_cpu_detect>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::city>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::civil_time>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::clock_interface>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::cord>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::cord_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::cordz_functions>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::cordz_handle>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::cordz_info>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::crc32c>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::crc_cord_state>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::crc_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::debugging_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::decode_rust_punycode>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::demangle_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::demangle_rust>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::die_if_null>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::examine_stack>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::exponential_biased>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_commandlineflag>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_commandlineflag_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_config>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_marshalling>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_parse>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_private_handle_accessor>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_program_name>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_reflection>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_usage>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_usage_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::graphcycles_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::hardening>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::hash>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::hashtablez_sampler>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::int128>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::kernel_timeout_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::leak_check>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_entry>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_flags>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_globals>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_initialize>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_check_op>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_conditions>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_fnmatch>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_format>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_globals>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_log_sink_set>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_structured_proto>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_message>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_nullguard>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_proto>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_severity>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_sink>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::malloc_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_distributions>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_entropy_pool>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_platform>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_randen>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_randen_hwaes>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_randen_hwaes_impl>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_randen_slow>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_seed_material>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_seed_gen_exception>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_seed_sequences>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::raw_hash_set>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::raw_logging_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::source_location>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::spinlock_wait>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::stacktrace>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::status>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::status_builder>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::statusor>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::str_format_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::strerror>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::strings>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::strings_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::symbolize>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::synchronization>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::throw_delegate>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::time>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::time_zone>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::tracing_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::utf8_for_code_point>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::vlog_config_internal>>
-    $<${need_windows_absl_lib}:$<TARGET_FILE:absl::abseil_dll>>
-    ${PYTHON_PROJECT}/.libs
+  ${_absl_copy_cmd}
 
   COMMAND ${CMAKE_COMMAND} -E
     $<IF:$<BOOL:${BUILD_re2}>,copy,true>
@@ -657,36 +924,30 @@ add_custom_command(
     $<${need_windows_scip_lib}:$<TARGET_FILE:SCIP::libscip>>
     ${PYTHON_PROJECT}/.libs
 
-  COMMAND ${CMAKE_COMMAND} -E
-    $<IF:${is_ortools_shared},copy,true>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_proto>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_proto>>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_core>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_core>>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_math_opt>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_math_opt>>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_packing>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_packing>>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_routing>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_routing>>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_scheduling>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_scheduling>>
-    ${PYTHON_PROJECT}/.libs
+  ${_ortools_copy_cmd}
 
   COMMAND ${CMAKE_COMMAND} -E touch ${PROJECT_BINARY_DIR}/python/ortools_timestamp
   MAIN_DEPENDENCY
     ortools/python/setup.py.in
   DEPENDS
     Py${PROJECT_NAME}_proto
-    ${PROJECT_NAMESPACE}::ortools_proto
-    ${PROJECT_NAMESPACE}::ortools_core
-    ${PROJECT_NAMESPACE}::ortools_math_opt
-    ${PROJECT_NAMESPACE}::ortools_packing
-    ${PROJECT_NAMESPACE}::ortools_routing
-    ${PROJECT_NAMESPACE}::ortools_scheduling
+    ${_absl_shared_libs}
+    ${_ortools_shared_libs}
   WORKING_DIRECTORY python
   COMMAND_EXPAND_LISTS)
 
+set(_pybind11_copy_cmds)
+foreach(_entry IN LISTS _registered_exts)
+  string(REPLACE "|" ";" _parts "${_entry}")
+  list(GET _parts 0 _ext_target)
+  list(GET _parts 1 _ext_dest)
+  list(APPEND _pybind11_copy_cmds
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${_ext_target}> ${_ext_dest})
+endforeach()
+
+# TODO(b/581295568): Remove the legacy hardcoded copy commands below once
+# extensions switch to `ortools_python_extension()` (currently
+# `_pybind11_copy_cmds` is empty, so nothing is copied twice).
 add_custom_command(
   OUTPUT python/pybind11_timestamp
   COMMAND ${CMAKE_COMMAND} -E remove -f pybind11_timestamp
@@ -740,31 +1001,13 @@ add_custom_command(
   COMMAND ${CMAKE_COMMAND} -E
   $<IF:$<BOOL:${BUILD_PYTHON_TESTING}>,copy,true>
    $<$<TARGET_EXISTS:solve_interrupter_testing_pybind11>:$<TARGET_FILE:solve_interrupter_testing_pybind11>> ${PYTHON_PROJECT}/util/python
+  ${_pybind11_copy_cmds}
   COMMAND ${CMAKE_COMMAND} -E touch ${PROJECT_BINARY_DIR}/python/pybind11_timestamp
   MAIN_DEPENDENCY
     ortools/python/setup.py.in
   DEPENDS
-    init_pybind11
-    knapsack_solver_pybind11
-    linear_sum_assignment_pybind11
-    max_flow_pybind11
-    min_cost_flow_pybind11
-    dag_shortest_path_pybind11
-    constraint_solver_pybind11
-    routing_pybind11
-    pywraplp_pybind11
-    model_builder_helper_pybind11
-    $<$<BOOL:${BUILD_MATH_OPT}>:math_opt_core_pybind11>
-    $<$<BOOL:${BUILD_MATH_OPT}>:math_opt_elemental_pybind11>
-    $<$<BOOL:${BUILD_MATH_OPT}>:math_opt_io_pybind11>
-    $<TARGET_NAME_IF_EXISTS:pdlp_pybind11>
-    cp_model_helper_pybind11
-    rcpsp_pybind11
-    set_cover_pybind11
-    piecewise_linear_function_pybind11
-    sorted_interval_list_pybind11
-    solve_interrupter_pybind11
-    $<TARGET_NAME_IF_EXISTS:solve_interrupter_testing_pybind11>
+    ${_pybind11_abseil_libs}
+    ${_ortools_pybind11_libs}
   WORKING_DIRECTORY python
   COMMAND_EXPAND_LISTS)
 
@@ -784,6 +1027,16 @@ find_program(
 )
 message(STATUS "Python: stubgen: ${stubgen_EXECUTABLE}")
 
+set(_stubgen_cmds)
+get_property(_registered_stubs GLOBAL PROPERTY ORTOOLS_PYTHON_STUB_MODULES)
+foreach(_mod IN LISTS _registered_stubs)
+  list(APPEND _stubgen_cmds
+    COMMAND ${stubgen_EXECUTABLE} -p ${_mod} --output .)
+endforeach()
+
+# TODO(b/581295568): Remove the legacy hardcoded OR-Tools `stubgen` commands
+# below once extensions switch to `ortools_python_extension()` (currently
+# `_stubgen_cmds` is empty, so nothing runs twice; keep `pybind11_abseil.*`).
 add_custom_command(
   OUTPUT python/stub_timestamp
   COMMAND ${CMAKE_COMMAND} -E remove -f stub_timestamp
@@ -807,12 +1060,14 @@ add_custom_command(
   COMMAND ${stubgen_EXECUTABLE} -p ortools.util.python.piecewise_linear_function --output .
   COMMAND ${stubgen_EXECUTABLE} -p ortools.util.python.sorted_interval_list --output .
   COMMAND ${stubgen_EXECUTABLE} -p ortools.util.python.pybind_solve_interrupter --output .
+  ${_stubgen_cmds}
   COMMAND ${CMAKE_COMMAND} -E touch ${PROJECT_BINARY_DIR}/python/stub_timestamp
   MAIN_DEPENDENCY
     ortools/python/setup.py.in
   DEPENDS
     python/ortools_timestamp
     python/pybind11_timestamp
+    ${_python_staged_files}
   WORKING_DIRECTORY python
   COMMAND_EXPAND_LISTS)
 endif()
@@ -842,6 +1097,7 @@ add_custom_command(
     python/ortools_timestamp
     python/pybind11_timestamp
     $<$<BOOL:${GENERATE_PYTHON_STUB}>:python/stub_timestamp>
+    ${_python_staged_files}
   BYPRODUCTS
     python/${PYTHON_PROJECT}
     python/${PYTHON_PROJECT}.egg-info
