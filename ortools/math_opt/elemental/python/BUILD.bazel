@@ -11,22 +11,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@rules_python//python:py_library.bzl", "py_library")
 load("@rules_python//python:py_test.bzl", "py_test")
+load("//bazel:or_codegen_rules.bzl", "or_codegen_py_library")
 load("//bazel:or_pybind_rules.bzl", "or_pybind_extension")
 
-genrule(
-    name = "generated_enums",
-    outs = [
-        "enums.py",
-    ],
-    cmd = "$(location //ortools/math_opt/elemental/codegen) --binding_type=python_enums > $@",
-    tools = ["//ortools/math_opt/elemental/codegen"],
-)
-
-py_library(
+or_codegen_py_library(
     name = "enums",
-    srcs = [":generated_enums"],
+    out = "enums.py",
+    args = ["--binding_type=python_enums"],
+    tool = "//ortools/math_opt/elemental/codegen",
     visibility = [
         "//ortools/math_opt:__subpackages__",
         "//ortools/math_opt/python:__subpackages__",

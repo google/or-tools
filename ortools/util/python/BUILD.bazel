@@ -16,6 +16,7 @@
 load("@rules_python//python:py_library.bzl", "py_library")
 load("@rules_python//python:py_test.bzl", "py_test")
 load("//bazel:or_cc_rules.bzl", "or_cc_binary", "or_cc_library")
+load("//bazel:or_codegen_rules.bzl", "or_pybind_proto_library")
 load("//bazel:or_pybind_rules.bzl", "or_pybind_extension", "or_pybind_library")
 
 package(default_visibility = ["//visibility:public"])
@@ -189,41 +190,14 @@ or_cc_binary(
     ],
 )
 
-# TODO(user): Use a bazel macro to pack filegroup/genrule/pybind_library
-# together.
-# Wrap the proto_library in a filegroup so genrule receives its DefaultInfo
-# output (the direct descriptor set) instead of its transitive .proto sources.
-filegroup(
-    name = "wrappers_test_message_proto_descriptor_set",
-    testonly = True,
-    srcs = [
-        "//ortools/util/testdata:wrappers_test_message_proto",
-    ],
-)
-
-genrule(
-    name = "gen_wrappers_test_message_pybind11",
-    testonly = True,
-    srcs = [
-        ":wrappers_test_message_proto_descriptor_set",
-    ],
-    outs = [
-        "pybind_wrappers_test_message.h",
-        "pybind_wrappers_test_message.cc",
-    ],
-    cmd = """
-      $(execpath :gen_proto_pybind11) --name=WrappersTestMessage --namespace_name=operations_research::util --roots=operations_research.util.WrappersTestMessage --descriptor_set=$< --output_filebase=$(@D)/pybind_wrappers_test_message
-      """,
-    tools = [":gen_proto_pybind11"],
-)
-
-or_pybind_library(
+or_pybind_proto_library(
     name = "pybind_wrappers_test_message",
     testonly = True,
-    srcs = ["pybind_wrappers_test_message.cc"],
-    hdrs = ["pybind_wrappers_test_message.h"],
+    namespace_name = "operations_research::util",
+    proto = "//ortools/util/testdata:wrappers_test_message_proto",
+    roots = ["operations_research.util.WrappersTestMessage"],
+    wrapper_name = "WrappersTestMessage",
     deps = [
-        ":gen_wrappers_test_message_pybind11",
         "//ortools/port:proto_utils",
         "//ortools/util/testdata:wrappers_test_message_cc_proto",
         "@abseil-cpp//absl/strings",
