@@ -668,16 +668,10 @@ class SatTest(absltest.TestCase):
                 initial_assignment, parameters
             )
 
-            if use_generalized_cp_sat:
-                self.assertEqual(
-                    enums_pb2.RoutingSearchStatus.ROUTING_OPTIMAL,
-                    routing_model.status(),
-                )
-            else:
-                self.assertEqual(
-                    enums_pb2.RoutingSearchStatus.ROUTING_SUCCESS,
-                    routing_model.status(),
-                )
+            self.assertEqual(
+                enums_pb2.RoutingSearchStatus.ROUTING_OPTIMAL,
+                routing_model.status(),
+            )
             self.assertIsNotNone(assignment)
             # Python wrapper returns only the last solution, so we check if it found
             # the optimal one
