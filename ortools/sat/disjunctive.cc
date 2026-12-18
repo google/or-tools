@@ -1006,9 +1006,7 @@ bool DisjunctiveDetectablePrecedences::Push(IntegerValue task_set_end_min,
   const IntegerValue end_min_if_present =
       helper_->ShiftedStartMin(t) + helper_->SizeMin(t);
   const IntegerValue window_start = sorted_tasks[critical_index].start_min;
-  IntegerValue min_slack = kMaxIntegerValue;
   bool all_already_before = true;
-  IntegerValue energy_of_task_before = 0;
   for (int i = critical_index; i < sorted_tasks.size(); ++i) {
     const int ct = sorted_tasks[i].task;
     DCHECK_NE(ct, t);
@@ -1029,17 +1027,12 @@ bool DisjunctiveDetectablePrecedences::Push(IntegerValue task_set_end_min,
     }
 
     // We only need the reason for being before if we don't already have
-    // a static precedence between the tasks.
-    const IntegerValue dist = helper_->GetCurrentMinDistanceBetweenTasks(ct, t);
-    if (dist >= 0) {
+    // a static precedence between the tasks. Strictly positive minimum
+    // distances are intentionally ignored here: using them requires explaining
+    // the tighter distance bound rather than just non-overlap, and
+    // DisjunctivePrecedences already covers pushing by the minimum offset.
+    if (helper_->GetCurrentMinDistanceBetweenTasks(ct, t) >= 0) {
       helper_->AddReasonForBeingBeforeAssumingNoOverlap(ct, t);
-      energy_of_task_before += sorted_tasks[i].size_min;
-      min_slack = std::min(min_slack, dist);
-
-      // TODO(user): The reason in AddReasonForBeingBeforeAssumingNoOverlap()
-      // only accounts for dist == 0 !! If we want to use a stronger strictly
-      // positive distance, we actually need to explain it. Fix this.
-      min_slack = 0;
     } else {
       all_already_before = false;
       helper_->AddStartMaxReason(ct, end_min_if_present - 1);
@@ -1048,20 +1041,8 @@ bool DisjunctiveDetectablePrecedences::Push(IntegerValue task_set_end_min,
 
   // We only need the end-min of t if not all the tasks are already known
   // to be before.
-  IntegerValue new_start_min = task_set_end_min;
-  if (all_already_before) {
-    // We can actually push further!
-    // And we don't need other reasons except the precedences.
-    new_start_min += min_slack;
-  } else {
+  if (!all_already_before) {
     helper_->AddEndMinReason(t, end_min_if_present);
-  }
-
-  // In some situations, we can push the task further.
-  // TODO(user): We can also reduce the reason in this case.
-  if (min_slack != kMaxIntegerValue &&
-      window_start + energy_of_task_before + min_slack > new_start_min) {
-    new_start_min = window_start + energy_of_task_before + min_slack;
   }
 
   // Process detected precedence.
@@ -1076,7 +1057,7 @@ bool DisjunctiveDetectablePrecedences::Push(IntegerValue task_set_end_min,
   // This augments the start-min of t. Note that t is not in task set
   // yet, so we will use this updated start if we ever add it there.
   ++stats_.num_propagations;
-  if (!helper_->IncreaseStartMin(t, new_start_min)) {
+  if (!helper_->IncreaseStartMin(t, task_set_end_min)) {
     return false;
   }
 

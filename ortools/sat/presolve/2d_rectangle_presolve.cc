@@ -302,6 +302,7 @@ ModificationStatus ReduceNumberofBoxesGreedy(
   std::vector<std::pair<const Rectangle*, OptionalEnum>> rectangles_ptr;
   const int total_rectangles =
       mandatory_rectangles->size() + optional_rectangles->size();
+  rectangles_ptr.reserve(2 * total_rectangles);
   absl::flat_hash_map<Edge, int> top_edges_to_rectangle(total_rectangles);
   absl::flat_hash_map<Edge, int> bottom_edges_to_rectangle(total_rectangles);
   absl::flat_hash_map<Edge, int> left_edges_to_rectangle(total_rectangles);
@@ -343,58 +344,56 @@ ModificationStatus ReduceNumberofBoxesGreedy(
     rectangles_ptr[index].first = nullptr;
   };
 
-  bool iteration_did_merge = true;
-  while (iteration_did_merge) {
-    iteration_did_merge = false;
-    for (int i = 0; i < rectangles_ptr.size(); ++i) {
-      if (!rectangles_ptr[i].first) {
-        continue;
-      }
-      const Rectangle& rectangle = *rectangles_ptr[i].first;
-
-      const Edge top_edge = Edge::GetEdge(rectangle, EdgePosition::TOP);
-      const Edge bottom_edge = Edge::GetEdge(rectangle, EdgePosition::BOTTOM);
-      const Edge left_edge = Edge::GetEdge(rectangle, EdgePosition::LEFT);
-      const Edge right_edge = Edge::GetEdge(rectangle, EdgePosition::RIGHT);
-
-      int index = -1;
-      if (const auto it = right_edges_to_rectangle.find(left_edge);
-          it != right_edges_to_rectangle.end()) {
-        index = it->second;
-      } else if (const auto it = left_edges_to_rectangle.find(right_edge);
-                 it != left_edges_to_rectangle.end()) {
-        index = it->second;
-      } else if (const auto it = bottom_edges_to_rectangle.find(top_edge);
-                 it != bottom_edges_to_rectangle.end()) {
-        index = it->second;
-      } else if (const auto it = top_edges_to_rectangle.find(bottom_edge);
-                 it != top_edges_to_rectangle.end()) {
-        index = it->second;
-      }
-      if (index == -1) {
-        continue;
-      }
-      iteration_did_merge = true;
-
-      // Merge two rectangles!
-      const OptionalEnum new_optional =
-          (rectangles_ptr[i].second == OptionalEnum::MANDATORY ||
-           rectangles_ptr[index].second == OptionalEnum::MANDATORY)
-              ? OptionalEnum::MANDATORY
-              : OptionalEnum::OPTIONAL;
-      changed_mandatory =
-          changed_mandatory || (new_optional == OptionalEnum::MANDATORY);
-      changed_optional =
-          changed_optional ||
-          (rectangles_ptr[i].second == OptionalEnum::OPTIONAL ||
-           rectangles_ptr[index].second == OptionalEnum::OPTIONAL);
-      rectangle_storage.push_back(rectangle);
-      Rectangle& new_rectangle = rectangle_storage.back();
-      new_rectangle.GrowToInclude(*rectangles_ptr[index].first);
-      remove_rectangle(i);
-      remove_rectangle(index);
-      add_rectangle(&new_rectangle, new_optional);
+  // A single forward pass reaches a greedy fixpoint in O(N) expected time:
+  // every merged rectangle is appended to `rectangles_ptr` and checked later
+  // against all active rectangles, and each merge reduces the active count by
+  // one (so at most `2 * total_rectangles - 1` iterations).
+  for (int i = 0; i < rectangles_ptr.size(); ++i) {
+    if (!rectangles_ptr[i].first) {
+      continue;
     }
+    const Rectangle& rectangle = *rectangles_ptr[i].first;
+
+    const Edge top_edge = Edge::GetEdge(rectangle, EdgePosition::TOP);
+    const Edge bottom_edge = Edge::GetEdge(rectangle, EdgePosition::BOTTOM);
+    const Edge left_edge = Edge::GetEdge(rectangle, EdgePosition::LEFT);
+    const Edge right_edge = Edge::GetEdge(rectangle, EdgePosition::RIGHT);
+
+    int index = -1;
+    if (const auto it = right_edges_to_rectangle.find(left_edge);
+        it != right_edges_to_rectangle.end()) {
+      index = it->second;
+    } else if (const auto it = left_edges_to_rectangle.find(right_edge);
+               it != left_edges_to_rectangle.end()) {
+      index = it->second;
+    } else if (const auto it = bottom_edges_to_rectangle.find(top_edge);
+               it != bottom_edges_to_rectangle.end()) {
+      index = it->second;
+    } else if (const auto it = top_edges_to_rectangle.find(bottom_edge);
+               it != top_edges_to_rectangle.end()) {
+      index = it->second;
+    }
+    if (index == -1) {
+      continue;
+    }
+
+    // Merge two rectangles!
+    const OptionalEnum new_optional =
+        (rectangles_ptr[i].second == OptionalEnum::MANDATORY ||
+         rectangles_ptr[index].second == OptionalEnum::MANDATORY)
+            ? OptionalEnum::MANDATORY
+            : OptionalEnum::OPTIONAL;
+    changed_mandatory =
+        changed_mandatory || (new_optional == OptionalEnum::MANDATORY);
+    changed_optional = changed_optional ||
+                       (rectangles_ptr[i].second == OptionalEnum::OPTIONAL ||
+                        rectangles_ptr[index].second == OptionalEnum::OPTIONAL);
+    rectangle_storage.push_back(rectangle);
+    Rectangle& new_rectangle = rectangle_storage.back();
+    new_rectangle.GrowToInclude(*rectangles_ptr[index].first);
+    remove_rectangle(i);
+    remove_rectangle(index);
+    add_rectangle(&new_rectangle, new_optional);
   }
 
   if (changed_mandatory) {

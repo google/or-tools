@@ -25,6 +25,7 @@
 #include "absl/strings/string_view.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/sat/mip_model.pb.h"
+#include "ortools/util/full_precision_inequalities.h"
 #include "ortools/util/logging.h"
 
 namespace operations_research {
@@ -174,13 +175,41 @@ class MPModelProtoWrapper {
   }
 
   // The "original" objective is always
-  // (inner_objective + objective_offset()) * objective_scaling(). If it was a
-  // maximization, the scaling is -1.
+  // (inner_objective + exact_objective_offset()) * objective_scaling(). If it
+  // was a maximization, the scaling is -1.
+  //
+  // `exact_objective_offset()` tracks the accumulated offset exactly in a
+  // `TightSum` so presolve passes can add terms without incurring intermediate
+  // double rounding errors. `model_.objective_offset()` (returned by
+  // `objective_offset()`) mirrors `exact_objective_offset().TightLowerBound()`
+  // (or `NaN` if constructed/set with `NaN`). Exact consumers should use
+  // `exact_objective_offset()` directly.
+  const TightSum& exact_objective_offset() const {
+    return exact_objective_offset_;
+  }
   double objective_offset() const { return model_.objective_offset(); }
   void set_objective_offset(double value) {
-    model_.set_objective_offset(value);
+    exact_objective_offset_.Clear();
+    if (value == 0.0) {
+      model_.clear_objective_offset();
+    } else {
+      if (!std::isnan(value)) exact_objective_offset_.Add(value);
+      model_.set_objective_offset(value);
+    }
   }
-  void clear_objective_offset() { model_.clear_objective_offset(); }
+  void set_exact_objective_offset(TightSum offset) {
+    exact_objective_offset_ = std::move(offset);
+    const double lb = exact_objective_offset_.TightLowerBound();
+    if (lb == 0.0) {
+      model_.clear_objective_offset();
+    } else {
+      model_.set_objective_offset(lb);
+    }
+  }
+  void clear_objective_offset() {
+    exact_objective_offset_.Clear();
+    model_.clear_objective_offset();
+  }
   double objective_scaling() const { return model_.objective_scaling(); }
 
   // Upper bound on the absolute objective error incurred so far by the
@@ -208,12 +237,16 @@ class MPModelProtoWrapper {
   const MipModelProto& proto() const { return model_; }
 
   // Resets the wrapper to an empty model, releasing its backing memory.
-  void Clear() { model_ = MipModelProto(); }
+  void Clear() {
+    model_ = MipModelProto();
+    exact_objective_offset_.Clear();
+  }
 
  private:
   MPModelProtoWrapper() = default;
 
   MipModelProto model_;
+  TightSum exact_objective_offset_;
 };
 
 }  // namespace sat

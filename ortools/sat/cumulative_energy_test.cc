@@ -30,6 +30,7 @@
 #include "absl/types/span.h"
 #include "gtest/gtest.h"
 #include "ortools/sat/2d_orthogonal_packing_testing.h"
+#include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_solver.h"
 #include "ortools/sat/cumulative.h"
 #include "ortools/sat/diffn_util.h"

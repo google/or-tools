@@ -611,6 +611,53 @@ TEST(ComputeMinSumOfEndMinsTest, Infeasible) {
             CompletionTimeExplorationStatus::NO_VALID_PERMUTATION);
 }
 
+TEST(ComputeMinSumOfEndMinsTest, RejectsDemandExceedingCapacity) {
+  for (const int64_t cap_val : {1, 5}) {
+    Model model;
+    auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+    const IntegerValue one(1);
+    const IntegerValue cap(cap_val);
+    const IntegerValue demand_val(cap_val + 1);
+
+    std::vector<IntervalVariable> intervals;
+    std::vector<AffineExpression> demands;
+    for (int i = 0; i < 3; ++i) {
+      const IntegerVariable s = model.Add(NewIntegerVariable(0, 20));
+      intervals.push_back(intervals_repository->CreateInterval(
+          s, AffineExpression(s, one, IntegerValue(4)), IntegerValue(4),
+          kNoLiteralIndex, /*add_linear_relation=*/false));
+      demands.push_back(AffineExpression(demand_val));
+    }
+
+    SchedulingConstraintHelper* helper =
+        intervals_repository->GetOrCreateHelper(
+            /*enforcement_literals=*/{}, intervals);
+    SchedulingDemandHelper* demands_helper =
+        new SchedulingDemandHelper(demands, helper, &model);
+    model.TakeOwnership(demands_helper);
+
+    std::vector<std::unique_ptr<CompletionTimeEvent>> events;
+    std::vector<CompletionTimeEvent*> events_ptr;
+    for (int i = 0; i < 3; ++i) {
+      events.push_back(
+          std::make_unique<CompletionTimeEvent>(i, helper, demands_helper));
+      events_ptr.push_back(events.back().get());
+    }
+
+    CtExhaustiveHelper ct_helper;
+    ct_helper.Init(absl::MakeSpan(events), &model);
+    IntegerValue min_sum_of_end_mins(0);
+    IntegerValue min_sum_of_weighted_end_mins(0);
+    bool cut_use_precedences = false;
+    int exploration_credit = 1000;
+    EXPECT_EQ(ComputeMinSumOfWeightedEndMins(
+                  absl::MakeSpan(events_ptr), cap, 0.01, 0.01, ct_helper,
+                  min_sum_of_end_mins, min_sum_of_weighted_end_mins,
+                  cut_use_precedences, exploration_credit),
+              CompletionTimeExplorationStatus::NO_VALID_PERMUTATION);
+  }
+}
+
 double ExactMakespan(absl::Span<const int> sizes, std::vector<int>& demands,
                      int capacity) {
   const int64_t kHorizon = 1000;
@@ -703,8 +750,10 @@ TEST(ComputeMinSumOfEndMinsTest, RandomCases) {
 struct SimpleEvent {
   IntegerValue start_min;
   IntegerValue end_max;
+  int id = 0;
   bool operator==(const SimpleEvent& other) const {
-    return start_min == other.start_min && end_max == other.end_max;
+    return start_min == other.start_min && end_max == other.end_max &&
+           id == other.id;
   }
 };
 
@@ -731,6 +780,28 @@ TEST(SplitEventsInIndendentSetsTest, BasicTest) {
   EXPECT_EQ(ConvexHull(sets[0]), SimpleEvent({0, 12}));
   EXPECT_EQ(sets[1].size(), 2);
   EXPECT_EQ(ConvexHull(sets[1]), SimpleEvent({12, 21}));
+}
+
+TEST(SplitEventsInIndendentSetsTest, PreservesOrderOnTies) {
+  std::vector<std::unique_ptr<SimpleEvent>> events;
+  // Create enough tied elements interspersed with another key so unstable sort
+  // (std::sort / introsort) reorders equal (start_min, end_max) keys.
+  for (int i = 0; i < 20; ++i) {
+    events.push_back(std::make_unique<SimpleEvent>(SimpleEvent{0, 10, i}));
+    events.push_back(std::make_unique<SimpleEvent>(SimpleEvent{0, 5, 100 + i}));
+  }
+  const std::vector<absl::Span<std::unique_ptr<SimpleEvent>>> sets =
+      SplitEventsInIndendentSets(events);
+  ASSERT_EQ(sets.size(), 1);
+  ASSERT_EQ(sets[0].size(), 40);
+  for (int i = 0; i < 20; ++i) {
+    EXPECT_EQ(sets[0][i]->end_max, 5);
+    EXPECT_EQ(sets[0][i]->id, 100 + i);
+  }
+  for (int i = 0; i < 20; ++i) {
+    EXPECT_EQ(sets[0][20 + i]->end_max, 10);
+    EXPECT_EQ(sets[0][20 + i]->id, i);
+  }
 }
 
 TEST(ComputeMinSumOfEndMinsTest, WeightedOverflowAbortsExploration) {
@@ -1345,6 +1416,152 @@ TEST(NoOverlapCompletionTimeCutGeneratorTest,
     lp_values[starts[i]] = 10.0 * i;
   }
   lp_values[s6] = 60.0;
+  EXPECT_GE(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
+}
+
+TEST(CompletionTimeCutGeneratorTest, IncludesStartVarsInCutGeneratorVars) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+
+  const IntegerVariable start = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable size = model.Add(NewIntegerVariable(2, 5));
+  const IntegerVariable end = model.Add(NewIntegerVariable(2, 15));
+  const IntervalVariable interval = model.Add(NewInterval(start, end, size));
+  const IntegerVariable demand = model.Add(NewIntegerVariable(1, 2));
+  const IntegerVariable capacity = model.Add(NewIntegerVariable(4, 4));
+
+  SchedulingConstraintHelper* helper = intervals_repository->GetOrCreateHelper(
+      /*enforcement_literals=*/{}, {interval});
+  SchedulingDemandHelper* demands_helper =
+      new SchedulingDemandHelper({demand}, helper, &model);
+  model.TakeOwnership(demands_helper);
+
+  const CutGenerator no_overlap_gen =
+      CreateNoOverlapCompletionTimeCutGenerator(helper, &model);
+  EXPECT_NE(
+      std::find(no_overlap_gen.vars.begin(), no_overlap_gen.vars.end(), start),
+      no_overlap_gen.vars.end());
+  EXPECT_NE(
+      std::find(no_overlap_gen.vars.begin(), no_overlap_gen.vars.end(), end),
+      no_overlap_gen.vars.end());
+
+  const CutGenerator cumul_gen = CreateCumulativeCompletionTimeCutGenerator(
+      helper, demands_helper, AffineExpression(capacity), &model);
+  EXPECT_NE(std::find(cumul_gen.vars.begin(), cumul_gen.vars.end(), start),
+            cumul_gen.vars.end());
+  EXPECT_NE(std::find(cumul_gen.vars.begin(), cumul_gen.vars.end(), end),
+            cumul_gen.vars.end());
+}
+
+TEST(CumulativeCompletionTimeCutGeneratorTest,
+     SkipsWindowWithZeroReachableCapacity) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+  const IntegerValue one(1);
+
+  std::vector<IntervalVariable> intervals;
+  std::vector<AffineExpression> demands;
+  std::vector<IntegerVariable> starts;
+  // 7 mandatory tasks with fixed demand = 6 (> capacity = 5) trigger the
+  // Queyranne branch with reachable_capacity == 0.
+  for (int i = 0; i < 7; ++i) {
+    const IntegerVariable s = model.Add(NewIntegerVariable(0, 50));
+    starts.push_back(s);
+    intervals.push_back(intervals_repository->CreateInterval(
+        s, AffineExpression(s, one, IntegerValue(10)), IntegerValue(10),
+        kNoLiteralIndex, /*add_linear_relation=*/false));
+    demands.push_back(AffineExpression(IntegerValue(6)));
+  }
+
+  SchedulingConstraintHelper* helper = intervals_repository->GetOrCreateHelper(
+      /*enforcement_literals=*/{}, intervals);
+  SchedulingDemandHelper* demands_helper =
+      new SchedulingDemandHelper(demands, helper, &model);
+  model.TakeOwnership(demands_helper);
+
+  CutGenerator ct_cuts = CreateCumulativeCompletionTimeCutGenerator(
+      helper, demands_helper, AffineExpression(IntegerValue(5)), &model);
+  LinearConstraintManager* manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+
+  EXPECT_TRUE(ct_cuts.generate_cuts(manager));
+  EXPECT_EQ(manager->num_cuts(), 0);
+}
+
+TEST(NoOverlapCompletionTimeCutGeneratorTest,
+     DetectsPrecedencesPerClusterWhenOver100Tasks) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+  const IntegerValue one(1);
+
+  std::vector<IntervalVariable> intervals;
+  std::vector<IntegerVariable> starts;
+  // Cluster 0: 3 tasks with sizes 10, 2, 2 and root-level precedences
+  // end_0 <= start_1 and end_0 <= start_2. Without precedence detection,
+  // min_sum_of_ends = 20 and min_sum_of_weighted = 152. With precedences,
+  // min_sum_of_ends = 36 > LP sum (15 + 10 + 10 = 35).
+  const std::vector<IntegerValue> c0_sizes = {IntegerValue(10), IntegerValue(2),
+                                              IntegerValue(2)};
+  for (const IntegerValue sz : c0_sizes) {
+    const IntegerVariable s = model.Add(NewIntegerVariable(0, 100));
+    starts.push_back(s);
+    intervals.push_back(intervals_repository->CreateInterval(
+        s, AffineExpression(s, one, sz), sz, kNoLiteralIndex,
+        /*add_linear_relation=*/false));
+  }
+  // 33 disjoint clusters of 3 tasks each -> 102 tasks total (> 100), so
+  // initializing CtExhaustiveHelper on the full task list skips precedences.
+  for (int c = 1; c < 34; ++c) {
+    const int64_t base = 1000LL * c;
+    for (int k = 0; k < 3; ++k) {
+      const IntegerVariable s = model.Add(NewIntegerVariable(base, base + 20));
+      starts.push_back(s);
+      intervals.push_back(intervals_repository->CreateInterval(
+          s, AffineExpression(s, one, IntegerValue(2)), IntegerValue(2),
+          kNoLiteralIndex, /*add_linear_relation=*/false));
+    }
+  }
+
+  SchedulingConstraintHelper* helper = intervals_repository->GetOrCreateHelper(
+      /*enforcement_literals=*/{}, intervals);
+  ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+  ASSERT_TRUE(helper->NotifyLevelZeroPrecedence(0, 1));
+  ASSERT_TRUE(helper->NotifyLevelZeroPrecedence(0, 2));
+
+  CutGenerator ct_cuts =
+      CreateNoOverlapCompletionTimeCutGenerator(helper, &model);
+  LinearConstraintManager* manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  // Cluster 0 LP values: end_0 = 15, end_1 = 10, end_2 = 10 -> sum = 35 < 36,
+  // weighted = 10*15 + 2*10 + 2*10 = 190 > 152.
+  lp_values[starts[0]] = 5.0;
+  lp_values[starts[1]] = 8.0;
+  lp_values[starts[2]] = 8.0;
+  // Disjoint clusters placed sequentially so they generate no cuts.
+  for (int c = 1; c < 34; ++c) {
+    const double base = 1000.0 * c;
+    for (int k = 0; k < 3; ++k) {
+      lp_values[starts[3 * c + k]] = base + 2.0 * k;
+    }
+  }
+
+  EXPECT_TRUE(ct_cuts.generate_cuts(manager));
+  ASSERT_GE(manager->num_cuts(), 1);
+  const LinearConstraint& cut = manager->AllConstraints().front().constraint;
+  EXPECT_LT(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
+  // Feasible sequential schedule respecting end_0 <= start_1, end_0 <= start_2:
+  // s0 = 0, s1 = 10, s2 = 12.
+  lp_values[starts[0]] = 0.0;
+  lp_values[starts[1]] = 10.0;
+  lp_values[starts[2]] = 12.0;
   EXPECT_GE(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
 }
 }  // namespace

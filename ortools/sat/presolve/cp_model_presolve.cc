@@ -70,6 +70,7 @@
 #include "ortools/sat/presolve/cp_model_canonical_checker.h"
 #include "ortools/sat/presolve/cp_model_detect_routes.h"
 #include "ortools/sat/presolve/cp_model_expand.h"
+#include "ortools/sat/presolve/cp_model_set_presolve.h"
 #include "ortools/sat/presolve/cp_model_symmetries.h"
 #include "ortools/sat/presolve/presolve_context.h"
 #include "ortools/sat/presolve/presolve_encoding.h"
@@ -2503,15 +2504,17 @@ FeasibilityStatus CpModelPresolver::MergeNoOverlapConstraints() {
   if (time_limit_->LimitReached()) return kOk;
   if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
 
-  const int num_constraints = context_->NumConstraints();
+  const absl::Span<const int> no_overlap_cts =
+      context_->ConstraintsOfType(ConstraintProto::kNoOverlap);
+  if (no_overlap_cts.empty()) return kOk;
+
   // Extract the no-overlap constraints with no enforcement literals.
   // TODO(user): generalize this to merge constraints with the same
   // enforcement literals?
   std::vector<int> disjunctive_index;
   std::vector<std::vector<Literal>> cliques;
-  for (int c = 0; c < num_constraints; ++c) {
+  for (const int c : no_overlap_cts) {
     const ConstraintProto& ct = context_->Constraint(c);
-    if (ct.constraint_case() != ConstraintProto::kNoOverlap) continue;
     if (HasEnforcementLiteral(ct)) continue;
     std::vector<Literal> clique;
     for (const int i : ct.no_overlap().intervals()) {
@@ -2547,7 +2550,10 @@ FeasibilityStatus CpModelPresolver::MergeNoOverlap2DConstraints() {
   if (time_limit_->LimitReached()) return kOk;
   if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
 
-  const int num_constraints = context_->NumConstraints();
+  const absl::Span<const int> no_overlap2d_cts =
+      context_->ConstraintsOfType(ConstraintProto::kNoOverlap2D);
+  if (no_overlap2d_cts.empty()) return kOk;
+
   // Extract the no-overlap constraints with no enforcement literals.
   // TODO(user): generalize this to merge constraints with the same
   // enforcement literals?
@@ -2555,9 +2561,8 @@ FeasibilityStatus CpModelPresolver::MergeNoOverlap2DConstraints() {
   std::vector<std::vector<Literal>> cliques;
   absl::flat_hash_map<std::pair<int, int>, int> rectangle_to_index;
   std::vector<std::pair<int, int>> index_to_rectangle;
-  for (int c = 0; c < num_constraints; ++c) {
+  for (const int c : no_overlap2d_cts) {
     const ConstraintProto& ct = context_->Constraint(c);
-    if (ct.constraint_case() != ConstraintProto::kNoOverlap2D) continue;
     if (HasEnforcementLiteral(ct)) continue;
     std::vector<Literal> clique;
     for (int i = 0; i < ct.no_overlap_2d().x_intervals_size(); ++i) {
@@ -2756,21 +2761,26 @@ FeasibilityStatus CpModelPresolver::SplitNoOverlapAndCumulativeConstraints() {
   std::vector<int> all_no_overlap_intervals;
   std::vector<int> all_no_overlap_or_cumulative_constraints;
   {
-    DeterministicTimer<{.scale = 1.5e-08, .offset = 3.7e-08}> timer(
-        time_limit_, context_->NumConstraints());
-    for (int c = 0; c < context_->NumConstraints(); ++c) {
-      const ConstraintProto& ct = context_->Constraint(c);
-      if (ct.constraint_case() == ConstraintProto::kNoOverlap ||
-          ct.constraint_case() == ConstraintProto::kCumulative) {
-        all_no_overlap_or_cumulative_constraints.push_back(c);
-        const google::protobuf::RepeatedField<int32_t>& indices =
-            (ct.constraint_case() == ConstraintProto::kNoOverlap)
-                ? ct.no_overlap().intervals()
-                : ct.cumulative().intervals();
+    const absl::Span<const int> no_overlap_cts =
+        context_->ConstraintsOfType(ConstraintProto::kNoOverlap);
+    const absl::Span<const int> cumulative_cts =
+        context_->ConstraintsOfType(ConstraintProto::kCumulative);
+    if (no_overlap_cts.empty() && cumulative_cts.empty()) return kOk;
 
-        for (const int interval : indices) {
-          all_no_overlap_intervals.push_back(interval);
-        }
+    DeterministicTimer<{.scale = 1.5e-08, .offset = 3.7e-08}> timer(
+        time_limit_, no_overlap_cts.size() + cumulative_cts.size());
+    for (const int c : no_overlap_cts) {
+      all_no_overlap_or_cumulative_constraints.push_back(c);
+      for (const int interval :
+           context_->Constraint(c).no_overlap().intervals()) {
+        all_no_overlap_intervals.push_back(interval);
+      }
+    }
+    for (const int c : cumulative_cts) {
+      all_no_overlap_or_cumulative_constraints.push_back(c);
+      for (const int interval :
+           context_->Constraint(c).cumulative().intervals()) {
+        all_no_overlap_intervals.push_back(interval);
       }
     }
   }
@@ -2785,6 +2795,7 @@ FeasibilityStatus CpModelPresolver::SplitNoOverlapAndCumulativeConstraints() {
                                 all_no_overlap_intervals);
   std::vector<IndexedInterval> intervals;
   for (const int c : all_no_overlap_or_cumulative_constraints) {
+    if (time_limit_->LimitReached()) return kOk;
     intervals.clear();
     const ConstraintProto& ct = context_->Constraint(c);
     const bool is_no_overlap =
@@ -2820,7 +2831,7 @@ FeasibilityStatus CpModelPresolver::SplitNoOverlapAndCumulativeConstraints() {
     if (has_complex_enforced_interval) continue;
 
     const auto components =
-        IntervalsNonOverlappingComponents(intervals, precedences);
+        IntervalsNonOverlappingComponents(intervals, precedences, time_limit_);
 
     if (components.size() == 1 && components[0].size() == intervals.size()) {
       continue;
@@ -4246,11 +4257,14 @@ FeasibilityStatus CpModelPresolver::DetectComplementaryLinMaxConstraints() {
     }
     return {vars, std::move(coeffs), CapProd(expr.offset(), scale)};
   };
+  const absl::Span<const int> lin_max_span =
+      context_->ConstraintsOfType(ConstraintProto::kLinMax);
+  if (lin_max_span.size() < 2) return kOk;
+  const std::vector<int> lin_max_cts_copy(lin_max_span.begin(),
+                                          lin_max_span.end());
   absl::flat_hash_map<std::pair<ExprKey, ExprKey>, int> lin_max2_map;
-  const int num_constraints = context_->NumConstraints();
-  for (int c = 0; c < num_constraints; ++c) {
+  for (const int c : lin_max_cts_copy) {
     const ConstraintProto& ct = context_->Constraint(c);
-    if (ct.constraint_case() != ConstraintProto::kLinMax) continue;
     if (!ct.enforcement_literal().empty()) continue;
     if (ct.lin_max().exprs_size() != 2) continue;
     if (!can_negate_expr(ct.lin_max().exprs(0)) ||
@@ -5308,6 +5322,9 @@ FeasibilityStatus CpModelPresolver::DetectLinearRedundantUnderKnapsack() {
         }
       }
       if (best_var == -1) continue;
+      // The scan below must be accounted for: on routing models, a 2-term
+      // linear can have its best variable in thousands of enforced linears.
+      work_done += best_size;
       for (const int d : context_->VarToConstraints(best_var)) {
         if (d < 0 || d == c) continue;
         const ConstraintProto& ct_d = context_->Constraint(d);
@@ -7909,37 +7926,23 @@ FeasibilityStatus CpModelPresolver::ProcessChangedVariables(
   return kOk;
 }
 
-FeasibilityStatus CpModelPresolver::PresolveToFixPoint() {
-  if (time_limit_->LimitReached()) return kOk;
-  if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
-  ScopedTimeLogger logger(__FUNCTION__, logger_, time_limit_);
-
-  // We do at most 2 tests per PresolveToFixPoint() call since this can be slow.
-  int num_dominance_tests = 0;
-  int num_dual_strengthening = 0;
-
-  // Limit on number of operations.
-  const int64_t max_num_operations =
+void CpModelPresolver::InitializeFixPointQueue(FixPointState* state) {
+  state->max_num_operations =
       context_->params().debug_max_num_presolve_operations() > 0
           ? context_->params().debug_max_num_presolve_operations()
           : kint64max;
 
-  // This is used for constraint having unique variables in them (i.e. not
-  // appearing anywhere else) to not call the presolve more than once for this
-  // reason.
-  absl::flat_hash_set<std::pair<int, int>> var_constraint_pair_already_called;
-
   // The queue of "active" constraints, initialized to the non-empty ones.
-  std::vector<bool> in_queue(context_->NumConstraints(), false);
-  std::deque<int> queue;
+  state->in_queue.assign(context_->NumConstraints(), false);
+  state->queue.clear();
   {
     DeterministicTimer<{.scale = 1.8e-08, .offset = 4.7e-08}> timer(
-        time_limit_, in_queue.size());
-    for (int c = 0; c < in_queue.size(); ++c) {
+        time_limit_, state->in_queue.size());
+    for (int c = 0; c < state->in_queue.size(); ++c) {
       if (context_->Constraint(c).constraint_case() !=
           ConstraintProto::CONSTRAINT_NOT_SET) {
-        in_queue[c] = true;
-        queue.push_back(c);
+        state->in_queue[c] = true;
+        state->queue.push_back(c);
       }
     }
   }
@@ -7949,192 +7952,193 @@ FeasibilityStatus CpModelPresolver::PresolveToFixPoint() {
   // In September 2019, experiment on the flatzinc problems shows no changes in
   // the results. We should actually count the number of rules triggered.
   if (context_->params().permute_presolve_constraint_order()) {
-    std::shuffle(queue.begin(), queue.end(), context_->random());
+    std::shuffle(state->queue.begin(), state->queue.end(), context_->random());
   } else {
-    if (queue.size() > context_->NumVariables()) {
+    if (state->queue.size() > context_->NumVariables()) {
       // We do a radix-sort if there are more constraints than variables, it can
       // be way faster when there is a lot of constraints.
       DeterministicTimer<{.scale = 2.7e-08, .offset = 7.1e-08}> timer(
-          time_limit_, queue.size());
+          time_limit_, state->queue.size());
       CompactVectorVectorBuilder<int, int> builder;
-      builder.ReserveNumItems(queue.size());
-      for (const int c : queue) {
+      builder.ReserveNumItems(state->queue.size());
+      for (const int c : state->queue) {
         builder.Add(context_->ConstraintToVars(c).size(), c);
       }
       CompactVectorVector<int, int> by_arity;
       by_arity.ResetFromBuilder(builder);
-      queue.assign(by_arity.AllValuesSortedByKey().begin(),
-                   by_arity.AllValuesSortedByKey().end());
+      state->queue.assign(by_arity.AllValuesSortedByKey().begin(),
+                          by_arity.AllValuesSortedByKey().end());
     } else {
       // Normal sort.
-      const uint64_t n = queue.size();
+      const uint64_t n = state->queue.size();
       DeterministicTimer<{.scale = 2.8e-08, .offset = 1.9e-07}> timer(
           time_limit_, n * absl::bit_width(n));
-      std::sort(queue.begin(), queue.end(), [this](int a, int b) {
+      std::sort(state->queue.begin(), state->queue.end(), [this](int a, int b) {
         const int score_a = context_->ConstraintToVars(a).size();
         const int score_b = context_->ConstraintToVars(b).size();
         return score_a < score_b || (score_a == score_b && a < b);
       });
     }
   }
+}
 
-  // We put a hard limit on the number of loop to prevent some corner case with
-  // propagation loops. Note that the limit is quite high so it shouldn't really
-  // be reached in most situation.
-  int num_loops = 0;
-  constexpr int kMaxNumLoops = 1000;
-  for (; num_loops < kMaxNumLoops && !queue.empty(); ++num_loops) {
+FeasibilityStatus CpModelPresolver::DrainConstraintQueue(FixPointState* state) {
+  while (!state->queue.empty()) {
     if (time_limit_->LimitReached()) break;
-    if (context_->num_presolve_operations() > max_num_operations) break;
+    if (context_->num_presolve_operations() > state->max_num_operations) break;
+    const int c = state->queue.front();
+    state->in_queue[c] = false;
+    state->queue.pop_front();
 
-    // Empty the queue of single constraint presolve.
-    while (!queue.empty()) {
-      if (time_limit_->LimitReached()) break;
-      if (context_->num_presolve_operations() > max_num_operations) break;
-      const int c = queue.front();
-      in_queue[c] = false;
-      queue.pop_front();
-
-      const int old_num_constraint = context_->NumConstraints();
-      if (constraint_presolver_->PresolveOneConstraint(c).unsat()) {
-        SOLVER_LOG(logger_, "Unsat after presolving constraint #", c,
-                   " (warning, dump might be inconsistent): ",
-                   ProtobufShortDebugString(context_->Constraint(c)));
-        return kUnsat;
-      }
-
-      // Add to the queue any newly created constraints.
-      const int new_num_constraints = context_->NumConstraints();
-      if (new_num_constraints > old_num_constraint) {
-        in_queue.resize(new_num_constraints, true);
-        for (int c = old_num_constraint; c < new_num_constraints; ++c) {
-          queue.push_back(c);
-        }
-      }
+    const int old_num_constraint = context_->NumConstraints();
+    if (constraint_presolver_->PresolveOneConstraint(c).unsat()) {
+      SOLVER_LOG(logger_, "Unsat after presolving constraint #", c,
+                 " (warning, dump might be inconsistent): ",
+                 ProtobufShortDebugString(context_->Constraint(c)));
+      return kUnsat;
     }
 
-    in_queue.resize(context_->NumConstraints(), false);
-    const std::vector<int>& vector_that_can_grow_during_iter =
-        context_->VarsWithReducedSmallDegree();
-    for (int i = 0; i < vector_that_can_grow_during_iter.size(); ++i) {
-      DeterministicTimer<{.scale = 7.2e-08, .offset = 7.2e-08}> iter_timer(
-          time_limit_, 1);
-      const int v = vector_that_can_grow_during_iter[i];
-      if (context_->VariableIsNotUsedAnymore(v)) continue;
-
-      // Remove the variable from the set to allow it to be pushed again.
-      // This is necessary since a few affine logic needs to add the same
-      // variable back to a second pass of processing.
-      context_->ClearVarWithReducedSmallDegree(v);
-
-      // Make sure all affine relations are propagated.
-      // This also remove the relation if the degree is now one.
-      if (constraint_presolver_->PresolveAffineRelationIfAny(v).unsat()) {
-        return kUnsat;
+    // Add to the queue any newly created constraints.
+    const int new_num_constraints = context_->NumConstraints();
+    if (new_num_constraints > old_num_constraint) {
+      state->in_queue.resize(new_num_constraints, true);
+      for (int new_c = old_num_constraint; new_c < new_num_constraints;
+           ++new_c) {
+        state->queue.push_back(new_c);
       }
-
-      const int degree = context_->VarToConstraints(v).size();
-      if (degree == 0) continue;
-      if (degree == 2 && LookAtVariableWithDegreeTwo(v).unsat()) return kUnsat;
-      if (degree == 2 || degree == 3) {
-        // Tricky: this function can add new constraint.
-        if (ProcessVariableInTwoAtMostOrExactlyOne(v).unsat()) return kUnsat;
-        in_queue.resize(context_->NumConstraints(), false);
-        continue;
-      }
-
-      // Re-add to the queue constraints that have unique variables. Note that
-      // to not enter an infinite loop, we call each (var, constraint) pair at
-      // most once.
-      if (degree != 1) continue;
-      const int c = *context_->VarToConstraints(v).begin();
-      if (c < 0) continue;
-
-      // Note that to avoid bad complexity in problem like a TSP with just one
-      // big constraint. we mark all the singleton variables of a constraint
-      // even if this constraint is already in the queue.
-      if (var_constraint_pair_already_called.contains(
-              std::pair<int, int>(v, c))) {
-        continue;
-      }
-      var_constraint_pair_already_called.insert({v, c});
-
-      if (!in_queue[c]) {
-        in_queue[c] = true;
-        queue.push_back(c);
-      }
-    }
-    context_->ResetVarsWithReducedSmallDegree();
-
-    if (ProcessChangedVariables(&in_queue, &queue).unsat()) return kUnsat;
-    if (!queue.empty()) continue;
-
-    DCHECK(!context_->HasUnusedAffineVariable());
-
-    // Deal with integer variable only appearing in an encoding.
-    if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
-    if (context_->CanonicalizeObjective().unsat()) return kUnsat;
-    if (context_->CanonicalizeAssumptions().unsat()) return kUnsat;
-    if (ProcessVariablesOnlyUsedInEncoding().unsat()) return kUnsat;
-    if (ProcessChangedVariables(&in_queue, &queue).unsat()) return kUnsat;
-    if (!queue.empty()) continue;
-
-    // Perform dual reasoning.
-    //
-    // TODO(user): We can support assumptions but we need to not cut them out
-    // of the feasible region.
-    if (context_->params().keep_all_feasible_solutions_in_presolve()) break;
-    if (!context_->WorkingModel().assumptions().empty()) break;
-
-    // Start with the "faster" algo that exploits variables that can move freely
-    // in one direction. Or variables that are just blocked by one constraint in
-    // one direction.
-    for (int i = 0; i < 10; ++i) {
-      if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
-      ++num_dual_strengthening;
-      DualBoundStrengthening dual_bound_strengthening;
-      dual_bound_strengthening.SetTimeLimit(time_limit_);
-      ScanModelForDualBoundStrengthening(*context_, &dual_bound_strengthening);
-
-      // TODO(user): Make sure that if we fix one variable, we fix its full
-      // symmetric orbit. There should be no reason that we don't do that
-      // though.
-      if (dual_bound_strengthening.Strengthen(context_).unsat()) return kUnsat;
-      if (ProcessChangedVariables(&in_queue, &queue).unsat()) return kUnsat;
-      if (!queue.empty()) break;
-
-      // It is possible we deleted some constraint, but the queue is empty.
-      // In this case we redo a pass of dual bound strengthening as we might
-      // perform more reductions.
-      //
-      // TODO(user): maybe we could reach fix point directly?
-      if (dual_bound_strengthening.NumDeletedConstraints() == 0) break;
-    }
-    if (!queue.empty()) continue;
-
-    // Dominance reasoning will likely break symmetry.
-    // TODO(user): We can apply the ones that do not break any though, or the
-    // operations that are safe.
-    if (context_->params().keep_symmetry_in_presolve()) break;
-
-    // Detect & exploit dominance between variables.
-    // TODO(user): This can be slow, remove from fix-point loop?
-    if (num_dominance_tests++ < 2) {
-      if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
-      ScopedTimeLogger logger("DetectDominanceRelations", logger_, time_limit_);
-      VarDomination var_dom;
-      var_dom.SetTimeLimit(time_limit_);
-      ScanModelForDominanceDetection(*context_, &var_dom);
-      if (ExploitDominanceRelations(var_dom, context_).unsat()) return kUnsat;
-      if (ProcessChangedVariables(&in_queue, &queue).unsat()) return kUnsat;
-      if (!queue.empty()) continue;
     }
   }
+  return kOk;
+}
+
+FeasibilityStatus CpModelPresolver::ProcessSmallDegreeVariables(
+    FixPointState* state) {
+  state->in_queue.resize(context_->NumConstraints(), false);
+  const std::vector<int>& vector_that_can_grow_during_iter =
+      context_->VarsWithReducedSmallDegree();
+  for (int i = 0; i < vector_that_can_grow_during_iter.size(); ++i) {
+    DeterministicTimer<{.scale = 7.2e-08, .offset = 7.2e-08}> iter_timer(
+        time_limit_, 1);
+    const int v = vector_that_can_grow_during_iter[i];
+    if (context_->VariableIsNotUsedAnymore(v)) continue;
+
+    // Remove the variable from the set to allow it to be pushed again.
+    // This is necessary since a few affine logic needs to add the same
+    // variable back to a second pass of processing.
+    context_->ClearVarWithReducedSmallDegree(v);
+
+    // Make sure all affine relations are propagated.
+    // This also remove the relation if the degree is now one.
+    if (constraint_presolver_->PresolveAffineRelationIfAny(v).unsat()) {
+      return kUnsat;
+    }
+
+    const int degree = context_->VarToConstraints(v).size();
+    if (degree == 0) continue;
+    if (degree == 2 && LookAtVariableWithDegreeTwo(v).unsat()) return kUnsat;
+    if (degree == 2 || degree == 3) {
+      // Tricky: this function can add new constraint.
+      if (ProcessVariableInTwoAtMostOrExactlyOne(v).unsat()) return kUnsat;
+      state->in_queue.resize(context_->NumConstraints(), false);
+      continue;
+    }
+
+    // Re-add to the queue constraints that have unique variables. Note that
+    // to not enter an infinite loop, we call each (var, constraint) pair at
+    // most once.
+    if (degree != 1) continue;
+    const int c = *context_->VarToConstraints(v).begin();
+    if (c < 0) continue;
+
+    // Note that to avoid bad complexity in problem like a TSP with just one
+    // big constraint. we mark all the singleton variables of a constraint
+    // even if this constraint is already in the queue.
+    if (state->var_constraint_pair_already_called.contains(
+            std::pair<int, int>(v, c))) {
+      continue;
+    }
+    state->var_constraint_pair_already_called.insert({v, c});
+
+    if (!state->in_queue[c]) {
+      state->in_queue[c] = true;
+      state->queue.push_back(c);
+    }
+  }
+  context_->ResetVarsWithReducedSmallDegree();
+
+  if (ProcessChangedVariables(&state->in_queue, &state->queue).unsat()) {
+    return kUnsat;
+  }
+  if (state->queue.empty()) {
+    DCHECK(!context_->HasUnusedAffineVariable());
+  }
+  return kOk;
+}
+
+FeasibilityStatus CpModelPresolver::ProcessEncodingOnlyVariables(
+    FixPointState* state) {
+  if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
+  if (context_->CanonicalizeObjective().unsat()) return kUnsat;
+  if (context_->CanonicalizeAssumptions().unsat()) return kUnsat;
+  if (ProcessVariablesOnlyUsedInEncoding().unsat()) return kUnsat;
+  return ProcessChangedVariables(&state->in_queue, &state->queue);
+}
+
+FeasibilityStatus CpModelPresolver::RunDualBoundStrengthening(
+    FixPointState* state) {
+  // TODO(user): We can support assumptions but we need to not cut them out
+  // of the feasible region.
+  if (context_->params().keep_all_feasible_solutions_in_presolve()) return kOk;
+  if (!context_->WorkingModel().assumptions().empty()) return kOk;
+
+  // Exploits variables that can move freely in one direction, or that are
+  // blocked by a single constraint in one direction.
+  for (int i = 0; i < 10; ++i) {
+    if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
+    ++state->num_dual_strengthening;
+    DualBoundStrengthening dual_bound_strengthening;
+    dual_bound_strengthening.SetTimeLimit(time_limit_);
+    ScanModelForDualBoundStrengthening(*context_, &dual_bound_strengthening);
+
+    // TODO(user): Make sure that if we fix one variable, we fix its full
+    // symmetric orbit. There should be no reason that we don't do that
+    // though.
+    if (dual_bound_strengthening.Strengthen(context_).unsat()) return kUnsat;
+    if (ProcessChangedVariables(&state->in_queue, &state->queue).unsat()) {
+      return kUnsat;
+    }
+    if (!state->queue.empty()) break;
+
+    // It is possible we deleted some constraint, but the queue is empty.
+    // In this case we redo a pass of dual bound strengthening as we might
+    // perform more reductions.
+    //
+    // TODO(user): maybe we could reach fix point directly?
+    if (dual_bound_strengthening.NumDeletedConstraints() == 0) break;
+  }
+  return kOk;
+}
+
+FeasibilityStatus CpModelPresolver::RunVarDomination(FixPointState* state) {
+  // Dominance reasoning will likely break symmetry.
+  // TODO(user): We can apply the ones that do not break any though, or the
+  // operations that are safe.
+  if (context_->params().keep_all_feasible_solutions_in_presolve()) return kOk;
+  if (!context_->WorkingModel().assumptions().empty()) return kOk;
+  if (context_->params().keep_symmetry_in_presolve()) return kOk;
+
+  if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
+  ScopedTimeLogger logger("DetectDominanceRelations", logger_, time_limit_);
+  VarDomination var_dom;
+  var_dom.SetTimeLimit(time_limit_);
+  ScanModelForDominanceDetection(*context_, &var_dom);
+  if (ExploitDominanceRelations(var_dom, context_).unsat()) return kUnsat;
+  return ProcessChangedVariables(&state->in_queue, &state->queue);
+}
+
+FeasibilityStatus CpModelPresolver::PostFixPointConstraintSweep() {
   if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
 
-  // Second "pass" for transformation better done after all of the above and
-  // that do not need a fix-point loop.
-  //
   // TODO(user): Also add deductions achieved during probing!
   //
   // TODO(user): ideally we should "wake-up" any constraint that contains an
@@ -8213,9 +8217,56 @@ FeasibilityStatus CpModelPresolver::PresolveToFixPoint() {
     }
   }
 
-  logger.AddCounter("num_loops", num_loops);
-  logger.AddCounter("num_dual_strengthening", num_dual_strengthening);
   context_->MarkDeductionProcessingAsDoneForNow();
+  return kOk;
+}
+
+FeasibilityStatus CpModelPresolver::PresolveToFixPoint() {
+  if (time_limit_->LimitReached()) return kOk;
+  if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
+  ScopedTimeLogger logger(__FUNCTION__, logger_, time_limit_);
+
+  FixPointState state;
+  InitializeFixPointQueue(&state);
+
+  // We put a hard limit on the number of loop to prevent some corner case with
+  // propagation loops. Note that the limit is quite high so it shouldn't really
+  // be reached in most situation.
+  constexpr int kMaxNumLoops = 1000;
+  for (; state.num_loops < kMaxNumLoops && !state.queue.empty();
+       ++state.num_loops) {
+    if (time_limit_->LimitReached()) break;
+    if (context_->num_presolve_operations() > state.max_num_operations) break;
+
+    // Empty the queue of single constraint presolve.
+    if (DrainConstraintQueue(&state).unsat()) return kUnsat;
+    if (ProcessSmallDegreeVariables(&state).unsat()) return kUnsat;
+    if (!state.queue.empty()) continue;
+
+    // Deal with integer variable only appearing in an encoding.
+    if (ProcessEncodingOnlyVariables(&state).unsat()) return kUnsat;
+    if (!state.queue.empty()) continue;
+
+    // Perform dual reasoning. Start with the "faster" algo before dominance.
+    if (RunDualBoundStrengthening(&state).unsat()) return kUnsat;
+    if (!state.queue.empty()) continue;
+
+    // Detect & exploit dominance between variables.
+    // We do at most 2 dominance tests per PresolveToFixPoint() call since this
+    // can be slow.
+    // TODO(user): This can be slow, remove from fix-point loop?
+    if (state.num_dominance_tests++ < 2) {
+      if (RunVarDomination(&state).unsat()) return kUnsat;
+      if (!state.queue.empty()) continue;
+    }
+  }
+
+  // Second "pass" for transformations better done after all of the above and
+  // that do not need a fix-point loop.
+  if (PostFixPointConstraintSweep().unsat()) return kUnsat;
+
+  logger.AddCounter("num_loops", state.num_loops);
+  logger.AddCounter("num_dual_strengthening", state.num_dual_strengthening);
   return kOk;
 }
 
@@ -8451,6 +8502,341 @@ FeasibilityStatus CpModelPresolver::CanonicalizeConstraintsLazily() {
   return kOk;
 }
 
+FeasibilityStatus CpModelPresolver::PresolveInitialVariableDomains() {
+  {
+    DeterministicTimer<{.scale = 1.1e-07, .offset = 1.2e-07}> timer(
+        time_limit_, context_->NumVariables());
+    for (int var = 0; var < context_->NumVariables(); ++var) {
+      if (context_->VariableIsNotUsedAnymore(var)) continue;
+      if (constraint_presolver_->PresolveAffineRelationIfAny(var).unsat()) {
+        return kUnsat;
+      }
+
+      // Try to canonicalize the domain, note that we should have detected all
+      // affine relations before, so we don't recreate "canonical" variables
+      // if they already exist in the model.
+      if (constraint_presolver_->TryToSimplifyDomain(var).unsat()) {
+        return kUnsat;
+      }
+    }
+  }
+  if (context_->CanonicalizeObjective().unsat()) return kUnsat;
+  return context_->CanonicalizeAssumptions();
+}
+
+FeasibilityStatus CpModelPresolver::ExtractEncodingAndExpandModel() {
+  if (context_->ModelIsExpanded()) return kOk;
+  if (ExtractEncodingFromLinear().unsat()) return kUnsat;
+  if (ExpandCpModelAndCanonicalizeConstraints().unsat()) return kUnsat;
+  if (ConvertToBoolAnd().unsat()) return kUnsat;
+  if (ProcessSetIntersections(context_, constraint_presolver_.get()).unsat()) {
+    return kUnsat;
+  }
+  if (!context_->ModifiedDomains().empty() && PresolveToFixPoint().unsat()) {
+    return kUnsat;
+  }
+
+  // Propagate and clean up affine relations created during expansion (such
+  // as singleton value-element equivalences whose encoding constraints were
+  // canonicalized to their representative), and re-evaluate variable
+  // degrees because some presolve rules only run after expansion.
+  const int num_vars = context_->NumVariables();
+  DeterministicTimer<{.scale = 3.6e-08, .offset = 1.4e-07}> timer(time_limit_,
+                                                                  num_vars);
+  for (int var = 0; var < num_vars; ++var) {
+    if (context_->VariableIsNotUsedAnymore(var)) continue;
+    if (constraint_presolver_->PresolveAffineRelationIfAny(var).unsat()) {
+      return kUnsat;
+    }
+    if (context_->VariableIsNotUsedAnymore(var)) continue;
+    if (context_->VarToConstraints(var).size() <= 3) {
+      context_->MarkVarWithReducedSmallDegree(var);
+    }
+  }
+  DCHECK(context_->ConstraintVariableUsageIsConsistent());
+  return kOk;
+}
+
+FeasibilityStatus CpModelPresolver::SymmetryPresolve() {
+  if (context_->params().symmetry_level() <= 0 || time_limit_->LimitReached()) {
+    return kOk;
+  }
+  // Both kinds of duplications might introduce a lot of symmetries and we
+  // want to do that before we even compute them.
+  if (DetectDuplicateColumns().unsat()) return kUnsat;
+  if (DetectDuplicateConstraints().unsat()) return kUnsat;
+  if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
+  if (context_->params().keep_symmetry_in_presolve()) {
+    // If the presolve always keep symmetry, we compute it once and for all.
+    //
+    // Note that this will always create a "symmetry" message even if it is
+    // empty. We use that to know that symmetry was computed, and there is
+    // none.
+    if (!context_->WorkingModel().has_symmetry()) {
+      DetectAndAddSymmetryToProto(context_->params(), context_->WorkingModel(),
+                                  context_->MutableWorkingModelSymmetry(),
+                                  logger_, context_->time_limit());
+    }
+  } else if (!context_->params().keep_all_feasible_solutions_in_presolve()) {
+    if (DetectAndExploitSymmetriesInPresolve(context_).unsat()) {
+      return kUnsat;
+    }
+  }
+  return kOk;
+}
+
+FeasibilityStatus CpModelPresolver::ExtractAtMostOneFromAllLinears() {
+  // Extract redundant at most one constraint from the linear ones.
+  //
+  // TODO(user): more generally if we do some probing, the same relation will
+  // be detected (and more). Also add an option to turn this off?
+  //
+  // TODO(user): instead of extracting at most one, extract pairwise conflicts
+  // and add them to bool_and clauses? this is some sort of small scale
+  // probing, but good for sat presolve and clique later?
+  if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
+  const int old_size = context_->NumConstraints();
+  DeterministicTimer<{.scale = 1.7e-08, .offset = 6.4e-08}> timer(time_limit_,
+                                                                  old_size);
+  for (int c = 0; c < old_size; ++c) {
+    if (context_->Constraint(c).constraint_case() != ConstraintProto::kLinear) {
+      continue;
+    }
+    ExtractAtMostOneFromLinear(c);
+  }
+  return kOk;
+}
+
+FeasibilityStatus CpModelPresolver::FindBigLinearOverlapInitial() {
+  if (!context_->params().find_big_linear_overlap() ||
+      context_->params().keep_symmetry_in_presolve()) {
+    return kOk;
+  }
+  if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
+  ActivityBoundHelper activity_amo_helper;
+  activity_amo_helper.AddAllAtMostOnes(context_->WorkingModel());
+  if (FindBigAtMostOneAndLinearOverlap(&activity_amo_helper).unsat()) {
+    return kUnsat;
+  }
+  return FindBigVerticalLinearOverlap(&activity_amo_helper,
+                                      /*min_saved_nz=*/1'000);
+}
+
+FeasibilityStatus CpModelPresolver::FindBigLinearOverlapFull() {
+  // These operations might break symmetry. Or at the very least, the newly
+  // created variable must be incorporated in the generators.
+  if (!context_->params().find_big_linear_overlap() ||
+      context_->params().keep_symmetry_in_presolve()) {
+    return kOk;
+  }
+  if (FindAlmostIdenticalLinearConstraints().unsat()) return kUnsat;
+  if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
+
+  ActivityBoundHelper activity_amo_helper;
+  activity_amo_helper.AddAllAtMostOnes(context_->WorkingModel());
+  if (FindBigAtMostOneAndLinearOverlap(&activity_amo_helper).unsat()) {
+    return kUnsat;
+  }
+
+  // Heuristic: vertical introduce smaller defining constraint and appear in
+  // many constraints, so might be more constrained. We might also still
+  // make horizontal rectangle with the variable introduced.
+  if (FindBigVerticalLinearOverlap(&activity_amo_helper).unsat()) {
+    return kUnsat;
+  }
+  return FindBigHorizontalLinearOverlap(&activity_amo_helper);
+}
+
+FeasibilityStatus CpModelPresolver::FilterSymmetryOrbits() {
+  if (context_->WorkingModel().has_symmetry()) {
+    FilterOrbitOnUnusedOrFixedVariables(context_->MutableWorkingModelSymmetry(),
+                                        context_);
+  }
+  return kOk;
+}
+
+FeasibilityStatus CpModelPresolver::RemoveUnusedVariablesAndCompact() {
+  // Sync the domains and initialize the mapping model variables.
+  context_->WriteVariableDomainsToProto();
+
+  // Starts the postsolve mapping model.
+  fixed_postsolve_mapping_.clear();
+  context_->InitializeMappingModelVariables(&fixed_postsolve_mapping_);
+
+  // Remove all the unused variables from the presolved model.
+  postsolve_mapping_->clear();
+  std::vector<int> mapping(context_->NumVariables(), -1);
+  int num_unused_variables = 0;
+  for (int i = 0; i < context_->NumVariables(); ++i) {
+    if (mapping[i] != -1) continue;  // Already mapped.
+    if (context_->VariableWasRemoved(i)) continue;
+
+    // Deal with unused variables.
+    //
+    // If the variable is not fixed, we have multiple feasible solutions for
+    // this variable, so we can't remove it if we want all of them.
+    if (context_->VariableIsNotUsedAnymore(i) &&
+        (!context_->params().keep_all_feasible_solutions_in_presolve() ||
+         context_->IsFixed(i))) {
+      // Tricky. Variables that were not removed by a presolve rule should be
+      // fixed first during postsolve, so that more complex postsolve rules
+      // can use their values. One way to do that is to fix them here.
+      //
+      // We prefer to fix them to zero if possible.
+      ++num_unused_variables;
+      context_->FixMappingModelVariable(fixed_postsolve_mapping_[i],
+                                        context_->DomainOf(i).SmallestValue());
+      continue;
+    }
+    mapping[i] = postsolve_mapping_->size();
+    postsolve_mapping_->push_back(fixed_postsolve_mapping_[i]);
+  }
+  context_->UpdateRuleStats(absl::StrCat("presolve: ", num_unused_variables,
+                                         " unused variables removed."));
+
+  MaybePermuteVariablesRandomly(mapping);
+
+  DCHECK(context_->ConstraintVariableUsageIsConsistent());
+  const int old_size = postsolve_mapping_->size();
+  context_->RemapVariablesAndReset(absl::MakeSpan(mapping), postsolve_mapping_);
+  CHECK_EQ(old_size, postsolve_mapping_->size());
+  context_->FinalizeMappingModelAssumptions();
+  if (context_->lrat_proof_handler() != nullptr) {
+    context_->lrat_proof_handler()->RemapBooleanVariables(
+        absl::MakeSpan(*postsolve_mapping_));
+  }
+
+  // Compact all non-empty constraint at the beginning.
+  context_->RemoveEmptyConstraints();
+  return kOk;
+}
+
+FeasibilityStatus CpModelPresolver::FinalizeNoPresolveModel() {
+  if (ExpandCpModelAndCanonicalizeConstraints().unsat()) return kUnsat;
+
+  // We don't want to run postsolve when the presolve is disabled, but the
+  // expansion might have added some constraints to the mapping model. To
+  // restore correctness, we merge them with the working model before final
+  // canonicalization.
+  context_->MoveMappingConstraintsToWorkingModel();
+  if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
+  DCHECK(context_->MappingModel().constraints().empty());
+
+  context_->WriteHintToProto();
+
+  // We still write back the canonical objective as we don't deal well
+  // with uninitialized domain or duplicate variables.
+  if (context_->WorkingModel().has_objective()) {
+    if (context_->CanonicalizeObjective().unsat()) return kUnsat;
+    context_->WriteObjectiveToProto();
+  }
+
+  // Make sure we also have an initialized mapping model as we use this for
+  // filling the tightened variables. Even without presolve, we do some
+  // trivial presolving during the initial copy of the model, and expansion
+  // might do more.
+  context_->WriteVariableDomainsToProto();
+  context_->InitializeMappingModelVariables(&fixed_postsolve_mapping_);
+  context_->FinalizeMappingModelAssumptions();
+
+  context_->RemoveEmptyConstraints();
+  return kOk;
+}
+
+FeasibilityStatus CpModelPresolver::FinalizeAndCompactVariables() {
+  // The strategy variable indices will be remapped in
+  // RemapVariablesAndReset(), but first we use the representative of the
+  // affine relations for the variables that are not present anymore.
+  context_->CanonicalizeSearchStrategy();
+
+  // Sync the domains and initialize the mapping model variables.
+  context_->WriteVariableDomainsToProto();
+
+  // Starts the postsolve mapping model.
+  context_->InitializeMappingModelVariables(&fixed_postsolve_mapping_);
+
+  // Remove all the unused variables from the presolved model.
+  postsolve_mapping_->clear();
+  std::vector<int> mapping(context_->NumVariables(), -1);
+  absl::flat_hash_map<int64_t, int> constant_to_index;
+  int num_unused_variables = 0;
+  {
+    DeterministicTimer<{.scale = 3.9e-08, .offset = 7.9e-07}> timer(
+        time_limit_, context_->NumVariables());
+    for (int i = 0; i < context_->NumVariables(); ++i) {
+      if (mapping[i] != -1) continue;  // Already mapped.
+
+      if (context_->VariableWasRemoved(i)) {
+        // Heuristic: If a variable is removed and has a representative that is
+        // not, we "move" the representative to the spot of that variable in the
+        // original order. This is to preserve any info encoded in the variable
+        // order by the modeler.
+        const int r = context_->GetAffineRelation(i).representative;
+        if (mapping[r] == -1 && !context_->VariableIsNotUsedAnymore(r)) {
+          mapping[r] = postsolve_mapping_->size();
+          postsolve_mapping_->push_back(fixed_postsolve_mapping_[r]);
+        }
+        continue;
+      }
+
+      // Deal with unused variables.
+      //
+      // If the variable is not fixed, we have multiple feasible solutions for
+      // this variable, so we can't remove it if we want all of them.
+      if (context_->VariableIsNotUsedAnymore(i) &&
+          (!context_->params().keep_all_feasible_solutions_in_presolve() ||
+           context_->IsFixed(i))) {
+        // Tricky. Variables that were not removed by a presolve rule should be
+        // fixed first during postsolve, so that more complex postsolve rules
+        // can use their values. One way to do that is to fix them here.
+        //
+        // We prefer to fix them to zero if possible.
+        ++num_unused_variables;
+        context_->FixMappingModelVariable(
+            fixed_postsolve_mapping_[i], context_->DomainOf(i).SmallestValue());
+        continue;
+      }
+
+      // Merge identical constant. Note that the only place were constant are
+      // still left are in the circuit and route constraint for fixed arcs.
+      if (context_->IsFixed(i)) {
+        auto [it, inserted] = constant_to_index.insert(
+            {context_->FixedValue(i), postsolve_mapping_->size()});
+        if (!inserted) {
+          mapping[i] = it->second;
+          continue;
+        }
+      }
+
+      mapping[i] = postsolve_mapping_->size();
+      postsolve_mapping_->push_back(fixed_postsolve_mapping_[i]);
+    }
+  }
+  context_->UpdateRuleStats(absl::StrCat("presolve: ", num_unused_variables,
+                                         " unused variables removed."));
+
+  MaybePermuteVariablesRandomly(mapping);
+
+  DCHECK(context_->ConstraintVariableUsageIsConsistent());
+  context_->WriteHintToProto();
+
+  // Context shouldn't really be used after this since everything was remapped.
+  const int old_size = postsolve_mapping_->size();
+  context_->RemapVariablesAndReset(absl::MakeSpan(mapping), postsolve_mapping_);
+  CHECK_EQ(old_size, postsolve_mapping_->size());
+  context_->FinalizeMappingModelAssumptions();
+
+  // Compact all non-empty constraint at the beginning.
+  context_->RemoveEmptyConstraints();
+
+  // Hack to display the number of deductions stored.
+  if (context_->NumDeductions() > 0) {
+    context_->UpdateRuleStats(
+        absl::StrCat("deductions: ", context_->NumDeductions(), " stored"));
+  }
+  return kOk;
+}
+
 // The presolve works as follow:
 //
 // First stage:
@@ -8474,6 +8860,7 @@ CpSolverStatus CpModelPresolver::Presolve() {
   // be costly, so better to remove trivially feasible constraint for instance.
   if (context_->InitializeNewDomains().unsat()) return InfeasibleStatus();
   context_->InitializeOriginalAssumptions();
+  fixed_postsolve_mapping_.clear();
 
   if (context_->params().cp_model_presolve() &&
       context_->params().cp_model_pure_sat_presolve()) {
@@ -8483,61 +8870,7 @@ CpSolverStatus CpModelPresolver::Presolve() {
         CanonicalizeConstraintsLazily().unsat()) {
       return InfeasibleStatus();
     }
-
-    // Sync the domains and initialize the mapping model variables.
-    context_->WriteVariableDomainsToProto();
-
-    // Starts the postsolve mapping model.
-    std::vector<int> fixed_postsolve_mapping;
-    context_->InitializeMappingModelVariables(&fixed_postsolve_mapping);
-
-    // Remove all the unused variables from the presolved model.
-    postsolve_mapping_->clear();
-    std::vector<int> mapping(context_->NumVariables(), -1);
-    int num_unused_variables = 0;
-    for (int i = 0; i < context_->NumVariables(); ++i) {
-      if (mapping[i] != -1) continue;  // Already mapped.
-      if (context_->VariableWasRemoved(i)) continue;
-
-      // Deal with unused variables.
-      //
-      // If the variable is not fixed, we have multiple feasible solutions for
-      // this variable, so we can't remove it if we want all of them.
-      if (context_->VariableIsNotUsedAnymore(i) &&
-          (!context_->params().keep_all_feasible_solutions_in_presolve() ||
-           context_->IsFixed(i))) {
-        // Tricky. Variables that were not removed by a presolve rule should be
-        // fixed first during postsolve, so that more complex postsolve rules
-        // can use their values. One way to do that is to fix them here.
-        //
-        // We prefer to fix them to zero if possible.
-        ++num_unused_variables;
-        context_->FixMappingModelVariable(
-            fixed_postsolve_mapping[i], context_->DomainOf(i).SmallestValue());
-        continue;
-      }
-      mapping[i] = postsolve_mapping_->size();
-      postsolve_mapping_->push_back(fixed_postsolve_mapping[i]);
-    }
-    context_->UpdateRuleStats(absl::StrCat("presolve: ", num_unused_variables,
-                                           " unused variables removed."));
-
-    MaybePermuteVariablesRandomly(mapping);
-
-    DCHECK(context_->ConstraintVariableUsageIsConsistent());
-    const int old_size = postsolve_mapping_->size();
-    context_->RemapVariablesAndReset(absl::MakeSpan(mapping),
-                                     postsolve_mapping_);
-    CHECK_EQ(old_size, postsolve_mapping_->size());
-    context_->FinalizeMappingModelAssumptions();
-    if (context_->lrat_proof_handler() != nullptr) {
-      context_->lrat_proof_handler()->RemapBooleanVariables(
-          absl::MakeSpan(*postsolve_mapping_));
-    }
-
-    // Compact all non-empty constraint at the beginning.
-    context_->RemoveEmptyConstraints();
-
+    if (RemoveUnusedVariablesAndCompact().unsat()) return InfeasibleStatus();
     return LogAndValidatePresolvedModel();
   }
 
@@ -8566,19 +8899,7 @@ CpSolverStatus CpModelPresolver::Presolve() {
 
   // If there is a large proportion of fixed variables, let's remap the model
   // before we start the actual presolve. This is useful for LNS in particular.
-  //
-  // fixed_postsolve_mapping[i] will contain the original index of the variable
-  // that will be at position i after MaybeRemoveFixedVariables(). If the
-  // mapping is left empty, it will be set to the identity mapping later by
-  // InitializeMappingModelVariables().
-  //
-  // TODO(user): Integrate this with first copy of the main model instead ? It
-  // needs a bit more work since we don't currently canonicalize and remap at
-  // the same time. This will also break our computation of the true objective
-  // lower bound if the integer objective in the mapping model do not refer to
-  // original variable indices.
-  std::vector<int> fixed_postsolve_mapping;
-  if (MaybeRemoveFixedVariables(&fixed_postsolve_mapping).unsat()) {
+  if (MaybeRemoveFixedVariables().unsat()) {
     return InfeasibleStatus();
   }
 
@@ -8591,60 +8912,13 @@ CpSolverStatus CpModelPresolver::Presolve() {
 
   // If presolve is false, just run expansion.
   if (!context_->params().cp_model_presolve()) {
-    if (ExpandCpModelAndCanonicalizeConstraints().unsat()) {
-      return InfeasibleStatus();
-    }
-
-    // We don't want to run postsolve when the presolve is disabled, but the
-    // expansion might have added some constraints to the mapping model. To
-    // restore correctness, we merge them with the working model before final
-    // canonicalization.
-    context_->MoveMappingConstraintsToWorkingModel();
-    if (CanonicalizeConstraintsLazily().unsat()) return InfeasibleStatus();
-    DCHECK(context_->MappingModel().constraints().empty());
-
-    context_->WriteHintToProto();
-
-    // We still write back the canonical objective as we don't deal well
-    // with uninitialized domain or duplicate variables.
-    if (context_->WorkingModel().has_objective()) {
-      if (context_->CanonicalizeObjective().unsat()) return InfeasibleStatus();
-      context_->WriteObjectiveToProto();
-    }
-
-    // Make sure we also have an initialized mapping model as we use this for
-    // filling the tightened variables. Even without presolve, we do some
-    // trivial presolving during the initial copy of the model, and expansion
-    // might do more.
-    context_->WriteVariableDomainsToProto();
-    context_->InitializeMappingModelVariables(&fixed_postsolve_mapping);
-    context_->FinalizeMappingModelAssumptions();
-
-    context_->RemoveEmptyConstraints();
+    if (FinalizeNoPresolveModel().unsat()) return InfeasibleStatus();
     return LogAndValidatePresolvedModel();
   }
 
   // Presolve all variable domains once. The PresolveToFixPoint() function will
-  // only reprocess domain that changed.
-  {
-    DeterministicTimer<{.scale = 1.1e-07, .offset = 1.2e-07}> timer(
-        time_limit_, context_->NumVariables());
-    for (int var = 0; var < context_->NumVariables(); ++var) {
-      if (context_->VariableIsNotUsedAnymore(var)) continue;
-      if (constraint_presolver_->PresolveAffineRelationIfAny(var).unsat()) {
-        return InfeasibleStatus();
-      }
-
-      // Try to canonicalize the domain, note that we should have detected all
-      // affine relations before, so we don't recreate "canonical" variables
-      // if they already exist in the model.
-      if (constraint_presolver_->TryToSimplifyDomain(var).unsat()) {
-        return InfeasibleStatus();
-      }
-    }
-  }
-  if (context_->CanonicalizeObjective().unsat()) return InfeasibleStatus();
-  if (context_->CanonicalizeAssumptions().unsat()) return InfeasibleStatus();
+  // only reprocess domains that changed.
+  if (PresolveInitialVariableDomains().unsat()) return InfeasibleStatus();
 
   // We detect routes early, before other presolve rules modify the structure of
   // the MTZ constraints.
@@ -8670,31 +8944,7 @@ CpSolverStatus CpModelPresolver::Presolve() {
     DCHECK(context_->ConstraintVariableUsageIsConsistent());
 
     // Call expansion.
-    if (!context_->ModelIsExpanded()) {
-      if (ExtractEncodingFromLinear().unsat()) return InfeasibleStatus();
-      if (ExpandCpModelAndCanonicalizeConstraints().unsat()) {
-        return InfeasibleStatus();
-      }
-
-      // Propagate and clean up affine relations created during expansion (such
-      // as singleton value-element equivalences whose encoding constraints were
-      // canonicalized to their representative), and re-evaluate variable
-      // degrees because some presolve rules only run after expansion.
-      const int num_vars = context_->NumVariables();
-      DeterministicTimer<{.scale = 3.6e-08, .offset = 1.4e-07}> timer(
-          time_limit_, num_vars);
-      for (int var = 0; var < num_vars; ++var) {
-        if (context_->VariableIsNotUsedAnymore(var)) continue;
-        if (constraint_presolver_->PresolveAffineRelationIfAny(var).unsat()) {
-          return InfeasibleStatus();
-        }
-        if (context_->VariableIsNotUsedAnymore(var)) continue;
-        if (context_->VarToConstraints(var).size() <= 3) {
-          context_->MarkVarWithReducedSmallDegree(var);
-        }
-      }
-    }
-    DCHECK(context_->ConstraintVariableUsageIsConsistent());
+    if (ExtractEncodingAndExpandModel().unsat()) return InfeasibleStatus();
 
     // We run the symmetry before more complex presolve rules as many of them
     // are heuristic based and might break the symmetry present in the original
@@ -8705,62 +8955,18 @@ CpSolverStatus CpModelPresolver::Presolve() {
     // TODO(user): try not to break symmetry in our clique extension or other
     // more advanced presolve rule? Ideally we could even exploit them. But in
     // this case, it is still good to compute them early.
-    if (context_->params().symmetry_level() > 0 &&
-        !time_limit_->LimitReached()) {
-      // Both kinds of duplications might introduce a lot of symmetries and we
-      // want to do that before we even compute them.
-      if (DetectDuplicateColumns().unsat()) return InfeasibleStatus();
-      if (DetectDuplicateConstraints().unsat()) return InfeasibleStatus();
-      if (CanonicalizeConstraintsLazily().unsat()) return InfeasibleStatus();
-      if (context_->params().keep_symmetry_in_presolve()) {
-        // If the presolve always keep symmetry, we compute it once and for all.
-        //
-        // Note that this will always create a "symmetry" message even if it is
-        // empty. We use that to know that symmetry was computed, and there is
-        // none.
-        if (!context_->WorkingModel().has_symmetry()) {
-          DetectAndAddSymmetryToProto(context_->params(),
-                                      context_->WorkingModel(),
-                                      context_->MutableWorkingModelSymmetry(),
-                                      logger_, context_->time_limit());
-        }
-      } else if (!context_->params()
-                      .keep_all_feasible_solutions_in_presolve()) {
-        if (DetectAndExploitSymmetriesInPresolve(context_).unsat()) {
-          return InfeasibleStatus();
-        }
-      }
-    }
+    if (SymmetryPresolve().unsat()) return InfeasibleStatus();
 
     // Runs SAT specific presolve on the pure-SAT part of the problem.
     // Note that because this can only remove/fix variable not used in the other
     // part of the problem, there is no need to redo more presolve afterwards.
-    if (context_->params().cp_model_use_sat_presolve()) {
-      if (!time_limit_->LimitReached()) {
-        if (PresolvePureSatPart().unsat()) return InfeasibleStatus();
-      }
+    if (context_->params().cp_model_use_sat_presolve() &&
+        !time_limit_->LimitReached()) {
+      if (PresolvePureSatPart().unsat()) return InfeasibleStatus();
     }
 
-    // Extract redundant at most one constraint from the linear ones.
-    //
-    // TODO(user): more generally if we do some probing, the same relation will
-    // be detected (and more). Also add an option to turn this off?
-    //
-    // TODO(user): instead of extracting at most one, extract pairwise conflicts
-    // and add them to bool_and clauses? this is some sort of small scale
-    // probing, but good for sat presolve and clique later?
     if (iter == 0) {
-      if (CanonicalizeConstraintsLazily().unsat()) return InfeasibleStatus();
-      const int old_size = context_->NumConstraints();
-      DeterministicTimer<{.scale = 1.7e-08, .offset = 6.4e-08}> timer(
-          time_limit_, old_size);
-      for (int c = 0; c < old_size; ++c) {
-        if (context_->Constraint(c).constraint_case() !=
-            ConstraintProto::kLinear) {
-          continue;
-        }
-        ExtractAtMostOneFromLinear(c);
-      }
+      if (ExtractAtMostOneFromAllLinears().unsat()) return InfeasibleStatus();
     }
 
     if (context_->params().cp_model_probing_level() > 0) {
@@ -8784,20 +8990,7 @@ CpSolverStatus CpModelPresolver::Presolve() {
     // vertical rectangles afterwards. So we first look for the big ones only.
     // See FindBigVerticalLinearOverlap() for the kind of structure this is
     // important for.
-    if (context_->params().find_big_linear_overlap() &&
-        !context_->params().keep_symmetry_in_presolve()) {
-      if (CanonicalizeConstraintsLazily().unsat()) return InfeasibleStatus();
-      ActivityBoundHelper activity_amo_helper;
-      activity_amo_helper.AddAllAtMostOnes(context_->WorkingModel());
-      if (FindBigAtMostOneAndLinearOverlap(&activity_amo_helper).unsat()) {
-        return InfeasibleStatus();
-      }
-      if (FindBigVerticalLinearOverlap(&activity_amo_helper,
-                                       /*min_saved_nz=*/1'000)
-              .unsat()) {
-        return InfeasibleStatus();
-      }
-    }
+    if (FindBigLinearOverlapInitial().unsat()) return InfeasibleStatus();
     if (ProcessAtMostOneAndLinear().unsat()) return InfeasibleStatus();
     if (DetectDuplicateConstraints().unsat()) return InfeasibleStatus();
     if (DetectComplementaryLinMaxConstraints().unsat()) {
@@ -8831,31 +9024,7 @@ CpSolverStatus CpModelPresolver::Presolve() {
       }
     }
 
-    // These operations might break symmetry. Or at the very least, the newly
-    // created variable must be incorporated in the generators.
-    if (context_->params().find_big_linear_overlap() &&
-        !context_->params().keep_symmetry_in_presolve()) {
-      if (FindAlmostIdenticalLinearConstraints().unsat()) {
-        return InfeasibleStatus();
-      }
-      if (CanonicalizeConstraintsLazily().unsat()) return InfeasibleStatus();
-
-      ActivityBoundHelper activity_amo_helper;
-      activity_amo_helper.AddAllAtMostOnes(context_->WorkingModel());
-      if (FindBigAtMostOneAndLinearOverlap(&activity_amo_helper).unsat()) {
-        return InfeasibleStatus();
-      }
-
-      // Heuristic: vertical introduce smaller defining constraint and appear in
-      // many constraints, so might be more constrained. We might also still
-      // make horizontal rectangle with the variable introduced.
-      if (FindBigVerticalLinearOverlap(&activity_amo_helper).unsat()) {
-        return InfeasibleStatus();
-      }
-      if (FindBigHorizontalLinearOverlap(&activity_amo_helper).unsat()) {
-        return InfeasibleStatus();
-      }
-    }
+    if (FindBigLinearOverlapFull().unsat()) return InfeasibleStatus();
 
     // We do that after the duplicate, SAT and SetPPC constraints.
     if (!time_limit_->LimitReached()) {
@@ -8891,20 +9060,17 @@ CpSolverStatus CpModelPresolver::Presolve() {
   if (MergeNoOverlap2DConstraints().unsat()) return InfeasibleStatus();
 
   // Tries to spread the objective amongst many variables.
-  // We re-do a canonicalization with the final linear expression.
-  if (context_->WorkingModel().has_objective()) {
-    if (!context_->params().keep_symmetry_in_presolve()) {
-      if (ExpandObjective().unsat()) return InfeasibleStatus();
-      if (!context_->ModifiedDomains().empty()) {
-        // If we have fixed variables or created new affine relations, there
-        // might be more things to presolve.
-        if (PresolveToFixPoint().unsat()) return InfeasibleStatus();
-      }
-      if (ExpandLinMaxInObjective().unsat()) return InfeasibleStatus();
-      if (ShiftObjectiveWithExactlyOnes().unsat()) {
-        return InfeasibleStatus();
-      }
+  if (context_->WorkingModel().has_objective() &&
+      !context_->params().keep_symmetry_in_presolve()) {
+    if (ExpandObjective().unsat()) return InfeasibleStatus();
+
+    // If we have fixed variables or created new affine relations, there
+    // might be more things to presolve.
+    if (!context_->ModifiedDomains().empty()) {
+      if (PresolveToFixPoint().unsat()) return InfeasibleStatus();
     }
+    if (ExpandLinMaxInObjective().unsat()) return InfeasibleStatus();
+    if (ShiftObjectiveWithExactlyOnes().unsat()) return InfeasibleStatus();
   }
 
   // Now that everything that could possibly be fixed was fixed, make sure all
@@ -8917,113 +9083,30 @@ CpSolverStatus CpModelPresolver::Presolve() {
   // Finalize any remaining unused non-representative affine variables.
   if (FinalizeAffineRelations().unsat()) return InfeasibleStatus();
 
-  // If we have symmetry information, let's filter it.
-  if (context_->WorkingModel().has_symmetry()) {
-    FilterOrbitOnUnusedOrFixedVariables(context_->MutableWorkingModelSymmetry(),
-                                        context_);
+  // Some vars may have been fixed by FinalizeAffineRelations() (or by
+  // CanonicalizeObjective() itself). Re-canonicalize both the objective and any
+  // newly dirty constraints before filtering symmetries, canonicalizing the
+  // search strategy, and writing variable domains to the proto.
+  while (true) {
+    if (context_->WorkingModel().has_objective()) {
+      if (context_->CanonicalizeObjective().unsat()) return InfeasibleStatus();
+    }
+    if (!context_->NeedsCanonicalization()) break;
+    if (context_->CanonicalizeConstraintsLazily().unsat()) {
+      return InfeasibleStatus();
+    }
   }
-
-  // The strategy variable indices will be remapped in
-  // RemapVariablesAndReset(), but first we use the representative of the
-  // affine relations for the variables that are not present anymore.
-  context_->CanonicalizeSearchStrategy();
-
-  // Sync the domains and initialize the mapping model variables.
-  context_->WriteVariableDomainsToProto();
-
-  // Some vars may have been fixed by the affine relations. This may can impact
-  // the objective. Let's re-do the canonicalization.
   if (context_->WorkingModel().has_objective()) {
-    // We re-do a canonicalization with the final linear expression.
-    if (context_->CanonicalizeObjective().unsat()) return InfeasibleStatus();
     context_->WriteObjectiveToProto();
     DCHECK(absl::c_all_of(
         context_->WorkingModel().objective().vars(),
         [ctx = context_](int var) { return !ctx->IsFixed(var); }));
   }
 
-  // Starts the postsolve mapping model.
-  context_->InitializeMappingModelVariables(&fixed_postsolve_mapping);
+  // If we have symmetry information, let's filter it.
+  if (FilterSymmetryOrbits().unsat()) return InfeasibleStatus();
+  if (FinalizeAndCompactVariables().unsat()) return InfeasibleStatus();
 
-  // Remove all the unused variables from the presolved model.
-  postsolve_mapping_->clear();
-  std::vector<int> mapping(context_->NumVariables(), -1);
-  absl::flat_hash_map<int64_t, int> constant_to_index;
-  int num_unused_variables = 0;
-  {
-    DeterministicTimer<{.scale = 3.9e-08, .offset = 7.9e-07}> timer(
-        time_limit_, context_->NumVariables());
-    for (int i = 0; i < context_->NumVariables(); ++i) {
-      if (mapping[i] != -1) continue;  // Already mapped.
-
-      if (context_->VariableWasRemoved(i)) {
-        // Heuristic: If a variable is removed and has a representative that is
-        // not, we "move" the representative to the spot of that variable in the
-        // original order. This is to preserve any info encoded in the variable
-        // order by the modeler.
-        const int r = context_->GetAffineRelation(i).representative;
-        if (mapping[r] == -1 && !context_->VariableIsNotUsedAnymore(r)) {
-          mapping[r] = postsolve_mapping_->size();
-          postsolve_mapping_->push_back(fixed_postsolve_mapping[r]);
-        }
-        continue;
-      }
-
-      // Deal with unused variables.
-      //
-      // If the variable is not fixed, we have multiple feasible solutions for
-      // this variable, so we can't remove it if we want all of them.
-      if (context_->VariableIsNotUsedAnymore(i) &&
-          (!context_->params().keep_all_feasible_solutions_in_presolve() ||
-           context_->IsFixed(i))) {
-        // Tricky. Variables that were not removed by a presolve rule should be
-        // fixed first during postsolve, so that more complex postsolve rules
-        // can use their values. One way to do that is to fix them here.
-        //
-        // We prefer to fix them to zero if possible.
-        ++num_unused_variables;
-        context_->FixMappingModelVariable(
-            fixed_postsolve_mapping[i], context_->DomainOf(i).SmallestValue());
-        continue;
-      }
-
-      // Merge identical constant. Note that the only place were constant are
-      // still left are in the circuit and route constraint for fixed arcs.
-      if (context_->IsFixed(i)) {
-        auto [it, inserted] = constant_to_index.insert(
-            {context_->FixedValue(i), postsolve_mapping_->size()});
-        if (!inserted) {
-          mapping[i] = it->second;
-          continue;
-        }
-      }
-
-      mapping[i] = postsolve_mapping_->size();
-      postsolve_mapping_->push_back(fixed_postsolve_mapping[i]);
-    }
-  }
-  context_->UpdateRuleStats(absl::StrCat("presolve: ", num_unused_variables,
-                                         " unused variables removed."));
-
-  MaybePermuteVariablesRandomly(mapping);
-
-  DCHECK(context_->ConstraintVariableUsageIsConsistent());
-  context_->WriteHintToProto();
-
-  // Context shouldn't really be used after this since everything was remapped.
-  const int old_size = postsolve_mapping_->size();
-  context_->RemapVariablesAndReset(absl::MakeSpan(mapping), postsolve_mapping_);
-  CHECK_EQ(old_size, postsolve_mapping_->size());
-  context_->FinalizeMappingModelAssumptions();
-
-  // Compact all non-empty constraint at the beginning.
-  context_->RemoveEmptyConstraints();
-
-  // Hack to display the number of deductions stored.
-  if (context_->NumDeductions() > 0) {
-    context_->UpdateRuleStats(
-        absl::StrCat("deductions: ", context_->NumDeductions(), " stored"));
-  }
   return LogAndValidatePresolvedModel();
 }
 
@@ -9079,9 +9162,8 @@ CpSolverStatus CpModelPresolver::LogAndValidatePresolvedModel() {
   return CpSolverStatus::UNKNOWN;
 }
 
-FeasibilityStatus CpModelPresolver::MaybeRemoveFixedVariables(
-    std::vector<int>* postsolve_mapping) {
-  postsolve_mapping->clear();
+FeasibilityStatus CpModelPresolver::MaybeRemoveFixedVariables() {
+  fixed_postsolve_mapping_.clear();
   if (!context_->params().remove_fixed_variables_early()) return kOk;
   if (!context_->params().cp_model_presolve()) return kOk;
 
@@ -9097,15 +9179,15 @@ FeasibilityStatus CpModelPresolver::MaybeRemoveFixedVariables(
     DeterministicTimer<{.scale = 1.4e-08}> timer(time_limit_, num_vars);
     for (int i = 0; i < num_vars; ++i) {
       if (context_->IsFixed(i)) continue;
-      mapping[i] = postsolve_mapping->size();
-      postsolve_mapping->push_back(i);
+      mapping[i] = fixed_postsolve_mapping_.size();
+      fixed_postsolve_mapping_.push_back(i);
     }
   }
 
   // Let's only do this if the proportion of fixed variables is large enough.
-  const int num_fixed = num_vars - postsolve_mapping->size();
+  const int num_fixed = num_vars - fixed_postsolve_mapping_.size();
   if (num_fixed < 1000 || num_fixed * 2 <= num_vars) {
-    postsolve_mapping->clear();
+    fixed_postsolve_mapping_.clear();
     return kOk;
   }
 
@@ -9126,15 +9208,16 @@ FeasibilityStatus CpModelPresolver::MaybeRemoveFixedVariables(
   SOLVER_LOG(logger_, "Large number of fixed variables ",
              FormatCounter(num_fixed), " / ", FormatCounter(num_vars),
              ", doing a first remapping phase to go down to ",
-             FormatCounter(postsolve_mapping->size()), " variables.");
+             FormatCounter(fixed_postsolve_mapping_.size()), " variables.");
 
   // Perform the actual mapping and reset the context; the caller re-reads the
   // new domains. Note that this might re-add fixed variables that are still
   // used.
-  const int old_size = postsolve_mapping->size();
-  context_->RemapVariablesAndReset(absl::MakeSpan(mapping), postsolve_mapping);
-  if (postsolve_mapping->size() > old_size) {
-    const int new_extra = postsolve_mapping->size() - old_size;
+  const int old_size = fixed_postsolve_mapping_.size();
+  context_->RemapVariablesAndReset(absl::MakeSpan(mapping),
+                                   &fixed_postsolve_mapping_);
+  if (fixed_postsolve_mapping_.size() > old_size) {
+    const int new_extra = fixed_postsolve_mapping_.size() - old_size;
     SOLVER_LOG(logger_, "TODO: ", new_extra,
                " fixed variables still required in the model!");
   }

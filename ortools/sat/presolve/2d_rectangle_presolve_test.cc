@@ -1656,6 +1656,42 @@ TEST(BoxesToShapesTest, RandomGridStressTest) {
   }
 }
 
+TEST(ReduceNumberofBoxesGreedyTest, ReverseChainAndSpiralLargeN) {
+  // Reverse-ordered row of 5,000 adjacent boxes would take O(N^2) with a naive
+  // multi-pass loop; single-pass merging handles it in O(N).
+  constexpr int kChainLength = 5000;
+  std::vector<Rectangle> mandatory;
+  mandatory.reserve(kChainLength);
+  for (int i = kChainLength - 1; i >= 0; --i) {
+    mandatory.push_back({.x_min = i, .x_max = i + 1, .y_min = 0, .y_max = 1});
+  }
+  std::vector<Rectangle> optional;
+  EXPECT_EQ(ReduceNumberofBoxesGreedy(&mandatory, &optional), kModified);
+  EXPECT_THAT(mandatory,
+              ElementsAre(Rectangle{
+                  .x_min = 0, .x_max = kChainLength, .y_min = 0, .y_max = 1}));
+
+  // 2D spiral stored from outside in: each merge unlocks only the next outer
+  // rectangle along the alternating axis.
+  constexpr int kLayers = 500;
+  std::vector<Rectangle> spiral;
+  spiral.reserve(4 * kLayers + 1);
+  for (int k = kLayers; k >= 1; --k) {
+    // Top bar, left bar, bottom bar, right bar wrapping [-k+1, k]^2.
+    spiral.push_back({.x_min = -k, .x_max = k + 1, .y_min = k, .y_max = k + 1});
+    spiral.push_back({.x_min = -k, .x_max = -k + 1, .y_min = -k, .y_max = k});
+    spiral.push_back(
+        {.x_min = -k + 1, .x_max = k + 1, .y_min = -k, .y_max = -k + 1});
+    spiral.push_back({.x_min = k, .x_max = k + 1, .y_min = -k + 1, .y_max = k});
+  }
+  spiral.push_back({.x_min = 0, .x_max = 1, .y_min = 0, .y_max = 1});
+  EXPECT_EQ(ReduceNumberofBoxesGreedy(&spiral, &optional), kModified);
+  EXPECT_THAT(spiral, ElementsAre(Rectangle{.x_min = -kLayers,
+                                            .x_max = kLayers + 1,
+                                            .y_min = -kLayers,
+                                            .y_max = kLayers + 1}));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

@@ -12039,6 +12039,40 @@ TEST(PresolveCpModelTest,
   EXPECT_EQ(response.solution(0), 3000);
 }
 
+TEST(PresolveCpModelTest, ObjectiveDivideByGcdDoesNotOverflowScalingFactor) {
+  // First canonicalization divides the objective by kint64max / 2. Substituting
+  // var 0 via var 0 + 4 * var 1 + 4 * var 2 == 4 then yields coefficients
+  // divisible by 4; dividing again would overflow integer_scaling_factor.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1, 2 ]
+        coeffs: [ 1, 4, 4 ]
+        domain: [ 4, 4 ]
+      }
+    }
+    objective {
+      vars: [ 0 ]
+      coeffs: [ -4611686018427387903 ]
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+  const CpModelProto presolved =
+      PresolveForTest(initial_model, SatParameters{});
+  EXPECT_EQ(ValidateCpModel(presolved, CpModelValidationMode::kPresolvedModel),
+            "");
+  EXPECT_TRUE(presolved.objective().vars().empty());
+
+  const CpSolverResponse response = Solve(initial_model);
+  ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(initial_model, response.solution()));
+  EXPECT_EQ(response.objective_value(), 0.0);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

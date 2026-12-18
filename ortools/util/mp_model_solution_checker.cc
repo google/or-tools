@@ -238,11 +238,10 @@ absl::StatusOr<std::pair<double, double>> GetTightObjectiveBounds(
            << ") does not match model variable size (" << model.num_variables()
            << ")";
   }
-  TightSum objective;
+  TightSum objective = model.exact_objective_offset();
   for (int i = 0; i < model.num_variables(); ++i) {
     objective.AddProd(model.variables(i).objective_coefficient(), solution[i]);
   }
-  objective.Add(model.objective_offset());
 
   return objective.TightBounds();
 }
