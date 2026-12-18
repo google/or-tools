@@ -49,6 +49,9 @@ set(ORTOOLS_CPP_PROTOS_PACKING
 set(ORTOOLS_CPP_PROTOS_SCHEDULING
   ortools/scheduling/course_scheduling.proto
   ortools/scheduling/jobshop_scheduling.proto
+  ortools/scheduling/rcpsp/patterson.proto
+  ortools/scheduling/rcpsp/progen_max.proto
+  ortools/scheduling/rcpsp/psplib.proto
   ortools/scheduling/rcpsp.proto
 )
 
@@ -159,6 +162,9 @@ set(ORTOOLS_PYTHON_PROTOS_PACKING
 set(ORTOOLS_PYTHON_PROTOS_SCHEDULING
   ortools/scheduling/course_scheduling.proto
   ortools/scheduling/jobshop_scheduling.proto
+  ortools/scheduling/rcpsp/patterson.proto
+  ortools/scheduling/rcpsp/progen_max.proto
+  ortools/scheduling/rcpsp/psplib.proto
   ortools/scheduling/rcpsp.proto
 )
 

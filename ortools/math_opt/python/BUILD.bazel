@@ -15,7 +15,8 @@ load("@rules_python//python:py_library.bzl", "py_library")
 load("@rules_python//python:py_test.bzl", "py_test")
 
 # External users should depend only on ":mathopt" and import "mathopt".
-# Hence other libraries are private.
+# Hence other libraries are private. Note that mathopt labs directories are
+# considered internal and can (and do) bypass the ":mathopt" rule.
 package(default_visibility = ["//visibility:private"])
 
 py_library(
@@ -423,6 +424,7 @@ py_library(
 py_library(
     name = "message_callback",
     srcs = ["message_callback.py"],
+    visibility = ["//ortools/math_opt/labs:__subpackages__"],
     deps = ["@pip_deps//absl_py"],
 )
 
@@ -564,6 +566,7 @@ py_test(
 py_library(
     name = "errors",
     srcs = ["errors.py"],
+    visibility = ["//ortools/math_opt/labs:__subpackages__"],
     deps = [
         "//ortools/util:status_py_pb2",
         "//ortools/util/python:status_streaming",
