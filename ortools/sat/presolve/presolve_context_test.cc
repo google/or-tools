@@ -340,6 +340,152 @@ TEST(PresolveContextTest, ObjectiveReadCanonicalizeWrite) {
   EXPECT_THAT(working_model, testing::EqualsProto(expected));
 }
 
+TEST(PresolveContextTest, CanonicalizeObjectiveDivideByGcdFixedDomain) {
+  // Case 1: integer_scaling_factor * gcd would overflow int64_t, but
+  // InverseMultiplicationBy(gcd) fixes the objective domain to {1}. With
+  // presolve enabled, we divide by gcd, extract the equality `x0 + x1 == 1`,
+  // and collapse the objective to a constant with scaling factor 1.
+  {
+    Model model;
+    CpModelProto working_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      objective {
+        vars: [ 0, 1 ]
+        coeffs: [ 4, 4 ]
+        domain: [ 3, 4 ]
+        offset: -4
+        scaling_factor: 4611686018427387903
+        integer_before_offset: -4
+        integer_scaling_factor: 4611686018427387903
+      }
+    )pb");
+    PresolveContext context(&model, &working_model, nullptr);
+    ASSERT_EQ(context.InitializeNewDomains(), kOk);
+    context.ReadObjectiveFromProto();
+    ASSERT_EQ(context.CanonicalizeObjective(), kOk);
+    context.WriteObjectiveToProto();
+
+    EXPECT_TRUE(working_model.objective().vars().empty());
+    EXPECT_THAT(working_model.objective().domain(), testing::ElementsAre(0, 0));
+    EXPECT_EQ(working_model.objective().offset(), 0.0);
+    EXPECT_EQ(working_model.objective().integer_before_offset(), 0);
+    EXPECT_EQ(working_model.objective().integer_scaling_factor(), 0);
+    EXPECT_EQ(working_model.objective().integer_after_offset(), 0);
+    ASSERT_EQ(working_model.constraints_size(), 1);
+    EXPECT_THAT(working_model.constraints(0), testing::EqualsProto(R"pb(
+                  linear {
+                    vars: [ 0, 1 ]
+                    coeffs: [ 1, 1 ]
+                    domain: [ 1, 1 ]
+                  }
+                )pb"));
+    EXPECT_EQ(
+        ValidateCpModel(working_model, CpModelValidationMode::kPresolvedModel),
+        "");
+    EXPECT_TRUE(ModelProtoIsCanonical(working_model));
+  }
+
+  // Case 2: Same fixed-domain DivideByGcd with cp_model_presolve disabled does
+  // not add a constraint, but still divides by gcd and collapses
+  // integer_scaling_factor back to 1.
+  {
+    Model model;
+    model.GetOrCreate<SatParameters>()->set_cp_model_presolve(false);
+    CpModelProto working_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      objective {
+        vars: [ 0, 1 ]
+        coeffs: [ 4, 4 ]
+        domain: [ 3, 4 ]
+        offset: -4
+        scaling_factor: 4611686018427387903
+        integer_before_offset: -4
+        integer_scaling_factor: 4611686018427387903
+      }
+    )pb");
+    PresolveContext context(&model, &working_model, nullptr);
+    ASSERT_EQ(context.InitializeNewDomains(), kOk);
+    context.ReadObjectiveFromProto();
+    ASSERT_EQ(context.CanonicalizeObjective(), kOk);
+    context.WriteObjectiveToProto();
+
+    EXPECT_EQ(working_model.constraints_size(), 0);
+    EXPECT_THAT(working_model.objective().coeffs(), testing::ElementsAre(1, 1));
+    EXPECT_THAT(working_model.objective().domain(), testing::ElementsAre(1, 1));
+    EXPECT_EQ(working_model.objective().integer_before_offset(), -1);
+    EXPECT_EQ(working_model.objective().integer_scaling_factor(), 0);
+    EXPECT_EQ(working_model.objective().integer_after_offset(), 0);
+    EXPECT_EQ(PostsolveInnerObjectiveValue(working_model.objective(), 1), 0);
+    EXPECT_EQ(
+        ValidateCpModel(working_model, CpModelValidationMode::kPresolvedModel),
+        "");
+  }
+
+  // Case 3: Singleton fixed objective fixes the variable directly and collapses
+  // the objective to the exact constant original value.
+  {
+    Model model;
+    CpModelProto working_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      objective {
+        vars: [ 0 ]
+        coeffs: [ 7 ]
+        domain: [ 6, 7 ]
+        integer_before_offset: -6
+        integer_scaling_factor: 1317624576693539401
+      }
+    )pb");
+    PresolveContext context(&model, &working_model, nullptr);
+    ASSERT_EQ(context.InitializeNewDomains(), kOk);
+    context.ReadObjectiveFromProto();
+    ASSERT_EQ(context.CanonicalizeObjective(), kOk);
+    context.WriteObjectiveToProto();
+    context.WriteVariableDomainsToProto();
+
+    EXPECT_TRUE(working_model.objective().vars().empty());
+    EXPECT_EQ(working_model.constraints_size(), 0);
+    EXPECT_EQ(context.FixedValue(0), 1);
+    EXPECT_EQ(working_model.objective().integer_before_offset(), kint64max / 7);
+    EXPECT_EQ(working_model.objective().integer_scaling_factor(), 0);
+    EXPECT_EQ(
+        ValidateCpModel(working_model, CpModelValidationMode::kPresolvedModel),
+        "");
+  }
+
+  // Case 4: ShiftCostInExactlyOne with large integer_scaling_factor must not
+  // relax domain_.Min() past what PostsolveInnerObjectiveValue() can represent.
+  {
+    Model model;
+    CpModelProto working_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints { exactly_one { literals: [ 0, 1, 2, 3, 4 ] } }
+      objective {
+        vars: [ 0 ]
+        coeffs: [ 4611686018427387903 ]
+      }
+    )pb");
+    PresolveContext context(&model, &working_model, nullptr);
+    ASSERT_EQ(context.InitializeNewDomains(), kOk);
+    context.ReadObjectiveFromProto();
+    ASSERT_EQ(context.CanonicalizeObjective(), kOk);
+    ASSERT_TRUE(context.ShiftCostInExactlyOne({0, 1, 2, 3, 4}, 1));
+    ASSERT_EQ(context.CanonicalizeObjective(), kOk);
+    context.WriteObjectiveToProto();
+
+    EXPECT_THAT(working_model.objective().domain(),
+                testing::ElementsAre(-1, 0));
+    EXPECT_EQ(
+        ValidateCpModel(working_model, CpModelValidationMode::kPresolvedModel),
+        "");
+  }
+}
+
 TEST(PresolveContextTest, ExploitAtMostOneInObjective) {
   Model model;
   CpModelProto working_model = ParseTestProto(R"pb(
@@ -454,6 +600,33 @@ TEST(PresolveContextTest,
   // PossibleIntegerOverflow check) even though 3 * kQuarterMax + 1 < kint64max.
   EXPECT_FALSE(context.ShiftCostInExactlyOne({0, 1, 2, 3}, kQuarterMax));
   EXPECT_EQ(context.ObjectiveCoeff(0), kQuarterMax);
+  EXPECT_EQ(context.ObjectiveCoeff(1), 0);
+}
+
+TEST(PresolveContextTest,
+     ShiftCostInExactlyOneRejectsOffsetOverflowAboveHalfInt64Max) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints { exactly_one { literals: [ 0, 1 ] } }
+  )pb");
+  const int64_t kHalfMax = kint64max / 2;
+  working_model.mutable_objective()->add_vars(2);
+  working_model.mutable_objective()->add_coeffs(10);
+  working_model.mutable_objective()->set_integer_before_offset(kHalfMax - 10);
+
+  PresolveContext context(&model, &working_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  context.ReadObjectiveFromProto();
+
+  // Shifting {0, 1} by 10 gives -10 * x0 - 10 * x1 + 10 * x2 with
+  // integer_before_offset = kHalfMax. Even though sum_max - sum_min = 30 is
+  // small, sum_max + integer_before_offset = kHalfMax + 10 > kHalfMax, which
+  // would fail ValidateObjective's PossibleIntegerOverflow check.
+  EXPECT_FALSE(context.ShiftCostInExactlyOne({0, 1}, 10));
+  EXPECT_EQ(context.ObjectiveCoeff(0), 0);
   EXPECT_EQ(context.ObjectiveCoeff(1), 0);
 }
 
@@ -643,6 +816,38 @@ TEST(PresolveContextTest, ObjectiveSubstitutionAccountsForAddedTerms) {
       vars: [ 0, 1, 2 ]
       coeffs: [ 1, -1, -1 ]
       domain: [ 0, 0 ]
+    }
+  )pb");
+  EXPECT_EQ(context.SubstituteVariableInObjective(0, 1, constraint),
+            kUnchanged);
+}
+
+TEST(PresolveContextTest,
+     ObjectiveSubstitutionRejectsOffsetOverflowAboveHalfInt64Max) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ -10, 0 ] }
+  )pb");
+  const int64_t kHalfMax = kint64max / 2;
+  working_model.mutable_objective()->add_vars(0);
+  working_model.mutable_objective()->add_coeffs(1);
+  working_model.mutable_objective()->set_integer_before_offset(kHalfMax - 10);
+
+  PresolveContext context(&model, &working_model, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  context.ReadObjectiveFromProto();
+
+  // Substituting x0 = x1 + x2 + 10 gives objective x1 + x2 with
+  // integer_before_offset = kHalfMax. Its terms have sum_max = 10, so
+  // sum_max + integer_before_offset = kHalfMax + 10 > kHalfMax, which would
+  // fail ValidateObjective's PossibleIntegerOverflow check.
+  const ConstraintProto constraint = ParseTestProto(R"pb(
+    linear {
+      vars: [ 0, 1, 2 ]
+      coeffs: [ 1, -1, -1 ]
+      domain: [ 10, 10 ]
     }
   )pb");
   EXPECT_EQ(context.SubstituteVariableInObjective(0, 1, constraint),
@@ -4405,6 +4610,118 @@ TEST(PresolveContextTest, CanSubstituteEncodedVariableInObjective) {
   // false.
   EXPECT_FALSE(context.CanSubstituteEncodedVariableInObjective(
       /*var=*/0, /*base_value=*/100'000, {0, 1000}));
+}
+
+TEST(PresolveContextTest,
+     CanSubstituteEncodedVariableInObjectiveRejectsOffsetOverflow) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 10 ] }
+  )pb");
+  const int64_t kHalfMax = kint64max / 2;
+  working_model.mutable_objective()->add_vars(0);
+  working_model.mutable_objective()->add_coeffs(1);
+  working_model.mutable_objective()->set_integer_before_offset(kHalfMax - 10);
+
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &working_model, &mapping_model);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  context.ReadObjectiveFromProto();
+
+  // Replacing x0 with 5 - 5 * b_0 + 1 * b_6 + 5 * b_10 gives fresh_max_sum = 6
+  // and integer_before_offset = kHalfMax - 5, so sum_max + offset =
+  // kHalfMax + 1 > kHalfMax.
+  EXPECT_FALSE(context.CanSubstituteEncodedVariableInObjective(
+      /*var=*/0, /*base_value=*/5, {0, 6, 10}));
+}
+
+TEST(PresolveContextTest, ConstraintsOfTypeTracksMutationsAndCompaction) {
+  Model model;
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 10 ] }
+    variables { domain: [ 0, 10 ] }
+    constraints { bool_or { literals: [ 0, 1 ] } }
+    constraints {
+      linear {
+        vars: [ 2, 3 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 0, 5 ]
+      }
+    }
+    constraints { bool_and { literals: [ 0 ] } }
+  )pb");
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &working_model, &mapping_model);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kBoolOr),
+              testing::ElementsAre(0));
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kLinear),
+              testing::ElementsAre(1));
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kBoolAnd),
+              testing::ElementsAre(2));
+  EXPECT_TRUE(context.ConstraintsOfType(ConstraintProto::kInterval).empty());
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+
+  // Add a constraint of a new type and one of an existing type.
+  const int interval_idx = context.AddConstraint([](ConstraintProto* ct) {
+    ct->mutable_interval()->mutable_start()->add_vars(2);
+    ct->mutable_interval()->mutable_start()->add_coeffs(1);
+    ct->mutable_interval()->mutable_size()->set_offset(2);
+    ct->mutable_interval()->mutable_end()->add_vars(3);
+    ct->mutable_interval()->mutable_end()->add_coeffs(1);
+  });
+  const int new_linear_idx = context.AddConstraint([](ConstraintProto* ct) {
+    ct->mutable_linear()->add_vars(2);
+    ct->mutable_linear()->add_coeffs(1);
+    ct->mutable_linear()->add_domain(0);
+    ct->mutable_linear()->add_domain(4);
+  });
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kInterval),
+              testing::ElementsAre(interval_idx));
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kLinear),
+              testing::ElementsAre(1, new_linear_idx));
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+
+  // Mutating type T1 -> T2 -> T1 before querying T1 must not duplicate index.
+  context.SetTypeAndBoolArgument(1, ConstraintProto::kBoolOr, {0, 1});
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kBoolOr),
+              testing::ElementsAre(0, 1));
+  context.ModifyConstraint(1, [](ConstraintProto* ct) {
+    ct->mutable_linear()->add_vars(2);
+    ct->mutable_linear()->add_coeffs(1);
+    ct->mutable_linear()->add_domain(0);
+    ct->mutable_linear()->add_domain(6);
+  });
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kBoolOr),
+              testing::ElementsAre(0));
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kLinear),
+              testing::ElementsAre(1, new_linear_idx));
+
+  // Swapping, clearing, and compacting preserve deterministic index order.
+  context.SwapConstraints(0, 2);
+  context.ClearConstraint(1);
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kBoolAnd),
+              testing::ElementsAre(0));
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kBoolOr),
+              testing::ElementsAre(2));
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kLinear),
+              testing::ElementsAre(new_linear_idx));
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+
+  context.RemoveEmptyConstraints();
+  // Remaining constraints compacted cleanly to indices 0..3.
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kBoolAnd),
+              testing::ElementsAre(0));
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kBoolOr),
+              testing::ElementsAre(1));
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kInterval),
+              testing::ElementsAre(2));
+  EXPECT_THAT(context.ConstraintsOfType(ConstraintProto::kLinear),
+              testing::ElementsAre(3));
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
 }
 
 TEST(PresolveContextTest, ModifyRoutesConstraintAllowsRemovedDimensionVar) {

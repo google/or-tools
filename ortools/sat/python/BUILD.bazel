@@ -15,7 +15,8 @@
 
 load("@rules_python//python:py_library.bzl", "py_library")
 load("@rules_python//python:py_test.bzl", "py_test")
-load("//bazel:or_cc_rules.bzl", "or_cc_binary", "or_cc_library")
+load("//bazel:or_cc_rules.bzl", "or_cc_library")
+load("//bazel:or_codegen_rules.bzl", "or_pybind_proto_library")
 load("//bazel:or_pybind_rules.bzl", "or_pybind_extension", "or_pybind_library")
 
 package(default_visibility = ["//visibility:public"])
@@ -93,31 +94,35 @@ or_cc_library(
     ],
 )
 
-or_cc_binary(
-    name = "gen_proto_builder_pybind11",
-    srcs = ["gen_proto_builder_pybind11.cc"],
+or_pybind_proto_library(
+    name = "pybind_cp_model_proto",
+    namespace_name = "operations_research::sat",
+    proto = "//ortools/sat:cp_model_proto",
+    roots = [
+        "operations_research.sat.CpModelProto",
+        "operations_research.sat.CpSolverResponse",
+    ],
+    wrapper_name = "CpModelProto",
     deps = [
+        "//ortools/port:proto_utils",
         "//ortools/sat:cp_model_cc_proto",
-        "//ortools/sat:sat_parameters_cc_proto",
-        "//ortools/util/python:wrappers",
-        "@abseil-cpp//absl/flags:parse",
-        "@abseil-cpp//absl/flags:usage",
-        "@abseil-cpp//absl/log:die_if_null",
-        "@abseil-cpp//absl/log:initialize",
-        "@abseil-cpp//absl/strings:str_format",
+        "@abseil-cpp//absl/strings",
+        "@protobuf",
     ],
 )
 
-genrule(
-    name = "run_gen_proto_builder_pybind11",
-    outs = ["proto_builder_pybind11.h"],
-    cmd = "$(execpath :gen_proto_builder_pybind11) > $@",
-    tools = [":gen_proto_builder_pybind11"],
-)
-
-or_cc_library(
-    name = "proto_builder_pybind11",
-    hdrs = ["proto_builder_pybind11.h"],
+or_pybind_proto_library(
+    name = "pybind_sat_parameters_proto",
+    namespace_name = "operations_research::sat",
+    proto = "//ortools/sat:sat_parameters_proto",
+    roots = ["operations_research.sat.SatParameters"],
+    wrapper_name = "SatParameters",
+    deps = [
+        "//ortools/port:proto_utils",
+        "//ortools/sat:sat_parameters_cc_proto",
+        "@abseil-cpp//absl/strings",
+        "@protobuf",
+    ],
 )
 
 or_pybind_extension(
@@ -127,9 +132,10 @@ or_pybind_extension(
     deps = [
         ":linear_expr",
         ":linear_expr_doc_cc",
-        ":proto_builder_pybind11",
         ":pybind_constraint",
+        ":pybind_cp_model_proto",
         ":pybind_linearexpr",
+        ":pybind_sat_parameters_proto",
         ":pybind_solver",
         "//ortools/port:proto_utils",
         "//ortools/sat:cp_model_cc_proto",

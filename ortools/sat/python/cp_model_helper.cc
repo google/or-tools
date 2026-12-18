@@ -43,7 +43,9 @@
 #include "ortools/port/proto_utils.h"  // IWYU: keep
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/python/pybind_constraint.h"
+#include "ortools/sat/python/pybind_cp_model_proto.h"
 #include "ortools/sat/python/pybind_linearexpr.h"
+#include "ortools/sat/python/pybind_sat_parameters_proto.h"
 #include "ortools/sat/python/pybind_solver.h"
 #include "ortools/sat/sat_parameters.pb.h"  // IWYU: keep
 #include "pybind11/pybind11.h"
@@ -59,10 +61,8 @@ PYBIND11_MODULE(cp_model_helper, m) {
   DefinePybindWrapperForLinearExpr(m);
   DefinePybindWrapperForConstraints(m);
   DefinePybindWrapperForSolver(m);
-
-#define IMPORT_PROTO_WRAPPER_CODE
-#include "ortools/sat/python/proto_builder_pybind11.h"
-#undef IMPORT_PROTO_WRAPPER_CODE
-}  // NOLINT(readability/fn_size)
+  DefinePybindWrapperForCpModelProto(m);
+  DefinePybindWrapperForSatParameters(m);
+}
 
 }  // namespace operations_research::sat::python

@@ -444,6 +444,120 @@ TEST(DetectAndConvertTotallyUnimodularComponentTest,
 }
 
 TEST(DetectAndConvertTotallyUnimodularComponentTest,
+     BestEffortOddFactorModularScalingWhenDomainCapped) {
+  // The external row `2577 x1 - y >= 0` has `row_scale = 2577`, so the
+  // normalized external coefficient `-1 / 2577` forces `q_odd = 2577`.
+  // With `ub(x2) = 161040`, the largest non-overflowing multiplier within the
+  // `1e11` TUM domain cap is `2577 * 2^7 = 329856`, whose outward bound
+  // rounding error on `x1 >= 0.7320508075688772` slightly exceeds
+  // `mip_wanted_precision = 1e-6`. With `mip_proper_relaxation`, the
+  // best-effort fallback must still convert the component at `s = 329856`,
+  // keeping exact integer coefficients and zero discretization error.
+  const std::string text_lp =
+      "max: x1 + x2;"
+      "0.7320508075688772 <= x1 <= 100000;"
+      "0.4142135623730951 <= x2 <= 161040;"
+      "0 <= y <= 1000;"
+      "x1 + x2 <= 200000.3;"
+      "2577 x1 - y >= 0;"
+      "int y;";
+  glop::LinearProgram lp;
+  CHECK(ParseLp(text_lp, &lp));
+  MPModelProto mp_model;
+  LinearProgramToMPModelProto(lp, &mp_model);
+
+  SatParameters params;
+  params.set_mip_proper_relaxation(true);
+  params.set_mip_wanted_precision(1e-6);
+
+  ComponentPipeline pipeline(params, mp_model);
+  const double expected = 2577.0 * std::ldexp(1.0, 7);
+  EXPECT_THAT(pipeline.RunTum(), ElementsAre(expected, expected, 1.0));
+  EXPECT_EQ(pipeline.tum_stats().num_relaxed_modular_components, 1);
+
+  CpModelProto cp_model;
+  ConstraintScaler scaler;
+  ASSERT_TRUE(pipeline.ConvertToCpModel(&cp_model, &scaler));
+  EXPECT_EQ(scaler.max_discretization_error, 0.0);
+  EXPECT_EQ(ValidateCpModel(cp_model), "");
+}
+
+TEST(DetectAndConvertTotallyUnimodularComponentTest,
+     BestEffortColumnScaledModularScalingWhenDomainCapped) {
+  // Non-unit column scaling (`3 x1 + x2 <= 350000.3` gives `col_scale = [3, 1]`
+  // or `[1, 1/3]`) with fractional bounds capped by `1e11`: the best-effort
+  // fallback still integerizes the component with exact `[1, 1]` row
+  // coefficients and zero discretization error.
+  const std::string text_lp =
+      "max: x1 + x2;"
+      "0.7320508075688772 <= x1 <= 100000;"
+      "0.4142135623730951 <= x2 <= 300000;"
+      "3 x1 + x2 <= 350000.3;";
+  glop::LinearProgram lp;
+  CHECK(ParseLp(text_lp, &lp));
+  MPModelProto mp_model;
+  LinearProgramToMPModelProto(lp, &mp_model);
+
+  SatParameters params;
+  params.set_mip_proper_relaxation(true);
+  params.set_mip_wanted_precision(1e-6);
+
+  ComponentPipeline pipeline(params, mp_model);
+  const double expected_x2 = std::ldexp(1.0, 18);
+  EXPECT_THAT(pipeline.RunTum(), ElementsAre(3.0 * expected_x2, expected_x2));
+  EXPECT_EQ(pipeline.tum_stats().num_relaxed_modular_components, 1);
+
+  CpModelProto cp_model;
+  ConstraintScaler scaler;
+  ASSERT_TRUE(pipeline.ConvertToCpModel(&cp_model, &scaler));
+  EXPECT_THAT(cp_model.constraints(0).linear().coeffs(), ElementsAre(1, 1));
+  EXPECT_EQ(scaler.max_discretization_error, 0.0);
+  EXPECT_EQ(ValidateCpModel(cp_model), "");
+}
+
+TEST(DetectAndConvertTotallyUnimodularComponentTest,
+     BestEffortTwoModularHalvesPastOddExternalCoeff) {
+  // Odd cycle (`x0 + x1`, `x1 + x2`, `x0 + x2`) is 2-modular (`m = 2`).
+  // With `ub = 2980`, `base_col_bound = 2 * 2980 = 5960`, so `c.max_s = 2^24`.
+  // Row 0 has `row_scale = 20` and a fractional RHS whose outward rounding
+  // error at `2^24` exceeds `mip_wanted_precision = 1e-6`, triggering the
+  // best-effort fallback. At `s = 2^24`, `2 * s * 1.00000002` rounds to an odd
+  // integer (`2^25 + 1`, returning `kNeedMorePrecision`); halving to `s = 2^23`
+  // rounds to the even integer `2^24` within tolerance and succeeds.
+  const std::string text_lp =
+      "max: x0 + x1 + x2;"
+      "0.141592653589793 <= x0 <= 2980;"
+      "0.4142135623730951 <= x1 <= 2980;"
+      "0.7320508075688772 <= x2 <= 2980;"
+      "0 <= y <= 1;"
+      "20 x0 + 20 x1 + 20.0000004 y <= 20000.3;"
+      "x1 + x2 <= 2000;"
+      "x0 + x2 <= 2000;"
+      "int y;";
+  glop::LinearProgram lp;
+  CHECK(ParseLp(text_lp, &lp));
+  MPModelProto mp_model;
+  LinearProgramToMPModelProto(lp, &mp_model);
+
+  SatParameters params;
+  params.set_mip_proper_relaxation(true);
+  params.set_mip_wanted_precision(1e-6);
+
+  ComponentPipeline pipeline(params, mp_model);
+  const double expected = 2.0 * std::ldexp(1.0, 23);
+  EXPECT_THAT(pipeline.RunTum(),
+              ElementsAre(expected, expected, expected, 1.0));
+  EXPECT_EQ(pipeline.tum_stats().num_2_modular_components, 1);
+  EXPECT_EQ(pipeline.tum_stats().num_relaxed_modular_components, 1);
+
+  CpModelProto cp_model;
+  ConstraintScaler scaler;
+  ASSERT_TRUE(pipeline.ConvertToCpModel(&cp_model, &scaler));
+  EXPECT_EQ(scaler.max_discretization_error, 0.0);
+  EXPECT_EQ(ValidateCpModel(cp_model), "");
+}
+
+TEST(DetectAndConvertTotallyUnimodularComponentTest,
      ExactRationalScalingGoesBeyondMipMaxBoundUpToTumDomainCap) {
   // Exact decimal RHS `29000.00002` with domain `[0, 1.45e6]`: the largest
   // power of two within the domain cap (`2^16 = 65536`) cannot meet

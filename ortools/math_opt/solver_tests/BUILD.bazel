@@ -178,10 +178,15 @@ or_cc_test(
     name = "unregistered_solver_test",
     size = "small",
     srcs = ["unregistered_solver_test.cc"],
-
-    # SCIP depends on strerror_r() returning a `char*` which is GNU
-    # specific. Android returns an `int`.
-    tags = ["no_test_android"],
+    tags = [
+        # SCIP depends on strerror_r() returning a `char*` which is GNU
+        # specific. Android returns an `int`.
+        "no_test_android",
+        # CMake links all configured solvers into a single `ortools_math_opt`
+        # library, so `AllSolversRegistry` contains more than just GSCIP and
+        # this test cannot pass under CMake.
+        "oss:no_ci",
+    ],
     deps = [
         "//ortools/base:gmock",
         "//ortools/base:gmock_main",

@@ -43,6 +43,7 @@
 #include "google/protobuf/arena.h"
 #include "google/protobuf/repeated_field.h"
 #include "google/protobuf/repeated_ptr_field.h"
+#include "ortools/base/stl_util.h"
 #include "ortools/base/types.h"
 #include "ortools/port/proto_utils.h"
 #include "ortools/sat/cp_model.pb.h"
@@ -127,6 +128,13 @@ void LazyConstraintVariableGraph::AddVariableUsage(int c) {
     for (const int i : constraint_to_intervals_[c]) interval_usage_[i]++;
   }
 
+  const ConstraintProto::ConstraintCase type = ct.constraint_case();
+  constraint_to_type_[c] = type;
+  if (type != ConstraintProto::CONSTRAINT_NOT_SET) {
+    DCHECK_LE(static_cast<int>(type), kLargestConstraintType);
+    type_to_constraints_[type].push_back(c);
+  }
+
   UpdateLinear1Usage(ct, c);
   timer.Advance(work_done);
 
@@ -188,6 +196,20 @@ void LazyConstraintVariableGraph::UpdateConstraintVariableUsage(int c) {
   }
   constraint_to_vars_[c].swap(new_usage);
 
+  const ConstraintProto::ConstraintCase old_type = constraint_to_type_[c];
+  const ConstraintProto::ConstraintCase new_type = ct.constraint_case();
+  if (new_type != old_type) {
+    constraint_to_type_[c] = new_type;
+    if (old_type != ConstraintProto::CONSTRAINT_NOT_SET) {
+      type_constraints_dirty_[old_type] = true;
+    }
+    if (new_type != ConstraintProto::CONSTRAINT_NOT_SET) {
+      DCHECK_LE(static_cast<int>(new_type), kLargestConstraintType);
+      type_to_constraints_[new_type].push_back(c);
+      type_constraints_dirty_[new_type] = true;
+    }
+  }
+
   UpdateLinear1Usage(ct, c);
   timer.Advance(work_done);
 
@@ -202,14 +224,40 @@ void LazyConstraintVariableGraph::UpdateConstraintVariableUsage(int c) {
 #endif
 }
 
+absl::Span<const int> LazyConstraintVariableGraph::ConstraintsOfType(
+    ConstraintProto::ConstraintCase type) {
+  DCHECK_NE(type, ConstraintProto::CONSTRAINT_NOT_SET);
+  DCHECK_GE(static_cast<int>(type), 0);
+  DCHECK_LE(static_cast<int>(type), kLargestConstraintType);
+  LazyUpdate();
+  std::vector<int>& constraints_of_type = type_to_constraints_[type];
+  if (type_constraints_dirty_[type]) {
+    int new_size = 0;
+    for (const int c : constraints_of_type) {
+      if (constraint_to_type_[c] == type) {
+        constraints_of_type[new_size++] = c;
+      }
+    }
+    constraints_of_type.resize(new_size);
+    gtl::STLSortAndRemoveDuplicates(&constraints_of_type);
+    type_constraints_dirty_[type] = false;
+  }
+  return constraints_of_type;
+}
+
 // TODO(user): Also test var_to_constraints_ !!
 bool PresolveContext::ConstraintVariableUsageIsConsistent() const {
   if (time_limit_->LimitReached()) return true;
 
   const int num_vars = working_model_->variables_size();
   std::vector<int> linear1_count(num_vars, 0);
+  std::vector<std::vector<int>> expected_by_type(
+      static_cast<int>(kLargestConstraintType) + 1);
   for (int c = 0; c < working_model_->constraints_size(); ++c) {
     const ConstraintProto& ct = working_model_->constraints(c);
+    if (ct.constraint_case() != ConstraintProto::CONSTRAINT_NOT_SET) {
+      expected_by_type[ct.constraint_case()].push_back(c);
+    }
     if (graph_.ConstraintToVars(c) != UsedVariables(ct)) {
       LOG(INFO) << "Wrong variables usage for constraint: \n"
                 << ProtobufDebugString(ct)
@@ -248,6 +296,17 @@ bool PresolveContext::ConstraintVariableUsageIsConsistent() const {
   if (num_in_objective != objective_.Map().size()) {
     LOG(INFO) << "Not all variables are marked as part of the objective";
     return false;
+  }
+
+  for (int t = 1; t <= static_cast<int>(kLargestConstraintType); ++t) {
+    const auto type = static_cast<ConstraintProto::ConstraintCase>(t);
+    if (ConstraintCaseName(type) == "kUnknown") continue;
+    if (graph_.ConstraintsOfType(type) !=
+        absl::MakeConstSpan(expected_by_type[t])) {
+      LOG(INFO) << "Inconsistent cached constraints of type "
+                << ConstraintCaseName(type);
+      return false;
+    }
   }
 
   if (graph_.AssumptionsAreRegistered()) {
@@ -2470,7 +2529,10 @@ bool ObjectiveState::UpdateOverflowSums(const DomainState& domains, int var,
 
 bool ObjectiveState::ComputeOverflowSums(
     const DomainState& domains, std::vector<std::pair<int, int64_t>>* deltas,
-    int64_t* sum_min, int64_t* sum_max) const {
+    int64_t offset_delta, int64_t* sum_min, int64_t* sum_max) const {
+  if (offset_delta == kint64min) return false;
+  int64_t new_offset = integer_before_offset_;
+  if (AddIntoOverflow(offset_delta, &new_offset)) return false;
   absl::c_sort(*deltas);
   *sum_min = overflow_sum_min_;
   *sum_max = overflow_sum_max_;
@@ -2489,8 +2551,8 @@ bool ObjectiveState::ComputeOverflowSums(
       return false;
     }
   }
-  return LinearOverflowChecker{.sum_min = *sum_min, .sum_max = *sum_max}
-      .SumsAreValid();
+  const LinearOverflowChecker checker{.sum_min = *sum_min, .sum_max = *sum_max};
+  return checker.SumsAreValid() && checker.CheckOffset(new_offset);
 }
 
 void ObjectiveState::RecomputeOverflowSums(const DomainState& domains) {
@@ -2566,7 +2628,7 @@ void ObjectiveState::ReadFromProto(const CpObjectiveProto& obj,
   RecomputeOverflowSums(domains);
 
   if (fixed_terms != 0) {
-    AddToOffset(fixed_terms);
+    CHECK(AddToOffset(fixed_terms));
   }
   timer.Advance(obj.vars_size(), work_done);
 }
@@ -2588,6 +2650,22 @@ void ObjectiveState::DivideByGcd(int64_t gcd) {
   domain_ = domain_.InverseMultiplicationBy(gcd);
   if (domain_.IsEmpty()) return;
 
+  // If the objective domain is now fixed to a single value `v`, the original
+  // objective value is constant. Collapse `integer_scaling_factor_` back to 1
+  // and shift the offsets directly instead of multiplying the scaling factors
+  // by `gcd` (which could overflow `int64_t` when
+  // `integer_scaling_factor_ * gcd > kint64max / 2`, a case that can only occur
+  // when the domain width is `< gcd` and thus leaves at most one value).
+  if (domain_.IsFixed()) {
+    const int64_t v = domain_.FixedValue();
+    const int64_t old_v = v * gcd;
+    offset_ += static_cast<double>(old_v - v);
+    integer_before_offset_ = PostsolveValue(old_v) - v;
+    integer_scaling_factor_ = 1;
+    integer_after_offset_ = 0;
+    return;
+  }
+
   offset_ /= static_cast<double>(gcd);
   scaling_factor_ *= static_cast<double>(gcd);
 
@@ -2598,11 +2676,31 @@ void ObjectiveState::DivideByGcd(int64_t gcd) {
   const absl::int128 offset = absl::int128(integer_before_offset_) *
                                   absl::int128(integer_scaling_factor_) +
                               absl::int128(integer_after_offset_);
+  DCHECK_LE(gcd, (kint64max / 2) / integer_scaling_factor_);
   integer_scaling_factor_ *= gcd;
   integer_before_offset_ =
       static_cast<int64_t>(offset / absl::int128(integer_scaling_factor_));
   integer_after_offset_ =
       static_cast<int64_t>(offset % absl::int128(integer_scaling_factor_));
+}
+
+void ObjectiveState::FixToConstant(LazyConstraintVariableGraph* graph) {
+  DCHECK(domain_.IsFixed());
+  const int64_t v = domain_.FixedValue();
+  proto_is_up_to_date_ = false;
+  for (const auto [var, coeff] : map_) {
+    graph->RemoveFromObjective(var);
+  }
+  map_.clear();
+  overflow_sum_min_ = 0;
+  overflow_sum_max_ = 0;
+
+  offset_ += static_cast<double>(v);
+  integer_before_offset_ = PostsolveValue(v);
+  integer_scaling_factor_ = 1;
+  integer_after_offset_ = 0;
+  domain_ = Domain(0);
+  domain_is_constraining_ = false;
 }
 
 void ObjectiveState::RemoveVariable(int var,
@@ -2631,6 +2729,7 @@ void ObjectiveState::AddToVariable(int var, int64_t value,
 }
 
 bool ObjectiveState::AddToOffset(int64_t delta) {
+  if (delta == kint64min) return false;
   proto_is_up_to_date_ = false;
   const int64_t temp = CapAdd(integer_before_offset_, delta);
   if (temp == kint64min) return false;
@@ -2696,7 +2795,8 @@ bool ObjectiveState::ShiftCostInExactlyOne(absl::Span<const int> exactly_one,
   if (offset == kint64min) return false;
   int64_t new_sum_min;
   int64_t new_sum_max;
-  if (!ComputeOverflowSums(domains, &tmp_deltas_, &new_sum_min, &new_sum_max)) {
+  if (!ComputeOverflowSums(domains, &tmp_deltas_, offset, &new_sum_min,
+                           &new_sum_max)) {
     return false;
   }
   // Note that the domain never includes the offset, so we need to update it.
@@ -2736,8 +2836,21 @@ bool ObjectiveState::ShiftCostInExactlyOne(absl::Span<const int> exactly_one,
   // stays "non constraining".
   //
   // TODO(user): This is a bit hacky, find a nicer way.
-  if (!domain_is_constraining_) {
-    domain_ = Domain(kint64min, domain_.Max());
+  if (!domain_is_constraining_ && !domain_.IsEmpty() &&
+      domain_.Max() < kint64max) {
+    // Keep `old(v) >= -kint64max / 2` and
+    // `old(domain_.Max()) - old(v) <= kint64max / 2` so that
+    // `PostsolveInnerObjectiveValue()` cannot overflow and any subsequent
+    // `DivideByGcd()` with `integer_scaling_factor_ * gcd > kint64max / 2`
+    // leaves at most one value in `domain_`.
+    const int64_t min_old =
+        std::max(-kint64max / 2, PostsolveValue(domain_.Max()) - kint64max / 2);
+    const int64_t num = min_old - integer_after_offset_;
+    const int64_t ceil_div = num / integer_scaling_factor_ +
+                             (num % integer_scaling_factor_ > 0 ? 1 : 0);
+    const int64_t new_min =
+        std::min(domain_.Min(), CapSub(ceil_div, integer_before_offset_));
+    domain_ = Domain(new_min, domain_.Max());
   }
 
   return true;
@@ -2935,6 +3048,39 @@ FeasibilityStatus PresolveContext::CanonicalizeObjective(bool simplify_domain) {
     return NotifyUnsat("empty objective domain");
   }
 
+  // If the objective domain is fixed to a single value, extract the linear
+  // equality constraint (or fix the variable if singleton) and collapse the
+  // objective to a constant.
+  if (params_.cp_model_presolve() && objective_.ObjectiveDomain().IsFixed() &&
+      !objective_.Map().empty()) {
+    const int64_t fixed_value = objective_.ObjectiveDomain().FixedValue();
+    if (objective_.Map().size() == 1) {
+      const auto [var, coeff] = *objective_.Map().begin();
+      DCHECK_EQ(std::abs(coeff), 1);
+      if (IntersectDomainWith(var, Domain(coeff * fixed_value)).unsat()) {
+        return kUnsat;
+      }
+      UpdateRuleStats("objective: fixed singleton objective domain");
+    } else {
+      auto& entries = objective_.tmp_entries();
+      entries.assign(objective_.Map().begin(), objective_.Map().end());
+      absl::c_sort(entries);
+      const int64_t sign = entries[0].second < 0 ? -1 : 1;
+      AddConstraint([&entries, sign, fixed_value](ConstraintProto* new_ct) {
+        LinearConstraintProto* lin = new_ct->mutable_linear();
+        for (const auto [var, coeff] : entries) {
+          lin->add_vars(var);
+          lin->add_coeffs(sign * coeff);
+        }
+        lin->add_domain(sign * fixed_value);
+        lin->add_domain(sign * fixed_value);
+      });
+      UpdateRuleStats("objective: fixed objective domain extracted as linear");
+    }
+    objective_.FixToConstant(&graph_);
+    return kOk;
+  }
+
   // Recompute the objective overflow sums after canonicalizing variables and
   // dividing by GCD. This also makes them exact again.
   objective_.RecomputeOverflowSums(domains_);
@@ -3061,26 +3207,28 @@ bool PresolveContext::CanSubstituteEncodedVariableInObjective(
     }
   }
 
-  int64_t sum_min = 0;
-  int64_t sum_max = 0;
-  if (!objective_.ComputeOverflowSums(domains_, &deltas, &sum_min, &sum_max)) {
-    return false;
-  }
-  if (AddIntoOverflow(fresh_min_sum, &sum_min) ||
-      AddIntoOverflow(fresh_max_sum, &sum_max) || AtMinOrMaxInt64(sum_min) ||
-      AtMinOrMaxInt64(sum_max) ||
-      !LinearOverflowChecker{.sum_min = sum_min, .sum_max = sum_max}
-           .SumsAreValid()) {
-    return false;
-  }
-
   int64_t offset_delta = 0;
   if (operations_research::MulIntoOverflow(rhs_value, multiplier,
                                            &offset_delta) ||
       AtMinOrMaxInt64(offset_delta)) {
     return false;
   }
-  return objective_.CanAddToOffset(offset_delta);
+  int64_t new_offset = objective_.IntegerBeforeOffset();
+  if (AddIntoOverflow(offset_delta, &new_offset)) return false;
+
+  int64_t sum_min = 0;
+  int64_t sum_max = 0;
+  if (!objective_.ComputeOverflowSums(domains_, &deltas, offset_delta, &sum_min,
+                                      &sum_max)) {
+    return false;
+  }
+  if (AddIntoOverflow(fresh_min_sum, &sum_min) ||
+      AddIntoOverflow(fresh_max_sum, &sum_max) || AtMinOrMaxInt64(sum_min) ||
+      AtMinOrMaxInt64(sum_max)) {
+    return false;
+  }
+  const LinearOverflowChecker checker{.sum_min = sum_min, .sum_max = sum_max};
+  return checker.SumsAreValid() && checker.CheckOffset(new_offset);
 }
 
 ChangeStatus PresolveContext::SubstituteVariableInObjective(
@@ -3114,23 +3262,25 @@ ChangeStatus PresolveContext::SubstituteVariableInObjective(
     }
     deltas.push_back({var, -delta});
   }
-  int64_t new_sum_min;
-  int64_t new_sum_max;
-  if (!objective_.ComputeOverflowSums(domains_, &deltas, &new_sum_min,
-                                      &new_sum_max)) {
+  // Compute the objective offset change.
+  const Domain rhs = ReadDomainFromProto(equality.linear());
+  DCHECK_EQ(rhs.Min(), rhs.Max());
+  CHECK(!rhs.IsEmpty());
+  int64_t offset_delta = 0;
+  if (operations_research::MulIntoOverflow(rhs.Min(), multiplier,
+                                           &offset_delta)) {
     return kUnchanged;
   }
 
-  // Compute the objective offset change.
-  Domain offset = ReadDomainFromProto(equality.linear());
-  DCHECK_EQ(offset.Min(), offset.Max());
-  bool exact = true;
-  offset = offset.MultiplicationBy(multiplier, &exact);
-  CHECK(exact);
-  CHECK(!offset.IsEmpty());
+  int64_t new_sum_min;
+  int64_t new_sum_max;
+  if (!objective_.ComputeOverflowSums(domains_, &deltas, offset_delta,
+                                      &new_sum_min, &new_sum_max)) {
+    return kUnchanged;
+  }
 
   // We also need to make sure the integer_offset will not overflow.
-  if (!AddToObjectiveOffset(offset.Min())) return kUnchanged;
+  if (!AddToObjectiveOffset(offset_delta)) return kUnchanged;
   objective_.MarkProtoStale();
   objective_.SetOverflowSums(new_sum_min, new_sum_max);
 

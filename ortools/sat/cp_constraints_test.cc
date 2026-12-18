@@ -126,6 +126,75 @@ TEST(GreaterThanAtLeastOneOfPropagatorTest, BasicTest) {
   }
 }
 
+TEST(GreaterThanAtLeastOneOfPropagatorTest, EnforcedPropagationAndBacktrack) {
+  Model model;
+  const IntegerVariable a = model.Add(NewIntegerVariable(0, 5));
+  const IntegerVariable b = model.Add(NewIntegerVariable(0, 5));
+  const IntegerVariable c = model.Add(NewIntegerVariable(0, 5));
+  const Literal ac = Literal(model.Add(NewBooleanVariable()), true);
+  const Literal bc = Literal(model.Add(NewBooleanVariable()), true);
+  const Literal e1 = Literal(model.Add(NewBooleanVariable()), true);
+  const Literal e2 = Literal(model.Add(NewBooleanVariable()), true);
+
+  AddGreaterThanAtLeastOneOf(c, {a, b}, {IntegerValue(3), IntegerValue(2)},
+                             {ac, bc}, {e1, e2}, &model);
+
+  SatSolver* solver = model.GetOrCreate<SatSolver>();
+  // Not enforced yet: must not propagate even when selectors/bounds change.
+  EXPECT_TRUE(solver->Propagate());
+  EXPECT_EQ(model.Get(LowerBound(c)), 0);
+
+  // Enqueue e1 only (still not enforced).
+  EXPECT_NE(solver->EnqueueDecisionAndBackjumpOnConflict(e1), kUnsatTrailIndex);
+  EXPECT_EQ(solver->CurrentDecisionLevel(), 1);
+  EXPECT_EQ(model.Get(LowerBound(c)), 0);
+
+  // Enqueue e2: now enforced, must propagate c >= min(0+3, 0+2) = 2.
+  EXPECT_NE(solver->EnqueueDecisionAndBackjumpOnConflict(e2), kUnsatTrailIndex);
+  EXPECT_EQ(solver->CurrentDecisionLevel(), 2);
+  EXPECT_EQ(model.Get(LowerBound(c)), 2);
+
+  // While enforced, making bc false must trigger lazy watches and push c >= 3.
+  EXPECT_NE(solver->EnqueueDecisionAndBackjumpOnConflict(bc.Negated()),
+            kUnsatTrailIndex);
+  EXPECT_EQ(solver->CurrentDecisionLevel(), 3);
+  EXPECT_EQ(model.Get(LowerBound(c)), 3);
+
+  // Backtrack to level 1 (unenforced again): making bc false must NOT propagate
+  // c >= 3 while unenforced.
+  solver->Backtrack(1);
+  EXPECT_EQ(model.Get(LowerBound(c)), 0);
+  EXPECT_NE(solver->EnqueueDecisionAndBackjumpOnConflict(bc.Negated()),
+            kUnsatTrailIndex);
+  EXPECT_EQ(solver->CurrentDecisionLevel(), 2);
+  EXPECT_EQ(model.Get(LowerBound(c)), 0);
+
+  // Re-enforcing with e2 while bc is already false must immediately propagate
+  // c >= 3.
+  EXPECT_NE(solver->EnqueueDecisionAndBackjumpOnConflict(e2), kUnsatTrailIndex);
+  EXPECT_EQ(solver->CurrentDecisionLevel(), 3);
+  EXPECT_EQ(model.Get(LowerBound(c)), 3);
+}
+
+TEST(GreaterThanAtLeastOneOfPropagatorTest, EnforcedAlreadyTrueAtLevelZero) {
+  Model model;
+  const IntegerVariable a = model.Add(NewIntegerVariable(0, 5));
+  const IntegerVariable b = model.Add(NewIntegerVariable(0, 5));
+  const IntegerVariable c = model.Add(NewIntegerVariable(0, 5));
+  const Literal ac = Literal(model.Add(NewBooleanVariable()), true);
+  const Literal bc = Literal(model.Add(NewBooleanVariable()), true);
+  const Literal e = Literal(model.Add(NewBooleanVariable()), true);
+
+  SatSolver* solver = model.GetOrCreate<SatSolver>();
+  EXPECT_TRUE(solver->AddUnitClause(e));
+  EXPECT_TRUE(solver->Propagate());
+
+  AddGreaterThanAtLeastOneOf(c, {a, b}, {IntegerValue(3), IntegerValue(2)},
+                             {ac, bc}, {e}, &model);
+  EXPECT_TRUE(solver->Propagate());
+  EXPECT_EQ(model.Get(LowerBound(c)), 2);
+}
+
 #undef EXPECT_BOUNDS_EQ
 
 }  // namespace

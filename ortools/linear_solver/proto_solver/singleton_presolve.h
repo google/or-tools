@@ -98,21 +98,29 @@ class SingletonColumnsPostsolve {
 // zero-coefficient terms). Folds singleton rows into variable bounds, fixes
 // dominated/free/one-sided singleton columns, and substitutes singleton
 // columns out of rows within row tolerances and the `max_objective_error`
-// budget on `model->objective_max_rounding_error()`. Substitutions are
-// recorded in the required `postsolve` (overwritten), which callers must
-// replay.
+// budget on `model->objective_max_rounding_error()` (skipping costed columns
+// whose row has >= 3 live terms and would not be deleted, to avoid bloating the
+// objective). Substitutions are recorded in the required `postsolve`
+// (overwritten), which callers must replay.
 //
-// When `constraint_tolerance > 0` (non-exact paths), singleton-row
-// infeasibility checks and integer bound tightening relax row bounds outward to
-// `[row_lb - constraint_tolerance, row_ub + constraint_tolerance]` in
-// floating-point arithmetic, avoiding false infeasibility from representation
-// noise. Continuous variables tighten against the unrelaxed row bounds first
-// and only fall back to the relaxed bounds if tightening crosses the domain.
-// Exact callers must pass `0.0`.
+// When `locally_consume_tolerance_to_avoid_infeasibility` is true, if an
+// unenforced constraint would locally prove infeasibility (inverted bounds
+// `row_lb > row_ub`, or a singleton row infeasible on its variable's domain),
+// the row's inner bounds are expanded outward by the minimum `double`-
+// representable amount needed to restore local feasibility within the
+// constraint's own `tolerance()`, subtracting the consumed amount from
+// `tolerance()` so the outer feasible region never grows (returning
+// `kInfeasible` if no such repair exists within `tolerance()`).
+//
+// See `SatParameters::mip_allow_rational_postsolve` for the semantics of
+// `allow_rational_postsolve` (exact callers requiring a guaranteed IEEE-754
+// double `Postsolve()` within tolerances must pass `false`).
 MipPresolveStatus PresolveSingletons(
     sat::MPModelProtoWrapper* model, SolverLogger* logger,
     SingletonColumnsPostsolve* absl_nonnull postsolve,
-    double max_objective_error, double constraint_tolerance = 0.0);
+    double max_objective_error,
+    bool locally_consume_tolerance_to_avoid_infeasibility = false,
+    bool allow_rational_postsolve = false);
 
 }  // namespace operations_research
 

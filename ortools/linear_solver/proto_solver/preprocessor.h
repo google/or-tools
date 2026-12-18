@@ -17,6 +17,7 @@
 #include <cmath>
 #include <functional>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "absl/base/nullability.h"
@@ -25,6 +26,7 @@
 #include "ortools/glop/parameters.pb.h"
 #include "ortools/glop/preprocessor.h"
 #include "ortools/linear_solver/proto_solver/mip_presolve_status.h"
+#include "ortools/linear_solver/proto_solver/singleton_presolve.h"
 #include "ortools/lp_data/lp_data.h"
 #include "ortools/lp_data/lp_types.h"
 #include "ortools/sat/lp_utils.h"
@@ -167,36 +169,151 @@ bool MakeBoundsInteger(double variable_tolerance, double constraint_tolerance,
                        SolverLogger* logger = nullptr);
 
 // --------------------------------------------------------
-// ClearTrivialConstraints (work on the MPModelProtoWrapper)
+// ExactBoundPropagate (work on the MPModelProtoWrapper)
 // --------------------------------------------------------
 
-// Relaxes constraint bounds that are always satisfied within the variable
-// bounds to +/-infinity, and clears constraints whose lower and upper bounds
-// are both infinite. This also removes the enforcement literals that always
-// hold, and clears the constraints with an enforcement literal that can never
-// hold.
-void ClearTrivialConstraints(sat::MPModelProtoWrapper* model,
-                             SolverLogger* logger = nullptr);
-
-// --------------------------------------------------------
-// ExactPresolve (work on the MPModelProtoWrapper)
-// --------------------------------------------------------
-
-// Performs some basic presolving using only EXACT bound computation.
+// Uses sat::PropagateExactBounds() to tighten variable bounds using only exact
+// bound computation.
 //
 // This will relax variable/constraint bounds by params.mip_tight_precision()
 // before propagation, so it will never cut solutions that were feasible up
 // to that tolerance and not dominated via dual reasoning.
+MipPresolveStatus ExactBoundPropagate(
+    const sat::SatParameters& params,
+    sat::MPModelProtoWrapper* mp_model_wrapper, SolverLogger* logger = nullptr);
+
+// --------------------------------------------------------
+// PresolveTrivialConstraints (work on the MPModelProtoWrapper)
+// --------------------------------------------------------
+
+// Exact enforcement-literal simplification and empty, free, and redundant
+// (implied-free) constraint reductions, optionally followed by dual fixing of
+// empty columns on `model`.
 //
-// Currently this combines ClearTrivialConstraints() and
-// sat::PropagateExactBounds().
+// Simplifies enforcement literals on fixed variables (removing literals that
+// always hold and deleting constraints with a literal that can never hold),
+// computes exact constraint activity bounds in TightSum arithmetic, detects
+// infeasible unconditional constraints, relaxes constraint sides implied within
+// `ct.tolerance()` (also on enforced constraints), deletes free constraints,
+// and (when `allow_dual_reductions` is true) fixes variables absent from all
+// remaining constraints by dual reasoning on the inner minimization objective
+// (picking the value closest to zero when the cost is zero). Fixed variables
+// are left in place without reindexing variables or modifying the objective
+// (identity postsolve).
 //
-// TODO(user): Add more like enforcement extraction, but this is a bit trickier
-// to explain what happens to updated constraint bounds if the update is not
-// exact.
-bool ExactPresolve(const sat::SatParameters& params,
-                   sat::MPModelProtoWrapper* mp_model_wrapper,
-                   SolverLogger* logger = nullptr);
+// When `inexact_tolerance > 0` (non-exact paths), infeasibility checks relax
+// variable and constraint bounds outward by `inexact_tolerance` so rounding
+// noise does not trigger false infeasibility. Exact callers must pass `0.0`.
+MipPresolveStatus PresolveTrivialConstraints(sat::MPModelProtoWrapper* model,
+                                             SolverLogger* logger = nullptr,
+                                             double inexact_tolerance = 0.0,
+                                             bool allow_dual_reductions = true);
+
+// --------------------------------------------------------
+// MergeExactDuplicateRows (work on the MPModelProtoWrapper)
+// --------------------------------------------------------
+
+// Merges constraints with identical (up to exact sign flip or power-of-2
+// scaling) non-zero linear expressions and enforcement literals. Terms on
+// variables fixed at 0.0 are ignored when matching.
+//
+// Preserves the exact inner/outer feasibility semantics of `MipModelProto`:
+// - The merged constraint's bounds `[max(lb1, lb2), min(ub1, ub2)]` preserve
+//   the inner solution space `F_in` exactly.
+// - The merged constraint's tolerance is set to the largest finite value
+//   (capped by the input tolerances) such that its outer solution space `F_out`
+//   is contained in the intersection of the original outer spaces.
+// - When merging two unenforced duplicate constraints produces conflicting
+//   bounds (`max(lb1, lb2) > min(ub1, ub2)`):
+//   - If `locally_consume_tolerance_to_avoid_infeasibility` is false, returns
+//     `false` (infeasible).
+//   - If `locally_consume_tolerance_to_avoid_infeasibility` is true, checks
+//     whether the outer intervals `[lb_i - tol_i, ub_i + tol_i]` intersect;
+//     returns `false` if they do not, otherwise repairs the conflict by merging
+//     into an equality `[m, m]` in their intersection using the minimum
+//     tolerance consumption (leaving them unmerged if the outer intersection
+//     is non-empty in R but contains no representable `double`).
+// - Conflicting enforced duplicates are always left unmerged.
+// - Two opposite one-sided constraints whose merged bounds are strictly ranged
+//   (`lb < ub`) are left unmerged, because forming a two-sided constraint here
+//   currently prevents `ExtractEnforcementLiterals()` from extracting big-M
+//   enforcement literals.
+bool MergeExactDuplicateRows(
+    sat::MPModelProtoWrapper* model, SolverLogger* logger = nullptr,
+    bool locally_consume_tolerance_to_avoid_infeasibility = false);
+
+// --------------------------------------------------------
+// PresolveFixedVariables (work on the MPModelProtoWrapper)
+// --------------------------------------------------------
+
+// Removes fixed variables (`lower_bound == upper_bound`) from constraints and
+// objective in `model`, leaving the fixed variables themselves in place so
+// variable indices stay unchanged (no postsolve needed). Integer variables
+// fixed at a fractional value are skipped.
+//
+// Enforcement literals on fixed variables are decided exactly (satisfied
+// literals are dropped and constraints with falsified literals are removed).
+// Fixed linear terms are folded into constraint bounds using outward rounding
+// in TightSum arithmetic whenever each row's `tolerance` budget covers the
+// rounding error. Fixed objective terms are accumulated exactly into
+// `exact_objective_offset()` whenever its tight double bounds remain finite,
+// clearing each removed variable's `objective_coefficient`.
+void PresolveFixedVariables(sat::MPModelProtoWrapper* model,
+                            SolverLogger* logger = nullptr);
+
+// --------------------------------------------------------
+// SubstituteExactEquivalentVariables (work on the MPModelProtoWrapper)
+// --------------------------------------------------------
+
+// Postsolve data returned by SubstituteExactEquivalentVariables() to recover
+// eliminated variables substituted as `var = scale * target_var` (`scale` in
+// {+1.0, -1.0}).
+class VariableSubstitutionPostsolve {
+ public:
+  struct Substitution {
+    int var;
+    int target_var;
+    double scale;
+  };
+
+  VariableSubstitutionPostsolve() = default;
+  explicit VariableSubstitutionPostsolve(
+      std::vector<Substitution> substitutions)
+      : substitutions_(std::move(substitutions)) {}
+
+  bool empty() const { return substitutions_.empty(); }
+  int num_substitutions() const { return substitutions_.size(); }
+
+  // Replays substitutions in reverse order in-place.
+  void Postsolve(absl::Span<double> solution) const;
+
+ private:
+  std::vector<Substitution> substitutions_;
+};
+
+// Eliminates variables in-place via exact unit substitutions `X = +/-Y` (zero
+// coefficient, RHS, or objective rounding error; no tolerance budget spent):
+// - From any unenforced 2-term equality `a*X + b*Y == 0` with `|a| == |b|`
+//   (for any combination of integer and continuous variables; if one is integer
+//   and the other continuous, the continuous variable is eliminated).
+// - When `allow_dual_reductions` is true, from a continuous variable `X` with a
+//   single lock in its improving objective direction whose sole blocking
+//   constraint is an unenforced 2-term inequality `a*X + b*Y >= 0` or `<= 0`
+//   with `|a| == |b|` and `X`'s bounds covering `+/-Y`'s domain.
+//
+// Substitutions are skipped whenever combining objective or constraint
+// coefficients (`c_Y + scale * c_X`) is not bit-exact in IEEE-754 double.
+// Substituted variables become unused [0, 0] integer placeholders in `model`
+// and are restored by `postsolve->Postsolve()`.
+//
+// When `inexact_tolerance > 0` (non-exact paths), infeasibility checks and
+// integer bound snapping avoid cutting solutions within `inexact_tolerance` of
+// a bound; exact callers must pass `0.0`.
+MipPresolveStatus SubstituteExactEquivalentVariables(
+    sat::MPModelProtoWrapper* absl_nonnull model,
+    VariableSubstitutionPostsolve* absl_nonnull postsolve,
+    SolverLogger* logger = nullptr, double inexact_tolerance = 0.0,
+    bool allow_dual_reductions = true);
 
 // --------------------------------------------------------
 // MergeExactDuplicateColumns (work on the MPModelProtoWrapper)
@@ -245,8 +362,7 @@ class DuplicateColumnsPostsolve {
 // original [lb, ub] bounds are recovered greedily via TightSum in
 // DuplicateColumnsPostsolve::Postsolve().
 //
-// Does nothing when params.keep_all_feasible_solutions_in_presolve() or
-// params.enumerate_all_solutions() is true.
+// Does nothing when params.keep_all_feasible_solutions_in_presolve() is true.
 DuplicateColumnsPostsolve MergeExactDuplicateColumns(
     const sat::SatParameters& params, sat::MPModelProtoWrapper* model,
     SolverLogger* logger = nullptr);
@@ -353,6 +469,52 @@ ShiftBeforeScaling() {
                                    var.is_integer());
   };
 }
+
+// --------------------------------------------------------
+// MipPostsolveChain
+// --------------------------------------------------------
+
+// Ordered sequence of native MIP presolve postsolve steps, applied in reverse
+// order to map a presolved primal solution back to the original variable space.
+class MipPostsolveChain {
+ public:
+  using Step =
+      std::variant<DuplicateColumnsPostsolve, VariableShiftPostsolve,
+                   SingletonColumnsPostsolve, VariableSubstitutionPostsolve>;
+
+  MipPostsolveChain() = default;
+
+  // Appends `step` to the chain. No-op when `step` is empty.
+  void Add(Step step);
+
+  bool empty() const { return steps_.empty(); }
+  int num_steps() const { return steps_.size(); }
+
+  // Applies all recorded steps in reverse order to `values` in-place. Expects
+  // `values` to satisfy the presolved model within its per-constraint
+  // tolerances.
+  void Postsolve(absl::Span<double> values) const;
+
+ private:
+  std::vector<Step> steps_;
+};
+
+// --------------------------------------------------------
+// ExactPresolve (work on the MPModelProtoWrapper)
+// --------------------------------------------------------
+
+// Runs exact MIP presolve passes on `mp_model_wrapper`, appending any
+// non-empty postsolve steps to `*postsolve`.
+//
+// We only apply "dual" reductions that can remove feasible solutions if
+// `params.keep_all_feasible_solutions_in_presolve()` is false.
+//
+// TODO(user): Add more passes such as enforcement extraction.
+MipPresolveStatus ExactPresolve(
+    const sat::SatParameters& params,
+    sat::MPModelProtoWrapper* absl_nonnull mp_model_wrapper,
+    MipPostsolveChain* absl_nonnull postsolve, double max_objective_error,
+    SolverLogger* logger = nullptr);
 
 }  // namespace operations_research
 

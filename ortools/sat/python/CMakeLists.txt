@@ -11,41 +11,36 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# gen_proto_builder_pybind11 code generator.
-add_executable(gen_proto_builder_pybind11)
-target_sources(gen_proto_builder_pybind11 PRIVATE "gen_proto_builder_pybind11.cc")
-target_include_directories(gen_proto_builder_pybind11 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_features(gen_proto_builder_pybind11 PRIVATE cxx_std_17)
-target_link_libraries(gen_proto_builder_pybind11 PRIVATE
-  absl::flags_commandlineflag
-  absl::flags_parse
-  absl::flags_usage
-  absl::die_if_null
-  absl::str_format
-  protobuf::libprotobuf
-  ${PROJECT_NAMESPACE}::ortools_proto
-  ${PROJECT_NAMESPACE}::util_python_wrappers)
+ortools_pybind_proto_library(
+  NAME pybind_cp_model_proto
+  OUTPUT_BASE ${CMAKE_CURRENT_BINARY_DIR}/pybind_cp_model_proto
+  PROTO ortools/sat/cp_model.proto
+  TOOL gen_proto_pybind11
+  WRAPPER_NAME CpModelProto
+  NAMESPACE operations_research::sat
+  ROOTS
+    operations_research.sat.CpModelProto
+    operations_research.sat.CpSolverResponse
+  LINK_LIBRARIES
+    ${PROJECT_NAMESPACE}::ortools
+    absl::strings
+    protobuf::libprotobuf
+    pybind11::module)
 
-include(GNUInstallDirs)
-if(APPLE)
-  set_target_properties(gen_proto_builder_pybind11 PROPERTIES INSTALL_RPATH
-    "@loader_path/../${CMAKE_INSTALL_LIBDIR};@loader_path")
-elseif(UNIX)
-  cmake_path(RELATIVE_PATH CMAKE_INSTALL_FULL_LIBDIR
-             BASE_DIRECTORY ${CMAKE_INSTALL_FULL_BINDIR}
-             OUTPUT_VARIABLE libdir_relative_path)
-  set_target_properties(gen_proto_builder_pybind11 PROPERTIES
-                        INSTALL_RPATH "$ORIGIN/${libdir_relative_path}")
-endif()
-
-install(TARGETS gen_proto_builder_pybind11)
-
-add_custom_command(
-     OUTPUT proto_builder_pybind11.h
-     COMMAND gen_proto_builder_pybind11 > proto_builder_pybind11.h
-     DEPENDS gen_proto_builder_pybind11
-     COMMENT "Generate C++ proto_builder_pybind11.h"
-     VERBATIM)
+ortools_pybind_proto_library(
+  NAME pybind_sat_parameters_proto
+  OUTPUT_BASE ${CMAKE_CURRENT_BINARY_DIR}/pybind_sat_parameters_proto
+  PROTO ortools/sat/sat_parameters.proto
+  TOOL gen_proto_pybind11
+  WRAPPER_NAME SatParameters
+  NAMESPACE operations_research::sat
+  ROOTS
+    operations_research.sat.SatParameters
+  LINK_LIBRARIES
+    ${PROJECT_NAMESPACE}::ortools
+    absl::strings
+    protobuf::libprotobuf
+    pybind11::module)
 
 # Linear Expression doc
 add_library(linear_expr_doc INTERFACE)
@@ -82,7 +77,10 @@ target_link_libraries(pybind11_solver PRIVATE
   absl::strings
   pybind11::module)
 
-pybind11_add_module(cp_model_helper_pybind11 MODULE cp_model_helper.cc proto_builder_pybind11.h)
+pybind11_add_module(cp_model_helper_pybind11 MODULE cp_model_helper.cc)
+add_dependencies(cp_model_helper_pybind11
+  pybind_cp_model_proto_gen
+  pybind_sat_parameters_proto_gen)
 target_sources(cp_model_helper_pybind11 PRIVATE
   $<TARGET_OBJECTS:pybind_constraint>
   $<TARGET_OBJECTS:pybind11_linearexpr>
@@ -102,6 +100,8 @@ elseif(UNIX)
 endif()
 target_link_libraries(cp_model_helper_pybind11 PRIVATE
   ${PROJECT_NAMESPACE}::ortools
+  pybind_cp_model_proto
+  pybind_sat_parameters_proto
   protobuf::libprotobuf
   )
 

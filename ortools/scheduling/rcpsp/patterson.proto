@@ -1,0 +1,37 @@
+// Copyright 2010-2025 Google LLC
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Protocol buffer representation of a Patterson (.rcp) RCPSP benchmark file
+// (Patterson, 1984; RanGen / RG30 / RG300). See patterson_parser.h for the
+// file grammar.
+
+syntax = "proto3";
+
+package operations_research.scheduling.rcpsp;
+
+// Raw representation of a Patterson (.rcp) RCPSP file (RanGen / RG30 / RG300).
+// Task and successor IDs are 1-based as written in the file (1 = source,
+// tasks.size() = sink).
+message PattersonProblem {
+  message Task {
+    // Task duration in dimensionless scheduling time steps.
+    int32 duration = 1;
+    // Dense renewable resource demands (length == resource_capacities.size()).
+    repeated int32 demands = 2;
+    // 1-based successor task IDs.
+    repeated int32 successors = 3;
+  }
+
+  repeated int32 resource_capacities = 1;
+  repeated Task tasks = 2;
+}

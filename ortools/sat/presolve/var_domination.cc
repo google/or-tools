@@ -1557,27 +1557,28 @@ void ScanModelForDominanceDetection(PresolveContext& context,
                                                       /*coeffs=*/{});
             break;
           case ConstraintProto::kBoolAnd:
-            // We process it like n clauses.
-            //
-            // TODO(user): the way we process that is a bit restrictive. By
-            // working on the implication graph we could detect more dominance
-            // relations. Since if a => b we say that a++ can only be paired
-            // with b--, but it could actually be paired with any variables that
-            // when decreased implies b = 0. This is a bit mitigated by the fact
-            // that we regroup when we can such implications into big
-            // at-most-ones.
-            tmp.clear();
+            DCHECK(!ct.enforcement_literal().empty());
             work2 += ct.enforcement_literal().size() +
                      ct.bool_and().literals().size();
-            for (const int ref : ct.enforcement_literal()) {
-              tmp.push_back(NegatedRef(ref));
-            }
-            for (const int ref : ct.bool_and().literals()) {
-              tmp.push_back(ref);
+            if (ct.bool_and().literals().size() == 1) {
+              // Treat `enf => l` as a single clause `not(enf) OR l` so all
+              // literals share the same rank (allowing `enf++` with `l++`).
+              tmp.clear();
+              for (const int lit : ct.enforcement_literal()) {
+                tmp.push_back(NegatedRef(lit));
+              }
+              tmp.push_back(ct.bool_and().literals(0));
               var_domination->ActivityShouldNotDecrease(
-                  /*enforcements=*/{}, tmp,
+                  /*enforcements=*/{}, tmp, /*coeffs=*/{});
+            } else if (ct.bool_and().literals().size() >= 2) {
+              // For `enf => (l_1 AND ... AND l_k)` with k >= 2, any `l_i--` can
+              // pair with `l_j++` (since `l_j = 0` forces at least one
+              // enforcement false) or with `enf_r--`, whereas `enf_r++` cannot
+              // pair with `l_i++`. This matches the rank assignment of
+              // `ActivityShouldNotDecrease(enforcements, literals, {})`.
+              var_domination->ActivityShouldNotDecrease(
+                  ct.enforcement_literal(), ct.bool_and().literals(),
                   /*coeffs=*/{});
-              tmp.pop_back();
             }
             break;
           case ConstraintProto::kAtMostOne:

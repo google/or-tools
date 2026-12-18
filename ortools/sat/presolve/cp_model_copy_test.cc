@@ -142,7 +142,11 @@ TEST(ModelCopyTest, ClearInternalFields) {
   )pb");
   const CpModelProto expected_model = ParseTestProto(R"pb(
     variables { domain: [ 2, 2 ] }
-    objective { offset: 6 integer_before_offset: 6 }
+    objective {
+      offset: 6
+      domain: [ 0, 0 ]
+      integer_before_offset: 6
+    }
   )pb");
   CpModelProto new_cp_model;
   Model model;

@@ -2657,7 +2657,7 @@ void GenericLiteralWatcher::ReserveSpaceForNumVariables(int num_vars) {
 }
 
 void GenericLiteralWatcher::CallOnNextPropagate(int id) {
-  if (in_queue_[id]) return;
+  if (in_queue_[id] || id_is_disabled_[id]) return;
   in_queue_[id] = true;
   queue_by_priority_[id_to_priority_[id]].push_back(id);
 }
@@ -2679,6 +2679,7 @@ void GenericLiteralWatcher::UpdateCallingNeeds(Trail* trail) {
       if (literal.Index() >= literal_limit) continue;
       num_watchers += literal_to_watcher_[literal].size();
       for (const auto entry : literal_to_watcher_[literal]) {
+        if (id_is_disabled_[entry.id]) continue;
         CallOnNextPropagate(entry.id);
         if (entry.watch_index >= 0) {
           id_to_watch_indices_[entry.id].push_back(entry.watch_index);
@@ -2694,6 +2695,7 @@ void GenericLiteralWatcher::UpdateCallingNeeds(Trail* trail) {
   for (const IntegerVariable var : modified_positions) {
     if (var.value() >= var_limit) continue;
     for (const auto entry : var_to_watcher_[var]) {
+      if (id_is_disabled_[entry.id]) continue;
       CallOnNextPropagate(entry.id);
       if (entry.watch_index >= 0) {
         id_to_watch_indices_[entry.id].push_back(entry.watch_index);
@@ -2795,6 +2797,11 @@ bool GenericLiteralWatcher::Propagate(Trail* trail) {
     while (!queue.empty()) {
       const int id = queue.front();
       queue.pop_front();
+      if (id_is_disabled_[id]) {
+        id_to_watch_indices_[id].clear();
+        in_queue_[id] = false;
+        continue;
+      }
 
       // Before we propagate, make sure any reversible structures are up to
       // date. Note that we never do anything expensive more than once per
@@ -2962,6 +2969,7 @@ int GenericLiteralWatcher::Register(PropagatorInterface* propagator) {
   // are plans to implement a kind of "dynamic" priority, and if it works we may
   // want to get rid of this altogether.
   in_queue_.push_back(true);
+  id_is_disabled_.push_back(false);
   queue_by_priority_[1].push_back(id);
   return id;
 }

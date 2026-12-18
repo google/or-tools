@@ -44,9 +44,13 @@ or_cc_library(
     deps = [
         ":rcpsp_cc_proto",
         "//ortools/base:path",
-        "//ortools/util:line_reader",
+        "//ortools/scheduling/rcpsp:patterson_cc_proto",
+        "//ortools/scheduling/rcpsp:patterson_parser",
+        "//ortools/scheduling/rcpsp:progen_max_cc_proto",
+        "//ortools/scheduling/rcpsp:progen_max_parser",
+        "//ortools/scheduling/rcpsp:psplib_cc_proto",
+        "//ortools/scheduling/rcpsp:psplib_parser",
         "@abseil-cpp//absl/log",
-        "@abseil-cpp//absl/log:check",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
@@ -67,6 +71,7 @@ or_cc_test(
         "//ortools/scheduling/testdata:rg300_1.rcp",
         "//ortools/scheduling/testdata:rg30_set1_pat1.rcp",
         "//ortools/scheduling/testdata:rip1.sch",
+        "//ortools/scheduling/testdata:testset_mm30_psp3.sch",
         "//ortools/scheduling/testdata:ubo_10_psp2.sch",
     ],
     deps = [

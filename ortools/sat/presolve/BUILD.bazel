@@ -152,6 +152,7 @@ or_cc_library(
         ":solution_crush",
         ":solution_crush_cc_proto",
         "//ortools/base:base_export",
+        "//ortools/base:stl_util",
         "//ortools/base:types",
         "//ortools/port:proto_utils",
         "//ortools/sat:cp_model_cc_proto",
@@ -433,6 +434,48 @@ or_cc_test(
 )
 
 or_cc_library(
+    name = "cp_model_set_presolve",
+    srcs = ["cp_model_set_presolve.cc"],
+    hdrs = ["cp_model_set_presolve.h"],
+    deps = [
+        ":cp_constraint_presolve",
+        ":presolve_context",
+        "//ortools/base:types",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_utils",
+        "//ortools/sat:sat_status",
+        "//ortools/util:logging",
+        "//ortools/util:sorted_interval_list",
+        "//ortools/util:time_limit",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "cp_model_set_presolve_test",
+    srcs = ["cp_model_set_presolve_test.cc"],
+    deps = [
+        ":cp_constraint_presolve",
+        ":cp_model_presolve",
+        ":cp_model_set_presolve",
+        ":presolve_context",
+        "//ortools/base:gmock_main",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_solver",
+        "//ortools/sat:cp_model_utils",
+        "//ortools/sat:model",
+        "//ortools/sat:sat_parameters_cc_proto",
+        "//ortools/sat:sat_status",
+        "//ortools/util:logging",
+        "//ortools/util:sorted_interval_list",
+    ],
+)
+
+or_cc_library(
     name = "cp_model_presolve",
     srcs = ["cp_model_presolve.cc"],
     hdrs = ["cp_model_presolve.h"],
@@ -441,6 +484,7 @@ or_cc_library(
         ":cp_model_canonical_checker",
         ":cp_model_detect_routes",
         ":cp_model_expand",
+        ":cp_model_set_presolve",
         ":cp_model_symmetries",
         ":presolve_context",
         ":presolve_encoding",
