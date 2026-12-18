@@ -2225,6 +2225,25 @@ class CpModelTest(absltest.TestCase):
         )
         _ = z.apply(lambda x: ~x)
 
+    def test_int_var_series_invalid_bounds(self) -> None:
+        index = pd.Index(["a", "b"])
+        for lb, ub, expected_regex in (
+            (5, 3, r"is greater than"),
+            (
+                pd.Series([0, 5], index=index),
+                pd.Series([3, 3], index=index),
+                r"is greater than.*'b'",
+            ),
+            (5, pd.Series([3, 9], index=index), r"is greater than.*'a'"),
+            (pd.Series([0, 5], index=index), 3, r"is greater than.*'b'"),
+        ):
+            model = cp_model.CpModel()
+            with self.assertRaisesRegex(ValueError, expected_regex):
+                model.new_int_var_series(
+                    name="x", index=index, lower_bounds=lb, upper_bounds=ub
+                )
+            self.assertEmpty(model.proto.variables)
+
     def test_bool_var_series(self) -> None:
         df = pd.DataFrame([1, -1, 1], columns=["coeffs"])
         model = cp_model.CpModel()

@@ -1028,6 +1028,39 @@ class ModelBuilderErrorsTest(absltest.TestCase):
             model.new_var_series(
                 name="x", index=pd.Index([0]), is_integral=pd.Series([False, True])
             )
+        index = pd.Index(["a", "b"])
+        for lb, ub, is_int, expected_regex in (
+            (
+                pd.Series([0, 5], index=index),
+                pd.Series([3, 3], index=index),
+                True,
+                r"is greater than.*'b'",
+            ),
+            (5, pd.Series([3, 9], index=index), False, r"is greater than.*'a'"),
+            (pd.Series([0, 5], index=index), 3, False, r"is greater than.*'b'"),
+            (
+                pd.Series([0.2, 0.2], index=index),
+                pd.Series([0.8, 2.8], index=index),
+                True,
+                r"is greater than.*'a'",
+            ),
+            (
+                pd.Series([0.2, 0.2], index=index),
+                pd.Series([0.8, 0.8], index=index),
+                pd.Series([False, True], index=index),
+                r"is greater than.*'b'",
+            ),
+        ):
+            model = mb.Model()
+            with self.assertRaisesRegex(ValueError, expected_regex):
+                model.new_var_series(
+                    name="x",
+                    index=index,
+                    lower_bounds=lb,
+                    upper_bounds=ub,
+                    is_integral=is_int,
+                )
+            self.assertEqual(model.num_variables, 0)
 
     def test_add_linear_constraints_errors(self):
         with self.assertRaisesRegex(TypeError, r"Not supported"):
