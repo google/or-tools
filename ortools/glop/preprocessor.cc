@@ -3604,6 +3604,33 @@ Preprocessor::Result DoubletonEqualityRowPreprocessor::Run(LinearProgram* lp) {
       columns_saver_.SaveColumnIfNotAlreadyDone(col, lp->GetSparseColumn(col));
     }
 
+    // Substituting into a copy of aX + bY = c or its negation can leave a
+    // spurious singleton because (-b / a) * a need not equal -b. For unit
+    // pivots cancellation is exact, so we can skip the extra scan.
+    if (std::abs(r.coeff[DELETED]) != 1.0) {
+      for (const SparseColumn::Entry e : lp->GetSparseColumn(r.col[DELETED])) {
+        const RowIndex other = e.row();
+        if (other == row ||
+            std::abs(e.coefficient()) != std::abs(r.coeff[DELETED])) {
+          continue;
+        }
+        // Check both original columns since a prior substitution may have
+        // introduced an entry in the current column.
+        const SparseColumn& candidate =
+            original_transpose.column(RowToColIndex(other));
+        const Fractional sign = e.coefficient() == r.coeff[DELETED] ? 1 : -1;
+        if (candidate.num_entries() == 2 &&
+            candidate.LookUpCoefficient(ColToRowIndex(r.col[DELETED])) ==
+                e.coefficient() &&
+            candidate.LookUpCoefficient(ColToRowIndex(r.col[MODIFIED])) ==
+                sign * r.coeff[MODIFIED] &&
+            lp->constraint_lower_bounds()[other] == sign * r.rhs &&
+            lp->constraint_upper_bounds()[other] == sign * r.rhs) {
+          row_deletion_helper_.MarkRowForDeletion(other);
+        }
+      }
+    }
+
     lp->GetSparseColumn(r.col[DELETED])
         .AddMultipleToSparseVectorAndDeleteCommonIndex(
             substitution_factor, r.row, parameters_.drop_tolerance(),

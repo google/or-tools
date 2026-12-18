@@ -920,6 +920,53 @@ TEST(LPSolverTest, ProblematicPresolve) {
   EXPECT_THAT(solver.Solve(lp), SolveStatusWith<SolveStatus::Optimal>(_));
 }
 
+// Regression tests for #5796. Substituting into the negated equality must
+// cancel both coefficients, even though 500 / 30 is inexact.
+TEST(LPSolverTest, NegatedDoubletonEqualityWithZeroOptimum) {
+  const std::string kLinearProgram =
+      "min: x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7;"
+      "x0 >= 0; x1 >= 0; x2 >= 0; x3 >= 0;"
+      "x4 >= 0; x5 >= 0; x6 >= 0; x7 >= 0;"
+      "-x2 + x7 = 0;"
+      "x0 - x3 = 0;"
+      "-x0 + x1 = 0;"
+      "-x1 + x2 = 0;"
+      "x3 - 100 x4 + 50 x5 = 0;"
+      "50 x4 - 30 x5 - 5 x6 = 0;"
+      "-30 x6 + 500 x7 = 0;"
+      "30 x6 - 500 x7 = 0;";
+  LinearProgram lp;
+  ASSERT_TRUE(ParseLp(kLinearProgram, &lp));
+  LPSolver solver;
+  ASSERT_THAT(solver.Solve(lp), SolveStatusWith<SolveStatus::Optimal>(_));
+  EXPECT_THAT(solver.GetObjectiveValue(),
+              WithinSameAbsoluteOrRelativeTolerance(0.0, kComparableEpsilon));
+}
+
+TEST(LPSolverTest, NegatedDoubletonEqualityWithNonzeroOptimum) {
+  // Keep x0 = 1 as a named row and retain the redundant inequality to
+  // reproduce the presolve order that incorrectly detected infeasibility.
+  const std::string kLinearProgram =
+      "min: x0 + x1 + x2 + x3 + x4 + x5 + x6;"
+      "x0 >= 0; x1 >= 0; x2 >= 0; x3 >= 0;"
+      "x4 >= 0; x5 >= 0; x6 >= 0;"
+      "r0: x0 = 1;"
+      "x2 + x3 >= 0;"
+      "-x0 + x1 - x6 = 0;"
+      "-x1 + x4 = 0;"
+      "-x2 + x5 = 0;"
+      "-30 x4 + 500 x5 = 0;"
+      "30 x4 - 500 x5 = 0;";
+  LinearProgram lp;
+  ASSERT_TRUE(ParseLp(kLinearProgram, &lp));
+  LPSolver solver;
+  ASSERT_THAT(solver.Solve(lp), SolveStatusWith<SolveStatus::Optimal>(_));
+  EXPECT_THAT(solver.GetObjectiveValue(),
+              WithinSameAbsoluteOrRelativeTolerance(3.12, kComparableEpsilon));
+  EXPECT_THAT(solver.variable_values(),
+              FractionalVectorComparable(DenseRow{1, 1, 0.06, 0, 1, 0.06, 0}));
+}
+
 // After scaling, the equation should be x == 1 / coeff so the constraint will
 // have a FIXED status, but our validation used to fail since the unscaled
 // problem do not have an exact equality constraint.
