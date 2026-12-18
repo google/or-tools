@@ -747,6 +747,23 @@ class Model:
         lower_bounds = _convert_to_series_and_validate_index(lower_bounds, index)
         upper_bounds = _convert_to_series_and_validate_index(upper_bounds, index)
         is_integrals = _convert_to_series_and_validate_index(is_integral, index)
+        for i, lb, ub, is_int in zip(index, lower_bounds, upper_bounds, is_integrals):
+            if lb > ub:
+                raise ValueError(
+                    f"lower_bound={lb} is greater than upper_bound={ub} for variable"
+                    f" set={name!r} at index={i!r}"
+                )
+            if (
+                is_int
+                and math.isfinite(lb)
+                and math.isfinite(ub)
+                and math.ceil(lb) > math.floor(ub)
+            ):
+                raise ValueError(
+                    f"ceil(lower_bound={lb})={math.ceil(lb)} is greater than"
+                    f" floor({ub}) = {math.floor(ub)} for variable set={name!r} at"
+                    f" index={i!r}"
+                )
         return pd.Series(
             index=index,
             data=[

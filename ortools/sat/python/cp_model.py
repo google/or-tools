@@ -422,6 +422,12 @@ class CpModel(cmh.CpBaseModel):
 
         lower_bounds = _convert_to_series_and_validate_index(lower_bounds, index)
         upper_bounds = _convert_to_series_and_validate_index(upper_bounds, index)
+        for i, lb, ub in zip(index, lower_bounds, upper_bounds):
+            if lb > ub:
+                raise ValueError(
+                    f"lower_bound={lb} is greater than upper_bound={ub} for variable"
+                    f" set={name} at index={i!r}"
+                )
         return pd.Series(
             index=index,
             data=[
