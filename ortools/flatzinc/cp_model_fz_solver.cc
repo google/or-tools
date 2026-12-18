@@ -1244,7 +1244,7 @@ void CpModelProtoWithMapping::BuildTableFromDomainIntLinEq(
     const fz::Constraint& fz_ct, ConstraintProto* ct) {
   const std::vector<int64_t>& coeffs = fz_ct.arguments[0].values;
   const std::vector<int> vars = LookupVars(fz_ct.arguments[1]);
-  const int rhs = fz_ct.arguments[2].Value();
+  const int64_t rhs = fz_ct.arguments[2].Value();
   CHECK_EQ(coeffs.back(), -1);
   for (const int var : vars) {
     LinearExpressionProto* expr = ct->mutable_table()->add_exprs();
