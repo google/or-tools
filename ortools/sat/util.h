@@ -477,8 +477,8 @@ class MergeableOccurrenceList {
 };
 
 // We often have a vector with fixed capacity reserved outside the hot loops.
-// Using this class instead saves the capacity but most importantly links a lot
-// less code for the push_back() calls which allows more inlining.
+// Compared with std::vector, push_back() generates less code and is more
+// likely to be inlined. Capacity checks stay off the push_back() path.
 //
 // TODO(user): Add more functions and unit-test.
 template <typename T>
@@ -486,9 +486,9 @@ class FixedCapacityVector {
  public:
   FixedCapacityVector() = default;
   explicit FixedCapacityVector(absl::Span<const T> span) {
+    ClearAndReserve(span.size());
     size_ = span.size();
     if (size_ > 0) {
-      data_ = std::make_unique_for_overwrite<T[]>(size_);
       std::copy(span.begin(), span.end(), data_.get());
     }
   }
@@ -496,6 +496,9 @@ class FixedCapacityVector {
   void ClearAndReserve(size_t size) {
     size_ = 0;
     data_ = size > 0 ? std::make_unique_for_overwrite<T[]>(size) : nullptr;
+    // Scratch sizes are int-indexed. A larger allocation is still safe to
+    // use, but do not rely on a truncated capacity when reusing it.
+    capacity_ = std::in_range<int>(size) ? static_cast<int>(size) : 0;
   }
 
   T* data() const { return data_.get(); }
@@ -516,7 +519,20 @@ class FixedCapacityVector {
   void push_back(T t) { data_[size_++] = t; }
 
  private:
+  friend class SchedulingConstraintHelper;
+
+  // A scratch vector can be reassigned or moved from between uses.
+  // Keep the capacity with the allocation, not with the borrower.
+  void ResetScratch(int required) {
+    if (data_ == nullptr || capacity_ < required) {
+      ClearAndReserve(static_cast<size_t>(required));
+    } else {
+      clear();
+    }
+  }
+
   int size_ = 0;
+  int capacity_ = 0;
   std::unique_ptr<T[]> data_ = nullptr;
 };
 

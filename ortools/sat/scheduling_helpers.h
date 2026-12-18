@@ -448,17 +448,18 @@ class SchedulingConstraintHelper : public PropagatorInterface {
     bool operator<(TaskInfo other) const { return start_min < other.start_min; }
   };
   // Provides scratch vectors that are cleared and available for use for
-  // propagators inside the call to Propagate().
+  // propagators inside the call to Propagate(). Reserve for the largest
+  // subset so ResetFromSubset() can grow without reallocating.
   FixedCapacityVector<TaskTime>& GetScratchTaskTimeVector1() {
-    scratch_task_time_vector1_.ClearAndReserve(NumTasks());
+    scratch_task_time_vector1_.ResetScratch(capacity_);
     return scratch_task_time_vector1_;
   }
   FixedCapacityVector<TaskTime>& GetScratchTaskTimeVector2() {
-    scratch_task_time_vector2_.ClearAndReserve(NumTasks());
+    scratch_task_time_vector2_.ResetScratch(capacity_);
     return scratch_task_time_vector2_;
   }
   FixedCapacityVector<TaskInfo>& GetScratchTaskSet() {
-    scratch_task_set_.ClearAndReserve(NumTasks());
+    scratch_task_set_.ResetScratch(capacity_);
     return scratch_task_set_;
   }
   TimeLimit* time_limit() const { return time_limit_; }
