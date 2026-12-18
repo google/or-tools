@@ -99,8 +99,10 @@ MPModelProtoWrapper::MPModelProtoWrapper(MPModelProto mp_model,
   const bool maximize = mp_model.maximize();
   model_.set_objective_scaling(maximize ? -1.0 : 1.0);
   if (mp_model.objective_offset() != 0.0) {
-    model_.set_objective_offset(maximize ? -mp_model.objective_offset()
-                                         : mp_model.objective_offset());
+    const double offset =
+        maximize ? -mp_model.objective_offset() : mp_model.objective_offset();
+    model_.set_objective_offset(offset);
+    if (!std::isnan(offset)) exact_objective_offset_.Add(offset);
   }
   model_.mutable_variables()->Reserve(mp_model.variable().size());
   for (MPVariableProto& mp_var : *mp_model.mutable_variable()) {
@@ -207,6 +209,10 @@ MPModelProtoWrapper MPModelProtoWrapper::FromMipModelProto(
     MipModelProto model) {
   MPModelProtoWrapper wrapper;
   wrapper.model_ = std::move(model);
+  const double offset = wrapper.model_.objective_offset();
+  if (offset != 0.0 && !std::isnan(offset)) {
+    wrapper.exact_objective_offset_.Add(offset);
+  }
   return wrapper;
 }
 

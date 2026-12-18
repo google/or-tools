@@ -1017,7 +1017,8 @@ std::string ValidateObjective(const CpModelProto& model,
     }
   }
   std::pair<int64_t, int64_t> bounds;
-  if (PossibleIntegerOverflow(model, obj.vars(), obj.coeffs(), 0, &bounds)) {
+  if (PossibleIntegerOverflow(model, obj.vars(), obj.coeffs(),
+                              obj.integer_before_offset(), &bounds)) {
     return "Possible integer overflow in objective: " +
            ProtobufDebugString(obj);
   }
@@ -1425,6 +1426,22 @@ std::string ValidateCpModel(const CpModelProto& model,
 
     RETURN_IF_NOT_EMPTY(ValidateObjective(model, model.objective()));
 
+    if (model.objective().integer_scaling_factor() < 0) {
+      return absl::StrCat(
+          "Objective integer_scaling_factor must be non-negative: ",
+          ProtobufShortDebugString(model.objective()));
+    }
+    const int64_t effective_scaling_factor =
+        model.objective().integer_scaling_factor() == 0
+            ? 1
+            : model.objective().integer_scaling_factor();
+    if (model.objective().integer_after_offset() <= -effective_scaling_factor ||
+        model.objective().integer_after_offset() >= effective_scaling_factor) {
+      return absl::StrCat(
+          "Objective integer_after_offset must be strictly between "
+          "-effective_scaling_factor and effective_scaling_factor: ",
+          ProtobufShortDebugString(model.objective()));
+    }
     if (model.objective().integer_scaling_factor() != 0 ||
         model.objective().integer_before_offset() != 0 ||
         model.objective().integer_after_offset() != 0) {

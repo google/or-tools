@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "absl/algorithm/container.h"
 #include "absl/log/check.h"
 #include "absl/types/span.h"
 #include "ortools/sat/enforcement.h"
@@ -26,9 +27,7 @@
 #include "ortools/sat/sat_assignment.h"
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_trail.h"
-#include "ortools/util/deterministic_time.h"
 #include "ortools/util/strong_integers.h"
-#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {
@@ -121,7 +120,7 @@ GreaterThanAtLeastOneOfPropagator::GreaterThanAtLeastOneOfPropagator(
       enforcements_(enforcements.begin(), enforcements.end()),
       selectors_(selectors.begin(), selectors.end()),
       exprs_(exprs.begin(), exprs.end()),
-      time_limit_(model->GetOrCreate<TimeLimit>()),
+      enforcement_propagator_(model->GetOrCreate<EnforcementPropagator>()),
       trail_(model->GetOrCreate<Trail>()),
       integer_trail_(model->GetOrCreate<IntegerTrail>()) {}
 
@@ -170,17 +169,9 @@ void GreaterThanAtLeastOneOfPropagator::Explain(int id,
 bool GreaterThanAtLeastOneOfPropagator::Propagate() {
   // TODO(user): In case of a conflict, we could push one of them to false if
   // it is the only one.
-  {
-    DeterministicTimer<{.scale = 1.5e-08, .offset = 2.0e-08}> timer(
-        time_limit_);
-    for (int i = 0; i < enforcements_.size(); ++i) {
-      if (!trail_->Assignment().LiteralIsTrue(enforcements_[i])) {
-        timer.Advance(i + 1);
-        return true;
-      }
-    }
-    timer.Advance(enforcements_.size());
-  }
+  DCHECK(absl::c_all_of(enforcements_, [this](Literal l) {
+    return trail_->Assignment().LiteralIsTrue(l);
+  }));
 
   // Compute the min of the lower-bound for the still possible variables.
   // TODO(user): This could be optimized by keeping more info from the last
@@ -231,12 +222,25 @@ void GreaterThanAtLeastOneOfPropagator::RegisterWith(
     GenericLiteralWatcher* watcher) {
   const int id = watcher->Register(this);
   for (const Literal l : selectors_) watcher->WatchLiteral(l.Negated(), id);
-  for (const Literal l : enforcements_) watcher->WatchLiteral(l, id);
   for (const AffineExpression e : exprs_) {
     if (!e.IsConstant()) {
       watcher->WatchLowerBound(e, id);
     }
   }
+  if (enforcements_.empty()) return;
+
+  watcher->SetPropagatorEnabled(id, false);
+  enforcement_propagator_->Register(
+      enforcements_, [watcher, id, was_enforced = false](
+                         EnforcementId, EnforcementStatus status) mutable {
+        const bool is_enforced = status == EnforcementStatus::IS_ENFORCED;
+        if (is_enforced == was_enforced) return;
+        was_enforced = is_enforced;
+        watcher->SetPropagatorEnabled(id, is_enforced);
+        if (is_enforced) {
+          watcher->CallOnNextPropagate(id);
+        }
+      });
 }
 
 }  // namespace sat

@@ -400,6 +400,34 @@ TEST(MPModelProtoWrapperTest, RemoveConstraintsAndClearObjectiveOffset) {
                   upper_bound: 4
                 }
               )pb"));
+  EXPECT_EQ(wrapper.exact_objective_offset(), 0.0);
+}
+
+TEST(MPModelProtoWrapperTest, ExactObjectiveOffsetPreservesSubUlpTerms) {
+  MPModelProto mp_model;
+  mp_model.set_maximize(true);
+  mp_model.set_objective_offset(1e12);
+  MPModelProtoWrapper wrapper(std::move(mp_model));
+  EXPECT_EQ(wrapper.objective_offset(), -1e12);
+  EXPECT_EQ(wrapper.exact_objective_offset(), -1e12);
+
+  TightSum updated = wrapper.exact_objective_offset();
+  updated.Add(1e-20);
+  wrapper.set_exact_objective_offset(updated);
+  EXPECT_EQ(wrapper.objective_offset(), -1e12);
+
+  // Copy preserves the exact TightSum; cancelling -1e12 recovers exact 1e-20.
+  MPModelProtoWrapper copy = wrapper;
+  TightSum recovered = copy.exact_objective_offset();
+  recovered.Add(1e12);
+  EXPECT_EQ(recovered, 1e-20);
+
+  // Overwriting via double setter or Clear() resets the exact sum.
+  copy.set_objective_offset(2.5);
+  EXPECT_EQ(copy.exact_objective_offset(), 2.5);
+  copy.Clear();
+  EXPECT_EQ(copy.exact_objective_offset(), 0.0);
+  EXPECT_EQ(copy.objective_offset(), 0.0);
 }
 
 }  // namespace

@@ -35,6 +35,7 @@
 #include "ortools/glop/preprocessor.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/linear_solver/model_validator.h"
+#include "ortools/linear_solver/proto_solver/mip_presolve_status.h"
 #include "ortools/linear_solver/proto_solver/preprocessor.h"
 #include "ortools/linear_solver/proto_solver/proto_utils.h"
 #include "ortools/linear_solver/proto_solver/sat_solver_utils.h"
@@ -108,6 +109,33 @@ MPSolutionResponse InfeasibleResponse(SolverLogger& logger,
   response.set_status(MPSolverResponseStatus::MPSOLVER_INFEASIBLE);
   response.set_status_str(message);
   return response;
+}
+
+std::optional<MPSolutionResponse> HandleMipPresolveStatus(
+    const MipPresolveStatus status, const sat::SatParameters& params,
+    SolverLogger& logger, const std::string& pass_name) {
+  switch (status) {
+    case MipPresolveStatus::kReduced:
+      return std::nullopt;
+    case MipPresolveStatus::kInfeasible:
+      return InfeasibleResponse(
+          logger, absl::StrCat("Problem proven infeasible in ", pass_name));
+    case MipPresolveStatus::kInfeasibleOrUnbounded: {
+      if (params.log_search_progress()) {
+        // This is needed for our benchmark scripts.
+        sat::CpSolverResponse cp_response;
+        cp_response.set_status(sat::CpSolverStatus::UNKNOWN);
+        SOLVER_LOG(&logger, pass_name, ": problem infeasible or unbounded.");
+        LOG(INFO) << CpSolverResponseStats(cp_response);
+      }
+      MPSolutionResponse response;
+      response.set_status(MPSolverResponseStatus::MPSOLVER_UNKNOWN_STATUS);
+      response.set_status_str(absl::StrCat(
+          "Problem proven infeasible or unbounded in ", pass_name));
+      return response;
+    }
+  }
+  LOG(FATAL) << "Unexpected MipPresolveStatus: " << static_cast<int>(status);
 }
 
 MPSolutionResponse InvalidModelResponse(SolverLogger& logger,
@@ -480,7 +508,10 @@ MPSolutionResponse SatSolveProtoInternal(
 
   // NOTE(user): the LP presolvers API is a bit weird and keep a reference to
   // the given GlopParameters, so we need to make sure it outlive them.
-  const glop::GlopParameters glop_params;
+  glop::GlopParameters glop_params;
+  // The native `PresolveSingletons()` below replaces Glop's
+  // `SingletonPreprocessor`.
+  glop_params.set_use_singleton_preprocessor(false);
   std::vector<std::unique_ptr<glop::Preprocessor>> for_postsolve;
   int old_num_constraints = mp_model_wrapper->num_constraints();
   if (!params.enumerate_all_solutions() && params.mip_presolve_level() > 0) {
@@ -545,6 +576,24 @@ MPSolutionResponse SatSolveProtoInternal(
     }
   }
 
+  // The presolve may use up to 10% of the absolute gap limit in total for its
+  // objective rounding errors, shared by all steps through the accumulated
+  // `objective_max_rounding_error()`. The error actually used is reserved
+  // below.
+  const double presolve_objective_gap = 0.1 * params.absolute_gap_limit();
+  MipPostsolveChain postsolve_chain;
+  // Run exact presolve after `ApplyMipPresolveSteps()`, which rebuilds the
+  // model and so loses the per-constraint tolerance budgets and
+  // `objective_max_rounding_error()` charged by exact passes.
+  if (params.mip_presolve_level() > 0) {
+    if (std::optional<MPSolutionResponse> err = HandleMipPresolveStatus(
+            ExactPresolve(params, mp_model_wrapper.get(), &postsolve_chain,
+                          presolve_objective_gap, logger),
+            params, *logger, "ExactPresolve()");
+        err.has_value()) {
+      return *std::move(err);
+    }
+  }
   // Note that the Glop presolve can remove variables, so this must be computed
   // after it.
   const int old_num_variables = mp_model_wrapper->num_variables();
@@ -559,24 +608,17 @@ MPSolutionResponse SatSolveProtoInternal(
         *logger, "Problem proven infeasible in MakeBoundsInteger()");
   }
 
-  DuplicateColumnsPostsolve duplicate_columns_postsolve;
-  std::vector<VariableShiftPostsolve> shift_postsolvers;
-  const auto record_shift_postsolve = [&](VariableShiftPostsolve step) {
-    if (!step.empty()) shift_postsolvers.push_back(std::move(step));
-  };
-  // The presolve may use up to 10% of the absolute gap limit for its objective
-  // rounding errors. The error actually used is reserved below.
-  const double presolve_objective_gap = 0.1 * params.absolute_gap_limit();
   if (params.mip_presolve_level() > 0) {
-    if (!ExactPresolve(params, mp_model_wrapper.get(), logger)) {
-      return InfeasibleResponse(*logger,
-                                "Problem proven infeasible in ExactPresolve()");
+    if (std::optional<MPSolutionResponse> err = HandleMipPresolveStatus(
+            ExactPresolve(params, mp_model_wrapper.get(), &postsolve_chain,
+                          presolve_objective_gap, logger),
+            params, *logger, "ExactPresolve()");
+        err.has_value()) {
+      return *std::move(err);
     }
-    duplicate_columns_postsolve =
-        MergeExactDuplicateColumns(params, mp_model_wrapper.get(), logger);
-    record_shift_postsolve(ShiftVariableBounds(IntegerShifts(),
-                                               mp_model_wrapper.get(), logger,
-                                               presolve_objective_gap));
+    postsolve_chain.Add(ShiftVariableBounds(IntegerShifts(),
+                                            mp_model_wrapper.get(), logger,
+                                            presolve_objective_gap));
   }
 
   if (time_limit->LimitReached()) {
@@ -589,7 +631,7 @@ MPSolutionResponse SatSolveProtoInternal(
   RemoveNearZeroTerms(params, mp_model_wrapper.get(), logger);
 
   if (params.mip_presolve_level() > 0) {
-    record_shift_postsolve(ShiftToZeroAndMarkAsIntegerUnusedVariables(
+    postsolve_chain.Add(ShiftToZeroAndMarkAsIntegerUnusedVariables(
         params, presolve_objective_gap, mp_model_wrapper.get(), logger));
     // Note that it is valid to ignore constraint enforcement here and below:
     // for any fixed assignment of the external integer variables, inactive
@@ -612,27 +654,52 @@ MPSolutionResponse SatSolveProtoInternal(
                                 "Failed to convert model into CP-SAT model");
   }
 
-  // Redo a round of propagation after clamping.
+  // Redo a round of trivial-constraint presolve and bound propagation after
+  // clamping (without merging duplicate columns, which could un-clamp summed
+  // variable bounds).
   if (params.mip_presolve_level() > 0) {
-    record_shift_postsolve(ShiftToZeroAndMarkAsIntegerUnusedVariables(
+    postsolve_chain.Add(ShiftToZeroAndMarkAsIntegerUnusedVariables(
         params, presolve_objective_gap, mp_model_wrapper.get(), logger));
-    if (!ExactPresolve(params, mp_model_wrapper.get(), logger)) {
-      return InfeasibleResponse(
-          *logger,
-          "Problem proven infeasible in ExactPresolve() after clamping");
+    const bool allow_dual_reductions =
+        !params.keep_all_feasible_solutions_in_presolve();
+    if (std::optional<MPSolutionResponse> err = HandleMipPresolveStatus(
+            PresolveTrivialConstraints(mp_model_wrapper.get(), logger,
+                                       params.mip_tight_precision(),
+                                       allow_dual_reductions),
+            params, *logger, "PresolveTrivialConstraints() after clamping");
+        err.has_value()) {
+      return *std::move(err);
+    }
+    if (std::optional<MPSolutionResponse> err = HandleMipPresolveStatus(
+            ExactBoundPropagate(params, mp_model_wrapper.get(), logger), params,
+            *logger, "ExactBoundPropagate() after clamping");
+        err.has_value()) {
+      return *std::move(err);
+    }
+    if (std::optional<MPSolutionResponse> err = HandleMipPresolveStatus(
+            PresolveTrivialConstraints(mp_model_wrapper.get(), logger,
+                                       params.mip_tight_precision(),
+                                       allow_dual_reductions),
+            params, *logger, "PresolveTrivialConstraints() after clamping");
+        err.has_value()) {
+      return *std::move(err);
     }
   }
 
   // TODO(user): move into ExactPresolve().
   sat::ExtractEnforcementLiterals(params, mp_model_wrapper.get(), logger);
 
-  // The objective offset is always rounded down, so the CP-SAT best bound stays
-  // valid, but the objective of a postsolved solution can exceed the CP-SAT
-  // objective by up to `objective_max_rounding_error()`. We reserve this error
-  // in the absolute gap limit. Note that the objective scaling is +/-1 here.
-  params.set_absolute_gap_limit(std::max(
-      0.0, ExactSumLb(params.absolute_gap_limit(),
-                      -mp_model_wrapper->objective_max_rounding_error())));
+  // The objective offset is rounded down when materialized into CP-SAT, so the
+  // CP-SAT best bound stays valid, but the objective of a postsolved solution
+  // can exceed the CP-SAT objective by up to `objective_max_rounding_error()`
+  // plus the final offset quantization width. We reserve this error in the
+  // absolute gap limit. Note that the objective scaling is +/-1 here.
+  const auto [offset_lb, offset_ub] =
+      mp_model_wrapper->exact_objective_offset().TightBounds();
+  const double total_obj_err = ExactSumUb(
+      mp_model_wrapper->objective_max_rounding_error(), offset_ub - offset_lb);
+  params.set_absolute_gap_limit(
+      std::max(0.0, ExactSumLb(params.absolute_gap_limit(), -total_obj_err)));
 
   // From now on, the model is no longer modified: we convert it component by
   // component and record the per-variable transformations in `states`.
@@ -648,8 +715,8 @@ MPSolutionResponse SatSolveProtoInternal(
   }
   DCHECK_EQ(cp_model.variables().size(), num_variables);
 
-  // Record scaling and shifts introduced during conversion; earlier bound
-  // shifts are inverted in reverse order via `shift_postsolvers`.
+  // Record scaling and shifts introduced during conversion; earlier native
+  // presolve steps are inverted in reverse order via `postsolve_chain`.
   std::vector<double> var_scaling(num_variables);
   std::vector<double> conversion_shifts(num_variables, 0.0);
   for (int var = 0; var < num_variables; ++var) {
@@ -687,17 +754,18 @@ MPSolutionResponse SatSolveProtoInternal(
   auto post_solve = [&](const sat::CpSolverResponse& sat_response) {
     MPSolution mp_solution;
     mp_solution.set_objective_value(sat_response.objective_value());
-    // Postsolve the bound shift and scaling.
+    // Postsolve the bound shift and scaling. `mp_model_wrapper` was already
+    // freed above to reclaim memory, so we do not re-check presolved-space
+    // feasibility here; these postsolvers rely on the assumption that CP-SAT
+    // solutions map via `var_scaling` and `conversion_shifts` to valid
+    // presolved solutions within the per-constraint tolerance budgets.
     std::vector<double> primal_values(old_num_variables);
     for (int v = 0; v < old_num_variables; ++v) {
       primal_values[v] =
           static_cast<double>(sat_response.solution(v)) / var_scaling[v] +
           conversion_shifts[v];
     }
-    for (int i = shift_postsolvers.size(); --i >= 0;) {
-      shift_postsolvers[i].Postsolve(absl::MakeSpan(primal_values));
-    }
-    duplicate_columns_postsolve.Postsolve(absl::MakeSpan(primal_values));
+    postsolve_chain.Postsolve(absl::MakeSpan(primal_values));
     glop::SolveStatus solve_status = glop::OptimalSolveStatus();
     glop::ProblemSolution glop_solution((glop::RowIndex(old_num_constraints)),
                                         (glop::ColIndex(old_num_variables)));

@@ -110,7 +110,8 @@ struct CompletionTimeEvent {
   CompletionTimeEvent(int t, SchedulingConstraintHelper* x_helper,
                       SchedulingDemandHelper* demands_helper);
 
-  // The index of the task in the helper.
+  // Local index of the task (initialized from helper; remapped to
+  // 0..events.size()-1 by CtExhaustiveHelper::Init).
   int task_index;
 
   // Cache of the bounds of the interval.
@@ -236,11 +237,12 @@ std::vector<absl::Span<std::unique_ptr<E>>> SplitEventsInIndendentSets(
     std::vector<std::unique_ptr<E>>& events) {
   if (events.empty()) return {};
 
-  std::sort(events.begin(), events.end(),
-            [](const std::unique_ptr<E>& a, const std::unique_ptr<E>& b) {
-              return std::tie(a->start_min, a->end_max) <
-                     std::tie(b->start_min, b->end_max);
-            });
+  std::stable_sort(
+      events.begin(), events.end(),
+      [](const std::unique_ptr<E>& a, const std::unique_ptr<E>& b) {
+        return std::tie(a->start_min, a->end_max) <
+               std::tie(b->start_min, b->end_max);
+      });
   const int size = events.size();
   std::vector<absl::Span<std::unique_ptr<E>>> result;
   IntegerValue max_end_max = events[0]->end_max;

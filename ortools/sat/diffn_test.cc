@@ -13,6 +13,7 @@
 
 #include "ortools/sat/diffn.h"
 
+#include <string>
 #include <vector>
 
 #include "absl/log/check.h"

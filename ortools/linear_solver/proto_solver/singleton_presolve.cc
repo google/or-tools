@@ -19,12 +19,14 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <utility>
 #include <vector>
 
 #include "absl/base/nullability.h"
 #include "absl/log/check.h"
+#include "absl/strings/str_cat.h"
 #include "absl/types/span.h"
 #include "ortools/linear_solver/proto_solver/mip_presolve_status.h"
 #include "ortools/lp_data/lp_types.h"
@@ -53,6 +55,7 @@ struct SingletonPresolveStats {
   int64_t num_eliminated_cols = 0;
   int64_t num_substituted_cols = 0;
   int64_t num_tightened_equalities = 0;
+  int64_t num_feasibility_repairs = 0;
 };
 
 // Outcome of one singleton-row or singleton-column step.
@@ -242,17 +245,6 @@ bool IsColBoundUnclamped(const double a, const double col_bound,
   return diff >= 0.0;
 }
 
-// Sets `model`'s `objective_offset` while keeping unset default cleanliness on
-// `0.0`.
-void SetModelObjectiveOffset(sat::MPModelProtoWrapper* model,
-                             const double new_offset) {
-  if (new_offset == 0.0) {
-    model->clear_objective_offset();
-  } else {
-    model->set_objective_offset(new_offset);
-  }
-}
-
 // Fixes variable `col`'s bounds to `[value, value]` and clears its
 // `objective_coefficient` to `0.0`.
 void FixAndZeroCostVar(sat::MPModelProtoWrapper* model, const int col,
@@ -278,6 +270,157 @@ void UpdateRowBounds(sat::MPModelProtoWrapper* model, const int row,
   } else {
     cm->clear_upper_bound();
   }
+}
+
+// Updates constraint `row`'s tolerance budget, clearing it to default on `0.0`.
+void SetRowTolerance(sat::MPModelProtoWrapper* model, const int row,
+                     const double new_tolerance) {
+  DCHECK(std::isfinite(new_tolerance));
+  DCHECK_GE(new_tolerance, 0.0);
+  sat::EnforcedLinearConstraintProto* cm = model->mutable_constraints(row);
+  if (new_tolerance == 0.0) {
+    cm->clear_tolerance();
+  } else {
+    cm->set_tolerance(new_tolerance);
+  }
+}
+
+// Expands `row`'s finite bounds outward to cover `[needed_lo, needed_hi]`
+// within `ct.tolerance()`, deducting the exact shift in `TightSum` arithmetic.
+// Returns false without modifying `row` if the required expansion exceeds
+// `ct.tolerance()` or cannot be represented in finite doubles.
+bool ExpandRowBoundsWithinTolerance(sat::MPModelProtoWrapper* model,
+                                    const int row, const double needed_lo,
+                                    const double needed_hi) {
+  const sat::EnforcedLinearConstraintProto& ct = model->constraints(row);
+  const double row_lb = ct.lower_bound();
+  const double row_ub = ct.upper_bound();
+  const double row_tol = ct.tolerance();
+  if (row_tol == 0.0 || row_lb == kInfinity || row_ub == -kInfinity) {
+    return false;
+  }
+  const double new_lb =
+      std::isfinite(row_lb) ? std::min(row_lb, needed_lo) : row_lb;
+  const double new_ub =
+      std::isfinite(row_ub) ? std::max(row_ub, needed_hi) : row_ub;
+  if (new_lb > new_ub) return false;
+
+  const auto remaining_tol = [&](const double old_b, const double new_b,
+                                 const bool is_upper) -> double {
+    if (!std::isfinite(old_b)) return row_tol;
+    if (is_upper ? new_b <= old_b : new_b >= old_b) return row_tol;
+    if (!std::isfinite(new_b)) return -1.0;
+    TightSum rem;
+    rem.Add(row_tol)
+        .Add(is_upper ? old_b : new_b)
+        .Add(is_upper ? -new_b : -old_b);
+    return rem.TightLowerBound();
+  };
+  const double new_tol =
+      std::min(remaining_tol(row_lb, new_lb, /*is_upper=*/false),
+               remaining_tol(row_ub, new_ub, /*is_upper=*/true));
+  if (new_tol < 0.0) return false;
+  UpdateRowBounds(model, row, new_lb, new_ub);
+  SetRowTolerance(model, row, new_tol);
+  return true;
+}
+
+// Returns the exact non-negative violation of `row_lb <= coeff * x <= row_ub`
+// at finite `x`.
+TightSum ExactSingletonViolation(const double coeff, const double x,
+                                 const double row_lb, const double row_ub) {
+  TightSum viol;
+  if (std::isfinite(row_lb)) {
+    TightSum v_lo;
+    v_lo.Add(row_lb).AddProd(-coeff, x);
+    if (v_lo > 0.0) viol = std::move(v_lo);
+  }
+  if (std::isfinite(row_ub)) {
+    TightSum v_hi;
+    v_hi.AddProd(coeff, x).Add(-row_ub);
+    TightSum diff = v_hi;
+    diff.AddProd(viol, /*negate=*/true);
+    if (diff > 0.0) viol = std::move(v_hi);
+  }
+  return viol;
+}
+
+// Repairs a locally infeasible unenforced singleton row `row_lb <= coeff * x <=
+// row_ub` on `x in [eff_lb, eff_ub]` (integer-rounded if `is_integer`) by
+// consuming the minimum amount of `ct.tolerance()` needed to restore local
+// feasibility. Returns true if the row was repaired in `model`.
+bool TryRepairSingletonRow(sat::MPModelProtoWrapper* model, const int row,
+                           const double coeff, const double eff_lb,
+                           const double eff_ub, const bool is_integer) {
+  DCHECK_NE(coeff, 0.0);
+  if (eff_ub < eff_lb) return false;
+  const sat::EnforcedLinearConstraintProto& ct = model->constraints(row);
+  const double row_lb = ct.lower_bound();
+  const double row_ub = ct.upper_bound();
+  if (ct.tolerance() == 0.0 || row_lb == kInfinity || row_ub == -kInfinity) {
+    return false;
+  }
+
+  // Target interval `[target_lb, target_ub]` minimizing the exact violation
+  // `max(0, row_lb - y, y - row_ub)` over `y = coeff * x`.
+  double target_lb = row_lb;
+  double target_ub = row_ub;
+  if (row_lb > row_ub) {
+    const double mid = std::midpoint(row_ub, row_lb) + 0.0;
+    target_lb = mid;
+    target_ub = mid;
+  }
+
+  const double min_arg = coeff > 0.0 ? eff_lb : eff_ub;
+  const double max_arg = coeff > 0.0 ? eff_ub : eff_lb;
+  double x_lo = 0.0;
+  double x_hi = 0.0;
+  if (std::isfinite(target_lb) && std::isfinite(max_arg) &&
+      SideExcess(coeff, max_arg, target_lb, RowSide::kLower) < 0.0) {
+    x_lo = x_hi = max_arg;
+  } else if (std::isfinite(target_ub) && std::isfinite(min_arg) &&
+             SideExcess(coeff, min_arg, target_ub, RowSide::kUpper) < 0.0) {
+    x_lo = x_hi = min_arg;
+  } else if (!is_integer) {
+    // `[y_min, y_max]` intersects `[target_lb, target_ub]` for a continuous
+    // variable, so local infeasibility came solely from `row_lb > row_ub`.
+    DCHECK_GT(row_lb, row_ub);
+    return ExpandRowBoundsWithinTolerance(model, row, target_lb, target_ub);
+  } else {
+    // Check the at most two integers in `[eff_lb, eff_ub]` bracketing
+    // `[target_lb, target_ub] / coeff`.
+    DCHECK(std::isfinite(target_lb));
+    DCHECK(std::isfinite(target_ub));
+    const double x_lo_rhs = coeff > 0.0 ? target_lb : target_ub;
+    const double x_hi_rhs = coeff > 0.0 ? target_ub : target_lb;
+    double cand_lo =
+        std::clamp(std::floor(QuotientBounds(x_lo_rhs, coeff).first) + 0.0,
+                   eff_lb, eff_ub);
+    double cand_hi =
+        std::clamp(std::ceil(QuotientBounds(x_hi_rhs, coeff).second) + 0.0,
+                   eff_lb, eff_ub);
+    if (!std::isfinite(cand_lo) && !std::isfinite(cand_hi)) return false;
+    if (!std::isfinite(cand_lo)) cand_lo = cand_hi;
+    if (!std::isfinite(cand_hi)) cand_hi = cand_lo;
+    if (cand_lo == cand_hi) {
+      x_lo = x_hi = cand_lo;
+    } else {
+      TightSum diff = ExactSingletonViolation(coeff, cand_lo, row_lb, row_ub);
+      diff.AddProd(ExactSingletonViolation(coeff, cand_hi, row_lb, row_ub),
+                   /*negate=*/true);
+      if (diff < 0.0) {
+        x_lo = x_hi = cand_lo;
+      } else if (diff > 0.0) {
+        x_lo = x_hi = cand_hi;
+      } else {
+        x_lo = cand_lo;
+        x_hi = cand_hi;
+      }
+    }
+  }
+  return ExpandRowBoundsWithinTolerance(
+      model, row, ExactProdLb(coeff, coeff > 0.0 ? x_lo : x_hi),
+      ExactProdUb(coeff, coeff > 0.0 ? x_hi : x_lo));
 }
 
 // Returns true when no value of `x` in `[var_lb, var_ub]` satisfies
@@ -394,11 +537,15 @@ class SingletonPresolver {
  public:
   SingletonPresolver(sat::MPModelProtoWrapper* model,
                      SingletonColumnsPostsolve* postsolve,
-                     double max_objective_error, double constraint_tolerance)
+                     double max_objective_error,
+                     bool locally_consume_tolerance_to_avoid_infeasibility,
+                     bool allow_rational_postsolve)
       : model_(model),
         postsolve_(postsolve),
         max_objective_error_(max_objective_error),
-        constraint_tolerance_(constraint_tolerance),
+        locally_consume_tolerance_to_avoid_infeasibility_(
+            locally_consume_tolerance_to_avoid_infeasibility),
+        allow_rational_postsolve_(allow_rational_postsolve),
         num_vars_(model->num_variables()),
         num_rows_(model->num_constraints()),
         col_count_(num_vars_, 0),
@@ -474,7 +621,7 @@ class SingletonPresolver {
   // folding `b` into `objective_offset` or its row's bounds is not
   // representable in IEEE-754 double precision, still tightens the column's
   // bounds to `[b, b]` in place (which is exact with identity postsolve) so
-  // later passes such as `PresolveTrivialRows()` and
+  // later passes such as `PresolveTrivialConstraints()` and
   // `PresolveFixedVariables()` can exploit the fixed value.
   SingletonStepOutcome EliminateColAtWitness(int col, double b);
   // Substitutes singleton column `col` out of its row, returning true if the
@@ -538,7 +685,8 @@ class SingletonPresolver {
   sat::MPModelProtoWrapper* const model_;
   SingletonColumnsPostsolve* const postsolve_;
   const double max_objective_error_;
-  const double constraint_tolerance_;
+  const bool locally_consume_tolerance_to_avoid_infeasibility_;
+  const bool allow_rational_postsolve_;
   const int num_vars_;
   const int num_rows_;
   SingletonPresolveStats stats_;
@@ -779,17 +927,6 @@ SingletonStepOutcome SingletonPresolver::ProcessRow(const int row) {
   const int var = constraint.vars(pos);
   const double coeff = constraint.coeffs(pos);
 
-  const double original_constraint_lb = constraint.lower_bound();
-  const double original_constraint_ub = constraint.upper_bound();
-  const double relaxed_constraint_lb =
-      original_constraint_lb - constraint_tolerance_;
-  const double relaxed_constraint_ub =
-      original_constraint_ub + constraint_tolerance_;
-  if (relaxed_constraint_lb > relaxed_constraint_ub) {
-    return SingletonStepOutcome::kInfeasible;
-  }
-  const double row_tolerance = constraint.tolerance();
-
   const sat::MipVariableProto& variable = model_->variables(var);
   const bool is_integer = variable.is_integer();
   const double old_var_lb = variable.lower_bound();
@@ -797,34 +934,39 @@ SingletonStepOutcome SingletonPresolver::ProcessRow(const int row) {
   SingletonDomain var_domain{.lb = old_var_lb, .ub = old_var_ub};
   bool lower_redundant = false;
   bool upper_redundant = false;
-  const auto tighten_var_domain = [&](const double constraint_lb,
-                                      const double constraint_ub) {
+  const auto try_tighten = [&]() -> bool {
+    const sat::EnforcedLinearConstraintProto& ct = model_->constraints(row);
+    const double row_lb = ct.lower_bound();
+    const double row_ub = ct.upper_bound();
+    if (row_lb > row_ub) return false;
+    const double row_tol = ct.tolerance();
     var_domain = {.lb = old_var_lb, .ub = old_var_ub};
-    lower_redundant = var_domain.Tighten(coeff, constraint_lb, row_tolerance,
-                                         is_integer, RowSide::kLower);
-    upper_redundant = var_domain.Tighten(coeff, constraint_ub, row_tolerance,
+    lower_redundant =
+        var_domain.Tighten(coeff, row_lb, row_tol, is_integer, RowSide::kLower);
+    // Add `+ 0.0` to canonicalize `-0.0` to `+0.0`, matching the verified Rust
+    // port (`singleton.rs`).
+    upper_redundant = var_domain.Tighten(coeff, row_ub + 0.0, row_tol,
                                          is_integer, RowSide::kUpper);
-  };
-  // For continuous variables with a positive `constraint_tolerance_`, tighten
-  // against the original constraint bounds first so exact (e.g., integer)
-  // bounds are not shifted by `constraint_tolerance_`, which can prevent
-  // downstream integrality detection or perturb integer-valued objectives. Fall
-  // back to the relaxed bounds only when tightening against the original bounds
-  // crosses the variable domain.
-  if (!is_integer && constraint_tolerance_ > 0.0 &&
-      original_constraint_lb <= original_constraint_ub) {
-    tighten_var_domain(original_constraint_lb, original_constraint_ub);
-    if (var_domain.ub < var_domain.lb) {
-      tighten_var_domain(relaxed_constraint_lb, relaxed_constraint_ub);
+    if (var_domain.ub < var_domain.lb) return false;
+    if (!(lower_redundant && upper_redundant) &&
+        IsSingletonRowInfeasible(coeff, var_domain.lb, var_domain.ub, row_lb,
+                                 row_ub)) {
+      return false;
     }
-  } else {
-    tighten_var_domain(relaxed_constraint_lb, relaxed_constraint_ub);
-  }
-  if (var_domain.ub < var_domain.lb) return SingletonStepOutcome::kInfeasible;
-  if (!(lower_redundant && upper_redundant) &&
-      IsSingletonRowInfeasible(coeff, var_domain.lb, var_domain.ub,
-                               relaxed_constraint_lb, relaxed_constraint_ub)) {
-    return SingletonStepOutcome::kInfeasible;
+    return true;
+  };
+  if (!try_tighten()) {
+    const double eff_lb =
+        is_integer ? (std::ceil(old_var_lb) + 0.0) : old_var_lb;
+    const double eff_ub =
+        is_integer ? (std::floor(old_var_ub) + 0.0) : old_var_ub;
+    if (!locally_consume_tolerance_to_avoid_infeasibility_ ||
+        !TryRepairSingletonRow(model_, row, coeff, eff_lb, eff_ub,
+                               is_integer) ||
+        !try_tighten()) {
+      return SingletonStepOutcome::kInfeasible;
+    }
+    ++stats_.num_feasibility_repairs;
   }
 
   const bool bounds_changed =
@@ -857,14 +999,15 @@ SingletonStepOutcome SingletonPresolver::EliminateColAtWitness(const int col,
   DCHECK_LE(b, old_var_ub);
   const double cost = var_proto.objective_coefficient();
 
-  std::optional<double> new_offset = model_->objective_offset();
+  TightSum new_offset = model_->exact_objective_offset();
+  bool offset_finite = true;
   if (cost != 0.0 && b != 0.0) {
-    TightSum ts;
-    ts.AddProd(cost, b).Add(*new_offset);
-    new_offset = ts.ExactValue();
+    new_offset.AddProd(cost, b);
+    const auto [lb, ub] = new_offset.TightBounds();
+    offset_finite = std::isfinite(lb) && std::isfinite(ub);
   }
   const std::optional<double> new_lb =
-      new_offset ? ExactShiftedBound(row_lb, lb_free, a, b) : std::nullopt;
+      offset_finite ? ExactShiftedBound(row_lb, lb_free, a, b) : std::nullopt;
   const std::optional<double> new_ub =
       new_lb ? ExactShiftedBound(row_ub, ub_free, a, b) : std::nullopt;
   if (!new_ub.has_value()) {
@@ -874,18 +1017,19 @@ SingletonStepOutcome SingletonPresolver::EliminateColAtWitness(const int col,
     return SingletonStepOutcome::kContinue;
   }
   const int num_live_terms = row_live_[row];
-  // `ProcessCol()` already rejected `row_lb > row_ub` and, when
-  // `num_live_terms == 1` with zero `constraint_tolerance_`, any singleton row
-  // that is inner-infeasible on `[eff_lb, eff_ub]`. Shifting by exact `a * b`
-  // therefore preserves `new_lb <= new_ub`, and with zero tolerance every
-  // witness `b` chosen by `ProcessCol()` satisfies the finite side(s) of a
-  // 1-term row exactly.
+  // `ProcessCol()` already repaired or rejected `row_lb > row_ub` and any
+  // 1-term row that is inner-infeasible on `[eff_lb, eff_ub]`. Shifting by
+  // exact `a * b` therefore preserves `new_lb <= new_ub`, and every witness `b`
+  // chosen by `ProcessCol()` satisfies the finite side(s) of a 1-term row
+  // exactly.
   DCHECK_LE(*new_lb, *new_ub);
-  if (num_live_terms == 1 && constraint_tolerance_ == 0.0) {
+  if (num_live_terms == 1) {
     DCHECK_LE(*new_lb, 0.0);
     DCHECK_GE(*new_ub, 0.0);
   }
-  if (cost != 0.0) SetModelObjectiveOffset(model_, *new_offset);
+  if (cost != 0.0 && b != 0.0) {
+    model_->set_exact_objective_offset(std::move(new_offset));
+  }
   FixAndZeroCostVar(model_, col, b);
   DCHECK(!col_eliminated_[col]);
   col_eliminated_[col] = true;
@@ -925,14 +1069,23 @@ SingletonStepOutcome SingletonPresolver::ProcessCol(const int col) {
   DCHECK_EQ(constraint.vars(pos), col);
   const double a = constraint.coeffs(pos);
   DCHECK_NE(a, 0.0);
-  const double row_lb = constraint.lower_bound();
-  const double row_ub = constraint.upper_bound();
-  if (row_lb - constraint_tolerance_ > row_ub + constraint_tolerance_) {
-    return SingletonStepOutcome::kInfeasible;
+  double row_lb = constraint.lower_bound();
+  double row_ub = constraint.upper_bound();
+  if (row_lb > row_ub) {
+    if (!locally_consume_tolerance_to_avoid_infeasibility_ ||
+        !std::isfinite(row_lb) || !std::isfinite(row_ub)) {
+      return SingletonStepOutcome::kInfeasible;
+    }
+    const double mid = std::midpoint(row_ub, row_lb) + 0.0;
+    if (!ExpandRowBoundsWithinTolerance(model_, row, mid, mid)) {
+      return SingletonStepOutcome::kInfeasible;
+    }
+    ++stats_.num_feasibility_repairs;
+    row_lb = mid;
+    row_ub = mid;
   }
-  if (row_lb > row_ub) return SingletonStepOutcome::kContinue;
-  const bool lb_free = row_lb == -kInfinity;
-  const bool ub_free = row_ub == kInfinity;
+  bool lb_free = row_lb == -kInfinity;
+  bool ub_free = row_ub == kInfinity;
 
   const sat::MipVariableProto& var_proto = model_->variables(col);
   const bool is_int = var_proto.is_integer();
@@ -949,16 +1102,23 @@ SingletonStepOutcome SingletonPresolver::ProcessCol(const int col) {
   const double eff_ub = is_int ? (std::floor(old_ub) + 0.0) : old_ub;
   if (eff_ub < eff_lb) return SingletonStepOutcome::kInfeasible;
   if (row_live_[row] == 1 &&
-      IsSingletonRowInfeasible(a, eff_lb, eff_ub,
-                               row_lb - constraint_tolerance_,
-                               row_ub + constraint_tolerance_)) {
-    return SingletonStepOutcome::kInfeasible;
+      IsSingletonRowInfeasible(a, eff_lb, eff_ub, row_lb, row_ub)) {
+    if (!locally_consume_tolerance_to_avoid_infeasibility_ ||
+        !TryRepairSingletonRow(model_, row, a, eff_lb, eff_ub, is_int)) {
+      return SingletonStepOutcome::kInfeasible;
+    }
+    ++stats_.num_feasibility_repairs;
+    row_lb = model_->constraints(row).lower_bound();
+    row_ub = model_->constraints(row).upper_bound();
+    lb_free = row_lb == -kInfinity;
+    ub_free = row_ub == kInfinity;
   }
   if (WriteRoundedVarBounds(col, eff_lb, eff_ub, model_, &stats_)) {
     UpdateRowActivityTerm(row, a, old_lb, old_ub, eff_lb, eff_ub);
   }
 
   std::optional<double> b;
+  bool prefer_substitution = false;
   if (eff_lb == eff_ub) {
     b = eff_lb;
   } else if (cost != 0.0) {
@@ -968,10 +1128,14 @@ SingletonStepOutcome SingletonPresolver::ProcessCol(const int col) {
     const bool target_free = hits_upper ? ub_free : lb_free;
     if (!std::isfinite(var_limit)) {
       if (target_free) return SingletonStepOutcome::kInfeasibleOrUnbounded;
-      if (!is_int && row_lb < row_ub) {
+      const bool tightened = !is_int && row_lb < row_ub;
+      if (tightened) {
         // Tighten the inequality row into an equality at the blocking bound
         // (`row_ub` if `hits_upper`, else `row_lb`) before trying substitution,
         // so unbounded continuous columns can use the tightened equality bound.
+        // Revert if substitution fails: leaving an inequality tightened to an
+        // equality without eliminating the singleton can block downstream dual
+        // bound propagation (`ExactBoundPropagate()`) on the remaining terms.
         sat::EnforcedLinearConstraintProto* cm =
             model_->mutable_constraints(row);
         if (hits_upper) {
@@ -979,9 +1143,12 @@ SingletonStepOutcome SingletonPresolver::ProcessCol(const int col) {
         } else {
           cm->set_upper_bound(row_lb);
         }
-        ++stats_.num_tightened_equalities;
       }
-      TrySubstituteCol(col);
+      if (TrySubstituteCol(col)) {
+        if (tightened) ++stats_.num_tightened_equalities;
+      } else if (tightened) {
+        UpdateRowBounds(model_, row, row_lb, row_ub);
+      }
       return SingletonStepOutcome::kContinue;
     } else if (target_free) {
       b = var_limit;
@@ -989,13 +1156,22 @@ SingletonStepOutcome SingletonPresolver::ProcessCol(const int col) {
   } else if (lb_free && ub_free) {
     b = std::isfinite(eff_lb) ? eff_lb : (std::isfinite(eff_ub) ? eff_ub : 0.0);
   } else if (lb_free || ub_free) {
-    // Pick the bound that maximizes slack on the single finite row side.
-    const double candidate = (lb_free == (a > 0.0)) ? eff_lb : eff_ub;
-    if (std::isfinite(candidate)) b = candidate;
+    // Pick the bound that maximizes slack on the single finite row side. When
+    // that bound is strictly farther from zero than the opposite bound, try
+    // substitution first so Postsolve() restores a tighter value near zero, and
+    // fall back to fixing at `candidate` if substitution is rejected.
+    const bool slack_is_lb = lb_free == (a > 0.0);
+    const double candidate = slack_is_lb ? eff_lb : eff_ub;
+    const double other = slack_is_lb ? eff_ub : eff_lb;
+    if (std::isfinite(candidate)) {
+      b = candidate;
+      prefer_substitution = std::abs(candidate) > std::abs(other);
+    }
   }
-  if (!b.has_value()) {
-    TrySubstituteCol(col);
-    return SingletonStepOutcome::kContinue;
+  if (!b.has_value() || prefer_substitution) {
+    if (TrySubstituteCol(col) || !b.has_value()) {
+      return SingletonStepOutcome::kContinue;
+    }
   }
   return EliminateColAtWitness(col, *b);
 }
@@ -1089,43 +1265,56 @@ bool SingletonPresolver::TrySubstituteCol(const int col) {
     const bool slack_increases_col = target_upper != (a > 0.0);
     const double slack_col_bound = slack_increases_col ? col_ub : col_lb;
     const double other_col_bound = slack_increases_col ? col_lb : col_ub;
-    if (std::isinf(slack_col_bound) && std::isfinite(other_col_bound)) {
-      const std::optional<TightSum> rest_bound = GetRowActivity(row).RestBound(
-          /*is_max=*/target_upper, a,
-          (a > 0.0) == target_upper ? col_ub : col_lb);
-      if (rest_bound.has_value()) {
-        TightSum extreme_term = *rest_bound;
-        extreme_term.Negate().Add(target_upper ? row_ub : row_lb);
-        const double max_abs =
-            std::max(std::abs(other_col_bound),
-                     MaxAbsScaledTightSum(extreme_term, std::abs(a)));
-        if (max_abs <= (is_int ? kMaxExactInteger
-                               : 0.5 * std::numeric_limits<double>::max()) &&
-            ExactProdUb(std::abs(a), max_abs) <
-                std::numeric_limits<double>::max()) {
-          EliminateSubstitutedCol(col, /*tolerance=*/0.0, target_upper);
-          RemoveRow(row);
-          return true;
+    if (std::isinf(slack_col_bound) &&
+        (allow_rational_postsolve_ || std::isfinite(other_col_bound))) {
+      bool can_drop = allow_rational_postsolve_;
+      if (!can_drop) {
+        const std::optional<TightSum> rest_bound =
+            GetRowActivity(row).RestBound(
+                /*is_max=*/target_upper, a,
+                (a > 0.0) == target_upper ? col_ub : col_lb);
+        if (rest_bound.has_value()) {
+          TightSum extreme_term = *rest_bound;
+          extreme_term.Negate().Add(target_upper ? row_ub : row_lb);
+          const double max_abs =
+              std::max(std::abs(other_col_bound),
+                       MaxAbsScaledTightSum(extreme_term, std::abs(a)));
+          can_drop =
+              max_abs <= (is_int ? kMaxExactInteger
+                                 : 0.5 * std::numeric_limits<double>::max()) &&
+              ExactProdUb(std::abs(a), max_abs) <
+                  std::numeric_limits<double>::max();
         }
+      }
+      if (can_drop) {
+        EliminateSubstitutedCol(col, /*tolerance=*/0.0, target_upper);
+        RemoveRow(row);
+        return true;
       }
     }
   }
 
   // An integer column is only substituted when `HasIntegralRatios()` makes the
-  // relaxed row exact (see below), so it needs no tolerance.
-  if (is_int ? !HasIntegralRatios(row, pos) : tolerance <= 0.0) return false;
+  // relaxed row exact (see below), so it needs no tolerance. Continuous
+  // columns need a positive row tolerance for the 4-ulp double postsolve
+  // margin unless `allow_rational_postsolve_` is set.
+  if (is_int ? !HasIntegralRatios(row, pos)
+             : (!allow_rational_postsolve_ && tolerance <= 0.0)) {
+    return false;
+  }
 
   const bool improving_up = cost < 0.0;
   const bool target_upper =
       cost == 0.0 ? row_lb == -kInfinity : improving_up == (a > 0.0);
   const double target_rhs = target_upper ? row_ub : row_lb;
   if (!std::isfinite(target_rhs)) return false;
-  // Continuous costed substitutions always have `margin > 0` and so strictly
-  // increase the objective rounding error; integer ones can add 0 error even at
-  // `tolerance > 0` when the exact postsolve value always lies in `[col_lb,
-  // col_ub]` and cost transfer is exact.
+  // Continuous costed substitutions with double postsolve always have
+  // `margin > 0` and so strictly increase the objective rounding error;
+  // integer or rational-postsolve ones have `margin == 0` and can add 0 error
+  // when the exact postsolve value always lies in `[col_lb, col_ub]` and cost
+  // transfer is exact.
   if (cost != 0.0 &&
-      !(is_int
+      !((is_int || allow_rational_postsolve_)
             ? model_->objective_max_rounding_error() <= max_objective_error_
             : model_->objective_max_rounding_error() < max_objective_error_)) {
     return false;
@@ -1157,37 +1346,40 @@ bool SingletonPresolver::TrySubstituteCol(const int col) {
 
   // Bound `|col|` over the outer-feasible box to size the 4-ulp postsolve
   // margin of a continuous column, keep the values of an integer column exact,
-  // and guard against overflow in Postsolve(). Postsolve() always
-  // targets `target_rhs` (and for a costed column in an inequality row, the
-  // blocking check above keeps the column off its improving bound), so both
-  // sides use `target_rhs`.
-  const auto side_term_bound = [&](const bool is_upper, const double rhs,
-                                   const std::optional<TightSum>& rest) {
-    if (!std::isfinite(rhs) || !rest.has_value()) {
-      return is_upper ? kInfinity : -kInfinity;
-    }
-    TightSum term = *rest;
-    term.Negate().Add(rhs).Add(is_upper ? tolerance : -tolerance);
-    return is_upper ? term.TightUpperBound() : term.TightLowerBound();
-  };
-  const auto [implied_lb, implied_ub] = RelaxedDivInterval(
-      side_term_bound(/*is_upper=*/false, target_rhs, rest_max),
-      side_term_bound(/*is_upper=*/true, target_rhs, rest_min), a);
-  const double max_abs = std::max(std::abs(std::max(col_lb, implied_lb)),
-                                  std::abs(std::min(col_ub, implied_ub)));
-  if (!(max_abs < 0.5 * std::numeric_limits<double>::max()) ||
-      !(ExactProdUb(std::abs(a), max_abs) <
-        std::numeric_limits<double>::max())) {
-    return false;
-  }
-  // Postsolve() restores an integer column exactly, so it needs no margin.
+  // and guard against overflow in Postsolve(). Postsolve() always targets
+  // `target_rhs` (and for a costed column in an inequality row, the blocking
+  // check above keeps the column off its improving bound), so both sides use
+  // `target_rhs`. Skipped when `allow_rational_postsolve_` is set, since exact
+  // rational/integer postsolve has zero rounding error and never overflows.
   double margin = 0.0;
-  if (is_int) {
-    if (!(max_abs <= kMaxExactInteger)) return false;
-  } else {
-    const double ulp = FastStepUp(max_abs) - max_abs;
-    margin = ExactProdUb(std::abs(a), 4.0 * ulp);
-    if (!std::isfinite(margin)) return false;
+  if (!allow_rational_postsolve_) {
+    const auto side_term_bound = [&](const bool is_upper, const double rhs,
+                                     const std::optional<TightSum>& rest) {
+      if (!std::isfinite(rhs) || !rest.has_value()) {
+        return is_upper ? kInfinity : -kInfinity;
+      }
+      TightSum term = *rest;
+      term.Negate().Add(rhs).Add(is_upper ? tolerance : -tolerance);
+      return is_upper ? term.TightUpperBound() : term.TightLowerBound();
+    };
+    const auto [implied_lb, implied_ub] = RelaxedDivInterval(
+        side_term_bound(/*is_upper=*/false, target_rhs, rest_max),
+        side_term_bound(/*is_upper=*/true, target_rhs, rest_min), a);
+    const double max_abs = std::max(std::abs(std::max(col_lb, implied_lb)),
+                                    std::abs(std::min(col_ub, implied_ub)));
+    if (!(max_abs < 0.5 * std::numeric_limits<double>::max()) ||
+        !(ExactProdUb(std::abs(a), max_abs) <
+          std::numeric_limits<double>::max())) {
+      return false;
+    }
+    // Postsolve() restores an integer column exactly, so it needs no margin.
+    if (is_int) {
+      if (!(max_abs <= kMaxExactInteger)) return false;
+    } else {
+      const double ulp = FastStepUp(max_abs) - max_abs;
+      margin = ExactProdUb(std::abs(a), 4.0 * ulp);
+      if (!std::isfinite(margin)) return false;
+    }
   }
 
   // Relax both row sides outward and charge `margin` plus rounding error to the
@@ -1233,27 +1425,42 @@ bool SingletonPresolver::TrySubstituteCol(const int col) {
   // charging both the postsolve residual error and any cost-transfer rounding
   // error to `objective_max_rounding_error`.
   const bool row_deleted = (new_lb == -kInfinity && new_ub == kInfinity);
+  // When the exact root `r = (target_rhs - rest) / a` always lies in
+  // `[col_lb, col_ub]` for every assignment within variable bounds, `col` is
+  // implied free (so the relaxed row is redundant and will be removed by
+  // MaybeRemoveTrivialRow()), and Postsolve() never clamps `col` away from `r`
+  // (so the residual is at most `2 * margin`, or `0` for integer columns,
+  // instead of `tolerance + margin`).
+  const bool root_in_col_domain =
+      IsColBoundUnclamped(a, col_lb, /*need_ge=*/a < 0.0, target_rhs,
+                          a > 0.0 ? rest_max : rest_min) &&
+      IsColBoundUnclamped(a, col_ub, /*need_ge=*/a > 0.0, target_rhs,
+                          a > 0.0 ? rest_min : rest_max);
+  // Skip substituting a costed singleton column when its row is kept with >= 2
+  // remaining terms: unlike free or implied-free columns (which delete the row)
+  // or 2-term rows (which fold into a variable bound), this does not delete the
+  // constraint while splashing the column's cost onto all remaining variables
+  // and bloating CP-SAT's objective.
+  if (cost != 0.0 && !row_deleted && !root_in_col_domain &&
+      row_live_[row] >= 3) {
+    return false;
+  }
   const int num_terms = constraint.vars().size();
   std::vector<double> new_costs;
-  double new_offset = model_->objective_offset();
+  TightSum new_offset = model_->exact_objective_offset();
   double new_obj_err = model_->objective_max_rounding_error();
   if (cost != 0.0) {
     const double abs_a = std::abs(a);
     const double multiplier = cost / a;
     if (!std::isfinite(multiplier)) return false;
-    if (tolerance > 0.0) {
+    // For integer columns with `tolerance < |a|`, `HasIntegralRatios()` ensures
+    // `rest` is an exact integer multiple of `a` for every integer presolved
+    // solution, so the relaxed row holds with zero violation and the exact root
+    // `r = (target_rhs - rest) / a` always lies in `[col_lb, col_ub]` (with
+    // `margin == 0.0`), giving zero postsolve residual error.
+    if (tolerance > 0.0 && !(is_int && tolerance < abs_a)) {
       const double abs_mult_ub = ExactQuotientUb(std::abs(cost), abs_a);
       if (!std::isfinite(abs_mult_ub)) return false;
-      // When the exact root `r = (target_rhs - rest) / a` always lies in
-      // `[col_lb, col_ub]` for every assignment within variable bounds,
-      // Postsolve() never clamps `col` away from `r`, so the residual is at
-      // most `2 * margin` (0 for integer columns) instead of
-      // `tolerance + margin`.
-      const bool root_in_col_domain =
-          IsColBoundUnclamped(a, col_lb, /*need_ge=*/a < 0.0, target_rhs,
-                              a > 0.0 ? rest_max : rest_min) &&
-          IsColBoundUnclamped(a, col_ub, /*need_ge=*/a > 0.0, target_rhs,
-                              a > 0.0 ? rest_min : rest_max);
       const double residual_part = root_in_col_domain ? margin : tolerance;
       if (residual_part > 0.0 || margin > 0.0) {
         TightSum obj_err;
@@ -1295,21 +1502,30 @@ bool SingletonPresolver::TrySubstituteCol(const int col) {
         }
       }
     }
-    const std::optional<std::pair<double, TightSum>> shifted_offset =
-        ApproxShiftedCost(a, cost, multiplier, new_offset, target_rhs,
-                          /*add=*/true);
-    if (!shifted_offset.has_value()) return false;
-    new_offset = shifted_offset->first;
-    if (!(shifted_offset->second == 0.0)) {
-      const double offset_err =
-          MaxAbsScaledTightSum(shifted_offset->second, abs_a);
-      if (!std::isfinite(offset_err)) return false;
-      TightSum obj_err;
-      obj_err.Add(new_obj_err).Add(offset_err);
-      new_obj_err = obj_err.TightUpperBound();
-      if (!std::isfinite(new_obj_err) || new_obj_err > max_objective_error_) {
-        return false;
+    if (target_rhs != 0.0) {
+      if (TightSum().AddProd(a, multiplier).Add(-cost) == 0.0) {
+        new_offset.AddProd(multiplier, target_rhs);
+      } else {
+        const std::optional<std::pair<double, TightSum>> shifted_offset =
+            ApproxShiftedCost(a, cost, multiplier, /*base=*/0.0, target_rhs,
+                              /*add=*/true);
+        if (!shifted_offset.has_value()) return false;
+        new_offset.Add(shifted_offset->first);
+        if (!(shifted_offset->second == 0.0)) {
+          const double offset_err =
+              MaxAbsScaledTightSum(shifted_offset->second, abs_a);
+          if (!std::isfinite(offset_err)) return false;
+          TightSum obj_err;
+          obj_err.Add(new_obj_err).Add(offset_err);
+          new_obj_err = obj_err.TightUpperBound();
+          if (!std::isfinite(new_obj_err) ||
+              new_obj_err > max_objective_error_) {
+            return false;
+          }
+        }
       }
+      const auto [offset_lb, offset_ub] = new_offset.TightBounds();
+      if (!std::isfinite(offset_lb) || !std::isfinite(offset_ub)) return false;
     }
   }
 
@@ -1327,7 +1543,9 @@ bool SingletonPresolver::TrySubstituteCol(const int col) {
       ++idx;
     }
     CHECK_EQ(idx, new_costs.size());
-    SetModelObjectiveOffset(model_, new_offset);
+    if (target_rhs != 0.0) {
+      model_->set_exact_objective_offset(std::move(new_offset));
+    }
     if (new_obj_err != model_->objective_max_rounding_error()) {
       model_->set_objective_max_rounding_error(new_obj_err);
     }
@@ -1338,13 +1556,7 @@ bool SingletonPresolver::TrySubstituteCol(const int col) {
     return true;
   }
   UpdateRowBounds(model_, row, new_lb, new_ub);
-  sat::EnforcedLinearConstraintProto* mutable_ct =
-      model_->mutable_constraints(row);
-  if (new_tolerance == 0.0) {
-    mutable_ct->clear_tolerance();
-  } else {
-    mutable_ct->set_tolerance(new_tolerance);
-  }
+  SetRowTolerance(model_, row, new_tolerance);
   if (row_live_[row] == 1) {
     row_queue_.Push(row);
   } else {
@@ -1542,10 +1754,11 @@ void SingletonColumnsPostsolve::Postsolve(absl::Span<double> solution) const {
     TightSum target_term = rest;
     target_term.Negate().Add(s.target_upper ? s.row_ub : s.row_lb);
     if (s.tolerance == 0.0) {
-      // Zero-tolerance continuous substitutions come only from one-sided rows
-      // dropped for a slack-unbounded column. Compute the outward-rounded
+      // Zero-tolerance continuous substitutions come from one-sided rows
+      // dropped for a slack-unbounded column or from `allow_rational_postsolve`
+      // substitutions on zero-tolerance rows. Compute the outward-rounded
       // quotient on the feasible side directly so even subnormal `target_term`
-      // values satisfy the row exactly in one step.
+      // values satisfy a one-sided row exactly in one step.
       const double tb = s.target_upper ? target_term.TightLowerBound()
                                        : target_term.TightUpperBound();
       const auto [q_lb, q_ub] = QuotientBounds(tb, s.coeff);
@@ -1581,22 +1794,24 @@ void SingletonColumnsPostsolve::Postsolve(absl::Span<double> solution) const {
 MipPresolveStatus PresolveSingletons(
     sat::MPModelProtoWrapper* model, SolverLogger* logger,
     SingletonColumnsPostsolve* absl_nonnull postsolve,
-    const double max_objective_error, const double constraint_tolerance) {
+    const double max_objective_error,
+    const bool locally_consume_tolerance_to_avoid_infeasibility,
+    const bool allow_rational_postsolve) {
   CHECK(std::isfinite(model->objective_max_rounding_error()));
   CHECK_GE(model->objective_max_rounding_error(), 0.0);
   CHECK(std::isfinite(max_objective_error));
-  CHECK(std::isfinite(constraint_tolerance));
-  CHECK_GE(constraint_tolerance, 0.0);
   *postsolve = SingletonColumnsPostsolve(model->num_variables());
   SingletonPresolver presolver(model, postsolve, max_objective_error,
-                               constraint_tolerance);
+                               locally_consume_tolerance_to_avoid_infeasibility,
+                               allow_rational_postsolve);
   const MipPresolveStatus status = presolver.Run();
   if (status != MipPresolveStatus::kReduced) return status;
 
   const SingletonPresolveStats& stats = presolver.stats();
   if (logger != nullptr &&
       (stats.num_tightened_bounds > 0 || stats.num_removed_rows > 0 ||
-       stats.num_eliminated_cols > 0 || stats.num_tightened_equalities > 0)) {
+       stats.num_eliminated_cols > 0 || stats.num_tightened_equalities > 0 ||
+       stats.num_feasibility_repairs > 0)) {
     SOLVER_LOG(
         logger, "[SingletonPresolve] Tightened ",
         FormatCounter(stats.num_tightened_bounds), " bounds, eliminated ",
@@ -1604,7 +1819,12 @@ MipPresolveStatus PresolveSingletons(
         FormatCounter(stats.num_substituted_cols), " substituted), tightened ",
         FormatCounter(stats.num_tightened_equalities),
         " rows to equalities, and removed ",
-        FormatCounter(stats.num_removed_rows), " rows.");
+        FormatCounter(stats.num_removed_rows), " rows",
+        stats.num_feasibility_repairs > 0
+            ? absl::StrCat(" (", FormatCounter(stats.num_feasibility_repairs),
+                           " feasibility repairs)")
+            : "",
+        ".");
   }
   return MipPresolveStatus::kReduced;
 }

@@ -1021,20 +1021,17 @@ bool ModularComponentConverter::Convert() {
               return a.snap_within_tol > b.snap_within_tol;
             });
 
-  // Range of the pure power of two multipliers with bounds rounded outward,
-  // and whether they were limited by a cap: this is used for the best effort
-  // fallback below.
-  double pow2_min_s = 0.0;
-  double pow2_max_s = 0.0;
-  bool pow2_hit_cap = false;
+  // Ranges of outward-rounded candidates (`!snap_within_tol`) that hit the
+  // domain cap or overflowed before reaching `mip_wanted_precision`: used for
+  // the best-effort fallback below.
+  struct BestEffortRange {
+    double min_s;
+    double max_s;
+  };
+  std::vector<BestEffortRange> best_effort_ranges;
   for (const Candidate& c : candidates) {
-    const bool is_pow2 =
-        !has_col_scaling_ && c.q_odd == 1.0 && !c.snap_within_tol;
-    if (is_pow2) {
-      pow2_min_s = c.min_s;
-      pow2_max_s = c.max_s;
-      pow2_hit_cap = c.start_s > c.max_s;
-    }
+    bool hit_cap = !c.snap_within_tol && c.start_s > c.max_s;
+    double cap_s = c.max_s;
     for (double s = c.start_s; s <= c.max_s; s *= 2.0) {
       const ScalingOutcome outcome =
           TryConvert({.s = s,
@@ -1042,26 +1039,37 @@ bool ModularComponentConverter::Convert() {
                       .allow_imprecise = false});
       if (outcome == ScalingOutcome::kSuccess) return true;
       if (outcome == ScalingOutcome::kOverflow) {
-        if (is_pow2) {
-          pow2_max_s = s * 0.5;
-          pow2_hit_cap = true;
+        if (!c.snap_within_tol) {
+          cap_s = s * 0.5;
+          hit_cap = true;
         }
         break;
       }
       if (outcome != ScalingOutcome::kNeedMorePrecision) break;
-      if (is_pow2 && s * 2.0 > c.max_s) pow2_hit_cap = true;
+      if (!c.snap_within_tol && s * 2.0 > c.max_s) hit_cap = true;
+    }
+    if (hit_cap) {
+      best_effort_ranges.push_back({.min_s = c.min_s, .max_s = cap_s});
     }
   }
 
-  // Best effort: use the largest power of two that does not overflow, even if
-  // the bound rounding errors exceed `mip_wanted_precision`.
-  if (pow2_hit_cap && params_.mip_proper_relaxation()) {
-    const double min_best_effort_s = std::max(2.0, pow2_min_s);
-    for (double s = pow2_max_s; s >= min_best_effort_s; s *= 0.5) {
-      const ScalingOutcome outcome = TryConvert(
-          {.s = s, .snap_within_tol = false, .allow_imprecise = true});
-      if (outcome == ScalingOutcome::kSuccess) return true;
-      if (outcome != ScalingOutcome::kOverflow) break;
+  // Best effort: try the largest non-overflowing outward-rounded multiplier
+  // (preferring the finest grid across capped candidates), even if the bound
+  // rounding errors exceed `mip_wanted_precision`.
+  if (!best_effort_ranges.empty() && params_.mip_proper_relaxation()) {
+    std::sort(best_effort_ranges.begin(), best_effort_ranges.end(),
+              [](const BestEffortRange& a, const BestEffortRange& b) {
+                if (a.max_s != b.max_s) return a.max_s > b.max_s;
+                return a.min_s < b.min_s;
+              });
+    for (const BestEffortRange& range : best_effort_ranges) {
+      const double min_best_effort_s = std::max(2.0, range.min_s);
+      for (double s = range.max_s; s >= min_best_effort_s; s *= 0.5) {
+        const ScalingOutcome outcome = TryConvert(
+            {.s = s, .snap_within_tol = false, .allow_imprecise = true});
+        if (outcome == ScalingOutcome::kSuccess) return true;
+        if (outcome == ScalingOutcome::kFailure) break;
+      }
     }
   }
   return false;
