@@ -1718,8 +1718,10 @@ class CumulativeTimeTable : public Constraint {
   ~CumulativeTimeTable() override { gtl::STLDeleteElements(&by_start_min_); }
 
   void InitialPropagate() override {
-    BuildProfile();
+    start_min_update_.clear();
+    const int64_t max_usage = BuildProfile();
     PushTasks();
+    ApplyNewBounds(max_usage);
     // TODO(user): When a task has a fixed part, we could propagate
     // max_demand from its current location.
   }
@@ -1741,8 +1743,10 @@ class CumulativeTimeTable : public Constraint {
   std::string DebugString() const override { return "CumulativeTimeTable"; }
 
  private:
-  // Build the usage profile. Runs in O(n log n).
-  void BuildProfile() {
+  // Build the usage profile and return the peak compulsory usage.
+  // Fails immediately if the peak usage exceeds the maximum capacity.
+  // Runs in O(n log n).
+  int64_t BuildProfile() {
     // Build profile with non unique time
     profile_non_unique_time_.clear();
     for (const Task* const task : by_start_min_) {
@@ -1784,12 +1788,17 @@ class CumulativeTimeTable : public Constraint {
       }
     }
     DCHECK_EQ(0, usage);
-    capacity_->SetMin(max_usage);
+    if (max_usage > capacity_->Max()) {
+      solver()->Fail();
+    }
     // Add a sentinel.
     profile_unique_time_.emplace_back(kint64max, 0);
+    return max_usage;
   }
 
-  // Update the start min for all tasks. Runs in O(n^2) and Omega(n).
+  // Compute new start mins for all tasks without mutating variable domains so
+  // the profile stays consistent throughout the pass.
+  // Runs in O(n^2) and Omega(n).
   void PushTasks() {
     std::sort(by_start_min_.begin(), by_start_min_.end(),
               StartMinLessThan<Task>);
@@ -1818,11 +1827,11 @@ class CumulativeTimeTable : public Constraint {
     // Init
     const IntervalVar* const interval = task->interval;
     const int64_t demand_min = task->DemandMin();
-    if (demand_min == 0) {  // Demand can be null, nothing to propagate.
+    const int64_t duration = interval->DurationMin();
+    if (demand_min == 0 || duration == 0) {
       return;
     }
     const int64_t residual_capacity = CapSub(capacity_->Max(), demand_min);
-    const int64_t duration = task->interval->DurationMin();
     const ProfileDelta& first_prof_delta = profile_unique_time_[profile_index];
 
     int64_t new_start_min = interval->StartMin();
@@ -1873,7 +1882,17 @@ class CumulativeTimeTable : public Constraint {
       }
       usage += profile_unique_time_[profile_index].delta;
     }
-    task->interval->SetStartMin(new_start_min);
+    if (new_start_min > interval->StartMin()) {
+      start_min_update_.push_back(
+          std::make_pair(task->interval, new_start_min));
+    }
+  }
+
+  void ApplyNewBounds(int64_t max_usage) {
+    capacity_->SetMin(max_usage);
+    for (const std::pair<IntervalVar*, int64_t>& update : start_min_update_) {
+      update.first->SetStartMin(update.second);
+    }
   }
 
   typedef std::vector<ProfileDelta> Profile;
@@ -1881,6 +1900,7 @@ class CumulativeTimeTable : public Constraint {
   Profile profile_unique_time_;
   Profile profile_non_unique_time_;
   std::vector<Task*> by_start_min_;
+  std::vector<std::pair<IntervalVar*, int64_t>> start_min_update_;
   IntVar* const capacity_;
 };
 
