@@ -44,8 +44,8 @@
 [windows_dotnet_link]: ./../../../actions/workflows/amd64_windows_cmake_dotnet.yml
 
 Dockers:
-\[AlmaLinux, Alpine, Archlinux, Debian, Fedora, OpenSuse, RockyLinux, Ubuntu\]x
-\[C++, Python, Java, .Net\]: [![Status][docker_svg]][docker_link]
+\[Alma Linux, Alpine, Archlinux, Debian, Fedora, OpenSuse, Rocky Linux, Ubuntu\]
+x\[C++, Python, Java, .Net\]: [![Status][docker_svg]][docker_link]
 
 [docker_svg]: ./../../../actions/workflows/amd64_docker_cmake.yml/badge.svg?branch=main
 [docker_link]: ./../../../actions/workflows/amd64_docker_cmake.yml
