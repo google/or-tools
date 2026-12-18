@@ -27,6 +27,12 @@
 #else
 #define OR_ROUTING_DLL __declspec(dllimport)
 #endif  // defined(OR_ROUTING_EXPORT)
+
+#if defined(OR_MATH_OPT_EXPORT)
+#define OR_MATH_OPT_DLL __declspec(dllexport)
+#else
+#define OR_MATH_OPT_DLL __declspec(dllimport)
+#endif  // defined(OR_MATH_OPT_EXPORT)
 #endif  // defined(_MSC_VER) && defined(OR_BUILD_DLL)
 
 #ifndef OR_DLL
@@ -34,6 +40,9 @@
 #endif
 #ifndef OR_ROUTING_DLL
 #define OR_ROUTING_DLL
+#endif
+#ifndef OR_MATH_OPT_DLL
+#define OR_MATH_OPT_DLL
 #endif
 
 #endif  // ORTOOLS_BASE_BASE_EXPORT_H_
