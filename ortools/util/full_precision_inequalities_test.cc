@@ -3871,6 +3871,94 @@ TEST(OddSignificandTest, NormalAndSubnormalValues) {
             (uint64_t{1} << 53) - 1);
 }
 
+// Verify constexpr evaluation of TwoAdicValuation() on normal and subnormal
+// values.
+static_assert(TwoAdicValuation(1.0) == 0);
+static_assert(TwoAdicValuation(-1.5) == -1);
+static_assert(TwoAdicValuation(12.0) == 2);
+static_assert(TwoAdicValuation(std::numeric_limits<double>::denorm_min()) ==
+              -1074);
+static_assert(TwoAdicValuation(std::numeric_limits<double>::min()) == -1022);
+static_assert(TwoAdicValuation(std::numeric_limits<double>::max()) == 971);
+
+struct TwoAdicValuationTestCase {
+  double v;
+  int expected_valuation;
+};
+
+using TwoAdicValuationTest = testing::TestWithParam<TwoAdicValuationTestCase>;
+
+TEST_P(TwoAdicValuationTest, Pos) {
+  const auto param = GetParam();
+  EXPECT_EQ(TwoAdicValuation(param.v), param.expected_valuation);
+}
+
+TEST_P(TwoAdicValuationTest, Neg) {
+  const auto param = GetParam();
+  EXPECT_EQ(TwoAdicValuation(-param.v), param.expected_valuation);
+}
+
+TEST_P(TwoAdicValuationTest, MatchesOddSignificand) {
+  const auto param = GetParam();
+  EXPECT_EQ(std::ldexp(static_cast<double>(OddSignificand(param.v)),
+                       TwoAdicValuation(param.v)),
+            param.v);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, TwoAdicValuationTest,
+    testing::Values(
+        TwoAdicValuationTestCase{.v = std::numeric_limits<double>::denorm_min(),
+                                 .expected_valuation = -1074},
+        TwoAdicValuationTestCase{
+            .v = 2.0 * std::numeric_limits<double>::denorm_min(),
+            .expected_valuation = -1073},
+        TwoAdicValuationTestCase{
+            .v = 3.0 * std::numeric_limits<double>::denorm_min(),
+            .expected_valuation = -1074},
+        TwoAdicValuationTestCase{
+            .v = 6.0 * std::numeric_limits<double>::denorm_min(),
+            .expected_valuation = -1073},
+        TwoAdicValuationTestCase{.v = std::ldexp(1.0, -1023),
+                                 .expected_valuation = -1023},
+        TwoAdicValuationTestCase{
+            .v = std::nextafter(std::numeric_limits<double>::min(), 0.0),
+            .expected_valuation = -1074},
+        TwoAdicValuationTestCase{.v = std::numeric_limits<double>::min(),
+                                 .expected_valuation = -1022},
+        TwoAdicValuationTestCase{
+            .v = std::nextafter(std::numeric_limits<double>::min(), 1.0),
+            .expected_valuation = -1074},
+        TwoAdicValuationTestCase{.v = 0.375, .expected_valuation = -3},
+        TwoAdicValuationTestCase{.v = 0.5, .expected_valuation = -1},
+        TwoAdicValuationTestCase{.v = 0.75, .expected_valuation = -2},
+        TwoAdicValuationTestCase{.v = 0.9, .expected_valuation = -53},
+        TwoAdicValuationTestCase{.v = 1.0, .expected_valuation = 0},
+        TwoAdicValuationTestCase{.v = 1.5, .expected_valuation = -1},
+        TwoAdicValuationTestCase{.v = 2.0, .expected_valuation = 1},
+        TwoAdicValuationTestCase{.v = 3.0, .expected_valuation = 0},
+        TwoAdicValuationTestCase{.v = 12.0, .expected_valuation = 2},
+        TwoAdicValuationTestCase{.v = std::ldexp(15625.0, -6),
+                                 .expected_valuation = -6},
+        TwoAdicValuationTestCase{.v = std::ldexp(1.0, 52) - 0.5,
+                                 .expected_valuation = -1},
+        TwoAdicValuationTestCase{.v = std::ldexp(1.0, 52),
+                                 .expected_valuation = 52},
+        TwoAdicValuationTestCase{.v = std::ldexp(1.0, 52) + 1.0,
+                                 .expected_valuation = 0},
+        TwoAdicValuationTestCase{.v = std::ldexp(1.0, 1023),
+                                 .expected_valuation = 1023},
+        TwoAdicValuationTestCase{.v = std::numeric_limits<double>::max(),
+                                 .expected_valuation = 971}));
+
+TEST(TwoAdicValuationPowersOfTwoTest, AllExponents) {
+  for (int exp = -1074; exp <= 1023; ++exp) {
+    const double p = FastTwoExp(exp);
+    EXPECT_EQ(TwoAdicValuation(p), exp) << exp;
+    EXPECT_EQ(TwoAdicValuation(-p), exp) << exp;
+  }
+}
+
 TEST(HighestPowerOfTwoAtOrBelowTest, BasicTest) {
   EXPECT_EQ(HighestPowerOfTwoAtOrBelow(0.0), std::numeric_limits<int>::min());
   EXPECT_EQ(

@@ -59,8 +59,13 @@ constexpr double FastLdExp(double v, int exponent);
 // Returns true iff `v` is a finite positive exact power of two `2^e`.
 inline bool IsPowerOfTwo(double v);
 
+// Returns the largest integer `k` such that `v = q * 2^k` for some integer `q`.
+// Requires finite `v != 0`.
+constexpr int TwoAdicValuation(double v);
+
 // Returns the odd integer significand `q` in `[1, 2^53 - 1]` such that
-// `v = q * 2^k` for some integer `k`. Requires finite `v > 0`.
+// `v = q * 2^k` for some integer `k`. Requires finite `v > 0`. Note that `k` is
+// TwoAdicValuation(v).
 inline uint64_t OddSignificand(double v);
 
 // Returns the highest exponent `e` such that `2^e <= value` (`int::min()` for
@@ -555,6 +560,20 @@ inline uint64_t OddSignificand(const double v) {
   const uint64_t sig = (bits & ((uint64_t{1} << 52) - 1)) |
                        (biased_exp > 0 ? (uint64_t{1} << 52) : 0);
   return sig >> std::countr_zero(sig);
+}
+
+constexpr int TwoAdicValuation(const double v) {
+  static_assert(std::numeric_limits<double>::is_iec559);
+  static_assert(std::numeric_limits<double>::radix == 2);
+  static_assert(sizeof(double) == sizeof(uint64_t), "double must be 64 bits.");
+
+  const uint64_t bits = std::bit_cast<uint64_t>(v);
+  const int biased_exp = static_cast<int>((bits >> 52) & 0x7ff);
+  const uint64_t sig = (bits & ((uint64_t{1} << 52) - 1)) |
+                       (biased_exp > 0 ? (uint64_t{1} << 52) : 0);
+  DCHECK_LT(biased_exp, 2047);
+  DCHECK_NE(sig, 0);
+  return std::countr_zero(sig) + (biased_exp > 0 ? biased_exp : 1) - 1075;
 }
 
 inline int HighestPowerOfTwoAtOrBelow(const double value) {
