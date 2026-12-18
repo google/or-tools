@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "absl/flags/declare.h"
@@ -459,192 +460,250 @@ TEST(CPSATSearchTest, SolveVRPWithUnperformedModel) {
 
 TEST(CPSATSearchTest, SolveAlternativesVRPModelWithForcedActive) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
-    RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
-    parameters.set_use_generalized_cp_sat(BOOL_TRUE);
-    parameters.set_use_cp(use_cp);
-    parameters.set_log_search(true);
-    IndexManager manager(5, 2, NodeIndex(0));
-    Model model(manager);
-    const int vehicle_cost = model.RegisterTransitCallback(
-        [](int /*from*/, int /*to*/) { return 10; });
-    model.SetArcCostEvaluatorOfAllVehicles(vehicle_cost);
-    model.SetFixedCostOfAllVehicles(0);
-    model.AddDisjunction({1, 2, 3}, /*penalty=*/50);
-    model.ActiveVar(3)->SetValues({1});
-    model.AddDisjunction({4}, 5);
-    std::vector<const Assignment*> solutions;
-    const Assignment* const assignment =
-        model.SolveWithParameters(parameters, &solutions);
-    EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
-    // CP-SAT and CP find the same solution so we only collect one solution.
-    EXPECT_EQ(1, solutions.size());
-    // 4 -> 4 (unperformed)
-    // 0 -> 3 -> 5 (2 arcs)
-    EXPECT_EQ(5 + 2 * 10, assignment->ObjectiveValue());
-    EXPECT_EQ(assignment->Value(model.NextVar(4)), 4);
-    EXPECT_EQ(assignment->Value(model.ActiveVar(3)), 1);
-    EXPECT_EQ(assignment->Value(model.ActiveVar(5)), 1);
+    for (bool use_generalized_cp_sat : {false, true}) {
+      SCOPED_TRACE(DUMP_VARS(use_cp, use_generalized_cp_sat));
+      RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+      if (use_generalized_cp_sat) {
+        parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+      } else {
+        parameters.set_use_cp_sat(BOOL_TRUE);
+      }
+      parameters.set_use_cp(use_cp);
+      parameters.set_log_search(true);
+      IndexManager manager(5, 2, NodeIndex(0));
+      Model model(manager);
+      const int vehicle_cost = model.RegisterTransitCallback(
+          [](int /*from*/, int /*to*/) { return 10; });
+      model.SetArcCostEvaluatorOfAllVehicles(vehicle_cost);
+      model.SetFixedCostOfAllVehicles(0);
+      model.AddDisjunction({1, 2, 3}, /*penalty=*/50);
+      model.ActiveVar(3)->SetValues({1});
+      model.AddDisjunction({4}, 5);
+      std::vector<const Assignment*> solutions;
+      const Assignment* const assignment =
+          model.SolveWithParameters(parameters, &solutions);
+      ASSERT_NE(assignment, nullptr);
+      EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+      // CP-SAT and CP find the same solution so we only collect one solution.
+      EXPECT_EQ(1, solutions.size());
+      // 4 -> 4 (unperformed)
+      // 0 -> 3 -> 5 (2 arcs)
+      EXPECT_EQ(5 + 2 * 10, assignment->ObjectiveValue());
+      EXPECT_EQ(assignment->Value(model.NextVar(4)), 4);
+      EXPECT_EQ(assignment->Value(model.ActiveVar(3)), 1);
+      EXPECT_EQ(assignment->Value(model.ActiveVar(5)), 1);
+    }
   }
 }
 
 TEST(CPSATSearchTest, SolveAlternativesVRPModelWithDoubleDisjunctions) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
-    RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
-    parameters.set_use_generalized_cp_sat(BOOL_TRUE);
-    parameters.set_use_cp(use_cp);
-    parameters.set_log_search(true);
-    IndexManager manager(5, 2, NodeIndex(0));
-    Model model(manager);
+    for (bool use_generalized_cp_sat : {false, true}) {
+      SCOPED_TRACE(DUMP_VARS(use_cp, use_generalized_cp_sat));
+      RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+      if (use_generalized_cp_sat) {
+        parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+      } else {
+        parameters.set_use_cp_sat(BOOL_TRUE);
+      }
+      parameters.set_use_cp(use_cp);
+      parameters.set_log_search(true);
+      IndexManager manager(5, 2, NodeIndex(0));
+      Model model(manager);
 #ifdef USE_UNARY
-    const int vehicle_cost = model.RegisterUnaryTransitCallback(
-        absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
+      const int vehicle_cost = model.RegisterUnaryTransitCallback(
+          absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
 #else   // USE_UNARY
-    const int vehicle_cost = model.RegisterTransitCallback(
-        absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
+      const int vehicle_cost = model.RegisterTransitCallback(
+          absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
 #endif  // USE_UNARY
-    model.SetArcCostEvaluatorOfAllVehicles(vehicle_cost);
-    model.SetFixedCostOfAllVehicles(0);
-    model.AddDisjunction({1, 2, 3, 4}, /*penalty=*/0, /*max_cardinality=*/3);
-    model.AddDisjunction({1}, 100);
-    model.AddDisjunction({2}, -1);
-    model.AddDisjunction({3}, kint64max);
-    model.ActiveVar(4)->SetValues({1});
-    std::vector<const Assignment*> solutions;
-    const Assignment* const assignment =
-        model.SolveWithParameters(parameters, &solutions);
-    ASSERT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
-    // CP-SAT and CP find the same solution so we only collect one solution.
-    EXPECT_EQ(1, solutions.size());
-    // 1 -> 1 (unperformed)
-    // 0 -> 2 -> 3 -> 4 -> 5
-    EXPECT_EQ(100 + 2 + 3 + 4, assignment->ObjectiveValue());
+      model.SetArcCostEvaluatorOfAllVehicles(vehicle_cost);
+      model.SetFixedCostOfAllVehicles(0);
+      model.AddDisjunction({1, 2, 3, 4}, /*penalty=*/0, /*max_cardinality=*/3);
+      model.AddDisjunction({1}, 100);
+      model.AddDisjunction({2}, -1);
+      model.AddDisjunction({3}, kint64max);
+      model.ActiveVar(4)->SetValues({1});
+      std::vector<const Assignment*> solutions;
+      const Assignment* const assignment =
+          model.SolveWithParameters(parameters, &solutions);
+      ASSERT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+      // CP-SAT and CP find the same solution so we only collect one solution.
+      EXPECT_EQ(1, solutions.size());
+      // 1 -> 1 (unperformed)
+      // 0 -> 2 -> 3 -> 4 -> 5
+      EXPECT_EQ(100 + 2 + 3 + 4, assignment->ObjectiveValue());
+    }
   }
 }
 
 TEST(CPSATSearchTest, SolveAlternativesVRPModelWithSoftMaxDisjunction) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
-    RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
-    parameters.set_use_generalized_cp_sat(BOOL_TRUE);
-    parameters.set_use_cp(use_cp);
-    parameters.set_log_search(true);
-    IndexManager manager(5, 2, NodeIndex(0));
-    Model model(manager);
+    for (bool use_generalized_cp_sat : {false, true}) {
+      for (Model::PenaltyCostBehavior penalty_behavior :
+           {Model::PenaltyCostBehavior::PENALIZE_ONCE,
+            Model::PenaltyCostBehavior::PENALIZE_PER_INACTIVE}) {
+        SCOPED_TRACE(
+            DUMP_VARS(use_cp, use_generalized_cp_sat, penalty_behavior));
+        RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+        if (use_generalized_cp_sat) {
+          parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+        } else {
+          parameters.set_use_cp_sat(BOOL_TRUE);
+        }
+        parameters.set_use_cp(use_cp);
+        parameters.set_log_search(true);
+        IndexManager manager(6, 2, NodeIndex(0));
+        Model model(manager);
 #ifdef USE_UNARY
-    const int vehicle_cost = model.RegisterUnaryTransitCallback(
-        absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
+        const int vehicle_cost = model.RegisterUnaryTransitCallback(
+            absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
 #else   // USE_UNARY
-    const int vehicle_cost = model.RegisterTransitCallback(
-        absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
+        const int vehicle_cost = model.RegisterTransitCallback(
+            absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
 #endif  // USE_UNARY
-    model.SetArcCostEvaluatorOfAllVehicles(vehicle_cost);
-    model.SetFixedCostOfAllVehicles(0);
-    // Create soft max disjunction: soft max cardinality = 1, penalizing once
-    // with penalty 10.
-    const DisjunctionIndex disj_index = model.MakeDisjunction(
-        {manager.NodeToIndex(NodeIndex(1)), manager.NodeToIndex(NodeIndex(2)),
-         manager.NodeToIndex(NodeIndex(3))});
-    model.SetDisjunctionHardMaximum(disj_index, 3);
-    model.SetDisjunctionSoftMaximum(disj_index, /*soft_max_cardinality=*/1,
-                                    /*penalty=*/10,
-                                    Model::PenaltyCostBehavior::PENALIZE_ONCE);
+        model.SetArcCostEvaluatorOfAllVehicles(vehicle_cost);
+        model.SetFixedCostOfAllVehicles(0);
+        // Create soft max disjunction on {1, 2, 3, 4} with soft_max = 1 and
+        // penalty = 10.
+        const DisjunctionIndex disj_index =
+            model.MakeDisjunction({manager.NodeToIndex(NodeIndex(1)),
+                                   manager.NodeToIndex(NodeIndex(2)),
+                                   manager.NodeToIndex(NodeIndex(3)),
+                                   manager.NodeToIndex(NodeIndex(4))});
+        model.SetDisjunctionHardMaximum(disj_index, 4);
+        model.SetDisjunctionSoftMaximum(disj_index, /*soft_max_cardinality=*/1,
+                                        /*penalty=*/10, penalty_behavior);
 
-    // Force nodes 1 and 2 to be active. This will violate the soft max
-    // cardinality of 1.
-    model.ActiveVar(1)->SetValues({1});
-    model.ActiveVar(2)->SetValues({1});
+        // Force nodes 1, 2, and 3 active: violates soft_max (1) by 2.
+        model.ActiveVar(1)->SetValues({1});
+        model.ActiveVar(2)->SetValues({1});
+        model.ActiveVar(3)->SetValues({1});
 
-    model.AddDisjunction({manager.NodeToIndex(NodeIndex(4))}, 0);
+        model.AddDisjunction({manager.NodeToIndex(NodeIndex(5))}, 0);
 
-    std::vector<const Assignment*> solutions;
-    const Assignment* const assignment =
-        model.SolveWithParameters(parameters, &solutions);
-    ASSERT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
-    // CP-SAT and CP find the same solution so we only collect one solution.
-    EXPECT_EQ(1, solutions.size());
-    // 0 -> 1 -> 2 -> 5 (0 is node 0, 1 is node 1, 2 is node 2, 5 is end node 0)
-    // 3 and 4 are unperformed
-    // Transit cost: 0 (from 0) + 1 (from 1) + 2 (from 2) = 3
-    // Objective is transit cost + soft max penalty (10) = 13
-    EXPECT_EQ(10 + 1 + 2, assignment->ObjectiveValue());
+        std::vector<const Assignment*> solutions;
+        const Assignment* const assignment =
+            model.SolveWithParameters(parameters, &solutions);
+        ASSERT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+        // CP-SAT and CP find the same solution so we only collect one solution.
+        EXPECT_EQ(1, solutions.size());
+        // 0 -> 1 -> 2 -> 3 -> end (nodes 4 and 5 unperformed).
+        // Transit cost: 0 + 1 + 2 + 3 = 6.
+        // Soft max penalty: 10 (PENALIZE_ONCE) or 20 (PENALIZE_PER_INACTIVE).
+        const int64_t expected_penalty =
+            penalty_behavior == Model::PenaltyCostBehavior::PENALIZE_ONCE ? 10
+                                                                          : 20;
+        EXPECT_EQ(expected_penalty + 1 + 2 + 3, assignment->ObjectiveValue());
+      }
+    }
   }
 }
 
 TEST(CPSATSearchTest, SolveAlternativesVRPModelWithSoftMinDisjunction) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
-    RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
-    parameters.set_use_generalized_cp_sat(BOOL_TRUE);
-    parameters.set_use_cp(use_cp);
-    parameters.set_log_search(true);
-    IndexManager manager(5, 2, NodeIndex(0));
-    Model model(manager);
+    for (bool use_generalized_cp_sat : {false, true}) {
+      for (Model::PenaltyCostBehavior penalty_behavior :
+           {Model::PenaltyCostBehavior::PENALIZE_ONCE,
+            Model::PenaltyCostBehavior::PENALIZE_PER_INACTIVE}) {
+        for (int64_t penalty : {10, 1}) {
+          SCOPED_TRACE(DUMP_VARS(use_cp, use_generalized_cp_sat,
+                                 penalty_behavior, penalty));
+          RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+          if (use_generalized_cp_sat) {
+            parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+          } else {
+            parameters.set_use_cp_sat(BOOL_TRUE);
+          }
+          parameters.set_use_cp(use_cp);
+          parameters.set_log_search(true);
+          IndexManager manager(5, 2, NodeIndex(0));
+          Model model(manager);
 #ifdef USE_UNARY
-    const int vehicle_cost = model.RegisterUnaryTransitCallback(
-        absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
+          const int vehicle_cost = model.RegisterUnaryTransitCallback(
+              absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
 #else   // USE_UNARY
-    const int vehicle_cost = model.RegisterTransitCallback(
-        absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
+          const int vehicle_cost = model.RegisterTransitCallback(
+              absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
 #endif  // USE_UNARY
-    model.SetArcCostEvaluatorOfAllVehicles(vehicle_cost);
-    model.SetFixedCostOfAllVehicles(0);
+          model.SetArcCostEvaluatorOfAllVehicles(vehicle_cost);
+          model.SetFixedCostOfAllVehicles(0);
 
-    const DisjunctionIndex disj_index = model.MakeDisjunction(
-        {manager.NodeToIndex(NodeIndex(1)), manager.NodeToIndex(NodeIndex(2)),
-         manager.NodeToIndex(NodeIndex(3))});
-    model.SetDisjunctionHardMaximum(disj_index, 3);
-    model.SetDisjunctionSoftMinimum(
-        disj_index, /*soft_min_cardinality=*/2, /*penalty=*/10,
-        Model::PenaltyCostBehavior::PENALIZE_PER_INACTIVE);
+          const DisjunctionIndex disj_index =
+              model.MakeDisjunction({manager.NodeToIndex(NodeIndex(1)),
+                                     manager.NodeToIndex(NodeIndex(2)),
+                                     manager.NodeToIndex(NodeIndex(3))});
+          model.SetDisjunctionHardMaximum(disj_index, 3);
+          model.SetDisjunctionSoftMinimum(disj_index,
+                                          /*soft_min_cardinality=*/2, penalty,
+                                          penalty_behavior);
 
-    // Node 4 is optional but has high penalty so it should be visited.
-    model.AddDisjunction({manager.NodeToIndex(NodeIndex(4))}, 100);
+          // Node 4 is optional but has high penalty so it should be visited.
+          model.AddDisjunction({manager.NodeToIndex(NodeIndex(4))}, 100);
 
-    std::vector<const Assignment*> solutions;
-    const Assignment* const assignment =
-        model.SolveWithParameters(parameters, &solutions);
-    ASSERT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
-    // CP-SAT should choose to visit 2 nodes from {1, 2, 3} to satisfy the soft
-    // min constraint and avoid the penalty of 10 per unvisited node (cost 20).
-    // The nodes 1 and 2 have smaller traverse costs (1 and 2), while 3 has
-    // cost 3. So it visits 1 and 2. It also visits 4 (cost 4). Let's trace the
-    // optimal path: 0 -> 1 -> 2 -> 4 -> end. Cost: 0 + 1 + 2 + 4 = 7. No soft
-    // min penalty since we visited 2 nodes.
-    EXPECT_EQ(7, assignment->ObjectiveValue());
+          std::vector<const Assignment*> solutions;
+          const Assignment* const assignment =
+              model.SolveWithParameters(parameters, &solutions);
+          ASSERT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+          // Node 4 is always visited (cost 4). For {1, 2, 3} with soft_min = 2:
+          // - penalty == 10: visit 1 and 2 (cost 1 + 2 = 3, violation 0) -> 7.
+          // - penalty == 1, PENALIZE_ONCE: skip all (violation 2, penalty 1)
+          //   -> 5.
+          // - penalty == 1, PENALIZE_PER_INACTIVE: skip all or visit 1
+          //   (cost 2) -> 6.
+          const int64_t expected_cost =
+              penalty == 10 ? 7
+                            : (penalty_behavior ==
+                                       Model::PenaltyCostBehavior::PENALIZE_ONCE
+                                   ? 5
+                                   : 6);
+          EXPECT_EQ(expected_cost, assignment->ObjectiveValue());
+        }
+      }
+    }
   }
 }
 
 TEST(CPSATSearchTest, SolveCapacitatedAlternativesVRPModelWithForcedActive) {
   for (OptionalBoolean use_cp : {BOOL_FALSE, BOOL_TRUE}) {
-    RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
-    parameters.set_use_generalized_cp_sat(BOOL_TRUE);
-    parameters.set_use_cp(use_cp);
-    parameters.set_log_search(true);
-    IndexManager manager(6, 2, NodeIndex(0));
-    Model model(manager);
+    for (bool use_generalized_cp_sat : {false, true}) {
+      SCOPED_TRACE(DUMP_VARS(use_cp, use_generalized_cp_sat));
+      RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+      if (use_generalized_cp_sat) {
+        parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+      } else {
+        parameters.set_use_cp_sat(BOOL_TRUE);
+      }
+      parameters.set_use_cp(use_cp);
+      parameters.set_log_search(true);
+      IndexManager manager(6, 2, NodeIndex(0));
+      Model model(manager);
 #ifdef USE_UNARY
-    const int vehicle_cost = model.RegisterUnaryTransitCallback(
-        absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
+      const int vehicle_cost = model.RegisterUnaryTransitCallback(
+          absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
 #else   // USE_UNARY
-    const int vehicle_cost = model.RegisterTransitCallback(
-        absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
+      const int vehicle_cost = model.RegisterTransitCallback(
+          absl::bind_front(ReturnFirstNodeValueFromVariableIndex, manager));
 #endif  // USE_UNARY
-    model.SetArcCostEvaluatorOfAllVehicles(vehicle_cost);
-    model.SetFixedCostOfAllVehicles(100);
-    model.AddConstantDimension(/*value = */ 1, /*capacity = */ 3,
-                               /*fix_start_cumul_to_zero=*/true, "dim");
-    model.AddDisjunction({1, 2, 3}, /*penalty=*/1000, /*max_cardinality=*/2);
-    model.AddDisjunction({2}, -1);
-    model.AddDisjunction({3}, kint64max);
-    model.AddDisjunction({4, 5}, 1000);
-    model.ActiveVar(5)->SetValues({1});
-    std::vector<const Assignment*> solutions;
-    const Assignment* const assignment =
-        model.SolveWithParameters(parameters, &solutions);
-    ASSERT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
-    // CP-SAT and CP find the same solution so we only collect one solution.
-    EXPECT_EQ(1, solutions.size());
-    // vehicle #1: 0 -> 2 -> 3 -> 7
-    // vehicle #2: 0 -> 5 -> 8
-    EXPECT_EQ(200 + 2 + 3 + 5, assignment->ObjectiveValue());
+      model.SetArcCostEvaluatorOfAllVehicles(vehicle_cost);
+      model.SetFixedCostOfAllVehicles(100);
+      model.AddConstantDimension(/*value = */ 1, /*capacity = */ 3,
+                                 /*fix_start_cumul_to_zero=*/true, "dim");
+      model.AddDisjunction({1, 2, 3}, /*penalty=*/1000, /*max_cardinality=*/2);
+      model.AddDisjunction({2}, -1);
+      model.AddDisjunction({3}, kint64max);
+      model.AddDisjunction({4, 5}, 1000);
+      model.ActiveVar(5)->SetValues({1});
+      std::vector<const Assignment*> solutions;
+      const Assignment* const assignment =
+          model.SolveWithParameters(parameters, &solutions);
+      ASSERT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+      // CP-SAT and CP find the same solution so we only collect one solution.
+      EXPECT_EQ(1, solutions.size());
+      // vehicle #1: 0 -> 2 -> 3 -> 7
+      // vehicle #2: 0 -> 5 -> 8
+      EXPECT_EQ(200 + 2 + 3 + 5, assignment->ObjectiveValue());
+    }
   }
 }
 
@@ -844,11 +903,7 @@ TEST(CPSATSearchTest, SolveTSPModelWithSatImprovement) {
     std::vector<const Assignment*> solutions;
     model.SolveFromAssignmentWithParameters(&initial_assignment, parameters,
                                             &solutions);
-    if (use_generalized_cp_sat) {
-      EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
-    } else {
-      EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_SUCCESS);
-    }
+    EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
     // CP-SAT and CP find different solutions.
     EXPECT_EQ(2, solutions.size());
     // First solution comes from the forced CP solution.
@@ -1945,5 +2000,454 @@ TEST(RoutingSearchTest, InfeasibleModelWithTimeLimitReportsRoutingFail) {
   EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_FAIL);
 }
 
+TEST(CPSATSearchTest, SolveSingleVehicleOptionalVisitPrefersEmptyRoute) {
+  for (bool use_generalized_cp_sat : {false, true}) {
+    SCOPED_TRACE(DUMP_VARS(use_generalized_cp_sat));
+    RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+    parameters.set_use_cp(BOOL_FALSE);
+    if (use_generalized_cp_sat) {
+      parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+    } else {
+      parameters.set_use_cp_sat(BOOL_TRUE);
+    }
+    IndexManager manager(/*num_nodes=*/2, /*num_vehicles=*/1, NodeIndex(0));
+    Model model(manager);
+    const int cost_callback =
+        model.RegisterTransitCallback([](int64_t, int64_t) { return 0; });
+    model.SetArcCostEvaluatorOfAllVehicles(cost_callback);
+    model.SetFixedCostOfAllVehicles(100);
+    model.AddDisjunction({manager.NodeToIndex(NodeIndex(1))}, /*penalty=*/10);
+
+    const Assignment* solution = model.SolveWithParameters(parameters);
+    ASSERT_NE(solution, nullptr);
+    EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+    EXPECT_EQ(solution->ObjectiveValue(), 10);
+    EXPECT_EQ(solution->Value(model.NextVar(model.Start(0))), model.End(0));
+  }
+}
+
+TEST(CPSATSearchTest, SolveHomogeneousWithNonZeroEmptyRouteCost) {
+  for (bool use_generalized_cp_sat : {false, true}) {
+    for (int num_vehicles : {1, 2}) {
+      for (int64_t fixed_cost : {0, 100}) {
+        SCOPED_TRACE(
+            DUMP_VARS(use_generalized_cp_sat, num_vehicles, fixed_cost));
+        RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+        parameters.set_use_cp(BOOL_FALSE);
+        if (use_generalized_cp_sat) {
+          parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+        } else {
+          parameters.set_use_cp_sat(BOOL_TRUE);
+        }
+        // Start at node 0, visit node 1, end at node 2.
+        // Empty route 0 -> 2 costs 50 (when vehicle_used_when_empty is true).
+        // Non-empty route 0 -> 1 -> 2 costs fixed_cost + 10 + 15; 1 -> 0 costs
+        // 1000 to verify the return arc uses the end node rather than start.
+        // Skipping node 1 incurs penalty 10.
+        IndexManager manager(
+            /*num_nodes=*/3, num_vehicles,
+            std::vector<NodeIndex>(num_vehicles, NodeIndex(0)),
+            std::vector<NodeIndex>(num_vehicles, NodeIndex(2)));
+        Model model(manager);
+        const int cost_callback = model.RegisterTransitCallback(
+            [&manager](int64_t from_index, int64_t to_index) -> int64_t {
+              const int from = manager.IndexToNode(from_index).value();
+              const int to = manager.IndexToNode(to_index).value();
+              if (from == 0 && to == 2) return 50;
+              if (from == 1 && to == 2) return 15;
+              if (from == 1 && to == 0) return 1000;
+              return from == to ? 0 : 10;
+            });
+        model.SetArcCostEvaluatorOfAllVehicles(cost_callback);
+        model.SetFixedCostOfAllVehicles(fixed_cost);
+        for (int v = 0; v < num_vehicles; ++v) {
+          model.SetVehicleUsedWhenEmpty(true, v);
+        }
+        model.AddDisjunction({manager.NodeToIndex(NodeIndex(1))},
+                             /*penalty=*/10);
+
+        const Assignment* solution = model.SolveWithParameters(parameters);
+        ASSERT_NE(solution, nullptr);
+        EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+        // If fixed_cost == 0: 1 active vehicle (cost 25) + (V-1) empty (50)
+        // beats all-empty (V * 50 + 10).
+        // If fixed_cost == 100: all-empty (V * 50 + 10) beats 1 active
+        // (125 + (V-1) * 50).
+        const int64_t expected_cost = fixed_cost == 0
+                                          ? 25 + (num_vehicles - 1) * 50
+                                          : num_vehicles * 50 + 10;
+        EXPECT_EQ(solution->ObjectiveValue(), expected_cost);
+      }
+    }
+  }
+}
+
+TEST(CPSATSearchTest, SolveHomogeneousMinActiveVehicles) {
+  for (bool use_generalized_cp_sat : {false, true}) {
+    RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+    parameters.set_use_cp(BOOL_FALSE);
+    if (use_generalized_cp_sat) {
+      parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+    } else {
+      parameters.set_use_cp_sat(BOOL_TRUE);
+    }
+
+    // Case 1: Forbidden empty routes (empty_route_cost == kint64max) force all
+    // vehicles active; capping active vehicles below num_vehicles is
+    // infeasible.
+    for (int max_active_vehicles : {2, 1}) {
+      SCOPED_TRACE(DUMP_VARS(use_generalized_cp_sat, max_active_vehicles));
+      IndexManager manager(/*num_nodes=*/3, /*num_vehicles=*/2, NodeIndex(0));
+      Model model(manager);
+      const int cost_callback = model.RegisterTransitCallback(
+          [&manager](int64_t from_index, int64_t to_index) -> int64_t {
+            const int from = manager.IndexToNode(from_index).value();
+            const int to = manager.IndexToNode(to_index).value();
+            if (from == 0 && to == 0) return kint64max;
+            return from == to ? 0 : 10;
+          });
+      model.SetArcCostEvaluatorOfAllVehicles(cost_callback);
+      model.SetFixedCostOfAllVehicles(100);
+      for (int v = 0; v < 2; ++v) {
+        model.SetVehicleUsedWhenEmpty(true, v);
+      }
+      model.AddDisjunction({manager.NodeToIndex(NodeIndex(1))}, /*penalty=*/10);
+      model.AddDisjunction({manager.NodeToIndex(NodeIndex(2))}, /*penalty=*/10);
+      model.SetMaximumNumberOfActiveVehicles(max_active_vehicles);
+
+      const Assignment* solution = model.SolveWithParameters(parameters);
+      if (max_active_vehicles == 1) {
+        EXPECT_EQ(solution, nullptr);
+        EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_FAIL);
+      } else {
+        ASSERT_NE(solution, nullptr);
+        EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+        // Both vehicles must be active: 2 * (100 + 10 + 10) = 240.
+        EXPECT_EQ(solution->ObjectiveValue(), 240);
+      }
+    }
+
+    // Case 2: Removing End(1) from NextVar(Start(1)) forces vehicle 1 active
+    // even when vehicle 0 allows empty routes and all visits are optional.
+    {
+      SCOPED_TRACE(DUMP_VARS(use_generalized_cp_sat));
+      IndexManager manager(/*num_nodes=*/3, /*num_vehicles=*/2, NodeIndex(0));
+      Model model(manager);
+      const int cost_callback = model.RegisterTransitCallback(
+          [&manager](int64_t from_index, int64_t to_index) -> int64_t {
+            return manager.IndexToNode(from_index) ==
+                           manager.IndexToNode(to_index)
+                       ? 0
+                       : 10;
+          });
+      model.SetArcCostEvaluatorOfAllVehicles(cost_callback);
+      model.SetFixedCostOfAllVehicles(100);
+      model.AddDisjunction({manager.NodeToIndex(NodeIndex(1))}, /*penalty=*/10);
+      model.AddDisjunction({manager.NodeToIndex(NodeIndex(2))}, /*penalty=*/10);
+      model.NextVar(model.Start(1))->RemoveValue(model.End(1));
+
+      const Assignment* solution = model.SolveWithParameters(parameters);
+      ASSERT_NE(solution, nullptr);
+      EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+      // Vehicle 1 must take the active route (100 + 10 + 10), vehicle 0 stays
+      // empty, and one visit is skipped (+ 10) = 130.
+      EXPECT_EQ(solution->ObjectiveValue(), 130);
+      EXPECT_EQ(solution->Value(model.NextVar(model.Start(0))), model.End(0));
+      EXPECT_NE(solution->Value(model.NextVar(model.Start(1))), model.End(1));
+    }
+
+    // Case 3: Mandatory visit with no feasible arc leaving or returning to the
+    // depot is infeasible and exits before invoking CP-SAT on the homogeneous
+    // path.
+    for (bool forbid_from_depot : {true, false}) {
+      SCOPED_TRACE(DUMP_VARS(use_generalized_cp_sat, forbid_from_depot));
+      IndexManager manager(/*num_nodes=*/2, /*num_vehicles=*/1, NodeIndex(0));
+      Model model(manager);
+      const int cost_callback = model.RegisterTransitCallback(
+          [&manager, forbid_from_depot](int64_t from_index,
+                                        int64_t to_index) -> int64_t {
+            const int from = manager.IndexToNode(from_index).value();
+            const int to = manager.IndexToNode(to_index).value();
+            if (forbid_from_depot && from == 0 && to == 1) return kint64max;
+            if (!forbid_from_depot && from == 1 && to == 0) return kint64max;
+            return from == to ? 0 : 10;
+          });
+      model.SetArcCostEvaluatorOfAllVehicles(cost_callback);
+
+      const Assignment* solution = model.SolveWithParameters(parameters);
+      EXPECT_EQ(solution, nullptr);
+      EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_FAIL);
+      if (!use_generalized_cp_sat) {
+        EXPECT_EQ(model.search_stats().num_cp_sat_calls_in_routing, 0);
+      }
+    }
+  }
+}
+
+TEST(CPSATSearchTest, SolveSingleVehicleOptionalVisitsWithoutDepotArcs) {
+  for (bool use_generalized_cp_sat : {false, true}) {
+    SCOPED_TRACE(DUMP_VARS(use_generalized_cp_sat));
+    RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+    parameters.set_use_cp(BOOL_FALSE);
+    if (use_generalized_cp_sat) {
+      parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+    } else {
+      parameters.set_use_cp_sat(BOOL_TRUE);
+    }
+    // No feasible arcs touch the depot (node 0), while nodes 1 and 2 are
+    // optional with cheap arcs between them. All visits must be unperformed
+    // (no detached 1 -> 2 -> 1 cycle) and the route stays empty.
+    IndexManager manager(/*num_nodes=*/3, /*num_vehicles=*/1, NodeIndex(0));
+    Model model(manager);
+    const int cost_callback = model.RegisterTransitCallback(
+        [&manager](int64_t from_index, int64_t to_index) -> int64_t {
+          const int from = manager.IndexToNode(from_index).value();
+          const int to = manager.IndexToNode(to_index).value();
+          if (from == to) return 0;
+          if (from == 0 || to == 0) return kint64max;
+          return 1;
+        });
+    model.SetArcCostEvaluatorOfAllVehicles(cost_callback);
+    model.AddDisjunction({manager.NodeToIndex(NodeIndex(1))}, /*penalty=*/10);
+    model.AddDisjunction({manager.NodeToIndex(NodeIndex(2))}, /*penalty=*/10);
+
+    const Assignment* solution = model.SolveWithParameters(parameters);
+    ASSERT_NE(solution, nullptr);
+    EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+    EXPECT_EQ(solution->ObjectiveValue(), 20);
+    EXPECT_EQ(solution->Value(model.NextVar(model.Start(0))), model.End(0));
+  }
+}
+
+class CPSATGapLimitTest
+    : public ::testing::TestWithParam<std::tuple<bool, bool>> {};
+
+TEST_P(CPSATGapLimitTest, OptimalWithinGapLimitUsesInnerLowerBound) {
+  const auto [use_generalized_cp_sat, use_small_scaling_factor] = GetParam();
+  RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+  if (use_generalized_cp_sat) {
+    parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+  } else {
+    parameters.set_use_cp_sat(BOOL_TRUE);
+  }
+  parameters.set_use_cp(BOOL_TRUE);
+  parameters.set_solution_limit(1);
+  if (use_small_scaling_factor) {
+    // Trigger CP-SAT's default absolute_gap_limit (1e-4) via a small scaling
+    // factor, matching TourOpt's cost scaling.
+    parameters.set_log_cost_scaling_factor(1e-7);
+  } else {
+    parameters.mutable_sat_parameters()->set_absolute_gap_limit(200.0);
+  }
+  // 6-node TSPTW with transit = 10 on every arc and time windows:
+  // node 1 in [30, 1000], nodes {2, 3, 4, 5} in [10, 45].
+  // Every arc is locally feasible, so the cheap cycle
+  // 0 -> 1 -> 2 -> 4 -> 3 -> 5 -> 0 (cost 6) is LP-feasible, creating a large
+  // root integrality gap. Any feasible tour must visit {2, 3, 4, 5} before 1:
+  // - Optimal feasible tour 0 -> 2 -> 3 -> 4 -> 5 -> 1 -> 0 costs 60.
+  // - Hinted suboptimal tour 0 -> 5 -> 3 -> 4 -> 2 -> 1 -> 0 costs 120.
+  constexpr int kNumNodes = 6;
+  IndexManager manager(kNumNodes, /*num_vehicles=*/1, NodeIndex(0));
+  Model model(manager);
+  const int cost_callback = model.RegisterTransitCallback(
+      [&manager](int64_t from_index, int64_t to_index) -> int64_t {
+        const int from = manager.IndexToNode(from_index).value();
+        const int to = manager.IndexToNode(to_index).value();
+        if (from == to) return 0;
+        // Cheap time-window-infeasible cycle (cost 6).
+        if ((from == 0 && to == 1) || (from == 1 && to == 2) ||
+            (from == 2 && to == 4) || (from == 4 && to == 3) ||
+            (from == 3 && to == 5) || (from == 5 && to == 0)) {
+          return 1;
+        }
+        // Optimal feasible tour (cost 60).
+        if ((from == 0 && to == 2) || (from == 2 && to == 3) ||
+            (from == 3 && to == 4) || (from == 4 && to == 5) ||
+            (from == 5 && to == 1) || (from == 1 && to == 0)) {
+          return 10;
+        }
+        return 25;
+      });
+  model.SetArcCostEvaluatorOfAllVehicles(cost_callback);
+  model.AddConstantDimensionWithSlack(/*value=*/10, /*capacity=*/1000,
+                                      /*slack_max=*/1000,
+                                      /*fix_start_cumul_to_zero=*/true, "time");
+  Dimension* const time_dim = model.GetMutableDimension("time");
+  time_dim->CumulVar(manager.NodeToIndex(NodeIndex(1)))->SetRange(30, 1000);
+  for (int node = 2; node < kNumNodes; ++node) {
+    time_dim->CumulVar(manager.NodeToIndex(NodeIndex(node)))->SetRange(10, 45);
+  }
+
+  // Hinted suboptimal feasible tour: 0 -> 5 -> 3 -> 4 -> 2 -> 1 -> 0
+  // (cost 4 * 25 + 2 * 10 = 120).
+  const std::vector<int> tour = {5, 3, 4, 2, 1};
+  Assignment initial_assignment(model.solver());
+  int64_t prev = model.Start(0);
+  for (int node : tour) {
+    const int64_t idx = manager.NodeToIndex(NodeIndex(node));
+    initial_assignment.Add(model.NextVar(prev))->SetValue(idx);
+    prev = idx;
+  }
+  initial_assignment.Add(model.NextVar(prev))->SetValue(model.End(0));
+
+  const Assignment* solution =
+      model.SolveFromAssignmentWithParameters(&initial_assignment, parameters);
+  ASSERT_NE(solution, nullptr);
+  // Even when CP-SAT stops with OPTIMAL within its gap limit on a suboptimal
+  // tour, the recorded lower bound must never exceed the true optimum (60),
+  // and a suboptimal tour must never be marked ROUTING_OPTIMAL.
+  EXPECT_LE(model.objective_lower_bound(), 60)
+      << DUMP_VARS(solution->ObjectiveValue(), model.objective_lower_bound(),
+                   model.status());
+  if (solution->ObjectiveValue() > 60) {
+    EXPECT_NE(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL)
+        << DUMP_VARS(solution->ObjectiveValue(), model.objective_lower_bound(),
+                     model.status());
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(CPSATSearchTest, CPSATGapLimitTest,
+                         ::testing::Combine(::testing::Bool(),
+                                            ::testing::Bool()));
+
+class CPSATDisjunctionTest : public ::testing::TestWithParam<bool> {};
+
+TEST_P(CPSATDisjunctionTest, SolveMultiAlternativeDisjunctionValidLowerBound) {
+  const bool use_generalized_cp_sat = GetParam();
+  RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+  parameters.set_use_cp(BOOL_FALSE);
+  if (use_generalized_cp_sat) {
+    parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+  } else {
+    parameters.set_use_cp_sat(BOOL_TRUE);
+  }
+  // Depot 0, two alternative visits {1, 2} with max_cardinality = 1 and
+  // skip penalty = 100.
+  // - Route 0 -> 1 -> 0: arc cost 10, distance span 10 -> soft span cost
+  //   (10 - 5) * 10 = 50 -> true cost 60.
+  // - Route 0 -> 2 -> 0: arc cost 20, distance span 2 -> soft span cost 0 ->
+  //   true cost 20 (true optimum).
+  // - Empty route: skip penalty 100.
+  // Without disjunction modeling, homogeneous CP-SAT charges 100 for the unused
+  // alternative, inflating the lower bound to 110 and falsely declaring route
+  // 0 -> 1 -> 0 (cost 60) ROUTING_OPTIMAL.
+  IndexManager manager(/*num_nodes=*/3, /*num_vehicles=*/1, NodeIndex(0));
+  Model model(manager);
+  const int cost_callback = model.RegisterTransitCallback(
+      [&manager](int64_t from_index, int64_t to_index) -> int64_t {
+        const int from = manager.IndexToNode(from_index).value();
+        const int to = manager.IndexToNode(to_index).value();
+        if (from == to) return 0;
+        if ((from == 0 && to == 1) || (from == 1 && to == 0)) return 5;
+        if ((from == 0 && to == 2) || (from == 2 && to == 0)) return 10;
+        return 1000;
+      });
+  model.SetArcCostEvaluatorOfAllVehicles(cost_callback);
+  const int dist_callback = model.RegisterTransitCallback(
+      [&manager](int64_t from_index, int64_t to_index) -> int64_t {
+        const int from = manager.IndexToNode(from_index).value();
+        const int to = manager.IndexToNode(to_index).value();
+        if (from == to) return 0;
+        if ((from == 0 && to == 1) || (from == 1 && to == 0)) return 5;
+        if ((from == 0 && to == 2) || (from == 2 && to == 0)) return 1;
+        return 100;
+      });
+  model.AddDimension(dist_callback, /*slack_max=*/0, /*capacity=*/100,
+                     /*fix_start_cumul_to_zero=*/true, "distance");
+  model.GetMutableDimension("distance")
+      ->SetSoftSpanUpperBoundForVehicle({/*bound=*/5, /*cost=*/10}, 0);
+  model.AddDisjunction(
+      {manager.NodeToIndex(NodeIndex(1)), manager.NodeToIndex(NodeIndex(2))},
+      /*penalty=*/100, /*max_cardinality=*/1);
+
+  const Assignment* solution = model.SolveWithParameters(parameters);
+  ASSERT_NE(solution, nullptr);
+  EXPECT_LE(model.objective_lower_bound(), 20);
+  if (use_generalized_cp_sat) {
+    EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+    EXPECT_EQ(solution->ObjectiveValue(), 20);
+  } else {
+    EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_SUCCESS);
+    EXPECT_EQ(model.objective_lower_bound(), 10);
+  }
+}
+
+TEST_P(CPSATDisjunctionTest, SolveMandatoryMultiAlternativeDisjunction) {
+  const bool use_generalized_cp_sat = GetParam();
+  RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+  parameters.set_use_cp(BOOL_FALSE);
+  if (use_generalized_cp_sat) {
+    parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+  } else {
+    parameters.set_use_cp_sat(BOOL_TRUE);
+  }
+  IndexManager manager(/*num_nodes=*/3, /*num_vehicles=*/1, NodeIndex(0));
+  Model model(manager);
+  const int cost_callback = model.RegisterTransitCallback(
+      [&manager](int64_t from_index, int64_t to_index) -> int64_t {
+        const int from = manager.IndexToNode(from_index).value();
+        const int to = manager.IndexToNode(to_index).value();
+        if (from == to) return 0;
+        if ((from == 0 && to == 1) || (from == 1 && to == 0)) return 25;
+        if ((from == 0 && to == 2) || (from == 2 && to == 0)) return 5;
+        return 100;
+      });
+  model.SetArcCostEvaluatorOfAllVehicles(cost_callback);
+  model.SetFixedCostOfAllVehicles(100);
+  model.AddDisjunction(
+      {manager.NodeToIndex(NodeIndex(1)), manager.NodeToIndex(NodeIndex(2))},
+      Model::kNoPenalty, /*max_cardinality=*/1);
+
+  const Assignment* solution = model.SolveWithParameters(parameters);
+  ASSERT_NE(solution, nullptr);
+  EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+  // Must perform exactly one of {1, 2}: optimal is 0 -> 2 -> 0 (100 + 10).
+  EXPECT_EQ(solution->ObjectiveValue(), 110);
+  EXPECT_EQ(solution->Value(model.ActiveVar(manager.NodeToIndex(NodeIndex(1)))),
+            0);
+  EXPECT_EQ(solution->Value(model.ActiveVar(manager.NodeToIndex(NodeIndex(2)))),
+            1);
+}
+
+TEST_P(CPSATDisjunctionTest, SolveForcedInactiveNodes) {
+  const bool use_generalized_cp_sat = GetParam();
+  RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+  parameters.set_use_cp(BOOL_FALSE);
+  if (use_generalized_cp_sat) {
+    parameters.set_use_generalized_cp_sat(BOOL_TRUE);
+  } else {
+    parameters.set_use_cp_sat(BOOL_TRUE);
+  }
+  IndexManager manager(/*num_nodes=*/4, /*num_vehicles=*/1, NodeIndex(0));
+  Model model(manager);
+  const int cost_callback = model.RegisterTransitCallback(
+      [&manager](int64_t from_index, int64_t to_index) -> int64_t {
+        return manager.IndexToNode(from_index) == manager.IndexToNode(to_index)
+                   ? 0
+                   : 1;
+      });
+  model.SetArcCostEvaluatorOfAllVehicles(cost_callback);
+  // Node 1 is forced inactive without a disjunction.
+  model.ActiveVar(manager.NodeToIndex(NodeIndex(1)))->SetValue(0);
+  // Node 2 is forced inactive with a high-penalty disjunction.
+  model.AddDisjunction({manager.NodeToIndex(NodeIndex(2))}, /*penalty=*/100);
+  model.ActiveVar(manager.NodeToIndex(NodeIndex(2)))->SetValue(0);
+  // Node 3 is mandatory.
+
+  const Assignment* solution = model.SolveWithParameters(parameters);
+  ASSERT_NE(solution, nullptr);
+  EXPECT_EQ(model.status(), RoutingSearchStatus::ROUTING_OPTIMAL);
+  // Route 0 -> 3 -> 0 (cost 2) + penalty 100 for unperformed node 2 = 102.
+  EXPECT_EQ(solution->ObjectiveValue(), 102);
+  EXPECT_EQ(solution->Value(model.ActiveVar(manager.NodeToIndex(NodeIndex(1)))),
+            0);
+  EXPECT_EQ(solution->Value(model.ActiveVar(manager.NodeToIndex(NodeIndex(2)))),
+            0);
+  EXPECT_EQ(solution->Value(model.ActiveVar(manager.NodeToIndex(NodeIndex(3)))),
+            1);
+}
+
+INSTANTIATE_TEST_SUITE_P(CPSATSearchTest, CPSATDisjunctionTest,
+                         ::testing::Bool());
 }  // namespace
 }  // namespace operations_research::routing

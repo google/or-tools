@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <ostream>
 #include <utility>
@@ -47,10 +48,8 @@ namespace sat {
 namespace {
 
 using operations_research::sat::BoolArgumentProto;
-using operations_research::sat::CircuitConstraintProto;
 using operations_research::sat::ConstraintProto;
 using operations_research::sat::CpModelProto;
-using operations_research::sat::CpObjectiveProto;
 using operations_research::sat::CpSolverResponse;
 using operations_research::sat::CpSolverStatus;
 using operations_research::sat::IntegerVariableProto;
@@ -281,19 +280,128 @@ void AddPickupDeliveryConstraints(const routing::Model& model,
   }
 }
 
-// Converts a Model to CpModelProto for models with multiple vehicles.
+// Adds disjunction cardinality constraints and soft min/max penalties to
+// `cp_model`. `is_unperformed[node + node_offset]` must hold the Boolean
+// variable index that is 1 iff routing `node` is unperformed, or value -1 if
+// `node` is forced performed (always 0).
+void AddDisjunctionConstraints(const routing::Model& model,
+                               absl::Span<const int> is_unperformed,
+                               int node_offset, CpModelProto* cp_model) {
+  for (DisjunctionIndex index(0); index < model.GetNumberOfDisjunctions();
+       ++index) {
+    const routing::Model::Disjunction& disj = model.GetDisjunction(index);
+    const int64_t num_nodes = disj.indices.size();
+    const int64_t max_cardinality = std::min(disj.max_cardinality, num_nodes);
+    const int64_t min_cardinality = disj.min_cardinality;
+    if (num_nodes == 1 && min_cardinality == 0 && max_cardinality >= 1 &&
+        disj.soft_min_cardinality <= 1 && disj.soft_max_penalty == 0) {
+      // Fast path for a single optional node: price the self-loop directly
+      // without extra intermediate variables and linear constraints.
+      if (disj.soft_min_penalty > 0 && disj.soft_min_cardinality == 1) {
+        const int64_t node = disj.indices[0];
+        const int unperformed_var = is_unperformed[node + node_offset];
+        // Note: if unperformed_var[node] < 0, then 'node' is forced performed.
+        if (unperformed_var >= 0) {
+          cp_model->mutable_objective()->add_vars(unperformed_var);
+          cp_model->mutable_objective()->add_coeffs(disj.soft_min_penalty);
+        }
+      }
+      continue;
+    }
+    // num_performed + SUM(node) is_unperformed[node] = num_nodes.
+    const int num_performed =
+        AddVariable(cp_model, min_cardinality, max_cardinality);
+    std::vector<std::pair<int, double>> var_coeffs;
+    var_coeffs.reserve(num_nodes + 1);
+    var_coeffs.push_back({num_performed, 1});
+    for (const int64_t node : disj.indices) {
+      const int unperformed_var = is_unperformed[node + node_offset];
+      // Note: if unperformed_var[node] < 0, then 'node' is forced performed.
+      if (unperformed_var >= 0) {
+        var_coeffs.push_back({unperformed_var, 1});
+      }
+    }
+    AddLinearConstraint(cp_model, num_nodes, num_nodes, var_coeffs);
+    // Soft min violation.
+    if (disj.soft_min_penalty > 0 &&
+        disj.soft_min_cardinality > min_cardinality) {
+      const int64_t soft_min_slack =
+          disj.soft_min_cardinality - min_cardinality;
+      int violation_var = -1;
+      if (disj.soft_min_penalty_type == routing::Model::PENALIZE_ONCE) {
+        // Big-M formulation for !has_violation -> (soft_min <= num_performed):
+        // with M = max(soft_min - num_performed) = soft_min - min_cardinality,
+        // soft_min <= num_performed + has_violation * M.
+        violation_var = AddVariable(cp_model, 0, 1);
+        AddLinearConstraint(
+            cp_model, disj.soft_min_cardinality, kint64max,
+            {{num_performed, 1}, {violation_var, soft_min_slack}});
+      } else {  // PENALIZE_PER_INACTIVE
+        // num_performed + violation >= soft_min.
+        violation_var = AddVariable(cp_model, 0, soft_min_slack);
+        AddLinearConstraint(cp_model, disj.soft_min_cardinality, kint64max,
+                            {{num_performed, 1}, {violation_var, 1}});
+      }
+      cp_model->mutable_objective()->add_vars(violation_var);
+      cp_model->mutable_objective()->add_coeffs(disj.soft_min_penalty);
+    }
+    // Soft max violation.
+    if (disj.soft_max_penalty > 0 &&
+        disj.soft_max_cardinality < max_cardinality) {
+      const int64_t soft_max_slack =
+          max_cardinality - disj.soft_max_cardinality;
+      int violation_var = -1;
+      if (disj.soft_max_penalty_type == routing::Model::PENALIZE_ONCE) {
+        // Big-M formulation for !has_violation -> (num_performed <= soft_max):
+        // with M = max(num_performed - soft_max) = max_cardinality - soft_max,
+        // num_performed <= soft_max + has_violation * M.
+        violation_var = AddVariable(cp_model, 0, 1);
+        AddLinearConstraint(
+            cp_model, kint64min, disj.soft_max_cardinality,
+            {{num_performed, 1}, {violation_var, -soft_max_slack}});
+      } else {  // PENALIZE_PER_INACTIVE
+        // num_performed - violation <= soft_max.
+        violation_var = AddVariable(cp_model, 0, soft_max_slack);
+        AddLinearConstraint(cp_model, kint64min, disj.soft_max_cardinality,
+                            {{num_performed, 1}, {violation_var, -1}});
+      }
+      cp_model->mutable_objective()->add_vars(violation_var);
+      cp_model->mutable_objective()->add_coeffs(disj.soft_max_penalty);
+    }
+  }
+}
+
+// Converts a Model with homogeneous vehicles to a CpModelProto.
 // All non-start/end nodes have the same index in both models. Start/end nodes
-// map to a single depot index; its value is arbitrarly the index of the start
+// map to a single depot index; its value is arbitrarily the index of the start
 // node of the first vehicle in the Model.
 // The map between CPModelProto arcs and their corresponding arc variable is
-// returned.
-ArcVarMap PopulateMultiRouteModelFromRoutingModel(const routing::Model& model,
-                                                  CpModelProto* cp_model) {
+// returned, or std::nullopt if the model is detected to be infeasible.
+std::optional<ArcVarMap> PopulateHomogeneousModelFromRoutingModel(
+    const routing::Model& model, CpModelProto* cp_model) {
   ArcVarMap arc_vars;
   const int num_nodes = model.Nexts().size();
   const int depot = GetDepotFromModel(model);
 
+  // The boolean variable is_unperformed[node] is equal to 1 iff 'node' is
+  // unperformed. If 'node' is always performed (or is a start/end node), then
+  // is_unperformed[node] is equal to value -1.
+  std::vector<int> is_unperformed(num_nodes, -1);
+  for (int node = 0; node < num_nodes; ++node) {
+    if (model.IsStart(node) || model.IsEnd(node)) continue;
+    if (model.ActiveVar(node)->Min() == 1 ||
+        !model.NextVar(node)->Contains(node)) {
+      continue;
+    }
+    const int lb = model.ActiveVar(node)->Max() == 0 ? 1 : 0;
+    const int var = AddVariable(cp_model, lb, 1);
+    is_unperformed[node] = var;
+    gtl::InsertOrDie(&arc_vars, {node, node}, var);
+  }
+  AddDisjunctionConstraints(model, is_unperformed, /*node_offset=*/0, cp_model);
+
   // Create "arc" variables and set their cost.
+  bool has_depot_arc = false;
   for (int tail = 0; tail < num_nodes; ++tail) {
     const int tail_index = model.IsStart(tail) ? depot : tail;
     std::unique_ptr<IntVarIterator> iter(
@@ -304,13 +412,17 @@ ArcVarMap PopulateMultiRouteModelFromRoutingModel(const routing::Model& model,
       // represent both. We can also skip any head representing a vehicle start
       // as the CP solver will reject those.
       if (model.IsStart(head)) continue;
+      // Arcs for unperformed visits have already been created.
+      if (tail == head) continue;
       const int head_index = model.IsEnd(head) ? depot : head;
       if (head_index == tail_index && head_index == depot) continue;
-      const int64_t cost = tail != head ? model.GetHomogeneousCost(tail, head)
-                                        : model.UnperformedPenalty(tail);
+      const int64_t cost = model.GetHomogeneousCost(tail, head);
       if (cost == kint64max) continue;
       const Arc arc = {tail_index, head_index};
       if (arc_vars.contains(arc)) continue;
+      if (tail_index == depot || head_index == depot) {
+        has_depot_arc = true;
+      }
       const int index = AddVariable(cp_model, 0, 1);
       gtl::InsertOrDie(&arc_vars, arc, index);
       cp_model->mutable_objective()->add_vars(index);
@@ -318,19 +430,87 @@ ArcVarMap PopulateMultiRouteModelFromRoutingModel(const routing::Model& model,
     }
   }
 
-  // Limit the number of routes to the maximum number of vehicles.
+  // Limit the number of routes to the maximum number of vehicles, and account
+  // for non-zero empty-route costs (from Start to End) in the objective.
   {
-    std::vector<std::pair<int, double>> variable_coeffs;
+    std::vector<std::pair<int, double>> arcs_from_depot;
+    std::vector<std::pair<int, double>> arcs_to_depot;
+    bool has_mandatory_node = false;
     for (int node = 0; node < num_nodes; ++node) {
       if (model.IsStart(node) || model.IsEnd(node)) continue;
-      int* const var = gtl::FindOrNull(arc_vars, {depot, node});
-      if (var == nullptr) continue;
-      variable_coeffs.push_back({*var, 1});
+      if (!arc_vars.contains({node, node})) {
+        has_mandatory_node = true;
+      }
+      if (int* const var = gtl::FindOrNull(arc_vars, {depot, node});
+          var != nullptr) {
+        arcs_from_depot.push_back({*var, 1});
+      }
+      if (int* const var = gtl::FindOrNull(arc_vars, {node, depot});
+          var != nullptr) {
+        arcs_to_depot.push_back({*var, 1});
+      }
     }
-    AddLinearConstraint(
-        cp_model, 0,
-        std::min(model.vehicles(), model.GetMaximumNumberOfActiveVehicles()),
-        variable_coeffs);
+    if (!has_mandatory_node) {
+      for (DisjunctionIndex index(0); index < model.GetNumberOfDisjunctions();
+           ++index) {
+        if (model.GetDisjunction(index).min_cardinality > 0) {
+          has_mandatory_node = true;
+          break;
+        }
+      }
+    }
+    const int64_t empty_route_cost =
+        model.GetHomogeneousCost(model.Start(0), model.End(0));
+    int min_active_vehicles = has_mandatory_node ? 1 : 0;
+    const int num_vehicles = model.vehicles();
+    const int max_active_vehicles = std::min<int>(
+        std::min(num_vehicles, model.GetMaximumNumberOfActiveVehicles()),
+        std::min(arcs_from_depot.size(), arcs_to_depot.size()));
+    if (empty_route_cost == kint64max) {
+      min_active_vehicles = num_vehicles;
+    } else {
+      int forced_active_vehicles = 0;
+      for (int v = 0; v < num_vehicles; ++v) {
+        if (!model.NextVar(model.Start(v))->Contains(model.End(v))) {
+          ++forced_active_vehicles;
+        }
+      }
+      min_active_vehicles =
+          std::max(min_active_vehicles, forced_active_vehicles);
+    }
+    if (min_active_vehicles > max_active_vehicles) {
+      return std::nullopt;
+    }
+    if (empty_route_cost != 0 && empty_route_cost != kint64max) {
+      // Add the cost of having empty routes to the objective:
+      // Sum(arcs from depot) + num_empty_vehicles = num_vehicles, with
+      // min_active_vehicles <= num_vehicles - num_empty_vehicles <=
+      // max_active_vehicles.
+      const int num_empty_vehicles =
+          AddVariable(cp_model, num_vehicles - max_active_vehicles,
+                      num_vehicles - min_active_vehicles);
+      arcs_from_depot.push_back({num_empty_vehicles, 1});
+      AddLinearConstraint(cp_model, num_vehicles, num_vehicles,
+                          arcs_from_depot);
+      cp_model->mutable_objective()->add_vars(num_empty_vehicles);
+      cp_model->mutable_objective()->add_coeffs(empty_route_cost);
+    } else if (!arcs_from_depot.empty()) {
+      // Vehicles cannot be empty or empty routes have no cost, so we just add
+      // a constraint on the number of active vehicles:
+      // min_active_vehicles <= Sum(arcs from depot) <= max_active_vehicles.
+      AddLinearConstraint(cp_model, min_active_vehicles, max_active_vehicles,
+                          arcs_from_depot);
+    }
+    // RoutesConstraintProto only enforces in(0) == out(0) in the LP relaxation,
+    // not as a SAT clique on node 0. When at most one route is allowed, adding
+    // the symmetric bound on incoming depot arcs turns into an
+    // AtMostOne/ExactlyOne clique that helps probing and SAT propagation, while
+    // avoiding a redundant dense linear constraint when
+    // max_active_vehicles > 1.
+    if (max_active_vehicles <= 1 && !arcs_to_depot.empty()) {
+      AddLinearConstraint(cp_model, min_active_vehicles, max_active_vehicles,
+                          arcs_to_depot);
+    }
   }
 
   AddPickupDeliveryConstraints(model, arc_vars, cp_model);
@@ -340,87 +520,41 @@ ArcVarMap PopulateMultiRouteModelFromRoutingModel(const routing::Model& model,
   // Create Routes constraint, ensuring circuits from and to the depot.
   // This one is a bit tricky, because we need to remap the depot to zero.
   // TODO(user): Make Routes constraints support optional nodes.
-  RoutesConstraintProto* routes_ct =
-      cp_model->add_constraints()->mutable_routes();
-  for (const auto arc_var : arc_vars) {
-    const int tail = arc_var.first.tail;
-    const int head = arc_var.first.head;
-    routes_ct->add_tails(tail == 0 ? depot : tail == depot ? 0 : tail);
-    routes_ct->add_heads(head == 0 ? depot : head == depot ? 0 : head);
-    routes_ct->add_literals(arc_var.second);
-  }
-
-  return arc_vars;
-}
-
-// Converts a Model with a single vehicle to a CpModelProto.
-// The mapping between CPModelProto arcs and their corresponding arc variables
-// is returned.
-ArcVarMap PopulateSingleRouteModelFromRoutingModel(const routing::Model& model,
-                                                   CpModelProto* cp_model) {
-  ArcVarMap arc_vars;
-  const int num_nodes = model.Nexts().size();
-  CircuitConstraintProto* circuit =
-      cp_model->add_constraints()->mutable_circuit();
-  for (int tail = 0; tail < num_nodes; ++tail) {
-    std::unique_ptr<IntVarIterator> iter(
-        model.NextVar(tail)->MakeDomainIterator(false));
-    for (int head : InitAndGetValues(iter.get())) {
-      // Vehicle start and end nodes are represented as a single node in the
-      // CP-SAT model. We choose the start index to represent both. We can also
-      // skip any head representing a vehicle start as the CP solver will reject
-      // those.
-      if (model.IsStart(head)) continue;
-      if (model.IsEnd(head)) head = model.Start(0);
-      const int64_t cost = tail != head ? model.GetHomogeneousCost(tail, head)
-                                        : model.UnperformedPenalty(tail);
-      if (cost == kint64max) continue;
-      const int index = AddVariable(cp_model, 0, 1);
-      circuit->add_literals(index);
-      circuit->add_tails(tail);
-      circuit->add_heads(head);
-      cp_model->mutable_objective()->add_vars(index);
-      cp_model->mutable_objective()->add_coeffs(cost);
-      gtl::InsertOrDie(&arc_vars, {tail, head}, index);
+  if (has_depot_arc) {
+    RoutesConstraintProto* routes_ct =
+        cp_model->add_constraints()->mutable_routes();
+    for (const auto [arc, arc_index] : arc_vars) {
+      const int tail = arc.tail;
+      const int head = arc.head;
+      routes_ct->add_tails(tail == 0 ? depot : tail == depot ? 0 : tail);
+      routes_ct->add_heads(head == 0 ? depot : head == depot ? 0 : head);
+      routes_ct->add_literals(arc_index);
+    }
+  } else {
+    // No arc is incident to the depot, so emitting a RoutesConstraintProto
+    // would leave node 0 without incident arcs (MODEL_INVALID). All routes must
+    // be empty and all non-depot visits unperformed.
+    for (const auto [arc, arc_index] : arc_vars) {
+      const int value = arc.tail == arc.head ? 1 : 0;
+      AddLinearConstraint(cp_model, value, value, {{arc_index, 1}});
     }
   }
-  AddPickupDeliveryConstraints(model, arc_vars, cp_model);
-  AddDimensions(model, arc_vars, cp_model);
-  return arc_vars;
-}
 
-// Converts a Model to a CpModelProto.
-// The mapping between CPModelProto arcs and their corresponding arc variables
-// is returned.
-ArcVarMap PopulateModelFromRoutingModel(const routing::Model& model,
-                                        CpModelProto* cp_model) {
-  if (model.vehicles() == 1) {
-    return PopulateSingleRouteModelFromRoutingModel(model, cp_model);
-  }
-  return PopulateMultiRouteModelFromRoutingModel(model, cp_model);
+  return arc_vars;
 }
 
 void ConvertObjectiveToSolution(const CpSolverResponse& response,
-                                const CpObjectiveProto& objective,
                                 const routing::Model& model,
                                 Assignment* solution) {
-  if (response.status() == CpSolverStatus::OPTIMAL) {
-    // If the solution was proven optimal by CP-SAT, add the objective value to
-    // the solution; it will be a proper lower bound of the routing objective.
-    // Recomputing the objective value to avoid rounding errors due to scaling.
-    // Note: We could use inner_objective_lower_bound if we were sure
-    // absolute_gap_limit was 0 (which is not guaranteed).
-    int64_t cost_value = 0;
-    for (int i = 0; i < objective.coeffs_size(); ++i) {
-      cost_value = CapAdd(
-          cost_value,
-          CapProd(objective.coeffs(i), response.solution(objective.vars(i))));
-    }
-    solution->AddObjective(model.CostVar());
-    solution->SetObjectiveValue(cost_value);
-  } else if (response.status() == CpSolverStatus::FEASIBLE) {
-    // If the solution is feasible only, add the lower bound of the objective to
-    // the solution; it will be a proper lower bound of the routing objective.
+  if (response.status() == CpSolverStatus::OPTIMAL ||
+      response.status() == CpSolverStatus::FEASIBLE) {
+    // Use `inner_objective_lower_bound()` for both OPTIMAL and FEASIBLE:
+    // CP-SAT reports OPTIMAL once the scaled gap is within `absolute_gap_limit`
+    // (default 1e-4) or `relative_gap_limit`, at which point the primal
+    // objective can strictly exceed the proven lower bound (especially with
+    // small `log_cost_scaling_factor`). `inner_objective_lower_bound()` is the
+    // exact unscaled integer lower bound, avoiding both gap-limit
+    // over-reporting and scaling rounding errors.
     solution->AddObjective(model.CostVar());
     solution->SetObjectiveValue(response.inner_objective_lower_bound());
   }
@@ -428,7 +562,6 @@ void ConvertObjectiveToSolution(const CpSolverResponse& response,
 
 // Converts a CpSolverResponse to an Assignment containing next variables.
 bool ConvertToSolution(const CpSolverResponse& response,
-                       const CpObjectiveProto& objective,
                        const routing::Model& model, const ArcVarMap& arc_vars,
                        Assignment* solution) {
   solution->Clear();
@@ -437,17 +570,26 @@ bool ConvertToSolution(const CpSolverResponse& response,
     return false;
   }
   const int depot = GetDepotFromModel(model);
-  int vehicle = 0;
-  for (const auto& arc_var : arc_vars) {
-    if (response.solution(arc_var.second) != 0) {
-      const int tail = arc_var.first.tail;
-      const int head = arc_var.first.head;
+  // Assign active routes first to vehicles whose Start->End arc is forbidden,
+  // before vehicles that allow empty routes.
+  std::vector<int> vehicles(model.vehicles());
+  std::iota(vehicles.begin(), vehicles.end(), 0);
+  std::stable_partition(vehicles.begin(), vehicles.end(), [&model](int v) {
+    return !model.NextVar(model.Start(v))->Contains(model.End(v));
+  });
+  int vehicle_index = 0;
+  for (const auto [arc, arc_index] : arc_vars) {
+    if (response.solution(arc_index) != 0) {
+      const int tail = arc.tail;
+      const int head = arc.head;
       if (head == depot) continue;
       if (tail != depot) {
         solution->Add(model.NextVar(tail))->SetValue(head);
       } else {
-        solution->Add(model.NextVar(model.Start(vehicle)))->SetValue(head);
-        ++vehicle;
+        DCHECK_LT(vehicle_index, vehicles.size());
+        solution->Add(model.NextVar(model.Start(vehicles[vehicle_index])))
+            ->SetValue(head);
+        ++vehicle_index;
       }
     }
   }
@@ -461,7 +603,7 @@ bool ConvertToSolution(const CpSolverResponse& response,
     if (model.IsEnd(current)) continue;
     solution->Add(model.NextVar(current))->SetValue(model.End(v));
   }
-  ConvertObjectiveToSolution(response, objective, model, solution);
+  ConvertObjectiveToSolution(response, model, solution);
   return true;
 }
 
@@ -702,82 +844,23 @@ std::optional<ArcVarMap> PopulateGeneralizedRouteModelFromRoutingModel(
     vehicle_performs_node[vehicle][cp_end] = end_arc_var;
   }
 
-  // is_unperformed[node] variable is 1 iff visit is unperformed.
+  // is_unperformed[cp_node] variable is 1 iff visit is unperformed.
   std::vector<int> is_unperformed(num_cp_nodes, -1);
   for (int node = 0; node < num_nodes; node++) {
     const int cp_node = node + 1;
-    // Forced active and nodes that are not involved in any disjunctions are
-    // always performed.
-    const absl::Span<const DisjunctionIndex> disjunction_indices =
-        model.GetDisjunctionIndices(node);
-    if (disjunction_indices.empty() || model.ActiveVar(node)->Min() == 1) {
+    // Start nodes and forced-active nodes are always performed.
+    if (model.IsStart(node) || model.ActiveVar(node)->Min() == 1 ||
+        !model.NextVar(node)->Contains(node)) {
       is_unperformed[cp_node] = AddVariable(cp_model, 0, 0);
     } else {
       const Arc arc = {cp_node, cp_node};
       DCHECK(!arc_vars.contains(arc));
-      is_unperformed[cp_node] = AddVariable(cp_model, 0, 1);
+      const int lb = model.ActiveVar(node)->Max() == 0 ? 1 : 0;
+      is_unperformed[cp_node] = AddVariable(cp_model, lb, 1);
       arc_vars.insert({arc, is_unperformed[cp_node]});
     }
   }
-  // Set disjunction constraints and penalties.
-  for (DisjunctionIndex index(0); index < model.GetNumberOfDisjunctions();
-       index++) {
-    const routing::Model::Disjunction& disj = model.GetDisjunction(index);
-    // num_performed + SUM(node)is_unperformed[node] = disjunction_size
-    const int num_performed =
-        AddVariable(cp_model, disj.min_cardinality, disj.max_cardinality);
-    std::vector<std::pair<int, double>> var_coeffs;
-    var_coeffs.push_back({num_performed, 1});
-    for (const int node : disj.indices) {
-      const int cp_node = node + 1;
-      var_coeffs.push_back({is_unperformed[cp_node], 1});
-    }
-    AddLinearConstraint(cp_model, disj.indices.size(), disj.indices.size(),
-                        var_coeffs);
-    // Soft min violation.
-    if (disj.soft_min_penalty > 0 && disj.soft_min_cardinality > 0) {
-      int violation_var = -1;
-      if (disj.soft_min_penalty_type == routing::Model::PENALIZE_ONCE) {
-        // Big-M formulation for !has_violation -> (soft_min <= num_performed):
-        // with M = max(soft_min - num_performed) = soft_min,
-        // soft_min <= num_performed + has_violation * M.
-        violation_var = AddVariable(cp_model, 0, 1);
-        AddLinearConstraint(
-            cp_model, disj.soft_min_cardinality, kint64max,
-            {{num_performed, 1}, {violation_var, disj.soft_min_cardinality}});
-      } else {  // PENALIZE_PER_INACTIVE
-        // num_performed + violation >= soft_min.
-        violation_var = AddVariable(cp_model, 0, disj.soft_min_cardinality);
-        AddLinearConstraint(cp_model, disj.soft_min_cardinality, kint64max,
-                            {{num_performed, 1}, {violation_var, 1}});
-      }
-      cp_model->mutable_objective()->add_vars(violation_var);
-      cp_model->mutable_objective()->add_coeffs(disj.soft_min_penalty);
-    }
-    // Soft max violation.
-    if (disj.soft_max_penalty > 0 &&
-        disj.soft_max_cardinality < disj.indices.size()) {
-      int violation_var = -1;
-      const int64_t soft_max_slack =
-          disj.indices.size() - disj.soft_max_cardinality;
-      if (disj.soft_max_penalty_type == routing::Model::PENALIZE_ONCE) {
-        // Big-M formulation for !has_violation -> (num_performed <= soft_max):
-        // with M = max(num_performed - soft_max) = #indices - soft_max,
-        // num_performed <= soft_max + has_violation * M.
-        violation_var = AddVariable(cp_model, 0, 1);
-        AddLinearConstraint(
-            cp_model, kint64min, disj.soft_max_cardinality,
-            {{num_performed, 1}, {violation_var, -soft_max_slack}});
-      } else {  // PENALIZE_PER_INACTIVE
-        // num_performed - violation <= soft_max.
-        violation_var = AddVariable(cp_model, 0, soft_max_slack);
-        AddLinearConstraint(cp_model, kint64min, disj.soft_max_cardinality,
-                            {{num_performed, 1}, {violation_var, 1}});
-      }
-      cp_model->mutable_objective()->add_vars(violation_var);
-      cp_model->mutable_objective()->add_coeffs(disj.soft_max_penalty);
-    }
-  }
+  AddDisjunctionConstraints(model, is_unperformed, /*node_offset=*/1, cp_model);
   // Create "arc" variables.
   std::vector<std::pair<int, double>> first_to_end_arcs;
   for (int tail = 0; tail < num_nodes; ++tail) {
@@ -1018,7 +1101,6 @@ std::optional<ArcVarMap> PopulateGeneralizedRouteModelFromRoutingModel(
 
 // Converts a CpSolverResponse to an Assignment containing next variables.
 bool ConvertGeneralizedResponseToSolution(const CpSolverResponse& response,
-                                          const CpObjectiveProto& objective,
                                           const routing::Model& model,
                                           const ArcVarMap& arc_vars,
                                           Assignment* solution) {
@@ -1034,7 +1116,7 @@ bool ConvertGeneralizedResponseToSolution(const CpSolverResponse& response,
     if (head == depot || tail == depot) continue;
     solution->Add(model.NextVar(tail - 1))->SetValue(head - 1);
   }
-  ConvertObjectiveToSolution(response, objective, model, solution);
+  ConvertObjectiveToSolution(response, model, solution);
   return true;
 }
 
@@ -1152,7 +1234,6 @@ bool SolveModelWithSat(routing::Model* model, SearchStats* search_stats,
   cp_model.mutable_objective()->set_scaling_factor(
       search_parameters.log_cost_scaling_factor());
   cp_model.mutable_objective()->set_offset(search_parameters.log_cost_offset());
-  const sat::CpObjectiveProto& objective = cp_model.objective();
   const std::function<void(const sat::CpSolverResponse& response)>
       null_observer;
   std::atomic<bool>* const interrupt = model->GetMutableCPSatInterrupt();
@@ -1186,11 +1267,11 @@ bool SolveModelWithSat(routing::Model* model, SearchStats* search_stats,
     const absl::Time deadline = model->solver()->Now() + remaining_time;
     const std::function<void(const sat::CpSolverResponse& response)> observer =
         search_parameters.report_intermediate_cp_sat_solutions() ?
-        [model, &objective, &arc_vars, solution, deadline]
+        [model, &arc_vars, solution, deadline]
         (const sat::CpSolverResponse& response) {
           // TODO(user): Check that performance is acceptable.
           sat::ConvertGeneralizedResponseToSolution(
-              response, objective, *model, arc_vars, solution);
+              response, *model, arc_vars, solution);
           const absl::Duration remaining_time =
               deadline - model->solver()->Now();
           if (remaining_time < absl::ZeroDuration()) return;
@@ -1203,11 +1284,13 @@ bool SolveModelWithSat(routing::Model* model, SearchStats* search_stats,
     return sat::ConvertGeneralizedResponseToSolution(
         sat::SolveRoutingModel(cp_model, remaining_time, model,
                                search_parameters, observer),
-        objective, *model, arc_vars, solution);
+        *model, arc_vars, solution);
   }
   DCHECK(sat::RoutingModelCanBeSolvedBySat(*model));
-  const sat::ArcVarMap arc_vars =
-      sat::PopulateModelFromRoutingModel(*model, &cp_model);
+  const std::optional<sat::ArcVarMap> homogeneous_arc_vars =
+      sat::PopulateHomogeneousModelFromRoutingModel(*model, &cp_model);
+  if (!homogeneous_arc_vars.has_value()) return false;
+  const sat::ArcVarMap& arc_vars = *homogeneous_arc_vars;
   sat::AddSolutionAsHintToModel(initial_solution, *model, arc_vars, &cp_model);
   if (stop_search()) return false;
   // Adding a bit of slack to the time limit for the CP-SAT solver.
@@ -1216,10 +1299,10 @@ bool SolveModelWithSat(routing::Model* model, SearchStats* search_stats,
   const absl::Time deadline = model->solver()->Now() + remaining_time;
   const std::function<void(const sat::CpSolverResponse& response)> observer =
       search_parameters.report_intermediate_cp_sat_solutions() ?
-      [model, &objective, &arc_vars, solution, deadline]
+      [model, &arc_vars, solution, deadline]
       (const sat::CpSolverResponse& response) {
         // TODO(user): Check that performance is acceptable.
-        sat::ConvertToSolution(response, objective, *model, arc_vars, solution);
+        sat::ConvertToSolution(response, *model, arc_vars, solution);
         const absl::Duration remaining_time = deadline - model->solver()->Now();
         if (remaining_time < absl::ZeroDuration()) return;
         model->UpdateTimeLimit(remaining_time);
@@ -1231,7 +1314,7 @@ bool SolveModelWithSat(routing::Model* model, SearchStats* search_stats,
   return sat::ConvertToSolution(
       sat::SolveRoutingModel(cp_model, remaining_time, model, search_parameters,
                              observer),
-      objective, *model, arc_vars, solution);
+      *model, arc_vars, solution);
 }
 
 }  // namespace operations_research::routing
