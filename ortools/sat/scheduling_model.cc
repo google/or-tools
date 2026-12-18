@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
+#include "absl/base/nullability.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
@@ -43,6 +44,7 @@
 #include "ortools/sat/util.h"
 #include "ortools/util/bitset.h"
 #include "ortools/util/saturated_arithmetic.h"
+#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {
@@ -1549,7 +1551,23 @@ bool VerifySchedulingRelaxation(const SchedulingRelaxation& relaxation,
   return true;
 }
 
-bool ProbableSplitExists(const GraphForPartition& graph) {
+namespace {
+
+CompactVectorVector<int> SinglePartition(int num_primary_nodes) {
+  CompactVectorVector<int> result;
+  if (num_primary_nodes == 0) return result;
+  result.Add({});
+  for (int i = 0; i < num_primary_nodes; ++i) {
+    result.AppendToLastVector(i);
+  }
+  return result;
+}
+
+}  // namespace
+
+bool ProbableSplitExists(const GraphForPartition& graph,
+                         TimeLimit* absl_nonnull time_limit) {
+  if (time_limit->LimitReached()) return false;
   const int kSamples = 64;
 
   if (graph.num_primary_nodes <= kSamples) {
@@ -1609,8 +1627,10 @@ bool ProbableSplitExists(const GraphForPartition& graph) {
   CompactVectorVector<int> sampled_adj;
   sampled_adj.reserve(kSamples, kSamples * 4);
   std::vector<bool> visited;
+  TimeLimitCheckEveryNCalls time_limit_check(1000, time_limit);
 
   for (int i = 0; i < kSamples; ++i) {
+    if (time_limit->LimitReached()) return false;
     sampled_adj.Add({});
     visited.assign(graph.num_nodes, false);
 
@@ -1618,6 +1638,9 @@ bool ProbableSplitExists(const GraphForPartition& graph) {
     visited[start_node] = true;
 
     for (int t = sampled_nodes[i]; t < graph.num_nodes; ++t) {
+      if (time_limit_check.LimitReached()) {
+        return false;
+      }
       const int u = graph.topological_order[t];
       if (!visited[u]) continue;
 
@@ -1640,11 +1663,11 @@ bool ProbableSplitExists(const GraphForPartition& graph) {
                                   /*adj=*/sampled_adj,
                                   /*topological_order=*/sampled_topo};
 
-  return PartitionByIncomparabilityExact(sampled_graph).size() > 1;
+  return PartitionByIncomparabilityExact(sampled_graph, time_limit).size() > 1;
 }
 
 CompactVectorVector<int> PartitionByIncomparabilityExact(
-    const GraphForPartition& graph) {
+    const GraphForPartition& graph, TimeLimit* absl_nonnull time_limit) {
   // The first step to solve this problem is to notice that the partitions must
   // be contiguous in the topological order. Thus, we need to find the right
   // "cut" nodes to split the topological order into our partitions. To do that,
@@ -1667,6 +1690,9 @@ CompactVectorVector<int> PartitionByIncomparabilityExact(
 
   if (graph.num_primary_nodes == 0) {
     return CompactVectorVector<int>();
+  }
+  if (time_limit->LimitReached()) {
+    return SinglePartition(graph.num_primary_nodes);
   }
   // For simplicity, we re-index the graph so its indices correspond to the
   // topological order.
@@ -1697,6 +1723,7 @@ CompactVectorVector<int> PartitionByIncomparabilityExact(
 
   std::vector<bool> is_reachable(graph.num_nodes, false);
   int work_done = 0;
+  TimeLimitCheckEveryNCalls time_limit_check(1000, time_limit);
 
   // Computes the last unreachable primary node starting from `node` and
   // assuming all primary nodes in the range [node, assume_reachable_up_to] can
@@ -1710,6 +1737,7 @@ CompactVectorVector<int> PartitionByIncomparabilityExact(
 
     // Populate is_reachable
     for (int j = node; j <= last_primary_node; ++j) {
+      if (time_limit_check.LimitReached()) return last_primary_node;
       if (!is_reachable[j]) continue;
       for (const int c : adj[j]) {
         if (c <= assume_reachable_up_to && is_primary[c]) {
@@ -1751,6 +1779,9 @@ CompactVectorVector<int> PartitionByIncomparabilityExact(
     if (start_node > last_primary_node) break;
 
     int proposed_cut = compute_last_unreachable_primary(start_node, -1);
+    if (work_done > kWorkLimit || time_limit_check.LimitReached()) {
+      proposed_cut = last_primary_node;
+    }
 
     // For each partition we start by checking all the primary nodes up to
     // proposed_cut. Note that elements in primary_to_check are always in
@@ -1773,9 +1804,10 @@ CompactVectorVector<int> PartitionByIncomparabilityExact(
       const int lup =
           compute_last_unreachable_primary(node_to_check, proposed_cut);
 
-      if (work_done > kWorkLimit) {
+      if (work_done > kWorkLimit || time_limit_check.LimitReached()) {
         // Jump to the end to write the current partition and stop.
         proposed_cut = last_primary_node;
+        break;
       }
 
       if (lup > proposed_cut) {
@@ -1808,17 +1840,15 @@ CompactVectorVector<int> PartitionByIncomparabilityExact(
 
 // Runs the DAG Incomparability Partitioning heuristics.
 CompactVectorVector<int> PartitionByIncomparability(
-    int num_nodes, int num_primary_nodes, const CompactVectorVector<int>& adj) {
+    int num_nodes, int num_primary_nodes, const CompactVectorVector<int>& adj,
+    TimeLimit* absl_nonnull time_limit) {
+  if (time_limit->LimitReached()) {
+    return SinglePartition(num_primary_nodes);
+  }
   auto maybe_topo = util::graph::FastTopologicalSort(adj);
   if (!maybe_topo.ok()) {
     VLOG(2) << "PartitionByIncomparability found a cycle!";
-    CompactVectorVector<int> trivial_partition;
-    trivial_partition.Add({});
-    for (int i = 0; i < num_primary_nodes; ++i) {
-      trivial_partition.AppendToLastVector(i);
-    }
-
-    return trivial_partition;
+    return SinglePartition(num_primary_nodes);
   }
 
   const GraphForPartition graph{num_nodes, num_primary_nodes, adj,
@@ -1826,18 +1856,13 @@ CompactVectorVector<int> PartitionByIncomparability(
 
   // Quick heuristic to avoid expensive quadratic computation for most
   // unsplittable graphs.
-  if (!ProbableSplitExists(graph)) {
+  if (!ProbableSplitExists(graph, time_limit)) {
     VLOG(3) << "Quick heuristic deemed graph unsplittable.";
-    CompactVectorVector<int> result;
-    result.Add({});
-    for (int i = 0; i < num_primary_nodes; ++i) {
-      result.AppendToLastVector(i);
-    }
-    return result;
+    return SinglePartition(num_primary_nodes);
   }
 
   const CompactVectorVector<int> result =
-      PartitionByIncomparabilityExact(graph);
+      PartitionByIncomparabilityExact(graph, time_limit);
 
   if (result.size() == 1 && result[0].size() == num_primary_nodes) {
     VLOG(3) << "PartitionByIncomparability found graph is non-splittable.";
@@ -1854,7 +1879,8 @@ CompactVectorVector<int> PartitionByIncomparability(
 
 CompactVectorVector<int> IntervalsNonOverlappingComponents(
     absl::Span<const IndexedInterval> intervals,
-    const std::vector<std::pair<int, int>>& precedences) {
+    const std::vector<std::pair<int, int>>& precedences,
+    TimeLimit* absl_nonnull time_limit) {
   // We want to map the problem of splitting our intervals into a pure graph
   // theory problem. To do that, we augment the precedence graph with extra
   // nodes and edges to represent the fact that start and end times impose a
@@ -1907,6 +1933,18 @@ CompactVectorVector<int> IntervalsNonOverlappingComponents(
       res.Add({inv.index});
     }
     return res;
+  }
+
+  auto unsplit_components = [&]() {
+    CompactVectorVector<int> res;
+    res.Add({});
+    for (const auto& inv : intervals) {
+      res.AppendToLastVector(inv.index);
+    }
+    return res;
+  };
+  if (time_limit->LimitReached()) {
+    return unsplit_components();
   }
 
   std::vector<int64_t> times;
@@ -1969,9 +2007,14 @@ CompactVectorVector<int> IntervalsNonOverlappingComponents(
     }
   }
 
+  if (time_limit->LimitReached()) {
+    return unsplit_components();
+  }
+
   const CompactVectorVector<int> adj_vec(adj, total_nodes);
 
-  const auto partitions = PartitionByIncomparability(total_nodes, N, adj_vec);
+  const auto partitions =
+      PartitionByIncomparability(total_nodes, N, adj_vec, time_limit);
 
   CompactVectorVector<int> result;
 

@@ -7928,7 +7928,7 @@ TEST(LoadCpModelTest, IntegerObjectiveExpiredBeforeCopyHasImpliedBounds) {
   obj->set_offset(2.0);
   obj->set_scaling_factor(5.0);
   obj->set_integer_before_offset(999);
-  obj->set_integer_after_offset(888);
+  obj->set_integer_after_offset(555);
   obj->set_integer_scaling_factor(777);
   const CpSolverResponse bounded_min = SolveWithParameters(cp_model, params);
   EXPECT_EQ(bounded_min.status(), CpSolverStatus::UNKNOWN);

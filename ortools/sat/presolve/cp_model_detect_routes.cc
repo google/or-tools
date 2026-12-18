@@ -232,13 +232,9 @@ FeasibilityStatus DetectRoutesConstraints(PresolveContext* context,
 
   // For simplicity, we do nothing if the model already contains a graph
   // constraint, which includes the ones added by a previous call.
-  const int num_constraints = context->NumConstraints();
-  for (int c = 0; c < num_constraints; ++c) {
-    const ConstraintProto::ConstraintCase type =
-        context->Constraint(c).constraint_case();
-    if (type == ConstraintProto::kRoutes || type == ConstraintProto::kCircuit) {
-      return kOk;
-    }
+  if (!context->ConstraintsOfType(ConstraintProto::kRoutes).empty() ||
+      !context->ConstraintsOfType(ConstraintProto::kCircuit).empty()) {
+    return kOk;
   }
 
   // Step 1: Collect candidate strict precedences `lit => tail_var < head_var`
@@ -256,9 +252,8 @@ FeasibilityStatus DetectRoutesConstraints(PresolveContext* context,
       arcs.push_back({v, u, lit});
     }
   };
-  for (int c = 0; c < num_constraints; ++c) {
+  for (const int c : context->ConstraintsOfType(ConstraintProto::kLinear)) {
     const ConstraintProto& ct = context->Constraint(c);
-    if (ct.constraint_case() != ConstraintProto::kLinear) continue;
     const LinearConstraintProto& lin = ct.linear();
     if (lin.domain_size() != 2) continue;
     const int64_t lhs = lin.domain(0);
@@ -361,41 +356,8 @@ FeasibilityStatus DetectRoutesConstraints(PresolveContext* context,
   // and exactly_one literals are not fixed and are on distinct variables.
   std::vector<std::vector<int>> exos;
   absl::flat_hash_map<int, std::vector<int>> literal_to_exos;
-  for (int c = 0; c < num_constraints; ++c) {
-    const ConstraintProto& ct = context->Constraint(c);
-    std::vector<int> literals;
-    if (ct.constraint_case() == ConstraintProto::kExactlyOne) {
-      const auto& proto_lits = ct.exactly_one().literals();
-      if (proto_lits.size() < 2 || !absl::c_any_of(proto_lits, [&](int lit) {
-            return candidate_literals.contains(lit);
-          })) {
-        continue;
-      }
-      literals.assign(proto_lits.begin(), proto_lits.end());
-    } else if (ct.constraint_case() == ConstraintProto::kLinear &&
-               !HasEnforcementLiteral(ct) && ct.linear().domain_size() == 2 &&
-               ct.linear().domain(0) == ct.linear().domain(1)) {
-      const LinearConstraintProto& lin = ct.linear();
-      if (lin.vars_size() < 2) continue;
-      // A term -x is rewritten as (1 - x) - 1.
-      bool has_candidate = false;
-      int num_negated = 0;
-      literals.reserve(lin.vars_size());
-      for (int i = 0; i < lin.vars_size(); ++i) {
-        const int var = lin.vars(i);
-        const int64_t coeff = lin.coeffs(i);
-        if (!context->CanBeUsedAsLiteral(var) || std::abs(coeff) != 1) {
-          literals.clear();
-          break;
-        }
-        const int lit = coeff == 1 ? var : NegatedRef(var);
-        if (candidate_literals.contains(lit)) has_candidate = true;
-        literals.push_back(lit);
-        if (coeff == -1) ++num_negated;
-      }
-      if (!has_candidate || lin.domain(0) != 1 - num_negated) literals.clear();
-    }
-    if (literals.size() < 2) continue;
+  const auto record_exo = [&](std::vector<int> literals) {
+    if (literals.size() < 2) return;
     DCHECK(LiteralsHaveDistinctVariables(literals));
     absl::c_sort(literals);
     const int exo_index = exos.size();
@@ -405,6 +367,44 @@ FeasibilityStatus DetectRoutesConstraints(PresolveContext* context,
       }
     }
     exos.push_back(std::move(literals));
+  };
+  for (const int c : context->ConstraintsOfType(ConstraintProto::kExactlyOne)) {
+    const auto& proto_lits = context->Constraint(c).exactly_one().literals();
+    if (proto_lits.size() < 2 || !absl::c_any_of(proto_lits, [&](int lit) {
+          return candidate_literals.contains(lit);
+        })) {
+      continue;
+    }
+    record_exo(std::vector<int>(proto_lits.begin(), proto_lits.end()));
+  }
+  for (const int c : context->ConstraintsOfType(ConstraintProto::kLinear)) {
+    const ConstraintProto& ct = context->Constraint(c);
+    if (HasEnforcementLiteral(ct) || ct.linear().domain_size() != 2 ||
+        ct.linear().domain(0) != ct.linear().domain(1)) {
+      continue;
+    }
+    const LinearConstraintProto& lin = ct.linear();
+    if (lin.vars_size() < 2) continue;
+    // A term -x is rewritten as (1 - x) - 1.
+    bool has_candidate = false;
+    int num_negated = 0;
+    std::vector<int> literals;
+    literals.reserve(lin.vars_size());
+    for (int i = 0; i < lin.vars_size(); ++i) {
+      const int var = lin.vars(i);
+      const int64_t coeff = lin.coeffs(i);
+      if (!context->CanBeUsedAsLiteral(var) || std::abs(coeff) != 1) {
+        literals.clear();
+        break;
+      }
+      const int lit = coeff == 1 ? var : NegatedRef(var);
+      if (candidate_literals.contains(lit)) has_candidate = true;
+      literals.push_back(lit);
+      if (coeff == -1) ++num_negated;
+    }
+    if (has_candidate && lin.domain(0) == 1 - num_negated) {
+      record_exo(std::move(literals));
+    }
   }
   // We need two exactly_one per customer, and at least two customers.
   if (exos.size() < 4) return kOk;

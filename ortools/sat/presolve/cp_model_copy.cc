@@ -1842,6 +1842,8 @@ FeasibilityStatus ModelCopy::CopyObjective(const CpObjectiveProto& objective,
     domain = domain.IntersectionWith(Domain(min_activity, max_activity));
     if (domain.IsEmpty()) return kUnsat;
     FillDomainInProto(domain, &new_objective);
+  } else if (offset != 0) {
+    FillDomainInProto(Domain(min_activity, max_activity), &new_objective);
   }
   new_objective.set_integer_before_offset(
       new_objective.integer_before_offset() + offset);

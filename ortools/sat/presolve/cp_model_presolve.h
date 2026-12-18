@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -91,13 +92,97 @@ class CpModelPresolver {
 
   // If there is a large proportion of fixed variables, remap the whole proto
   // before we start the presolve.
-  FeasibilityStatus MaybeRemoveFixedVariables(
-      std::vector<int>* postsolve_mapping);
+  FeasibilityStatus MaybeRemoveFixedVariables();
+
+  struct FixPointState {
+    // Active constraints waiting to be presolved in FIFO order, with
+    // `in_queue[c]` tracking whether constraint `c` is currently in `queue`.
+    std::vector<bool> in_queue;
+    std::deque<int> queue;
+    // This is used for constraint having unique variables in them (i.e. not
+    // appearing anywhere else) to not call the presolve more than once for this
+    // reason.
+    absl::flat_hash_set<std::pair<int, int>> var_constraint_pair_already_called;
+    int num_loops = 0;
+    int num_dual_strengthening = 0;
+    // We do at most 2 tests per PresolveToFixPoint() call since this can be
+    // slow.
+    int num_dominance_tests = 0;
+    // Limit on number of operations.
+    int64_t max_num_operations = std::numeric_limits<int64_t>::max();
+  };
+
+  // =========================================================================
+  // Fixpoint loop passes
+  // =========================================================================
 
   // Runs the inner loop of the presolver.
+  FeasibilityStatus PresolveToFixPoint();
+
+  void InitializeFixPointQueue(FixPointState* state);
+
+  FeasibilityStatus DrainConstraintQueue(FixPointState* state);
+
+  FeasibilityStatus ProcessSmallDegreeVariables(FixPointState* state);
+
+  FeasibilityStatus ProcessEncodingOnlyVariables(FixPointState* state);
+
+  FeasibilityStatus RunDualBoundStrengthening(FixPointState* state);
+
+  FeasibilityStatus RunVarDomination(FixPointState* state);
+
+  FeasibilityStatus PostFixPointConstraintSweep();
+
   FeasibilityStatus ProcessChangedVariables(std::vector<bool>* in_queue,
                                             std::deque<int>* queue);
-  FeasibilityStatus PresolveToFixPoint();
+
+  // =========================================================================
+  // Top-level presolve passes
+  // =========================================================================
+
+  // Presolves all variable domains, affine relations, objective, and
+  // assumptions once.
+  FeasibilityStatus PresolveInitialVariableDomains();
+
+  // Extracts value encodings from linear constraints, expands the model if not
+  // yet expanded, and cleans up affine relations / small-degree marks.
+  FeasibilityStatus ExtractEncodingAndExpandModel();
+
+  // Deduplicates columns and constraints, then detects symmetries (when
+  // keep_symmetry_in_presolve is set) or exploits them directly.
+  FeasibilityStatus SymmetryPresolve();
+
+  // Extracts redundant at_most_one constraints from all linear constraints.
+  FeasibilityStatus ExtractAtMostOneFromAllLinears();
+
+  // Detects AMO-linear overlap and large vertical linear overlaps
+  // (min_saved_nz = 1000).
+  FeasibilityStatus FindBigLinearOverlapInitial();
+
+  // Detects almost-identical linear constraints, AMO-linear overlap, and
+  // vertical/horizontal linear overlaps.
+  FeasibilityStatus FindBigLinearOverlapFull();
+
+  // Filters symmetry orbits on unused or fixed variables.
+  FeasibilityStatus FilterSymmetryOrbits();
+
+  // Finalizes search strategy, objective, mapping model, and hints, then
+  // removes unused variables, merges duplicate constants, and compacts empty
+  // constraints.
+  FeasibilityStatus FinalizeAndCompactVariables();
+
+  // Syncs domains, initializes the mapping model, removes unused/removed
+  // variables, remaps remaining variables (and LRAT proof handler if present),
+  // and compacts empty constraints.
+  FeasibilityStatus RemoveUnusedVariablesAndCompact();
+
+  // Finalizes a model when presolve is disabled (runs expansion, moves mapping
+  // constraints back to the working model, and writes hints/objective/domains).
+  FeasibilityStatus FinalizeNoPresolveModel();
+
+  // =========================================================================
+  // Individual presolve rules and helpers
+  // =========================================================================
 
   // Runs the probing.
   FeasibilityStatus Probe();
@@ -329,6 +414,18 @@ class CpModelPresolver {
   std::unique_ptr<CpConstraintPresolver> constraint_presolver_;
   SolverLogger* logger_;
   TimeLimit* time_limit_;
+
+  // fixed_postsolve_mapping_[i] will contain the original index of the variable
+  // that will be at position i after MaybeRemoveFixedVariables(). If the
+  // mapping is left empty, it will be set to the identity mapping later by
+  // InitializeMappingModelVariables().
+  //
+  // TODO(user): Integrate this with first copy of the main model instead ? It
+  // needs a bit more work since we don't currently canonicalize and remap at
+  // the same time. This will also break our computation of the true objective
+  // lower bound if the integer objective in the mapping model do not refer to
+  // original variable indices.
+  std::vector<int> fixed_postsolve_mapping_;
 
   // Used by CanonicalizeLinearExpressionInternal().
   std::vector<std::pair<int, int64_t>> tmp_terms_;

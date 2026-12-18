@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "absl/algorithm/container.h"
+#include "absl/base/nullability.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -30,6 +31,7 @@
 #include "ortools/sat/diffn_util.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/util.h"
+#include "ortools/util/time_limit.h"
 
 namespace operations_research {
 namespace sat {
@@ -587,9 +589,12 @@ std::vector<std::pair<int, int>> DetectIntervalPrecedences(
 // num_precedences) in the worst case. It always returns the largest number of
 // components possible. It doesn't do anything if the number of intervals is too
 // large to avoid spending too much time in this quadratic algorithm.
+// When `time_limit->LimitReached()`, partitioning stops early and returns a
+// single unsplit component containing all intervals.
 CompactVectorVector<int> IntervalsNonOverlappingComponents(
     absl::Span<const IndexedInterval> intervals,
-    const std::vector<std::pair<int, int>>& precedences);
+    const std::vector<std::pair<int, int>>& precedences,
+    TimeLimit* absl_nonnull time_limit);
 
 // -----------------------------------------------------------------------------
 // Induced DAG Incomparability Partitioning
@@ -656,13 +661,17 @@ struct GraphForPartition {
   const CompactVectorVector<int>& adj;
   const std::vector<int>& topological_order;
 };
+// When `time_limit->LimitReached()`, partitioning stops early and returns a
+// single unsplit component (or `false` for `ProbableSplitExists()`).
 CompactVectorVector<int> PartitionByIncomparability(
-    int num_nodes, int num_primary_nodes, const CompactVectorVector<int>& adj);
+    int num_nodes, int num_primary_nodes, const CompactVectorVector<int>& adj,
+    TimeLimit* absl_nonnull time_limit);
 
 // The two underlying algorithms are exposed for testing.
 CompactVectorVector<int> PartitionByIncomparabilityExact(
-    const GraphForPartition& graph);
-bool ProbableSplitExists(const GraphForPartition& graph);
+    const GraphForPartition& graph, TimeLimit* absl_nonnull time_limit);
+bool ProbableSplitExists(const GraphForPartition& graph,
+                         TimeLimit* absl_nonnull time_limit);
 
 std::vector<int> DetectRedundantCumulativeConstraints(
     const CpModelProto& model_proto, const SchedulingProblem& structure);

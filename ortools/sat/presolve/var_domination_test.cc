@@ -1450,6 +1450,124 @@ TEST(DualBoundReductionTest,
   EXPECT_EQ(r.offset, 0);
 }
 
+TEST(VarDominationTest, BoolAndStarDetectsDominanceInExactlyOne) {
+  // Variables: 0 = x (facility), 1 = y1, 2 = y2, 3 = y3.
+  // not(x) => (not(y1) AND not(y2) AND not(y3)), i.e. y1, y2, y3 => x.
+  // y1 + y2 + y3 == 1, min 10*x + 2*y1 + 5*y2 + 3*y3.
+  // Replacing y2 = 1 with y1 = 1 keeps x = 1 satisfied and strictly lowers
+  // cost, so y1 dominates y2 (and y3), fixing y2 = 0 and y3 = 0.
+  CpModelProto model_proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      enforcement_literal: -1
+      bool_and { literals: [ -2, -3, -4 ] }
+    }
+    constraints { exactly_one { literals: [ 1, 2, 3 ] } }
+    objective {
+      vars: [ 0, 1, 2, 3 ]
+      coeffs: [ 10, 2, 5, 3 ]
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model_proto), "");
+  VarDomination var_dom;
+  Model model;
+  PresolveContext context(&model, &model_proto, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  context.ReadObjectiveFromProto();
+
+  ScanModelForDominanceDetection(context, &var_dom);
+  const IntegerVariable y1 = VarDomination::RefToIntegerVariable(1);
+  const IntegerVariable y2 = VarDomination::RefToIntegerVariable(2);
+  const IntegerVariable y3 = VarDomination::RefToIntegerVariable(3);
+  EXPECT_THAT(var_dom.DominatingVariables(y2), UnorderedElementsAre(y1, y3));
+  EXPECT_THAT(var_dom.DominatingVariables(y3), ElementsAre(y1));
+
+  EXPECT_EQ(ExploitDominanceRelations(var_dom, &context), kOk);
+  EXPECT_EQ(context.DomainOf(2).ToString(), "[0]");
+  EXPECT_EQ(context.DomainOf(3).ToString(), "[0]");
+}
+
+TEST(VarDominationTest, MultiEnforcementBoolAndDetectsLiteralDominance) {
+  // (e0 AND e1) => (not(y2) AND not(y3)), exactly_one([y2, y3]), min y2 + 2*y3.
+  // Replacing y3 = 1 with y2 = 1 preserves the constraint (since y3 = 1
+  // already forces e0 AND e1 to be false), so y2 dominates y3.
+  // Meanwhile, increasing e0 cannot be paired with increasing not(y2) because
+  // not(y3) may still be 0.
+  CpModelProto model_proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      enforcement_literal: [ 0, 1 ]
+      bool_and { literals: [ -3, -4 ] }
+    }
+    constraints { exactly_one { literals: [ 2, 3 ] } }
+    objective {
+      vars: [ 0, 1, 2, 3 ]
+      coeffs: [ -1, -1, 1, 2 ]
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model_proto), "");
+  VarDomination var_dom;
+  Model model;
+  PresolveContext context(&model, &model_proto, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  context.ReadObjectiveFromProto();
+
+  ScanModelForDominanceDetection(context, &var_dom);
+  const IntegerVariable not_e0 = VarDomination::RefToIntegerVariable(-1);
+  const IntegerVariable not_e1 = VarDomination::RefToIntegerVariable(-2);
+  const IntegerVariable y2 = VarDomination::RefToIntegerVariable(2);
+  const IntegerVariable y3 = VarDomination::RefToIntegerVariable(3);
+  EXPECT_THAT(var_dom.DominatingVariables(y3), ElementsAre(y2));
+  // e0++ can pair with e1-- (symmetric enforcements), but NOT with y2-- or
+  // y3--.
+  EXPECT_THAT(var_dom.DominatingVariables(not_e0), ElementsAre(not_e1));
+}
+
+TEST(VarDominationTest,
+     BoolAndStarDoesNotCreateUnsoundDominanceAcrossExtraEnf) {
+  // Variables: 0 = e1, 1 = e2, 2 = l1, 3 = l2.
+  // e2 => (l1 AND l2), AND e1 => l1.
+  // Assignment (e1=1, e2=0, l1=1, l2=0) is feasible, but moving (l1--, l2++)
+  // to (e1=1, e2=0, l1=0, l2=1) violates e1 => l1. Thus l2 must NOT dominate
+  // l1.
+  CpModelProto model_proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      enforcement_literal: 1
+      bool_and { literals: [ 2, 3 ] }
+    }
+    constraints {
+      enforcement_literal: 0
+      bool_and { literals: [ 2 ] }
+    }
+    objective {
+      vars: [ 0, 1, 2, 3 ]
+      coeffs: [ -5, -5, 2, 1 ]
+    }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model_proto), "");
+  VarDomination var_dom;
+  Model model;
+  PresolveContext context(&model, &model_proto, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  context.ReadObjectiveFromProto();
+
+  ScanModelForDominanceDetection(context, &var_dom);
+  const IntegerVariable l1 = VarDomination::RefToIntegerVariable(2);
+  const IntegerVariable l2 = VarDomination::RefToIntegerVariable(3);
+  EXPECT_THAT(var_dom.DominatingVariables(l1),
+              ::testing::Not(::testing::Contains(l2)));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

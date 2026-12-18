@@ -403,8 +403,8 @@ struct ComponentVariableScaling {
   // Largest power of two keeping the variable domain within the valid CP-SAT
   // domain.
   double max_var_scaling = 1.0;
-  // Scaling needed to reach the wanted precision on the activities of all the
-  // constraints containing the variable.
+  // Scaling needed to reach the wanted precision on the variable bounds and on
+  // the activities of all the constraints containing the variable.
   double max_scaling_needed = 0.0;
   // Largest power-of-two scaling that still allows all the constraints
   // containing the variable to be scaled to integers.
@@ -412,9 +412,10 @@ struct ComponentVariableScaling {
   // Pre-existing power-of-two scaling factor (> 1 for common-scaled TUM
   // variables), stripped when evaluating constraint headroom.
   double existing_pow2_scaling = 1.0;
-  // Worst-case constraint discretization error attributed to this variable,
-  // normalized by `wanted_precision / side_tol` so reaching its target scaling
-  // brings this value down to at most `wanted_precision`.
+  // Worst-case discretization error attributed to this variable (from its
+  // bounds or constraints), normalized by `wanted_precision / side_tol` so
+  // reaching its target scaling brings this value down to at most
+  // `wanted_precision`.
   double max_weighted_disc_err = 0.0;
   // Desired power-of-two scaling `min(max_var_scaling, needed_scaling)` before
   // applying constraint headroom caps.
@@ -596,6 +597,60 @@ ComponentPrecisionAnalysis AnalyzeComponentForPrecisionScaling(
     if (mag == 0.0) continue;
     const int max_exp = MaxPowerOfTwoExponentWithinBound(mag, max_domain_bound);
     if (max_exp > 0) v.max_var_scaling = FastTwoExp(max_exp);
+    if (v.max_var_scaling <= 1.0) continue;
+
+    // Account for variable-bound discretization precision: if a continuous
+    // bound is not already integral on the unscaled grid (within `bound_tol`
+    // when `mip_proper_relaxation` is false, since
+    // ConvertVariableToCpVariable() snaps near-integer bounds), require enough
+    // power-of-two scaling either to
+    //  (a) land the bound exactly on the grid (for small dyadic rationals such
+    //      as 0.5) or
+    //  (b) keep its worst-case outward rounding error `err / s` within
+    //      `wanted_precision`.
+    //
+    // Note on the unavoidable coarse/headroom-capped regime: when
+    // `mip_proper_relaxation` is false and scaling is still forced coarse
+    // (`s * wanted_precision < 1`, e.g. because domain limits or wide
+    // constraint coefficients cap headroom, or `mip_scale_for_precision` is
+    // disabled), no grid point can simultaneously satisfy a variable bound
+    // within `wanted_precision` and a tight constraint against that bound
+    // within `mip_tight_precision` when the scaled bound's fractional part lies
+    // in `(s * mip_tight_precision, 1 - s * wanted_precision)`. In that regime,
+    // ConvertVariableToCpVariable() refuses to violate the variable bound
+    // beyond `wanted_precision` (matching ConstraintScaler's cap on constraint
+    // relaxation).
+    //
+    // TODO(user): Maybe change max_scaling_needed to the exponent of
+    // it. Indeed, a part of the reasoning assumes that we necessarily choose a
+    // power of 2 at the end.
+    for (const auto [bound, err] : {std::make_pair(state.lb, -v.err_lb),
+                                    std::make_pair(state.ub, v.err_ub)}) {
+      if (err <= 0.0) continue;
+      const double snap_tol = params.mip_proper_relaxation() ? 0.0 : bound_tol;
+      if (std::abs(bound - std::round(bound)) <= snap_tol) continue;
+
+      // Smallest power of two such that exact_scaling * bound is integral.
+      const double exact_scaling = FastTwoExp(-TwoAdicValuation(bound));
+      if (wanted_precision == 0.0) {
+        v.max_scaling_needed = std::max(v.max_scaling_needed, exact_scaling);
+        v.max_weighted_disc_err = std::max(v.max_weighted_disc_err, err);
+        continue;
+      }
+      // Smallest scaling s such that err / s <= wanted_precision.
+      const double precision_scaling = ExactQuotientUb(err, wanted_precision);
+      if (exact_scaling < precision_scaling) {
+        // Case (a).
+        v.max_scaling_needed = std::max(v.max_scaling_needed, exact_scaling);
+        v.max_weighted_disc_err =
+            std::max(v.max_weighted_disc_err, exact_scaling * wanted_precision);
+      } else {
+        // Case (b).
+        v.max_scaling_needed =
+            std::max(v.max_scaling_needed, precision_scaling);
+        v.max_weighted_disc_err = std::max(v.max_weighted_disc_err, err);
+      }
+    }
   }
 
   std::vector<double> transformed_coeffs;
@@ -3795,26 +3850,58 @@ bool ConvertVariableToCpVariable(const SatParameters& params, int var_index,
     state->error_lb = err_lb;
     state->error_ub = err_ub;
   } else if (!state->is_integer) {
-    // Round continuous bounds outward (with mip_tight_precision snapping for
-    // near-integer bounds) so non-integer scaled bounds are not shrunk inside
-    // tight constraint bounds.
-    const double lb_tol =
-        std::max(params.mip_tight_precision(), -state->error_lb);
-    const double ub_tol =
-        std::max(params.mip_tight_precision(), state->error_ub);
-    cp_var->add_domain(static_cast<int64_t>(std::floor(var_lb + lb_tol)));
-    cp_var->add_domain(static_cast<int64_t>(std::ceil(var_ub - ub_tol)));
+    // Continuous variables have not been discretized yet, so their error bounds
+    // are zero on entry (pre-existing non-zero error bounds only belong to
+    // variables marked integer via approximate rational scaling, handled in the
+    // integer branch below).
+    DCHECK_EQ(state->error_lb, 0.0);
+    DCHECK_EQ(state->error_ub, 0.0);
+    // Allow rounding continuous bounds outward by at most one scaled unit (with
+    // mip_tight_precision snapping so exact or near-integer bounds do not
+    // expand), while clamping the outward relaxation to
+    // scaling * mip_wanted_precision so the unscaled violation stays within
+    // mip_wanted_precision.
+    const double tight_tol = params.mip_tight_precision();
+    const std::optional<int64_t> min_from_tight =
+        SumFloorCeil(var_lb, tight_tol).first;
+    const std::optional<int64_t> max_from_tight =
+        SumFloorCeil(var_ub, -tight_tol).second;
+    // SumFloorCeil() requires finite double arguments, whereas
+    // `state->scaling * params.mip_wanted_precision()` can overflow to +inf.
+    // Capping `wanted_tol` at 1.0 guarantees finiteness without changing the
+    // final domain (for any w >= 1, ceil(x - w) <= floor(x) <= min_from_tight
+    // and floor(x + w) >= ceil(x) >= max_from_tight).
+    const double wanted_tol =
+        std::min(1.0, state->scaling * params.mip_wanted_precision());
+    const std::optional<int64_t> min_from_wanted =
+        SumFloorCeil(var_lb, -wanted_tol).second;
+    const std::optional<int64_t> max_from_wanted =
+        SumFloorCeil(var_ub, wanted_tol).first;
+    CHECK(min_from_tight.has_value());
+    CHECK(min_from_wanted.has_value());
+    CHECK(max_from_tight.has_value());
+    CHECK(max_from_wanted.has_value());
+    cp_var->add_domain(std::max(*min_from_tight, *min_from_wanted));
+    cp_var->add_domain(std::min(*max_from_tight, *max_from_wanted));
     if (var_lb != 0.0 || var_ub != 0.0) {
       state->error_lb = -1.0;
       state->error_ub = 1.0;
     }
   } else {
+    // Integer variables (including continuous variables marked integer via
+    // approximate rational scaling) may carry pre-existing discretization error
+    // bounds [error_lb, error_ub] that must be covered alongside
+    // mip_wanted_precision.
     const double lb_tol =
         std::max(params.mip_wanted_precision(), -state->error_lb);
     const double ub_tol =
         std::max(params.mip_wanted_precision(), state->error_ub);
-    cp_var->add_domain(static_cast<int64_t>(std::ceil(var_lb - lb_tol)));
-    cp_var->add_domain(static_cast<int64_t>(std::floor(var_ub + ub_tol)));
+    const std::optional<int64_t> d_min = SumFloorCeil(var_lb, -lb_tol).second;
+    const std::optional<int64_t> d_max = SumFloorCeil(var_ub, ub_tol).first;
+    CHECK(d_min.has_value());
+    CHECK(d_max.has_value());
+    cp_var->add_domain(*d_min);
+    cp_var->add_domain(*d_max);
   }
 
   if (cp_var->domain(0) > cp_var->domain(1)) {
@@ -4006,11 +4093,15 @@ bool PopulateCpModelFloatingPointObjective(
   // domain reduction first.
   cp_model->clear_floating_point_objective();
   if (!std::isfinite(mp_model.objective_offset())) return false;
+  const auto [init_offset_lb, init_offset_ub] =
+      mp_model.exact_objective_offset().TightBounds();
+  if (!std::isfinite(init_offset_lb) || !std::isfinite(init_offset_ub)) {
+    return false;
+  }
   auto* float_objective = cp_model->mutable_floating_point_objective();
   const double scaling = mp_model.objective_scaling();
   float_objective->set_maximize(scaling < 0.0);
-  TightSum offset;
-  offset.Add(mp_model.objective_offset());
+  TightSum offset = mp_model.exact_objective_offset();
   const int num_variables = mp_model.num_variables();
   DCHECK_EQ(states.size(), num_variables);
   DCHECK_EQ(cp_model->variables_size(), num_variables);

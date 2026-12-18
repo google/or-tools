@@ -1439,6 +1439,71 @@ TEST(ValidateCpModelTest, NonAffineLinearExpressionOverflow) {
               HasSubstr("Possible overflow in linear expression"));
 }
 
+TEST(ValidateCpModelTest, ObjectiveIntegerScalingAndAfterOffsetBounds) {
+  const CpModelProto neg_scaling = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    objective {
+      vars: [ 0 ]
+      coeffs: [ 1 ]
+      domain: [ 0, 1 ]
+      integer_scaling_factor: -2
+    }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(neg_scaling),
+              HasSubstr("integer_scaling_factor must be non-negative"));
+
+  const CpModelProto after_with_zero_scaling = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    objective {
+      vars: [ 0 ]
+      coeffs: [ 1 ]
+      domain: [ 0, 1 ]
+      integer_scaling_factor: 0
+      integer_after_offset: 1
+    }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(after_with_zero_scaling),
+              HasSubstr("integer_after_offset must be strictly between"));
+
+  const CpModelProto after_equals_scaling = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    objective {
+      vars: [ 0 ]
+      coeffs: [ 1 ]
+      domain: [ 0, 1 ]
+      integer_scaling_factor: 3
+      integer_after_offset: 3
+    }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(after_equals_scaling),
+              HasSubstr("integer_after_offset must be strictly between"));
+
+  const CpModelProto valid = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    objective {
+      vars: [ 0 ]
+      coeffs: [ 1 ]
+      domain: [ 0, 1 ]
+      integer_scaling_factor: 3
+      integer_after_offset: -2
+    }
+  )pb");
+  EXPECT_EQ(ValidateCpModel(valid), "");
+
+  const CpModelProto before_offset_overflow = ParseTestProto(R"pb(
+    variables { domain: [ 100, 100 ] }
+    variables { domain: [ -115, -105 ] }
+    objective {
+      vars: [ 0, 1 ]
+      coeffs: [ 1, 1 ]
+      domain: [ -10, -10 ]
+      integer_before_offset: 9223372036854775806
+    }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(before_offset_overflow),
+              HasSubstr("Possible integer overflow in objective"));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

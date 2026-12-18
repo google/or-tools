@@ -1169,11 +1169,13 @@ void CtExhaustiveHelper::Init(
   max_task_index_ = 0;
   if (events.empty()) return;
 
-  // We compute the max_task_index_ from the events early to avoid sorting
-  // the events if there are too many of them.
-  for (const auto& event : events) {
-    max_task_index_ = std::max(max_task_index_, event->task_index);
+  // Remap events to dense cluster-local indices `0..events.size() - 1` so
+  // `predecessors_` and scratch buffers stay O(|cluster|) across disjoint
+  // clusters instead of O(num_tasks) per cluster.
+  for (int i = 0; i < events.size(); ++i) {
+    events[i]->task_index = i;
   }
+  max_task_index_ = static_cast<int>(events.size()) - 1;
   BuildPredecessors(events, model);
   VLOG(2) << "num_tasks:" << max_task_index_ + 1
           << " num_precedences:" << predecessors_.num_entries()
@@ -1183,7 +1185,7 @@ void CtExhaustiveHelper::Init(
 void CtExhaustiveHelper::BuildPredecessors(
     absl::Span<std::unique_ptr<CompletionTimeEvent>> events, Model* model) {
   predecessors_.clear();
-  if (events.size() > 100) return;
+  if (events.size() <= 1 || events.size() > 100) return;
 
   RootLevelLinear2Bounds* root_level_bounds =
       model->GetOrCreate<RootLevelLinear2Bounds>();
@@ -1273,6 +1275,12 @@ bool ComputeWeightedSumOfEndMinsOfOnePermutation(
     IntegerValue& sum_of_ends, IntegerValue& sum_of_weighted_ends,
     bool& overflow, bool& cut_use_precedences) {
   DCHECK_EQ(permutation.size(), events.size());
+
+  // Reject infeasible demands before scanning `helper.profile_` (whose
+  // sentinel carries `capacity_max`) or entering the NoOverlap fast path.
+  for (const int index : permutation) {
+    if (events[index]->demand_min > capacity_max) return false;
+  }
 
   if (capacity_max == 1) {
     return ComputeWeightedSumOfEndMinsOfOnePermutationForNoOverlap(
@@ -1860,6 +1868,9 @@ void GenerateCompletionTimeCutsWithEnergy(
       if (i < kCtExhaustiveTargetSize) continue;
 
       const IntegerValue reachable_capacity = dp.CurrentMax();
+      // Skip if no subset of event demands fits within `capacity_max` (avoids
+      // dividing by zero in CeilRatio).
+      if (reachable_capacity <= 0) continue;
 
       // Do we have a violated cut?
       const IntegerValue large_rectangle_contrib =
@@ -1924,8 +1935,11 @@ CutGenerator CreateNoOverlapCompletionTimeCutGenerator(
     SchedulingConstraintHelper* helper, Model* model) {
   CutGenerator result;
   result.only_run_at_level_zero = true;
-  AddIntegerVariableFromIntervals(helper, model, &result.vars,
-                                  IntegerVariablesToAddMask::kEnd);
+  // Include start variables because backward-time cuts mirror interval starts
+  // into `event->end`.
+  AddIntegerVariableFromIntervals(
+      helper, model, &result.vars,
+      IntegerVariablesToAddMask::kEnd | IntegerVariablesToAddMask::kStart);
   gtl::STLSortAndRemoveDuplicates(&result.vars);
 
   result.generate_cuts = [helper, model](LinearConstraintManager* manager) {
@@ -1949,19 +1963,24 @@ CutGenerator CreateNoOverlapCompletionTimeCutGenerator(
         }
       }
 
-      CtExhaustiveHelper helper;
-      helper.Init(absl::MakeSpan(events), model);
-
+      CtExhaustiveHelper exhaustive_helper;
       TopNCuts top_n_cuts(5);
       std::vector<CompletionTimeEvent> residual_event_storage;
       std::vector<absl::Span<std::unique_ptr<CompletionTimeEvent>>>
           disjoint_events = SplitEventsInIndendentSets(events);
       for (const absl::Span<std::unique_ptr<CompletionTimeEvent>>& cluster :
            disjoint_events) {
+        // Neither GenerateShortCompletionTimeCutsWithExactBound (>= 3 tasks)
+        // nor GenerateCompletionTimeCutsWithEnergy (> kCtExhaustiveTargetSize)
+        // can emit cuts for clusters of size <= 2.
+        if (cluster.size() <= 2) continue;
+        // Initialize per cluster so small clusters still detect precedences
+        // when the full constraint has more than 100 tasks.
+        exhaustive_helper.Init(cluster, model);
         if (!GenerateShortCompletionTimeCutsWithExactBound(
                 "NoOverlapCompletionTimeExhaustive", lp_values, cluster,
-                /*capacity_max=*/IntegerValue(1), helper, model, top_n_cuts,
-                residual_event_storage)) {
+                /*capacity_max=*/IntegerValue(1), exhaustive_helper, model,
+                top_n_cuts, residual_event_storage)) {
           return false;
         }
 
@@ -1987,8 +2006,11 @@ CutGenerator CreateCumulativeCompletionTimeCutGenerator(
   result.only_run_at_level_zero = true;
   AppendVariablesFromCapacityAndDemands(capacity, demands_helper, model,
                                         &result.vars);
-  AddIntegerVariableFromIntervals(helper, model, &result.vars,
-                                  IntegerVariablesToAddMask::kEnd);
+  // Include start variables because backward-time cuts mirror interval starts
+  // into `event->end`.
+  AddIntegerVariableFromIntervals(
+      helper, model, &result.vars,
+      IntegerVariablesToAddMask::kEnd | IntegerVariablesToAddMask::kStart);
   gtl::STLSortAndRemoveDuplicates(&result.vars);
 
   IntegerTrail* integer_trail = model->GetOrCreate<IntegerTrail>();
@@ -2023,9 +2045,7 @@ CutGenerator CreateCumulativeCompletionTimeCutGenerator(
         }
       }
 
-      CtExhaustiveHelper helper;
-      helper.Init(absl::MakeSpan(events), model);
-
+      CtExhaustiveHelper exhaustive_helper;
       const IntegerValue capacity_max = integer_trail->UpperBound(capacity);
       TopNCuts top_n_cuts(5);
       std::vector<absl::Span<std::unique_ptr<CompletionTimeEvent>>>
@@ -2033,9 +2053,16 @@ CutGenerator CreateCumulativeCompletionTimeCutGenerator(
       std::vector<CompletionTimeEvent> residual_event_storage;
       for (absl::Span<std::unique_ptr<CompletionTimeEvent>> cluster :
            disjoint_events) {
+        // Neither GenerateShortCompletionTimeCutsWithExactBound (>= 3 tasks)
+        // nor GenerateCompletionTimeCutsWithEnergy (> kCtExhaustiveTargetSize)
+        // can emit cuts for clusters of size <= 2.
+        if (cluster.size() <= 2) continue;
+        // Initialize per cluster so small clusters still detect precedences
+        // when the full constraint has more than 100 tasks.
+        exhaustive_helper.Init(cluster, model);
         if (!GenerateShortCompletionTimeCutsWithExactBound(
                 "CumulativeCompletionTimeExhaustive", lp_values, cluster,
-                capacity_max, helper, model, top_n_cuts,
+                capacity_max, exhaustive_helper, model, top_n_cuts,
                 residual_event_storage)) {
           return false;
         }
