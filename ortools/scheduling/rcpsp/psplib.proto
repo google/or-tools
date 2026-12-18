@@ -1,0 +1,87 @@
+// Copyright 2010-2025 Google LLC
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Protocol buffer representation of a PSPLIB (.sm / .mm; Kolisch & Sprecher,
+// 1996) or MMLIB (.mm; Van Peteghem & Vanhoucke, 2014) benchmark file. See
+// psplib_parser.h for the file grammar.
+
+syntax = "proto3";
+
+package operations_research.scheduling.rcpsp;
+
+// Raw representation of a PSPLIB (.sm / .mm) or MMLIB (.mm) problem file.
+// Job and mode IDs are 1-based as written in the file (1 = source, N = sink).
+message PsplibProblem {
+  // Optional ProGen generator header ("file with basedata", "initial
+  // value..."). Omitted in MMLIB files.
+  message GeneratorHeader {
+    string basedata = 1;
+    int64 seed = 2;
+  }
+
+  // Resource counts declared under the RESOURCES block.
+  message ResourceCounts {
+    int32 renewable = 1;
+    int32 nonrenewable = 2;
+    int32 doubly_constrained = 3;
+  }
+
+  // Optional PROJECT INFORMATION section (omitted in MMLIB files).
+  // All date and time fields are in dimensionless scheduling time steps.
+  message ProjectInfo {
+    int32 project_number = 1;  // pronr.
+    int32 num_jobs = 2;        // #jobs (excludes 2 sentinels).
+    int32 release_date = 3;
+    int32 due_date = 4;
+    int32 tardiness_cost = 5;
+    int32 mpm_time = 6;
+  }
+
+  // One row of PRECEDENCE RELATIONS (1-based job_id and successor IDs).
+  message Precedence {
+    int32 job_id = 1;
+    int32 num_modes = 2;
+    repeated int32 successors = 3;
+  }
+
+  // One mode row under REQUESTS/DURATIONS (1-based mode_id).
+  message Mode {
+    int32 mode_id = 1;
+    // Mode duration in dimensionless scheduling time steps.
+    int32 duration = 2;
+    // Dense resource demands (renewable, then nonrenewable).
+    repeated int32 demands = 3;
+  }
+
+  // All modes for one job under REQUESTS/DURATIONS (1-based job_id).
+  message JobRequests {
+    int32 job_id = 1;
+    repeated Mode modes = 2;
+  }
+
+  GeneratorHeader generator_header = 1;
+  int32 num_projects = 2;
+  int32 num_jobs_with_sentinels = 3;  // "jobs (incl. supersource/sink ): N"
+  // Project horizon in dimensionless scheduling time steps (omitted in MMLIB).
+  // Kept as a oneof so `has_horizon()` works under OSS proto3 export as well.
+  oneof optional_horizon {
+    int32 horizon = 4;
+  }
+  ResourceCounts resource_counts = 5;
+  ProjectInfo project_info = 6;
+  repeated Precedence precedences = 7;
+  repeated JobRequests job_requests = 8;
+  // Dense capacities from RESOURCEAVAILABILITIES (renewable, then
+  // nonrenewable).
+  repeated int32 resource_availabilities = 9;
+}

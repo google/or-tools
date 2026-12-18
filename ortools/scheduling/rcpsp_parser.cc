@@ -13,573 +13,75 @@
 
 #include "ortools/scheduling/rcpsp_parser.h"
 
-#include <cstdint>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
-#include "absl/strings/match.h"
-#include "absl/strings/numbers.h"
-#include "absl/strings/str_cat.h"
-#include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "ortools/base/path.h"
 #include "ortools/scheduling/rcpsp.pb.h"
-#include "ortools/util/line_reader.h"
+#include "ortools/scheduling/rcpsp/patterson.pb.h"
+#include "ortools/scheduling/rcpsp/patterson_parser.h"
+#include "ortools/scheduling/rcpsp/progen_max.pb.h"
+#include "ortools/scheduling/rcpsp/progen_max_parser.h"
+#include "ortools/scheduling/rcpsp/psplib.pb.h"
+#include "ortools/scheduling/rcpsp/psplib_parser.h"
 
-namespace operations_research {
-namespace scheduling {
-namespace rcpsp {
+namespace operations_research::scheduling::rcpsp {
+namespace {
 
-RcpspParser::RcpspParser()
-    : load_status_(HEADER_SECTION),
-      num_declared_tasks_(-1),
-      current_task_(-1),
-      unreads_(0) {
-  rcpsp_.set_deadline(-1);
-  rcpsp_.set_horizon(-1);
+enum class Format {
+  kPsplib,
+  kPatterson,
+  kProgenMax,
+};
+
+Format DetectFormat(absl::string_view file_name) {
+  const absl::string_view extension = file::Extension(file_name);
+  if (extension == "sch" || extension == "SCH") {
+    return Format::kProgenMax;
+  }
+  if (extension == "rcp") {
+    return Format::kPatterson;
+  }
+  return Format::kPsplib;
 }
+
+absl::StatusOr<RcpspProblem> ParseByFormat(Format format,
+                                           absl::string_view file_name) {
+  switch (format) {
+    case Format::kProgenMax: {
+      ABSL_ASSIGN_OR_RETURN(const ProgenMaxProblem raw,
+                            ParseProgenMaxFromFile(file_name));
+      return ProgenMaxToRcpsp(raw);
+    }
+    case Format::kPatterson: {
+      ABSL_ASSIGN_OR_RETURN(const PattersonProblem raw,
+                            ParsePattersonFromFile(file_name));
+      return PattersonToRcpsp(raw);
+    }
+    case Format::kPsplib: {
+      ABSL_ASSIGN_OR_RETURN(const PsplibProblem raw,
+                            ParsePsplibFromFile(file_name));
+      return PsplibToRcpsp(raw);
+    }
+  }
+  return absl::InternalError("Unhandled RCPSP format");
+}
+
+}  // namespace
 
 absl::StatusOr<RcpspProblem> RcpspParser::ParseFile(
     absl::string_view file_name) {
-  RcpspParser parser;
-  const absl::string_view extension = file::Extension(file_name);
-  const bool is_rcpsp_max = extension == "sch" || extension == "SCH";
-  const bool is_patterson = extension == "rcp";
-  ABSL_RETURN_IF_ERROR(ForEachLine(file_name, [&](absl::string_view line) {
-    if (is_rcpsp_max) return parser.ProcessRcpspMaxLine(line);
-    if (is_patterson) return parser.ProcessPattersonLine(line);
-    return parser.ProcessRcpspLine(line);
-  }));
-  LOG(INFO) << "Read file: " << file_name << ", max = " << is_rcpsp_max
-            << ", patterson = " << is_patterson << ", with "
-            << parser.rcpsp_.tasks_size() << " tasks, and "
-            << parser.rcpsp_.resources_size() << " resources.";
-  parser.rcpsp_.set_name(file::Stem(file_name));
-  // Count the extra start and end tasks.
-  if (parser.num_declared_tasks_ + 2 != parser.rcpsp_.tasks_size() ||
-      parser.load_status_ != PARSING_FINISHED) {
-    return absl::InvalidArgumentError(
-        absl::StrCat("Incomplete or invalid RCPSP file '", file_name, "'"));
-  }
-  return std::move(parser.rcpsp_);
+  const Format format = DetectFormat(file_name);
+  ABSL_ASSIGN_OR_RETURN(RcpspProblem problem, ParseByFormat(format, file_name));
+  problem.set_name(file::Stem(file_name));
+  LOG(INFO) << "Read file: " << file_name
+            << ", max = " << (format == Format::kProgenMax)
+            << ", patterson = " << (format == Format::kPatterson) << ", with "
+            << problem.tasks_size() << " tasks, and "
+            << problem.resources_size() << " resources.";
+  return problem;
 }
 
-absl::Status RcpspParser::ReportError(absl::string_view line) const {
-  return absl::InvalidArgumentError(
-      absl::StrCat("Error: status = ", load_status_, ", line = ", line));
-}
-
-void RcpspParser::SetNumDeclaredTasks(int t) {
-  num_declared_tasks_ = t;
-  recipe_sizes_.resize(t + 2, 0);  // The data format adds 2 sentinels.
-}
-
-absl::Status RcpspParser::ProcessRcpspLine(absl::string_view line) {
-  if (absl::StartsWith(line, "***")) return absl::OkStatus();
-  if (absl::StartsWith(line, "---")) return absl::OkStatus();
-
-  const std::vector<absl::string_view> words =
-      absl::StrSplit(line, absl::ByAnyChar(" :\t\r"), absl::SkipEmpty());
-
-  if (words.empty()) return absl::OkStatus();
-
-  switch (load_status_) {
-    case HEADER_SECTION: {
-      if (words[0] == "file") {
-        rcpsp_.set_basedata(std::string(words[3]));
-      } else if (words[0] == "initial") {
-        rcpsp_.set_seed(strtoint64(words[4]));
-        load_status_ = PROJECT_SECTION;
-      } else if (words[0] == "jobs") {
-        // Workaround for the mmlib files which has less headers.
-        SetNumDeclaredTasks(strtoint32(words[4]) - 2);
-        load_status_ = PROJECT_SECTION;
-      } else {
-        return ReportError(line);
-      }
-      break;
-    }
-    case PROJECT_SECTION: {
-      if (words[0] == "projects") {
-        // Nothing to do.
-      } else if (words[0] == "jobs") {
-        // This declaration counts the 2 sentinels.
-        SetNumDeclaredTasks(strtoint32(words[4]) - 2);
-      } else if (words[0] == "horizon") {
-        rcpsp_.set_horizon(strtoint32(words[1]));
-      } else if (words[0] == "RESOURCES") {
-        // Nothing to do.
-      } else if (words.size() > 1 && words[1] == "renewable") {
-        for (int i = 0; i < strtoint32(words[2]); ++i) {
-          Resource* const res = rcpsp_.add_resources();
-          res->set_max_capacity(-1);
-          res->set_renewable(true);
-          res->set_unit_cost(0);
-        }
-      } else if (words.size() > 1 && words[1] == "nonrenewable") {
-        for (int i = 0; i < strtoint32(words[2]); ++i) {
-          Resource* const res = rcpsp_.add_resources();
-          res->set_max_capacity(-1);
-          res->set_min_capacity(-1);
-          res->set_renewable(false);
-          res->set_unit_cost(0);
-        }
-      } else if (words.size() > 1 && words[1] == "doubly") {
-        // Nothing to do.
-      } else if (words.size() == 2 && words[0] == "PROJECT") {
-        load_status_ = INFO_SECTION;
-      } else if (words.size() == 2 && words[0] == "PRECEDENCE") {
-        // mmlib files have no info section.
-        load_status_ = PRECEDENCE_SECTION;
-      } else {
-        return ReportError(line);
-      }
-      break;
-    }
-    case INFO_SECTION: {
-      if (words[0] == "pronr.") {
-        // Nothing to do.
-      } else if (words.size() == 6) {
-        SetNumDeclaredTasks(strtoint32(words[1]));
-        rcpsp_.set_release_date(strtoint32(words[2]));
-        rcpsp_.set_due_date(strtoint32(words[3]));
-        rcpsp_.set_tardiness_cost(strtoint32(words[4]));
-        rcpsp_.set_mpm_time(strtoint32(words[5]));
-      } else if (words.size() == 2 && words[0] == "PRECEDENCE") {
-        load_status_ = PRECEDENCE_SECTION;
-      } else {
-        return ReportError(line);
-      }
-      break;
-    }
-    case PRECEDENCE_SECTION: {
-      if (words[0] == "jobnr.") {
-        // Nothing to do.
-      } else if (words.size() >= 3) {
-        const int task_index = strtoint32(words[0]) - 1;
-        CHECK_EQ(task_index, rcpsp_.tasks_size());
-        recipe_sizes_[task_index] = strtoint32(words[1]);
-        const int num_successors = strtoint32(words[2]);
-        if (words.size() != 3 + num_successors) {
-          return ReportError(line);
-        }
-        Task* const task = rcpsp_.add_tasks();
-        for (int i = 0; i < num_successors; ++i) {
-          // The array of tasks is 0-based for us.
-          task->add_successors(strtoint32(words[3 + i]) - 1);
-        }
-      } else if (words[0] == "REQUESTS/DURATIONS") {
-        load_status_ = REQUEST_SECTION;
-      } else {
-        return ReportError(line);
-      }
-      break;
-    }
-    case REQUEST_SECTION: {
-      if (words[0] == "jobnr.") {
-        // Nothing to do.
-      } else if (words.size() == 3 + rcpsp_.resources_size()) {
-        // Start of a new task (index is 0-based for us).
-        current_task_ = strtoint32(words[0]) - 1;
-        const int current_recipe = strtoint32(words[1]) - 1;
-        CHECK_EQ(current_recipe, rcpsp_.tasks(current_task_).recipes_size());
-        if (current_recipe != 0) {
-          return ReportError(line);
-        }
-        Recipe* const recipe =
-            rcpsp_.mutable_tasks(current_task_)->add_recipes();
-        recipe->set_duration(strtoint32(words[2]));
-        for (int i = 0; i < rcpsp_.resources_size(); ++i) {
-          const int demand = strtoint32(words[3 + i]);
-          if (demand != 0) {
-            recipe->add_demands(demand);
-            recipe->add_resources(i);
-          }
-        }
-      } else if (words.size() == 2 + rcpsp_.resources_size()) {
-        // New recipe for a current task.
-        const int current_recipe = strtoint32(words[0]) - 1;
-        CHECK_EQ(current_recipe, rcpsp_.tasks(current_task_).recipes_size());
-        Recipe* const recipe =
-            rcpsp_.mutable_tasks(current_task_)->add_recipes();
-        recipe->set_duration(strtoint32(words[1]));
-        for (int i = 0; i < rcpsp_.resources_size(); ++i) {
-          const int demand = strtoint32(words[2 + i]);
-          if (demand != 0) {
-            recipe->add_demands(demand);
-            recipe->add_resources(i);
-          }
-        }
-      } else if (words[0] == "RESOURCEAVAILABILITIES" ||
-                 (words[0] == "RESOURCE" && words[1] == "AVAILABILITIES")) {
-        load_status_ = RESOURCE_SECTION;
-      } else {
-        return ReportError(line);
-      }
-      break;
-    }
-    case RESOURCE_SECTION: {
-      if (words.size() == 2 * rcpsp_.resources_size()) {
-        // Nothing to do.
-      } else if (words.size() == rcpsp_.resources_size()) {
-        for (int i = 0; i < words.size(); ++i) {
-          rcpsp_.mutable_resources(i)->set_max_capacity(strtoint32(words[i]));
-        }
-        load_status_ = PARSING_FINISHED;
-      } else {
-        return ReportError(line);
-      }
-      break;
-    }
-    case RESOURCE_MIN_SECTION: {
-      LOG(FATAL) << "Should not be here";
-      break;
-    }
-    case PARSING_FINISHED: {
-      break;
-    }
-  }
-  return absl::OkStatus();
-}
-
-absl::Status RcpspParser::ProcessRcpspMaxLine(absl::string_view line) {
-  const std::vector<absl::string_view> words =
-      absl::StrSplit(line, absl::ByAnyChar(" :\t[]\r"), absl::SkipEmpty());
-
-  switch (load_status_) {
-    case HEADER_SECTION: {
-      rcpsp_.set_is_rcpsp_max(true);
-      if (words.size() == 2) {
-        rcpsp_.set_is_consumer_producer(true);
-      } else if (words.size() < 4 || strtoint32(words[3]) != 0) {
-        return ReportError(line);
-      }
-
-      if (words.size() == 5) {
-        rcpsp_.set_deadline(strtoint32(words[4]));
-        rcpsp_.set_is_resource_investment(true);
-      }
-
-      SetNumDeclaredTasks(strtoint32(words[0]));
-      temp_delays_.resize(num_declared_tasks_ + 2);
-
-      // Creates resources.
-      if (rcpsp_.is_consumer_producer()) {
-        const int num_nonrenewable_resources = strtoint32(words[1]);
-        for (int i = 0; i < num_nonrenewable_resources; ++i) {
-          Resource* const res = rcpsp_.add_resources();
-          res->set_max_capacity(-1);
-          res->set_min_capacity(-1);
-          res->set_renewable(false);
-          res->set_unit_cost(0);
-        }
-      } else {
-        const int num_renewable_resources = strtoint32(words[1]);
-        const int num_nonrenewable_resources = strtoint32(words[2]);
-        for (int i = 0; i < num_renewable_resources; ++i) {
-          Resource* const res = rcpsp_.add_resources();
-          res->set_max_capacity(-1);
-          res->set_renewable(true);
-          res->set_unit_cost(0);
-        }
-        for (int i = 0; i < num_nonrenewable_resources; ++i) {
-          Resource* const res = rcpsp_.add_resources();
-          res->set_max_capacity(-1);
-          res->set_min_capacity(-1);
-          res->set_renewable(false);
-          res->set_unit_cost(0);
-        }
-      }
-
-      // Set up for the next section.
-      load_status_ = PRECEDENCE_SECTION;
-      current_task_ = 0;
-      break;
-    }
-    case PROJECT_SECTION: {
-      LOG(FATAL) << "Should not be here";
-      break;
-    }
-    case INFO_SECTION: {
-      LOG(FATAL) << "Should not be here";
-      break;
-    }
-    case PRECEDENCE_SECTION: {
-      if (words.size() < 3) {
-        return ReportError(line);
-      }
-
-      const int task_id = strtoint32(words[0]);
-      if (task_id != current_task_) {
-        return ReportError(line);
-      } else {
-        current_task_++;
-      }
-
-      const int num_recipes = strtoint32(words[1]);
-      recipe_sizes_[task_id] = num_recipes;
-      const int num_successors = strtoint32(words[2]);
-
-      Task* const task = rcpsp_.add_tasks();
-
-      // Read successors.
-      for (int i = 0; i < num_successors; ++i) {
-        task->add_successors(strtoint32(words[3 + i]));
-      }
-
-      // Read flattened delays into temp_delays_.
-      for (int i = 3 + num_successors; i < words.size(); ++i) {
-        temp_delays_[task_id].push_back(strtoint32(words[i]));
-      }
-
-      if (task_id == num_declared_tasks_ + 1) {
-        // Convert the flattened delays into structured delays (1 vector per
-        // successor) in the task_size.
-        for (int t = 1; t <= num_declared_tasks_; ++t) {
-          const int num_recipes = recipe_sizes_[t];
-          const int num_successors = rcpsp_.tasks(t).successors_size();
-          int count = 0;
-          for (int s = 0; s < num_successors; ++s) {
-            PerSuccessorDelays* const succ_delays =
-                rcpsp_.mutable_tasks(t)->add_successor_delays();
-            for (int r1 = 0; r1 < num_recipes; ++r1) {
-              PerRecipeDelays* const recipe_delays =
-                  succ_delays->add_recipe_delays();
-              const int other = rcpsp_.tasks(t).successors(s);
-              const int num_other_recipes = recipe_sizes_[other];
-              for (int r2 = 0; r2 < num_other_recipes; ++r2) {
-                recipe_delays->add_min_delays(temp_delays_[t][count++]);
-              }
-            }
-          }
-          CHECK_EQ(count, temp_delays_[t].size());
-        }
-
-        // Setup for next section.
-        current_task_ = 0;
-        load_status_ = REQUEST_SECTION;
-      }
-      break;
-    }
-    case REQUEST_SECTION: {
-      if (words.size() == 3 + rcpsp_.resources_size()) {
-        // Start of a new task.
-        current_task_ = strtoint32(words[0]);
-
-        // 0 based indices for the recipe.
-        const int current_recipe = strtoint32(words[1]) - 1;
-        CHECK_EQ(current_recipe, rcpsp_.tasks(current_task_).recipes_size());
-        if (current_recipe != 0) {
-          return ReportError(line);
-        }
-        Recipe* const recipe =
-            rcpsp_.mutable_tasks(current_task_)->add_recipes();
-        recipe->set_duration(strtoint32(words[2]));
-        for (int i = 0; i < rcpsp_.resources_size(); ++i) {
-          const int demand = strtoint32(words[3 + i]);
-          if (demand != 0) {
-            recipe->add_demands(demand);
-            recipe->add_resources(i);
-          }
-        }
-      } else if (words.size() == 2 + rcpsp_.resources_size() &&
-                 rcpsp_.is_consumer_producer()) {
-        // Start of a new task.
-        current_task_ = strtoint32(words[0]);
-
-        // 0 based indices for the recipe.
-        const int current_recipe = strtoint32(words[1]) - 1;
-        CHECK_EQ(current_recipe, rcpsp_.tasks(current_task_).recipes_size());
-        if (current_recipe != 0) {
-          return ReportError(line);
-        }
-        Recipe* const recipe =
-            rcpsp_.mutable_tasks(current_task_)->add_recipes();
-        recipe->set_duration(0);
-        for (int i = 0; i < rcpsp_.resources_size(); ++i) {
-          const int demand = strtoint32(words[2 + i]);
-          if (demand != 0) {
-            recipe->add_demands(demand);
-            recipe->add_resources(i);
-          }
-        }
-      } else if (words.size() == 2 + rcpsp_.resources_size()) {
-        // New recipe for a current task.
-        const int current_recipe = strtoint32(words[0]) - 1;
-        CHECK_EQ(current_recipe, rcpsp_.tasks(current_task_).recipes_size());
-        Recipe* const recipe =
-            rcpsp_.mutable_tasks(current_task_)->add_recipes();
-        recipe->set_duration(strtoint32(words[1]));
-        for (int i = 0; i < rcpsp_.resources_size(); ++i) {
-          const int demand = strtoint32(words[2 + i]);
-          if (demand != 0) {
-            recipe->add_demands(demand);
-            recipe->add_resources(i);
-          }
-        }
-      }
-      if (current_task_ == num_declared_tasks_ + 1) {
-        if (rcpsp_.is_consumer_producer()) {
-          load_status_ = RESOURCE_MIN_SECTION;
-        } else {
-          load_status_ = RESOURCE_SECTION;
-        }
-      }
-      break;
-    }
-    case RESOURCE_SECTION: {
-      if (words.size() == rcpsp_.resources_size()) {
-        for (int i = 0; i < words.size(); ++i) {
-          if (rcpsp_.is_resource_investment()) {
-            rcpsp_.mutable_resources(i)->set_unit_cost(strtoint32(words[i]));
-          } else {
-            rcpsp_.mutable_resources(i)->set_max_capacity(strtoint32(words[i]));
-          }
-        }
-        load_status_ = PARSING_FINISHED;
-      } else {
-        return ReportError(line);
-      }
-      break;
-    }
-    case RESOURCE_MIN_SECTION: {
-      if (words.size() == rcpsp_.resources_size()) {
-        for (int i = 0; i < words.size(); ++i) {
-          rcpsp_.mutable_resources(i)->set_min_capacity(strtoint32(words[i]));
-        }
-        load_status_ = RESOURCE_SECTION;
-      } else {
-        return ReportError(line);
-      }
-      break;
-    }
-    case PARSING_FINISHED: {
-      break;
-    }
-  }
-  return absl::OkStatus();
-}
-
-absl::Status RcpspParser::ProcessPattersonLine(absl::string_view line) {
-  const std::vector<absl::string_view> words =
-      absl::StrSplit(line, absl::ByAnyChar(" :\t[]\r"), absl::SkipEmpty());
-
-  if (words.empty()) return absl::OkStatus();
-
-  switch (load_status_) {
-    case HEADER_SECTION: {
-      if (words.size() != 2) {
-        return ReportError(line);
-      }
-      SetNumDeclaredTasks(strtoint32(words[0]) - 2);  // Remove the 2 sentinels.
-
-      // Creates resources.
-      const int num_renewable_resources = strtoint32(words[1]);
-      for (int i = 0; i < num_renewable_resources; ++i) {
-        Resource* const res = rcpsp_.add_resources();
-        res->set_max_capacity(-1);
-        res->set_min_capacity(-1);
-        res->set_renewable(true);
-        res->set_unit_cost(0);
-      }
-
-      // Set up for the next section.
-      load_status_ = RESOURCE_SECTION;
-      break;
-    }
-    case PROJECT_SECTION: {
-      LOG(FATAL) << "Should not be here";
-      break;
-    }
-    case INFO_SECTION: {
-      LOG(FATAL) << "Should not be here";
-      break;
-    }
-    case PRECEDENCE_SECTION: {
-      if (unreads_ > 0) {
-        for (int i = 0; i < words.size(); ++i) {
-          rcpsp_.mutable_tasks(current_task_)
-              ->add_successors(strtoint32(words[i]) - 1);
-          unreads_--;
-          CHECK_GE(unreads_, 0);
-        }
-      } else {
-        if (words.size() < 2 + rcpsp_.resources_size()) {
-          return ReportError(line);
-        }
-        CHECK_EQ(current_task_, rcpsp_.tasks_size());
-        Task* const task = rcpsp_.add_tasks();
-        Recipe* const recipe = task->add_recipes();
-        recipe->set_duration(strtoint32(words[0]));
-
-        const int num_resources = rcpsp_.resources_size();
-        for (int i = 1; i <= num_resources; ++i) {
-          const int demand = strtoint32(words[i]);
-          if (demand != 0) {
-            recipe->add_demands(demand);
-            recipe->add_resources(i - 1);
-          }
-        }
-
-        unreads_ = strtoint32(words[1 + num_resources]);
-        for (int i = 2 + num_resources; i < words.size(); ++i) {
-          // Successors are 1 based in the data file.
-          task->add_successors(strtoint32(words[i]) - 1);
-          unreads_--;
-          CHECK_GE(unreads_, 0);
-        }
-      }
-
-      if (unreads_ == 0 && ++current_task_ == num_declared_tasks_ + 2) {
-        load_status_ = PARSING_FINISHED;
-      }
-      break;
-    }
-    case REQUEST_SECTION: {
-      LOG(FATAL) << "Should not be here";
-      break;
-    }
-    case RESOURCE_SECTION: {
-      if (words.size() == rcpsp_.resources_size()) {
-        for (int i = 0; i < words.size(); ++i) {
-          rcpsp_.mutable_resources(i)->set_max_capacity(strtoint32(words[i]));
-        }
-        load_status_ = PRECEDENCE_SECTION;
-        current_task_ = 0;
-      } else {
-        return ReportError(line);
-      }
-      break;
-    }
-    case RESOURCE_MIN_SECTION: {
-      LOG(FATAL) << "Should not be here";
-      break;
-    }
-    case PARSING_FINISHED: {
-      break;
-    }
-  }
-  return absl::OkStatus();
-}
-
-int RcpspParser::strtoint32(absl::string_view word) {
-  int result;
-  CHECK(absl::SimpleAtoi(word, &result));
-  return result;
-}
-
-int64_t RcpspParser::strtoint64(absl::string_view word) {
-  int64_t result;
-  CHECK(absl::SimpleAtoi(word, &result));
-  return result;
-}
-
-}  // namespace rcpsp
-}  // namespace scheduling
-}  // namespace operations_research
+}  // namespace operations_research::scheduling::rcpsp
