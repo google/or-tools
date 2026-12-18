@@ -307,6 +307,15 @@ class LPSolver {
   // The number of revised simplex iterations used by the last Solve().
   int num_revised_simplex_iterations_;
 
+  // Cumulative deterministic time spent in sifting solves since Clear().
+  double sifting_deterministic_time_ = 0.0;
+
+  // True if the most recent `RunRevisedSimplex()` call returned a solution
+  // produced by sifting rather than full `RevisedSimplex`.
+  // TODO(user): Move `used_sifting` into `SolveStatus` (along with other
+  // solve metadata).
+  bool last_solve_used_sifting_ = false;
+
   // The solution of the last solve.
   ProblemSolution solution_;
 

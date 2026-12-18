@@ -93,6 +93,11 @@ std::string ValidateParameters(const GlopParameters& params) {
   TEST_INTEGER_NON_NEGATIVE(devex_weights_reset_period);
   TEST_INTEGER_NON_NEGATIVE(num_omp_threads);
   TEST_INTEGER_NON_NEGATIVE(random_seed);
+  TEST_INTEGER_NON_NEGATIVE(sifting_min_rows);
+  TEST_INTEGER_NON_NEGATIVE(sifting_min_columns);
+  TEST_INTEGER_NON_NEGATIVE(sifting_max_rounds);
+  TEST_FINITE_AND_NON_NEGATIVE(sifting_min_col_to_row_ratio);
+  TEST_FINITE_AND_NON_NEGATIVE(sifting_eviction_reduced_cost_threshold);
 
   if (params.markowitz_zlatev_parameter() < 1) {
     return "markowitz_zlatev_parameter must be >= 1";

@@ -32,6 +32,7 @@
 #include "ortools/glop/parameters.pb.h"
 #include "ortools/glop/preprocessor.h"
 #include "ortools/glop/revised_simplex.h"
+#include "ortools/glop/sifting.h"
 #include "ortools/glop/variables_info.h"
 #include "ortools/lp_data/lp_data.h"
 #include "ortools/lp_data/lp_types.h"
@@ -243,6 +244,7 @@ SolveStatus LPSolver::Solve(const LinearProgram& lp, TimeLimit& time_limit) {
   }
 
   // Compute the solution and the status of the solve.
+  last_solve_used_sifting_ = false;
   auto [solve_status,
         solution] = [&]() -> std::pair<SolveStatus, ProblemSolution> {
     // The preprocessor may already have solved the problem.
@@ -280,6 +282,23 @@ SolveStatus LPSolver::Solve(const LinearProgram& lp, TimeLimit& time_limit) {
   // LoadAndVerifySolution() may alter the status.
   solve_status = LoadAndVerifySolutionInternal(lp, solution, solve_status);
 
+  // If sifting produced a solution that failed final unscaled precision checks,
+  // fall back to full RevisedSimplex on the original problem.
+  // TODO(user): Integrate this with GlopGlop to avoid running full
+  // RevisedSimplex completely.
+  if (last_solve_used_sifting_ && solve_status.Is<SolveStatus::Imprecise>() &&
+      !time_limit.LimitReached()) {
+    SOLVER_LOG(&logger_,
+               "Sifting solution was IMPRECISE; falling back to full "
+               "RevisedSimplex.");
+    const GlopParameters::SolverBehavior prev_use_sifting =
+        parameters_.use_sifting();
+    parameters_.set_use_sifting(GlopParameters::NEVER_DO);
+    solve_status = Solve(lp, time_limit);
+    parameters_.set_use_sifting(prev_use_sifting);
+    return solve_status;
+  }
+
   // LOG some statistics that can be parsed by our benchmark script.
   if (logger_.LoggingIsEnabled()) {
     SOLVER_LOG(&logger_, "status: ", GetSolveStatusString(solve_status));
@@ -297,6 +316,7 @@ SolveStatus LPSolver::Solve(const LinearProgram& lp, TimeLimit& time_limit) {
 void LPSolver::Clear() {
   ResizeSolution(RowIndex(0), ColIndex(0));
   revised_simplex_.reset(nullptr);
+  sifting_deterministic_time_ = 0.0;
 }
 
 void LPSolver::SetInitialBasis(
@@ -612,8 +632,9 @@ int LPSolver::GetNumberOfSimplexIterations() const {
 }
 
 double LPSolver::DeterministicTime() const {
-  return revised_simplex_ == nullptr ? 0.0
-                                     : revised_simplex_->DeterministicTime();
+  return sifting_deterministic_time_ +
+         (revised_simplex_ == nullptr ? 0.0
+                                      : revised_simplex_->DeterministicTime());
 }
 
 void LPSolver::MovePrimalValuesWithinBounds(const LinearProgram& lp) {
@@ -676,6 +697,7 @@ void LPSolver::ResizeSolution(RowIndex num_rows, ColIndex num_cols) {
 
 std::pair<SolveStatus, ProblemSolution> LPSolver::RunRevisedSimplex(
     TimeLimit& time_limit) {
+  last_solve_used_sifting_ = false;
   // Note that the transpose matrix is no longer needed at this point.
   // This helps reduce the peak memory usage of the solver.
   //
@@ -684,6 +706,21 @@ std::pair<SolveStatus, ProblemSolution> LPSolver::RunRevisedSimplex(
   // Load/Solve API to RevisedSimplex so we can completely reclaim its memory
   // right away.
   current_linear_program_.ClearTransposeMatrix();
+  if (revised_simplex_ == nullptr &&
+      ShouldUseSifting(current_linear_program_, parameters_)) {
+    const double dtime_before = time_limit.GetElapsedDeterministicTime();
+    if (std::optional<SiftingResult> sifting_result = SolveWithSifting(
+            current_linear_program_, parameters_, time_limit, &logger_);
+        sifting_result.has_value()) {
+      last_solve_used_sifting_ = true;
+      num_revised_simplex_iterations_ = sifting_result->num_iterations;
+      sifting_deterministic_time_ += sifting_result->deterministic_time;
+      return {sifting_result->solve_status,
+              std::move(sifting_result->solution)};
+    }
+    sifting_deterministic_time_ +=
+        time_limit.GetElapsedDeterministicTime() - dtime_before;
+  }
   if (revised_simplex_ == nullptr) {
     revised_simplex_ = std::make_unique<RevisedSimplex>();
     revised_simplex_->SetLogger(&logger_);
