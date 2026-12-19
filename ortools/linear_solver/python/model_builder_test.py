@@ -2520,6 +2520,44 @@ class ModelBuilderExamplesTest(absltest.TestCase):
         self.assertEqual(z.index, ct.indicator_variable.index)
         self.assertFalse(ct.indicator_value)
 
+    def test_new_var_series_with_duplicate_index(self):
+        model = mb.Model()
+        index = pd.Index(["a", "a"])
+        x = model.new_var_series(
+            name="x",
+            index=index,
+            lower_bounds=pd.Series([1, 4], index=index),
+            upper_bounds=pd.Series([2, 7], index=index),
+            is_integral=pd.Series([True, False], index=index),
+        )
+        self.assertEqual(model.num_variables, 2)
+        self.assertTrue(x.index.equals(index))
+        self.assertEqual(x.iloc[0].lower_bound, 1.0)
+        self.assertEqual(x.iloc[0].upper_bound, 2.0)
+        self.assertTrue(x.iloc[0].is_integral)
+        self.assertEqual(x.iloc[1].lower_bound, 4.0)
+        self.assertEqual(x.iloc[1].upper_bound, 7.0)
+        self.assertFalse(x.iloc[1].is_integral)
+
+    def test_add_enforced_series_with_duplicate_index(self):
+        model = mb.Model()
+        index = pd.Index(["a", "a"])
+        x = model.new_num_var_series("x", index, 0.0, 10.0)
+        z = model.new_bool_var_series("z", index)
+        cts = model.add_enforced(
+            pd.Series([x.iloc[0] >= 3, x.iloc[1] >= 7], index=index),
+            z,
+            pd.Series([True, False], index=index),
+            name="c",
+        )
+        self.assertTrue(cts.index.equals(index))
+        self.assertEqual(cts.iloc[0].lower_bound, 3.0)
+        self.assertEqual(cts.iloc[0].indicator_variable.index, z.iloc[0].index)
+        self.assertTrue(cts.iloc[0].indicator_value)
+        self.assertEqual(cts.iloc[1].lower_bound, 7.0)
+        self.assertEqual(cts.iloc[1].indicator_variable.index, z.iloc[1].index)
+        self.assertFalse(cts.iloc[1].indicator_value)
+
     def testInPlaceSumModifications(self) -> None:
         model = mb.Model()
         x = [model.new_int_var(0, 10, f"x{i}") for i in range(5)]
