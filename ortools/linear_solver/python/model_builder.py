@@ -770,12 +770,14 @@ class Model:
                 # pylint: disable=g-complex-comprehension
                 Variable(
                     self.__helper,
-                    lower_bounds[i],
-                    upper_bounds[i],
-                    is_integrals[i],
+                    lb,
+                    ub,
+                    is_int,
                     f"{name}[{i}]",
                 )
-                for i in index
+                for i, lb, ub, is_int in zip(
+                    index, lower_bounds, upper_bounds, is_integrals
+                )
             ],
         )
 
@@ -1050,11 +1052,13 @@ class Model:
                     _add_enforced_linear_constraint_to_helper(
                         expr,
                         self.__helper,
-                        ivar_series[i],
-                        ivalue_series[i],
+                        ivar,
+                        ivalue,
                         f"{name}[{i}]",
                     )
-                    for (i, expr) in zip(ct.index, ct)
+                    for i, expr, ivar, ivalue in zip(
+                        ct.index, ct, ivar_series, ivalue_series
+                    )
                 ],
             )
         else:
