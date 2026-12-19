@@ -319,27 +319,33 @@ class DisjunctiveEdgeFinding : public PropagatorInterface {
       : time_direction_(time_direction),
         helper_(helper),
         stats_("DisjunctiveEdgeFinding", model),
-        time_limit_(stats_.time_limit) {
-    event_size_.ClearAndReserve(helper->NumTasks());
-  }
+        time_limit_(stats_.time_limit) {}
 
   bool Propagate() final;
 
  private:
-  bool PropagateSubwindow(
-      IntegerValue window_end_min, absl::Span<const TaskTime> window,
-      FixedCapacityVector<TaskTime>& task_by_increasing_end_max);
+  // A dense, window-local index identifies the same event in the tree,
+  // the deadline list and the explanations. Keep the bounds used at
+  // insertion, even if propagation later changes the helper's cache.
+  struct Event {
+    int task;
+    bool gray;
+    IntegerValue shifted_start;
+    IntegerValue size;
+  };
+
+  bool Sweep(absl::Span<const CachedTaskBounds> window, IntegerValue cutoff,
+             IntegerValue second_deadline,
+             FixedCapacityVector<TaskTime>& deadlines);
+  bool PropagateAtDeadline(IntegerValue non_gray_end_max);
+  bool PushGray(int gray_event, int critical_event_with_gray,
+                int critical_event, IntegerValue non_gray_end_min,
+                IntegerValue non_gray_end_max, IntegerValue window_end);
 
   const bool time_direction_;
   SchedulingConstraintHelper* helper_;
-
-  // All these members are indexed in the same way.
   ThetaLambdaTree<IntegerValue> theta_tree_;
-  FixedCapacityVector<IntegerValue> event_size_;
-
-  // Task indexed.
-  std::vector<int> non_gray_task_to_event_;
-  std::vector<bool> is_gray_;
+  std::vector<Event> events_;
 
   PropagationStatistics stats_;
   TimeLimit* time_limit_;
