@@ -683,7 +683,7 @@ void BindInPlaceArithmetic(PyClass& cls) {
 void DefinePybindWrapperForLinearExpr(py::module& m) {
   py::class_<LinearExpr, std::shared_ptr<LinearExpr>>(
       m, "LinearExpr", DOC(operations_research, sat, python, LinearExpr))
-      .def_static("sum", &SumArguments, "Returns the sum(expressions).")
+      .def_static("sum", &SumArguments, "Returns the sum of expressions.")
       .def_static("weighted_sum", &WeightedSumArguments, py::arg("expressions"),
                   py::arg("coefficients"),
                   "Returns the sum of (expressions[i] * coefficients[i])")
@@ -936,6 +936,13 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
                    "not supported.");
       });
 
+  // Register Literal and IntVar before FloatWeightedSum and IntWeightedSum so
+  // pybind11 resolves IntVar in their `vars` property docstrings and stubs.
+  py::class_<Literal, std::shared_ptr<Literal>, LinearExpr> literal_cls(
+      m, "Literal", DOC(operations_research, sat, python, Literal));
+  py::class_<IntVar, std::shared_ptr<IntVar>, Literal> int_var_cls(
+      m, "IntVar", DOC(operations_research, sat, python, IntVar));
+
   // Expose Internal classes, mostly for testing.
   auto float_weighted_sum_cls =
       py::class_<FloatWeightedSum, std::shared_ptr<FloatWeightedSum>,
@@ -989,8 +996,7 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
   BindInPlaceArithmetic<IntWeightedSum>(int_weighted_sum_cls);
   m.attr("FlatIntExpr") = int_weighted_sum_cls;
 
-  py::class_<Literal, std::shared_ptr<Literal>, LinearExpr>(
-      m, "Literal", DOC(operations_research, sat, python, Literal))
+  literal_cls
       .def_property_readonly(
           "index", &Literal::index,
           DOC(operations_research, sat, python, Literal, index))
@@ -1010,9 +1016,7 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
       .def("Index", &Literal::index);
 
   // IntVar and NotBooleanVariable both hold a shared_ptr to the model_proto.
-  py::class_<IntVar, std::shared_ptr<IntVar>, Literal>(
-      m, "IntVar", DOC(operations_research, sat, python, IntVar))
-      .def(py::init<std::shared_ptr<CpModelProto>, int>())
+  int_var_cls.def(py::init<std::shared_ptr<CpModelProto>, int>())
       .def(py::init<std::shared_ptr<CpModelProto>>())  // new variable.
       .def_property_readonly(
           "proto", &IntVar::proto, py::return_value_policy::reference_internal,

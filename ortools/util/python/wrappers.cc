@@ -60,40 +60,90 @@ class Generator {
           enums)
       : message_stack_(roots.begin(), roots.end()),
         enum_types_(enums.begin(), enums.end()) {
-    // DFS on root.
+    // Pass 1: discover all reachable messages (parents before nested types),
+    // enums, and repeated field container types.
+    std::vector<const google::protobuf::Descriptor* absl_nonnull> messages;
     while (!message_stack_.empty()) {
       const google::protobuf::Descriptor* const msg = message_stack_.back();
       message_stack_.pop_back();
       if (!visited_messages_.insert(msg).second) continue;
-      const bool is_top_level = absl::c_linear_search(roots, msg);
-      current_context_ =
-          is_top_level ? Context::TopLevel(*msg) : Context::Nested(*msg);
-      if (is_top_level) {
-        GenerateTopLevelMessageDecl(*msg);
-      } else {
-        GenerateMessageDecl(*msg);
+      messages.push_back(msg);
+      for (int i = 0; i < msg->field_count(); ++i) {
+        const google::protobuf::FieldDescriptor& field =
+            *ABSL_DIE_IF_NULL(msg->field(i));
+        if (field.is_repeated()) {
+          if (const google::protobuf::Descriptor* msg_type =
+                  field.message_type()) {
+            repeated_ptr_types_.insert(msg_type);
+            message_stack_.push_back(msg_type);
+          } else {
+            repeated_scalar_types_.insert(GetCppType(field.cpp_type(), field));
+          }
+        } else if (const google::protobuf::Descriptor* msg_type =
+                       field.message_type()) {
+          message_stack_.push_back(msg_type);
+        } else if (const google::protobuf::EnumDescriptor* enum_type =
+                       field.enum_type()) {
+          enum_types_.insert(enum_type);
+        }
       }
-      GenerateMessageFields(*msg);
-      GenerateOneofs(*msg);
       for (int i = 0; i < msg->nested_type_count(); ++i) {
         message_stack_.push_back(msg->nested_type(i));
       }
       for (int i = 0; i < msg->enum_type_count(); ++i) {
         enum_types_.insert(msg->enum_type(i));
       }
-      absl::StrAppend(&out_, ";\n");
     }
 
-    // Now generate wrappers for enums, repeated and repeated ptr fields that
-    // were encountered along the way.
+    // Pass 2: register all py::class_ and py::enum_ types before attaching any
+    // methods or properties so pybind11 resolves every Python type name in
+    // generated docstrings and stubs.
+    for (const google::protobuf::Descriptor* const msg : messages) {
+      const bool is_top_level = absl::c_linear_search(roots, msg);
+      current_context_ =
+          is_top_level ? Context::TopLevel(*msg) : Context::Nested(*msg);
+      CHECK(wrapper_id_.emplace(msg, wrapper_id_.size()).second)
+          << "duplicate message: " << msg->full_name();
+      if (is_top_level) {
+        GenerateTopLevelMessageCls(*msg);
+      } else {
+        GenerateMessageCls(*msg);
+      }
+    }
     for (const google::protobuf::EnumDescriptor* pb_enum : enum_types_) {
       GenerateEnumDecl(*pb_enum);
     }
+    int rep_ptr_idx = 0;
     for (const google::protobuf::Descriptor* msg : repeated_ptr_types_) {
-      GenerateRepeatedPtrDecl(*msg);
+      GenerateRepeatedPtrsCls(*msg, rep_ptr_idx++);
     }
+    int rep_scalar_idx = 0;
     for (const absl::string_view scalar_type : repeated_scalar_types_) {
-      GenerateRepeatedScalarDecl(scalar_type);
+      GenerateRepeatedScalarCls(scalar_type, rep_scalar_idx++);
+    }
+
+    // Pass 3: attach methods, fields, and oneofs.
+    for (const google::protobuf::Descriptor* const msg : messages) {
+      const bool is_top_level = absl::c_linear_search(roots, msg);
+      current_context_ =
+          is_top_level ? Context::TopLevel(*msg) : Context::Nested(*msg);
+      absl::StrAppend(&out_, "\n  ", GetWrapperName(msg));
+      if (is_top_level) {
+        GenerateTopLevelMessageAccessors();
+      } else {
+        GenerateMessageAccessors();
+      }
+      GenerateMessageFields(*msg);
+      GenerateOneofs(*msg);
+      absl::StrAppend(&out_, ";\n");
+    }
+    rep_ptr_idx = 0;
+    for (const google::protobuf::Descriptor* msg : repeated_ptr_types_) {
+      GenerateRepeatedPtrAccessors(*msg, rep_ptr_idx++);
+    }
+    rep_scalar_idx = 0;
+    for (const absl::string_view scalar_type : repeated_scalar_types_) {
+      GenerateRepeatedScalarAccessors(scalar_type, rep_scalar_idx++);
     }
   }
 
@@ -137,15 +187,59 @@ class Generator {
     }
   }
 
-  // Generates a pybind11 wrapper class declaration for a top level message.
-  void GenerateTopLevelMessageDecl(const google::protobuf::Descriptor& msg) {
-    CHECK(wrapper_id_.emplace(&msg, wrapper_id_.size()).second)
-        << "duplicate message: " << msg.full_name();
-    absl::SubstituteAndAppend(&out_, R"(
-  const auto $0 = py::class_<$1, std::shared_ptr<$1>>($2, "$3"))",
+  // Generates a pybind11 wrapper class declaration for a top-level message.
+  void GenerateTopLevelMessageCls(const google::protobuf::Descriptor& msg) {
+    absl::SubstituteAndAppend(
+        &out_, "\n  auto $0 = py::class_<$1, std::shared_ptr<$1>>($2, \"$3\");",
+        GetWrapperName(&msg), current_context_.cpp_name,
+        GetWrapperName(msg.containing_type()), msg.name());
+  }
+
+  // Generates a pybind11 wrapper class declaration for a message.
+  void GenerateMessageCls(const google::protobuf::Descriptor& msg) {
+    std::string msg_name(msg.name());
+    if (const google::protobuf::Descriptor* containing_type =
+            msg.containing_type()) {
+      msg_name = absl::StrCat(containing_type->name(), "_", msg_name);
+    }
+    absl::SubstituteAndAppend(&out_,
+                              "\n  auto $0 = py::class_<$1>($2, \"$3\");",
                               GetWrapperName(&msg), current_context_.cpp_name,
-                              GetWrapperName(msg.containing_type()),
-                              msg.name());
+                              GetWrapperName(msg.containing_type()), msg_name);
+  }
+
+  // Generates a pybind11 wrapper class declaration for a repeated ptr field.
+  void GenerateRepeatedPtrsCls(const google::protobuf::Descriptor& msg,
+                               int idx) {
+    absl::SubstituteAndAppend(
+        &out_,
+        "\n  auto rep_ptr_$0 = "
+        "py::class_<google::protobuf::RepeatedPtrField<$1>>(m, "
+        "\"repeated_$2\");",
+        idx, GetQualifiedCppName(msg), msg.name());
+  }
+
+  // Generates a pybind11 wrapper class declaration for a repeated scalar field.
+  void GenerateRepeatedScalarCls(absl::string_view scalar_type, int idx) {
+    if (scalar_type == "std::string") {
+      absl::SubstituteAndAppend(
+          &out_,
+          "\n  auto rep_scalar_$0 = "
+          "py::class_<google::protobuf::RepeatedPtrField<std::string>>(m, "
+          "\"repeated_scalar_std_string\");",
+          idx);
+    } else {
+      absl::SubstituteAndAppend(
+          &out_,
+          "\n  auto rep_scalar_$0 = "
+          "py::class_<google::protobuf::RepeatedField<$1>>(m, "
+          "\"repeated_scalar_$2\");",
+          idx, scalar_type, absl::StrReplaceAll(scalar_type, {{"::", "_"}}));
+    }
+  }
+
+  // Generates pybind11 wrapper accessors for a top-level message.
+  void GenerateTopLevelMessageAccessors() {
     // Add constructor and utilities.
     absl::SubstituteAndAppend(&out_, R"(
     .def(py::init<>())
@@ -174,7 +268,7 @@ class Generator {
             return self;
           })
     .def("__deepcopy__",
-         [](std::shared_ptr<$0> self, py::dict) {
+         [](std::shared_ptr<$0> self, py::object) {
             std::shared_ptr<$0> result = std::make_shared<$0>();
             result->CopyFrom(*self);
             return result;
@@ -186,19 +280,8 @@ class Generator {
                               current_context_.cpp_name);
   }
 
-  // Generates a pybind11 wrapper class declaration for a message.
-  void GenerateMessageDecl(const google::protobuf::Descriptor& msg) {
-    CHECK(wrapper_id_.emplace(&msg, wrapper_id_.size()).second)
-        << "duplicate message: " << msg.full_name();
-    std::string msg_name(msg.name());
-    if (const google::protobuf::Descriptor* containing_type =
-            msg.containing_type()) {
-      msg_name = absl::StrCat(containing_type->name(), "_", msg_name);
-    }
-    absl::SubstituteAndAppend(&out_, R"(
-  const auto $0 = py::class_<$1>($2, "$3"))",
-                              GetWrapperName(&msg), current_context_.cpp_name,
-                              GetWrapperName(msg.containing_type()), msg_name);
+  // Generates pybind11 wrapper accessors for a message.
+  void GenerateMessageAccessors() {
     // Add constructor and utilities.
     absl::SubstituteAndAppend(&out_, R"(
     .def(py::init<>())
@@ -221,7 +304,7 @@ class Generator {
             return $0(self);
           })
     .def("__deepcopy__",
-         []($0 self, py::dict) {
+         []($0 self, py::object) {
             return $0(self);
           })
     .def("__str__",
@@ -254,11 +337,11 @@ class Generator {
     .export_values();)");
   }
 
-  // Generates a pybind11 wrapper class declaration & definitions for a repeated
-  // ptr.
-  void GenerateRepeatedPtrDecl(const google::protobuf::Descriptor& msg) {
+  // Generates pybind11 wrapper accessors for a repeated ptr field.
+  void GenerateRepeatedPtrAccessors(const google::protobuf::Descriptor& msg,
+                                    int idx) {
     absl::SubstituteAndAppend(&out_, R"(
-  py::class_<google::protobuf::RepeatedPtrField<$0>>(m, "repeated_$1")
+  rep_ptr_$1
     .def("add",
          [](google::protobuf::RepeatedPtrField<$0>* self) {
             return self->Add();
@@ -286,15 +369,14 @@ class Generator {
             return self->Mutable(index);
          },
          py::return_value_policy::reference, py::keep_alive<0, 1>());)",
-                              GetQualifiedCppName(msg), msg.name());
+                              GetQualifiedCppName(msg), idx);
   }
 
-  // Generates a pybind11 wrapper class declaration & definitions for a repeated
-  // scalar.
-  void GenerateRepeatedScalarDecl(absl::string_view scalar_type) {
+  // Generates pybind11 wrapper accessors for a repeated scalar field.
+  void GenerateRepeatedScalarAccessors(absl::string_view scalar_type, int idx) {
     if (scalar_type == "std::string") {
-      absl::StrAppend(&out_, R"(
-  py::class_<google::protobuf::RepeatedPtrField<std::string>>(m, "repeated_scalar_std_string")
+      absl::SubstituteAndAppend(&out_, R"(
+  rep_scalar_$0
     .def("append",
          [](google::protobuf::RepeatedPtrField<std::string>* self, std::string str) {
             self->Add(std::move(str));
@@ -327,11 +409,11 @@ class Generator {
         })
     .def("__str__", [](const google::protobuf::RepeatedPtrField<std::string>& self) {
             return absl::StrCat("[", absl::StrJoin(self, ", "), "]");
-    });)");
+    });)",
+                                idx);
     } else {
-      absl::SubstituteAndAppend(
-          &out_, R"(
-  py::class_<google::protobuf::RepeatedField<$0>>(m, "repeated_scalar_$1")
+      absl::SubstituteAndAppend(&out_, R"(
+  rep_scalar_$1
     .def("append", [](google::protobuf::RepeatedField<$0>* self, $0 value) {
           self->Add(value);
         })
@@ -357,7 +439,7 @@ class Generator {
     .def("__str__", [](const google::protobuf::RepeatedField<$0>& self) {
             return absl::StrCat("[", absl::StrJoin(self, ", "), "]");
     });)",
-          scalar_type, absl::StrReplaceAll(scalar_type, {{"::", "_"}}));
+                                scalar_type, idx);
     }
   }
 
@@ -372,11 +454,6 @@ class Generator {
         []($1 self) { return self->mutable_$2(); },
         py::return_value_policy::reference_internal))",
           field.name(), current_context_.self_mutable_name, field.name());
-      // We'll need to generate the wrapping for
-      // `google::protobuf::RepeatedPtrField<$3>`.
-      repeated_ptr_types_.insert(msg_type);
-      // We'll need to generate the wrapping for this message type.
-      message_stack_.push_back(ABSL_DIE_IF_NULL(field.message_type()));
     } else {
       // Repeated scalar field.
       absl::SubstituteAndAppend(&out_, R"(
@@ -386,9 +463,6 @@ class Generator {
         py::return_value_policy::reference_internal))",
                                 field.name(),
                                 current_context_.self_mutable_name);
-      // We'll need to generate the wrapping for
-      // `google::protobuf::RepeatedField<$2>`.
-      repeated_scalar_types_.insert(GetCppType(field.cpp_type(), field));
     }
   }
 
@@ -406,13 +480,7 @@ class Generator {
                                 field.name(),
                                 current_context_.self_mutable_name,
                                 GetQualifiedCppName(*msg_type));
-      // We'll need to generate the wrapping for this message type.
-      message_stack_.push_back(ABSL_DIE_IF_NULL(field.message_type()));
     } else {
-      if (const google::protobuf::EnumDescriptor* enum_type =
-              field.enum_type()) {
-        enum_types_.insert(enum_type);
-      }
       // Singular scalar (int, string, ...).
       absl::SubstituteAndAppend(&out_, R"(
     .def_property(
