@@ -56,13 +56,13 @@ namespace operations_research::sat::python {
 PYBIND11_MODULE(cp_model_helper, m) {
   py::module::import("ortools.util.python.sorted_interval_list");
 
-  DefinePybindWrapperForLinearExpr(m);
-  DefinePybindWrapperForConstraints(m);
-  DefinePybindWrapperForSolver(m);
-
 #define IMPORT_PROTO_WRAPPER_CODE
 #include "ortools/sat/python/proto_builder_pybind11.h"
 #undef IMPORT_PROTO_WRAPPER_CODE
+
+  DefinePybindWrapperForLinearExpr(m);
+  DefinePybindWrapperForConstraints(m);
+  DefinePybindWrapperForSolver(m);
 }  // NOLINT(readability/fn_size)
 
 }  // namespace operations_research::sat::python
