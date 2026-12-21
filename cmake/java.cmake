@@ -268,13 +268,13 @@ target_link_libraries(jni${JAVA_ARTIFACT} PRIVATE jnimodelbuilder)
 add_subdirectory(ortools/math_opt/core/java)
 target_link_libraries(jni${JAVA_ARTIFACT} PRIVATE mathopt_java_jni_helper)
 target_link_libraries(jni${JAVA_ARTIFACT} PRIVATE jnimathopt)
-add_subdirectory(ortools/sat/java)
-target_link_libraries(jni${JAVA_ARTIFACT} PRIVATE jnisat)
-target_link_libraries(jni${JAVA_ARTIFACT} PRIVATE jni_cp_model_proto)
 add_subdirectory(ortools/util/java)
 target_link_libraries(jni${JAVA_ARTIFACT} PRIVATE util_java_jni_helper)
 target_link_libraries(jni${JAVA_ARTIFACT} PRIVATE jni_sorted_interval_list)
 target_link_libraries(jni${JAVA_ARTIFACT} PRIVATE jni_java_swig_solve_interrupter)
+add_subdirectory(ortools/sat/java)
+target_link_libraries(jni${JAVA_ARTIFACT} PRIVATE jnisat)
+target_link_libraries(jni${JAVA_ARTIFACT} PRIVATE jni_cp_model_proto)
 
 #################################
 ##  Java Native Maven Package  ##

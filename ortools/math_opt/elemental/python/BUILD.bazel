@@ -34,6 +34,9 @@ or_pybind_extension(
     srcs = [
         "elemental.cc",
     ],
+    py_deps = [
+        "//ortools/math_opt/python/elemental",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         "//ortools/base:status_builder",

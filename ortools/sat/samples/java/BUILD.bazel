@@ -12,7 +12,7 @@
 # limitations under the License.
 
 load("@rules_java//java:java_binary.bzl", "java_binary")
-load("//tools/testing:bintest.bzl", "bintest")
+load("//bazel:run_binary_test.bzl", "run_binary_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -27,10 +27,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "AssignmentGroupsSatTest",
-    srcs = ["AssignmentGroupsSatTest.bintest"],
-    named_data = {"AssignmentGroupsSat": ":AssignmentGroupsSat"},
+    binary = ":AssignmentGroupsSat",
 )
 
 java_binary(
@@ -44,10 +43,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "AssignmentSatTest",
-    srcs = ["AssignmentSatTest.bintest"],
-    named_data = {"AssignmentSat": ":AssignmentSat"},
+    binary = ":AssignmentSat",
 )
 
 java_binary(
@@ -61,10 +59,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "AssignmentTaskSizesSatTest",
-    srcs = ["AssignmentTaskSizesSatTest.bintest"],
-    named_data = {"AssignmentTaskSizesSat": ":AssignmentTaskSizesSat"},
+    binary = ":AssignmentTaskSizesSat",
 )
 
 java_binary(
@@ -78,10 +75,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "AssignmentTeamsSatTest",
-    srcs = ["AssignmentTeamsSatTest.bintest"],
-    named_data = {"AssignmentTeamsSat": ":AssignmentTeamsSat"},
+    binary = ":AssignmentTeamsSat",
 )
 
 java_binary(
@@ -95,10 +91,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "AssumptionsSampleSatTest",
-    srcs = ["AssumptionsSampleSatTest.bintest"],
-    named_data = {"AssumptionsSampleSat": ":AssumptionsSampleSat"},
+    binary = ":AssumptionsSampleSat",
 )
 
 java_binary(
@@ -112,10 +107,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "BinPackingProblemSatTest",
-    srcs = ["BinPackingProblemSatTest.bintest"],
-    named_data = {"BinPackingProblemSat": ":BinPackingProblemSat"},
+    binary = ":BinPackingProblemSat",
 )
 
 java_binary(
@@ -128,10 +122,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "BoolOrSampleSatTest",
-    srcs = ["BoolOrSampleSatTest.bintest"],
-    named_data = {"BoolOrSampleSat": ":BoolOrSampleSat"},
+    binary = ":BoolOrSampleSat",
 )
 
 java_binary(
@@ -146,10 +139,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "ChannelingSampleSatTest",
-    srcs = ["ChannelingSampleSatTest.bintest"],
-    named_data = {"ChannelingSampleSat": ":ChannelingSampleSat"},
+    binary = ":ChannelingSampleSat",
 )
 
 java_binary(
@@ -163,10 +155,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "CloneModelSampleSatTest",
-    srcs = ["CloneModelSampleSatTest.bintest"],
-    named_data = {"CloneModelSampleSat": ":CloneModelSampleSat"},
+    binary = ":CloneModelSampleSat",
 )
 
 java_binary(
@@ -180,10 +171,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "CpIsFunSatTest",
-    srcs = ["CpIsFunSatTest.bintest"],
-    named_data = {"CpIsFunSat": ":CpIsFunSat"},
+    binary = ":CpIsFunSat",
 )
 
 java_binary(
@@ -197,10 +187,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "CpSatExampleTest",
-    srcs = ["CpSatExampleTest.bintest"],
-    named_data = {"CpSatExample": ":CpSatExample"},
+    binary = ":CpSatExample",
 )
 
 java_binary(
@@ -215,10 +204,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "EarlinessTardinessCostSampleSatTest",
-    srcs = ["EarlinessTardinessCostSampleSatTest.bintest"],
-    named_data = {"EarlinessTardinessCostSampleSat": ":EarlinessTardinessCostSampleSat"},
+    binary = ":EarlinessTardinessCostSampleSat",
 )
 
 java_binary(
@@ -231,10 +219,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "IntervalSampleSatTest",
-    srcs = ["IntervalSampleSatTest.bintest"],
-    named_data = {"IntervalSampleSat": ":IntervalSampleSat"},
+    binary = ":IntervalSampleSat",
 )
 
 java_binary(
@@ -247,10 +234,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "LiteralSampleSatTest",
-    srcs = ["LiteralSampleSatTest.bintest"],
-    named_data = {"LiteralSampleSat": ":LiteralSampleSat"},
+    binary = ":LiteralSampleSat",
 )
 
 java_binary(
@@ -264,10 +250,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "MinimalJobshopSatTest",
-    srcs = ["MinimalJobshopSatTest.bintest"],
-    named_data = {"MinimalJobshopSat": ":MinimalJobshopSat"},
+    binary = ":MinimalJobshopSat",
 )
 
 java_binary(
@@ -281,10 +266,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "MultipleKnapsackSatTest",
-    srcs = ["MultipleKnapsackSatTest.bintest"],
-    named_data = {"MultipleKnapsackSat": ":MultipleKnapsackSat"},
+    binary = ":MultipleKnapsackSat",
 )
 
 java_binary(
@@ -298,10 +282,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "NQueensSatTest",
-    srcs = ["NQueensSatTest.bintest"],
-    named_data = {"NQueensSat": ":NQueensSat"},
+    binary = ":NQueensSat",
 )
 
 java_binary(
@@ -315,10 +298,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "NoOverlapSampleSatTest",
-    srcs = ["NoOverlapSampleSatTest.bintest"],
-    named_data = {"NoOverlapSampleSat": ":NoOverlapSampleSat"},
+    binary = ":NoOverlapSampleSat",
 )
 
 java_binary(
@@ -332,10 +314,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "NonLinearSatTest",
-    srcs = ["NonLinearSatTest.bintest"],
-    named_data = {"NonLinearSat": ":NonLinearSat"},
+    binary = ":NonLinearSat",
 )
 
 java_binary(
@@ -349,10 +330,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "NursesSatTest",
-    srcs = ["NursesSatTest.bintest"],
-    named_data = {"NursesSat": ":NursesSat"},
+    binary = ":NursesSat",
 )
 
 java_binary(
@@ -365,10 +345,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "OptionalIntervalSampleSatTest",
-    srcs = ["OptionalIntervalSampleSatTest.bintest"],
-    named_data = {"OptionalIntervalSampleSat": ":OptionalIntervalSampleSat"},
+    binary = ":OptionalIntervalSampleSat",
 )
 
 java_binary(
@@ -382,10 +361,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "RabbitsAndPheasantsSatTest",
-    srcs = ["RabbitsAndPheasantsSatTest.bintest"],
-    named_data = {"RabbitsAndPheasantsSat": ":RabbitsAndPheasantsSat"},
+    binary = ":RabbitsAndPheasantsSat",
 )
 
 java_binary(
@@ -399,10 +377,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "RankingSampleSatTest",
-    srcs = ["RankingSampleSatTest.bintest"],
-    named_data = {"RankingSampleSat": ":RankingSampleSat"},
+    binary = ":RankingSampleSat",
 )
 
 java_binary(
@@ -415,10 +392,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "ReifiedSampleSatTest",
-    srcs = ["ReifiedSampleSatTest.bintest"],
-    named_data = {"ReifiedSampleSat": ":ReifiedSampleSat"},
+    binary = ":ReifiedSampleSat",
 )
 
 java_binary(
@@ -432,10 +408,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "ScheduleRequestsSatTest",
-    srcs = ["ScheduleRequestsSatTest.bintest"],
-    named_data = {"ScheduleRequestsSat": ":ScheduleRequestsSat"},
+    binary = ":ScheduleRequestsSat",
 )
 
 java_binary(
@@ -449,10 +424,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "SearchForAllSolutionsSampleSatTest",
-    srcs = ["SearchForAllSolutionsSampleSatTest.bintest"],
-    named_data = {"SearchForAllSolutionsSampleSat": ":SearchForAllSolutionsSampleSat"},
+    binary = ":SearchForAllSolutionsSampleSat",
 )
 
 java_binary(
@@ -466,10 +440,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "SimpleSatProgramTest",
-    srcs = ["SimpleSatProgramTest.bintest"],
-    named_data = {"SimpleSatProgram": ":SimpleSatProgram"},
+    binary = ":SimpleSatProgram",
 )
 
 java_binary(
@@ -483,10 +456,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "SolutionHintingSampleSatTest",
-    srcs = ["SolutionHintingSampleSatTest.bintest"],
-    named_data = {"SolutionHintingSampleSat": ":SolutionHintingSampleSat"},
+    binary = ":SolutionHintingSampleSat",
 )
 
 java_binary(
@@ -500,10 +472,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "SolveAndPrintIntermediateSolutionsSampleSatTest",
-    srcs = ["SolveAndPrintIntermediateSolutionsSampleSatTest.bintest"],
-    named_data = {"SolveAndPrintIntermediateSolutionsSampleSat": ":SolveAndPrintIntermediateSolutionsSampleSat"},
+    binary = ":SolveAndPrintIntermediateSolutionsSampleSat",
 )
 
 java_binary(
@@ -517,10 +488,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "SolveWithTimeLimitSampleSatTest",
-    srcs = ["SolveWithTimeLimitSampleSatTest.bintest"],
-    named_data = {"SolveWithTimeLimitSampleSat": ":SolveWithTimeLimitSampleSat"},
+    binary = ":SolveWithTimeLimitSampleSat",
 )
 
 java_binary(
@@ -537,10 +507,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "StepFunctionSampleSatTest",
-    srcs = ["StepFunctionSampleSatTest.bintest"],
-    named_data = {"StepFunctionSampleSat": ":StepFunctionSampleSat"},
+    binary = ":StepFunctionSampleSat",
 )
 
 java_binary(
@@ -554,8 +523,7 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "StopAfterNSolutionsSampleSatTest",
-    srcs = ["StopAfterNSolutionsSampleSatTest.bintest"],
-    named_data = {"StopAfterNSolutionsSampleSat": ":StopAfterNSolutionsSampleSat"},
+    binary = ":StopAfterNSolutionsSampleSat",
 )

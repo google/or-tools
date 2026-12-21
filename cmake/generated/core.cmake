@@ -551,8 +551,6 @@ ortools_cxx_library(
     ${PROJECT_SOURCE_DIR}/ortools/set_cover/set_cover_heuristics.h
     ${PROJECT_SOURCE_DIR}/ortools/set_cover/set_cover_invariant.cc
     ${PROJECT_SOURCE_DIR}/ortools/set_cover/set_cover_invariant.h
-    ${PROJECT_SOURCE_DIR}/ortools/set_cover/set_cover_lagrangian.cc
-    ${PROJECT_SOURCE_DIR}/ortools/set_cover/set_cover_lagrangian.h
     ${PROJECT_SOURCE_DIR}/ortools/set_cover/set_cover_model.cc
     ${PROJECT_SOURCE_DIR}/ortools/set_cover/set_cover_model.h
     ${PROJECT_SOURCE_DIR}/ortools/set_cover/set_cover_reader.cc
@@ -3753,6 +3751,7 @@ if(BUILD_CXX_TESTING)
       absl::check
       absl::log
       absl::random_random
+      absl::random_seed_sequences
       absl::strings
       base_gmock_main
   )

@@ -120,28 +120,39 @@ or_cc_library(
 )
 
 or_cc_binary(
-    name = "gen_wrappers_test_message_java_swig",
-    testonly = True,
-    srcs = ["gen_wrappers_test_message_java_swig.cc"],
-    tags = ["manual"],
+    name = "gen_proto_java_swig",
+    srcs = ["gen_proto_java_swig.cc"],
     deps = [
         ":wrappers",
-        "//ortools/util/testdata:wrappers_test_message_cc_proto",
-        "@abseil-cpp//absl/flags:parse",
-        "@abseil-cpp//absl/flags:usage",
-        "@abseil-cpp//absl/log:die_if_null",
-        "@abseil-cpp//absl/log:initialize",
-        "@abseil-cpp//absl/strings:str_format",
+        "//ortools/base",
+        "@abseil-cpp//absl/flags:flag",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/strings",
+        "@protobuf",
+    ],
+)
+
+# Wrap the proto_library in a filegroup so genrule receives its DefaultInfo
+# output (the direct descriptor set) instead of its transitive .proto sources.
+filegroup(
+    name = "wrappers_test_message_proto_descriptor_set",
+    testonly = True,
+    srcs = [
+        "//ortools/util/testdata:wrappers_test_message_proto",
     ],
 )
 
 genrule(
-    name = "run_gen_wrappers_test_message_java_swig",
+    name = "gen_wrappers_test_message_java_swig",
     testonly = True,
+    srcs = [
+        ":wrappers_test_message_proto_descriptor_set",
+    ],
     outs = ["wrappers_test_message.swig"],
-    cmd = "$(location :gen_wrappers_test_message_java_swig) > $@",
-    tags = ["manual"],
-    tools = [":gen_wrappers_test_message_java_swig"],
+    cmd = """
+      $(execpath :gen_proto_java_swig) --module_name=wrappers_test_message --directors --roots=operations_research.util.WrappersTestMessage --descriptor_set=$< --output_file=$@
+      """,
+    tools = [":gen_proto_java_swig"],
 )
 
 or_java_wrap_cc(

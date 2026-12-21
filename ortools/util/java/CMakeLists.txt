@@ -19,11 +19,47 @@ target_include_directories(util_java_wrappers PUBLIC
   ${PROJECT_SOURCE_DIR}
   ${PROJECT_BINARY_DIR})
 target_link_libraries(util_java_wrappers PUBLIC
+  absl::die_if_null
+  absl::flat_hash_set
+  absl::log
   absl::memory
-  absl::synchronization
+  absl::nullability
+  absl::span
   absl::str_format
+  absl::strings
+  absl::synchronization
   protobuf::libprotobuf)
 add_library(${PROJECT_NAMESPACE}::util_java_wrappers ALIAS util_java_wrappers)
+
+# gen_proto_java_swig code generator.
+add_executable(gen_proto_java_swig gen_proto_java_swig.cc)
+target_include_directories(gen_proto_java_swig PRIVATE
+  ${PROJECT_SOURCE_DIR}
+  ${PROJECT_BINARY_DIR})
+target_compile_features(gen_proto_java_swig PRIVATE cxx_std_20)
+target_link_libraries(gen_proto_java_swig PRIVATE
+  absl::check
+  absl::flags
+  absl::flags_parse
+  absl::flags_usage
+  absl::log_initialize
+  absl::strings
+  protobuf::libprotobuf
+  ${PROJECT_NAMESPACE}::util_java_wrappers)
+
+include(GNUInstallDirs)
+if(APPLE)
+  set_target_properties(gen_proto_java_swig PROPERTIES INSTALL_RPATH
+    "@loader_path/../${CMAKE_INSTALL_LIBDIR};@loader_path")
+elseif(UNIX)
+  cmake_path(RELATIVE_PATH CMAKE_INSTALL_FULL_LIBDIR
+             BASE_DIRECTORY ${CMAKE_INSTALL_FULL_BINDIR}
+             OUTPUT_VARIABLE libdir_relative_path)
+  set_target_properties(gen_proto_java_swig PROPERTIES
+                        INSTALL_RPATH "$ORIGIN/${libdir_relative_path}")
+endif()
+
+install(TARGETS gen_proto_java_swig)
 
 # Sorted Interval List
 set_property(SOURCE sorted_interval_list.swig PROPERTY CPLUSPLUS ON)

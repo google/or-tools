@@ -44,12 +44,14 @@ ABSL_FLAG(std::string, output_filebase, "", "The output file base.");
 ABSL_FLAG(std::string, descriptor_set, "",
           "The descriptor set where the roots are located.");
 
-namespace operations_research::sat::python {
+namespace operations_research::util::python {
+namespace {
 
 google::protobuf::FileDescriptorSet LoadFileDescriptorSet(
     const absl::string_view filename) {
   google::protobuf::FileDescriptorSet file_descriptor_set;
   std::ifstream file(std::string(filename), std::ios::binary);
+  QCHECK(file.is_open()) << "failed to open file: '" << filename << "'";
   std::stringstream buffer;
   buffer << file.rdbuf();
   QCHECK(file_descriptor_set.ParseFromString(buffer.str()))
@@ -106,12 +108,15 @@ void GenerateCcFile(
   google::protobuf::DescriptorPool descriptor_pool;
   for (const google::protobuf::FileDescriptorProto& file_descriptor :
        file_descriptor_set.file()) {
-    descriptor_pool.BuildFile(file_descriptor);
+    QCHECK(descriptor_pool.BuildFile(file_descriptor) != nullptr)
+        << "failed to build file descriptor: '" << file_descriptor.name()
+        << "'";
   }
   std::vector<const google::protobuf::Descriptor*> descriptors;
-  for (const absl::string_view root : absl::StrSplit(roots, ',')) {
+  for (const absl::string_view root :
+       absl::StrSplit(roots, ',', absl::SkipEmpty())) {
     const auto* const descriptor = descriptor_pool.FindMessageTypeByName(root);
-    QCHECK(descriptor != nullptr) << "proto not found: '" << root;
+    QCHECK(descriptor != nullptr) << "proto not found: '" << root << "'";
     descriptors.push_back(descriptor);
   }
 
@@ -142,8 +147,7 @@ $2
 
 }
 )",
-      name, namespace_name,
-      operations_research::util::python::GeneratePybindCode(descriptors));
+      name, namespace_name, GeneratePybindCode(descriptors));
 }
 
 void ParseAndGenerate(const absl::string_view name,
@@ -164,11 +168,12 @@ void ParseAndGenerate(const absl::string_view name,
                  file_descriptor_set);
 }
 
-}  // namespace operations_research::sat::python
+}  // namespace
+}  // namespace operations_research::util::python
 
 int main(int argc, char* argv[]) {
   InitGoogle(argv[0], &argc, &argv, true);
-  operations_research::sat::python::ParseAndGenerate(
+  operations_research::util::python::ParseAndGenerate(
       absl::GetFlag(FLAGS_name), absl::GetFlag(FLAGS_namespace_name),
       absl::GetFlag(FLAGS_roots), absl::GetFlag(FLAGS_output_filebase),
       absl::GetFlag(FLAGS_descriptor_set));

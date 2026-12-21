@@ -128,6 +128,10 @@ or_pybind_proto_library(
 or_pybind_extension(
     name = "cp_model_helper",
     srcs = ["cp_model_helper.cc"],
+    py_deps = [
+        "@pip_deps//numpy",
+        "//ortools/util/python:sorted_interval_list",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         ":linear_expr",
@@ -159,7 +163,6 @@ py_test(
         ":cp_model_helper",
         "//ortools/util/python:sorted_interval_list",
         "@pip_deps//absl_py",
-        "@pip_deps//numpy",  # buildcleaner: keep
     ],
 )
 

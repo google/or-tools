@@ -76,24 +76,6 @@ or_cc_binary(
 )
 
 or_cc_library(
-    name = "set_cover_lagrangian",
-    srcs = ["set_cover_lagrangian.cc"],
-    hdrs = ["set_cover_lagrangian.h"],
-    deps = [
-        ":base_types",
-        ":set_cover_heuristics",
-        ":set_cover_invariant",
-        ":set_cover_model",
-        "//ortools/algorithms:adjustable_k_ary_heap",
-        "//ortools/base:threadpool",
-        "@abseil-cpp//absl/log:check",
-        "@abseil-cpp//absl/strings:string_view",
-        "@abseil-cpp//absl/synchronization",
-        "@abseil-cpp//absl/types:span",
-    ],
-)
-
-or_cc_library(
     name = "set_cover_model",
     srcs = ["set_cover_model.cc"],
     hdrs = ["set_cover_model.h"],
@@ -324,7 +306,6 @@ or_cc_binary(
         ":reporting",
         ":set_cover_heuristics",
         ":set_cover_invariant",
-        ":set_cover_lagrangian",
         ":set_cover_mip",
         ":set_cover_model",
         ":set_cover_reader",

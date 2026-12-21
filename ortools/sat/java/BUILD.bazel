@@ -13,30 +13,68 @@
 
 # Description: java wrapping of the code in ../
 
-load("//bazel:or_cc_rules.bzl", "or_cc_binary")
 load("//bazel:or_java_wrap_cc.bzl", "or_java_wrap_cc")
 
 package(default_visibility = ["//visibility:public"])
 
-or_cc_binary(
-    name = "gen_cp_model_proto_swig",
-    srcs = ["gen_cp_model_proto_swig.cc"],
-    deps = [
-        "//ortools/sat:cp_model_cc_proto",
-        "//ortools/util/java:wrappers",
-        "@abseil-cpp//absl/flags:parse",
-        "@abseil-cpp//absl/flags:usage",
-        "@abseil-cpp//absl/log:die_if_null",
-        "@abseil-cpp//absl/log:initialize",
-        "@abseil-cpp//absl/strings:str_format",
+_GEN_PROTO_JAVA_SWIG = "//ortools/util/java:gen_proto_java_swig"
+
+# Wrap the proto_library in a filegroup so genrule receives its DefaultInfo
+# output (the direct descriptor set) instead of its transitive .proto sources.
+filegroup(
+    name = "cp_model_proto_descriptor_set",
+    srcs = [
+        "//ortools/sat:cp_model_proto",
     ],
 )
 
 genrule(
-    name = "run_gen_cp_model_proto_swig",
+    name = "gen_cp_model_proto_swig",
+    srcs = [
+        ":cp_model_proto_descriptor_set",
+    ],
     outs = ["cp_model_proto.swig"],
-    cmd = "$(location :gen_cp_model_proto_swig) > $@",
-    tools = [":gen_cp_model_proto_swig"],
+    cmd = """\
+$(execpath {tool}) \
+--module_name=cp_model_proto \
+--public_javabody \
+--roots=\
+operations_research.sat.AllDifferentConstraintProto,\
+operations_research.sat.AutomatonConstraintProto,\
+operations_research.sat.BoolArgumentProto,\
+operations_research.sat.CircuitConstraintProto,\
+operations_research.sat.ConstraintProto,\
+operations_research.sat.CpModelProto,\
+operations_research.sat.CpObjectiveProto,\
+operations_research.sat.CpSolverResponse,\
+operations_research.sat.CpSolverSolution,\
+operations_research.sat.CumulativeConstraintProto,\
+operations_research.sat.DecisionStrategyProto,\
+operations_research.sat.DenseMatrixProto,\
+operations_research.sat.ElementConstraintProto,\
+operations_research.sat.FloatObjectiveProto,\
+operations_research.sat.IntegerVariableProto,\
+operations_research.sat.IntervalConstraintProto,\
+operations_research.sat.InverseConstraintProto,\
+operations_research.sat.LinearArgumentProto,\
+operations_research.sat.LinearConstraintProto,\
+operations_research.sat.LinearExpressionProto,\
+operations_research.sat.ListOfVariablesProto,\
+operations_research.sat.NoOverlap2DConstraintProto,\
+operations_research.sat.NoOverlapConstraintProto,\
+operations_research.sat.PartialVariableAssignment,\
+operations_research.sat.ReservoirConstraintProto,\
+operations_research.sat.RoutesConstraintProto,\
+operations_research.sat.SparsePermutationProto,\
+operations_research.sat.SymmetryProto,\
+operations_research.sat.TableConstraintProto \
+--enums=\
+operations_research.sat.CpSolverStatus,\
+operations_research.sat.DecisionStrategyProto.VariableSelectionStrategy,\
+operations_research.sat.DecisionStrategyProto.DomainReductionStrategy \
+--descriptor_set=$< \
+--output_file=$@""".format(tool = _GEN_PROTO_JAVA_SWIG),
+    tools = [_GEN_PROTO_JAVA_SWIG],
 )
 
 or_java_wrap_cc(

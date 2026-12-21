@@ -32,7 +32,6 @@
 #include "ortools/set_cover/reporting.h"
 #include "ortools/set_cover/set_cover_heuristics.h"
 #include "ortools/set_cover/set_cover_invariant.h"
-#include "ortools/set_cover/set_cover_lagrangian.h"
 #include "ortools/set_cover/set_cover_mip.h"
 #include "ortools/set_cover/set_cover_model.h"
 #include "ortools/set_cover/set_cover_reader.h"
@@ -115,8 +114,6 @@ ABSL_FLAG(bool, collate_scp, false, "Collate the SCP benchmarks.");
 ABSL_FLAG(bool, full_run, false, "Run all the solvers sequentially.");
 ABSL_FLAG(double, lp_time_limit_seconds, 3.0, "Time limit for LP solvers.");
 ABSL_FLAG(double, mip_time_limit_seconds, 3.0, "Time limit for MIP solvers.");
-ABSL_FLAG(int, num_lagrangian_threads, 8,
-          "Number of threads to use for lagrangian computations.");
 ABSL_FLAG(int, num_random_lazy_element_degree_runs, 50,
           "Number of runs of the randomized lazy element degree generator.");
 ABSL_FLAG(int, num_random_dual_ascent_passes, 50,
@@ -369,18 +366,6 @@ RunResult RunSolutionLoadAndReport(bool run_load, absl::string_view filename,
   return result;
 }
 
-// Helper function to run the lagrangian lower bound, that has a similar API to
-// the other lower bound functions.
-// TODO(user): Make the API uniform, and remove this function.
-Cost ComputeLagrangianLowerBound(SetCoverInvariant& inv, int _) {
-  const SetCoverModel* model = inv.model();
-  SetCoverLagrangian lagrangian(&inv, "LagrangianLowerBound");
-  lagrangian.UseNumThreads(absl::GetFlag(FLAGS_num_lagrangian_threads));
-  const auto [lower_bound, reduced_costs, multipliers] =
-      lagrangian.ComputeLowerBound(model->subset_costs(), inv.cost());
-  return lower_bound;
-}
-
 // Computes a lower bound using `gen` optimizer, and reports the results.
 template <typename ParamsType>
 RunResult RunLowerBoundAndReport(bool run_lower_bound,
@@ -391,24 +376,6 @@ RunResult RunLowerBoundAndReport(bool run_lower_bound,
   const RunResult result(gen.inv()->model()->name(), gen.name(),
                          gen.inv()->LowerBound(), 0, gen.run_time(),
                          SubsetBoolVector());
-  report.ReportRunResult(result);
-  return result;
-}
-
-// Computes a lower bound using `lb_function`, and reports the results in a
-// string. Returns the result as a RunResult for further use.
-template <typename Func>
-RunResult RunLowerBoundAndReport(bool run_lower_bound, Func lb_function,
-                                 absl::string_view algorithm_name,
-                                 SetCoverInvariant& inv, Report& report) {
-  if (!run_lower_bound) return RunResult();
-  WallTimer timer;
-  timer.Start();
-  const Cost lb =
-      lb_function(inv, absl::GetFlag(FLAGS_num_random_dual_ascent_passes));
-  timer.Stop();
-  const RunResult result(inv.model()->name(), algorithm_name, lb, 0,
-                         timer.GetDuration(), SubsetBoolVector());
   report.ReportRunResult(result);
   return result;
 }
@@ -583,9 +550,6 @@ double RunSolvers() {
   VolumeOptimizer volume(&inv);
   RunLowerBoundAndReport(true, volume, report);
 
-  RunLowerBoundAndReport(true, ComputeLagrangianLowerBound, "LagrangianLB", inv,
-                         report);
-
   RunMipAndReport(absl::GetFlag(FLAGS_run_lp), false, inv, report);
   RunMipAndReport(absl::GetFlag(FLAGS_run_mip), true, inv, report);
   std::cout << report.output();
@@ -742,11 +706,6 @@ void Benchmarks() {
         const RunResult volume_result =
             RunLowerBoundAndReport(run_lower_bounds, volume, report);
         report.ReportGap(loaded_solution_result, volume_result);
-
-        const RunResult lagrangian_relaxation_result = RunLowerBoundAndReport(
-            run_lower_bounds, ComputeLagrangianLowerBound,
-            "LagrangianRelaxationLB", inv, report);
-        report.ReportGap(loaded_solution_result, lagrangian_relaxation_result);
 
         const RunResult lp_result = RunMipAndReport(run_lp, false, inv, report);
         report.ReportGap(lp_result, loaded_solution_result);
