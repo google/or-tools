@@ -585,15 +585,21 @@ void RelationGraphBasedNeighborhood::GenerateNeighborhood(
     if (variable_is_relaxed[literal.Variable().value()]) continue;
     int index;
     sat_propagator->EnqueueDecisionAndBacktrackOnConflict(literal, &index);
+    if (sat_propagator->ModelIsUnsat()) return;
     if (sat_propagator->CurrentDecisionLevel() > 0) {
-      for (int i = index; i < sat_propagator->LiteralTrail().Index(); ++i) {
-        if (variable_is_relaxed
-                [sat_propagator->LiteralTrail()[i].Variable().value()]) {
-          sat_propagator->Backtrack(sat_propagator->CurrentDecisionLevel() - 1);
+      const sat::Trail& trail = sat_propagator->LiteralTrail();
+      DCHECK(!trail.ChronologicalBacktrackingEnabled());
+      for (int i = index; i < trail.Index(); ++i) {
+        const sat::Literal lit = trail[i];
+        if (variable_is_relaxed[lit.Variable().value()]) {
+          const int level = trail.AssignmentLevel(lit);
+          if (level > 0) {
+            sat_propagator->Backtrack(level - 1);
+            break;
+          }
         }
       }
     }
-    if (sat_propagator->ModelIsUnsat()) return;
   }
   VLOG(2) << "target:" << target << " relaxed:" << num_relaxed << " actual:"
           << num_variables - sat_propagator->LiteralTrail().Index();

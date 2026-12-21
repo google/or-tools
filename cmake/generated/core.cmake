@@ -2342,6 +2342,15 @@ if(BUILD_CXX_TESTING)
   )
 
   ortools_cxx_test(
+    NAME bop_bop_lns_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/bop/bop_lns_test.cc
+    LINK_LIBRARIES
+      absl::random_bit_gen_ref
+      absl::random_distributions
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
     NAME bop_bop_solution_test
     SOURCES ${PROJECT_SOURCE_DIR}/ortools/bop/bop_solution_test.cc
     LINK_LIBRARIES
