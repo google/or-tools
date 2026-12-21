@@ -1564,5 +1564,176 @@ TEST(VariableCumulativeTest, ZeroDemandAtFirst) {
   solver.EndSearch();
   EXPECT_EQ(8, count);
 }
+
+struct ScopedCumulativeFlags {
+  ScopedCumulativeFlags(bool edge_finder, bool time_table,
+                        bool sequence_high_demand, bool all_disjunctions)
+      : old_edge_finder(absl::GetFlag(FLAGS_cp_use_cumulative_edge_finder)),
+        old_time_table(absl::GetFlag(FLAGS_cp_use_cumulative_time_table)),
+        old_sequence_high_demand(
+            absl::GetFlag(FLAGS_cp_use_sequence_high_demand_tasks)),
+        old_all_disjunctions(
+            absl::GetFlag(FLAGS_cp_use_all_possible_disjunctions)) {
+    absl::SetFlag(&FLAGS_cp_use_cumulative_edge_finder, edge_finder);
+    absl::SetFlag(&FLAGS_cp_use_cumulative_time_table, time_table);
+    absl::SetFlag(&FLAGS_cp_use_sequence_high_demand_tasks,
+                  sequence_high_demand);
+    absl::SetFlag(&FLAGS_cp_use_all_possible_disjunctions, all_disjunctions);
+  }
+  ~ScopedCumulativeFlags() {
+    absl::SetFlag(&FLAGS_cp_use_cumulative_edge_finder, old_edge_finder);
+    absl::SetFlag(&FLAGS_cp_use_cumulative_time_table, old_time_table);
+    absl::SetFlag(&FLAGS_cp_use_sequence_high_demand_tasks,
+                  old_sequence_high_demand);
+    absl::SetFlag(&FLAGS_cp_use_all_possible_disjunctions,
+                  old_all_disjunctions);
+  }
+  bool old_edge_finder;
+  bool old_time_table;
+  bool old_sequence_high_demand;
+  bool old_all_disjunctions;
+};
+
+TEST(VariableCumulativeTest, VariableDemandExceedsCapacity) {
+  // Branching on a variable demand that exceeds capacity should fail the branch
+  // rather than aborting in the edge finder.
+  for (const bool edge_finder_only : {false, true}) {
+    ScopedCumulativeFlags flags(
+        /*edge_finder=*/true, /*time_table=*/!edge_finder_only,
+        /*sequence_high_demand=*/!edge_finder_only,
+        /*all_disjunctions=*/!edge_finder_only);
+    Solver solver("VariableDemandExceedsCapacity");
+    std::vector<IntervalVar*> tasks = {
+        solver.MakeFixedDurationIntervalVar(0, 0, 2, false, "t1"),
+        solver.MakeFixedDurationIntervalVar(0, 5, 2, false, "t2")};
+    std::vector<IntVar*> demands = {solver.MakeIntVar(1, 2, "d1"),
+                                    solver.MakeIntVar(1, 2, "d2")};
+    solver.AddConstraint(solver.MakeCumulative(tasks, demands, 1, "cumul"));
+    DecisionBuilder* const db =
+        solver.Compose(solver.MakePhase(demands, Solver::CHOOSE_FIRST_UNBOUND,
+                                        Solver::ASSIGN_MAX_VALUE),
+                       solver.MakePhase(tasks, Solver::INTERVAL_DEFAULT));
+    solver.NewSearch(db);
+    int solutions = 0;
+    while (solver.NextSolution()) {
+      EXPECT_EQ(demands[0]->Value(), 1);
+      EXPECT_EQ(demands[1]->Value(), 1);
+      ++solutions;
+    }
+    solver.EndSearch();
+    EXPECT_EQ(solutions, 1);
+  }
+}
+
+TEST(VariableCumulativeTest, OptionalTaskDemandExceedsCapacity) {
+  // An optional task whose variable demand exceeds capacity should become
+  // unperformed instead of failing or overflowing with capacity >= 5.
+  for (const int64_t capacity : {1, 5}) {
+    ScopedCumulativeFlags flags(/*edge_finder=*/true, /*time_table=*/false,
+                                /*sequence_high_demand=*/false,
+                                /*all_disjunctions=*/false);
+    Solver solver("OptionalTaskDemandExceedsCapacity");
+    IntervalVar* const t1 =
+        solver.MakeFixedDurationIntervalVar(0, 0, 2, false, "t1");
+    IntervalVar* const t2 =
+        solver.MakeFixedDurationIntervalVar(0, 5, 2, true, "t2");
+    IntVar* const d1 = solver.MakeIntVar(capacity, capacity, "d1");
+    IntVar* const d2 = solver.MakeIntVar(capacity, capacity + 1, "d2");
+    std::vector<IntervalVar*> tasks = {t1, t2};
+    std::vector<IntVar*> demands = {d1, d2};
+    solver.AddConstraint(
+        solver.MakeCumulative(tasks, demands, capacity, "cumul"));
+    DecisionBuilder* const db =
+        solver.Compose(solver.MakePhase(demands, Solver::CHOOSE_FIRST_UNBOUND,
+                                        Solver::ASSIGN_MAX_VALUE),
+                       solver.MakePhase(tasks, Solver::INTERVAL_DEFAULT));
+    solver.NewSearch(db);
+    bool found_unperformed_high_demand = false;
+    bool found_performed_valid_demand = false;
+    while (solver.NextSolution()) {
+      if (d2->Value() == capacity + 1) {
+        EXPECT_FALSE(t2->MayBePerformed());
+        found_unperformed_high_demand = true;
+      } else {
+        EXPECT_EQ(d2->Value(), capacity);
+        if (t2->MustBePerformed()) {
+          EXPECT_GE(t2->StartMin(), 2);
+          found_performed_valid_demand = true;
+        }
+      }
+    }
+    solver.EndSearch();
+    EXPECT_TRUE(found_unperformed_high_demand);
+    EXPECT_TRUE(found_performed_valid_demand);
+  }
+}
+
+TEST(VariableCumulativeTest, ConstantDemandExceedsVariableCapacity) {
+  // Dropping a variable capacity below a task's constant demand should fail
+  // for mandatory tasks and unperform optional tasks in the edge finder.
+  for (const bool edge_finder_only : {false, true}) {
+    ScopedCumulativeFlags flags(
+        /*edge_finder=*/true, /*time_table=*/!edge_finder_only,
+        /*sequence_high_demand=*/!edge_finder_only,
+        /*all_disjunctions=*/!edge_finder_only);
+    {
+      Solver solver("MandatoryExceedsVariableCapacity");
+      std::vector<IntervalVar*> tasks = {
+          solver.MakeFixedDurationIntervalVar(0, 0, 2, false, "t1"),
+          solver.MakeFixedDurationIntervalVar(2, 5, 2, false, "t2")};
+      std::vector<int64_t> demands = {1, 2};
+      IntVar* const capacity = solver.MakeIntVar(1, 2, "cap");
+      solver.AddConstraint(
+          solver.MakeCumulative(tasks, demands, capacity, "cumul"));
+      DecisionBuilder* const db =
+          solver.Compose(solver.MakePhase(std::vector<IntVar*>{capacity},
+                                          Solver::CHOOSE_FIRST_UNBOUND,
+                                          Solver::ASSIGN_MIN_VALUE),
+                         solver.MakePhase(tasks, Solver::INTERVAL_DEFAULT));
+      solver.NewSearch(db);
+      int solutions = 0;
+      while (solver.NextSolution()) {
+        EXPECT_EQ(capacity->Value(), 2);
+        ++solutions;
+      }
+      solver.EndSearch();
+      EXPECT_EQ(solutions, 1);
+    }
+    {
+      Solver solver("OptionalExceedsVariableCapacity");
+      IntervalVar* const t1 =
+          solver.MakeFixedDurationIntervalVar(0, 0, 2, false, "t1");
+      IntervalVar* const t2 =
+          solver.MakeFixedDurationIntervalVar(2, 5, 2, true, "t2");
+      std::vector<IntervalVar*> tasks = {t1, t2};
+      std::vector<int64_t> demands = {1, 2};
+      IntVar* const capacity = solver.MakeIntVar(1, 2, "cap");
+      solver.AddConstraint(
+          solver.MakeCumulative(tasks, demands, capacity, "cumul"));
+      DecisionBuilder* const db =
+          solver.Compose(solver.MakePhase(std::vector<IntVar*>{capacity},
+                                          Solver::CHOOSE_FIRST_UNBOUND,
+                                          Solver::ASSIGN_MIN_VALUE),
+                         solver.MakePhase(tasks, Solver::INTERVAL_DEFAULT));
+      solver.NewSearch(db);
+      bool found_cap1_unperformed = false;
+      bool found_cap2_performed = false;
+      while (solver.NextSolution()) {
+        if (capacity->Value() == 1) {
+          EXPECT_FALSE(t2->MayBePerformed());
+          found_cap1_unperformed = true;
+        } else {
+          EXPECT_EQ(capacity->Value(), 2);
+          if (t2->MustBePerformed()) {
+            found_cap2_performed = true;
+          }
+        }
+      }
+      solver.EndSearch();
+      EXPECT_TRUE(found_cap1_unperformed);
+      EXPECT_TRUE(found_cap2_performed);
+    }
+  }
+}
 }  // namespace
 }  // namespace operations_research
