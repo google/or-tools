@@ -11,6 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -609,6 +610,7 @@ void RandomTestsOfPrimalEqualsDual(const ColIndex num_cols,
   absl::BitGen bit_gen;
   const absl::Time deadline = absl::Now() + test_duration;
   int test = 0;
+  int num_imprecise = 0;
   for (; test == 0 || absl::Now() < deadline; ++test) {
     RandomWithFixableSeed fixable_seed(bit_gen);
     if (fixable_seed.seed.fixed && test >= 1) break;
@@ -627,23 +629,50 @@ void RandomTestsOfPrimalEqualsDual(const ColIndex num_cols,
     const SolveStatus status =
         simplex_dual->Solve(*linear_program, *time_limit);
     EXPECT_THAT(status, Not(SolveStatusWith<SolveStatus::Abnormal>(_))) << err;
-    EXPECT_TRUE((solution_primal.status == ProblemStatus::OPTIMAL &&
-                 status.problem_status() == ProblemStatus::OPTIMAL) ||
-                (solution_primal.status == ProblemStatus::PRIMAL_UNBOUNDED &&
-                 status.problem_status() == ProblemStatus::DUAL_INFEASIBLE) ||
-                (solution_primal.status == ProblemStatus::PRIMAL_INFEASIBLE &&
-                 status.problem_status() == ProblemStatus::DUAL_UNBOUNDED) ||
-                (solution_primal.status == ProblemStatus::PRIMAL_INFEASIBLE &&
-                 status.problem_status() == ProblemStatus::DUAL_INFEASIBLE))
-        << "primal status: " << solution_primal.status
-        << " dual status: " << status.problem_status() << ';' << err;
-    if (ProblemStatus::OPTIMAL == solution_primal.status) {
-      EXPECT_NEAR(solution_primal.objective_value,
-                  simplex_dual->GetObjectiveValue(), 1e-8)
-          << err;
+    const ProblemStatus primal_status = solution_primal.status;
+    const ProblemStatus dual_status = status.problem_status();
+    // Random LPs can land within `solution_feasibility_tolerance` (1e-6) of the
+    // feasibility boundary (while exceeding `primal_feasibility_tolerance`,
+    // 1e-8), in which case one or both solvers downgrade the result to
+    // IMPRECISE during solution/ray validation.
+    if (primal_status == ProblemStatus::IMPRECISE ||
+        dual_status == ProblemStatus::IMPRECISE) {
+      ++num_imprecise;
+      const bool valid_primal_status =
+          primal_status == ProblemStatus::OPTIMAL ||
+          primal_status == ProblemStatus::PRIMAL_UNBOUNDED ||
+          primal_status == ProblemStatus::PRIMAL_INFEASIBLE ||
+          primal_status == ProblemStatus::IMPRECISE;
+      const bool valid_dual_status =
+          dual_status == ProblemStatus::OPTIMAL ||
+          dual_status == ProblemStatus::DUAL_UNBOUNDED ||
+          dual_status == ProblemStatus::DUAL_INFEASIBLE ||
+          dual_status == ProblemStatus::IMPRECISE;
+      EXPECT_TRUE(valid_primal_status && valid_dual_status)
+          << "primal status: " << primal_status
+          << " dual status: " << dual_status << ';' << err;
+    } else {
+      EXPECT_TRUE((primal_status == ProblemStatus::OPTIMAL &&
+                   dual_status == ProblemStatus::OPTIMAL) ||
+                  (primal_status == ProblemStatus::PRIMAL_UNBOUNDED &&
+                   dual_status == ProblemStatus::DUAL_INFEASIBLE) ||
+                  (primal_status == ProblemStatus::PRIMAL_INFEASIBLE &&
+                   dual_status == ProblemStatus::DUAL_UNBOUNDED) ||
+                  (primal_status == ProblemStatus::PRIMAL_INFEASIBLE &&
+                   dual_status == ProblemStatus::DUAL_INFEASIBLE))
+          << "primal status: " << primal_status
+          << " dual status: " << dual_status << ';' << err;
+      if (ProblemStatus::OPTIMAL == primal_status) {
+        EXPECT_NEAR(solution_primal.objective_value,
+                    simplex_dual->GetObjectiveValue(), 1e-8)
+            << err;
+      }
     }
   }
-  LOG(INFO) << "#tests=" << test;
+  LOG(INFO) << "#tests=" << test << " #imprecise=" << num_imprecise;
+  if (test >= 20) {
+    EXPECT_LE(num_imprecise, std::max(5, test / 100));
+  }
 }
 
 TEST(RevisedSimplexTest, PrimalAndDualGiveSameSolutionOnRandomSmallProblems) {
