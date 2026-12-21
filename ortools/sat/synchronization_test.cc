@@ -13,6 +13,7 @@
 
 #include "ortools/sat/synchronization.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -1002,6 +1003,64 @@ TEST(SharedResponseManagerTest, Callback) {
   }
   EXPECT_THAT(callback_inner_objectives, ElementsAre(9, 7));
   EXPECT_EQ(shared_response->GetResponse().inner_objective_value(), 3);
+}
+
+TEST(SharedResponseManagerTest, PresolvedSolutionPostprocessor) {
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    objective: {
+      vars: [ 0, 1 ]
+      coeffs: [ 1, 3 ]
+    })pb");
+
+  Model model;
+  auto* shared_response = model.GetOrCreate<SharedResponseManager>();
+  shared_response->InitializeObjective(model_proto);
+  shared_response->UpdateInnerObjectiveBounds("", IntegerValue(1),
+                                              IntegerValue(100));
+
+  // Registered in forward order; executed in reverse order.
+  // Second registered runs first: polishes var 1 down to 0 when var 0 == 1.
+  // First registered runs second: verifies reverse ordering by clamping var 1
+  // to at least 0.
+  std::vector<int> call_order;
+  shared_response->AddPresolvedSolutionPostprocessor(
+      [&](std::vector<int64_t>* sol) {
+        call_order.push_back(1);
+        (*sol)[1] = std::max<int64_t>(0, (*sol)[1]);
+      });
+  shared_response->AddPresolvedSolutionPostprocessor(
+      [&](std::vector<int64_t>* sol) {
+        call_order.push_back(2);
+        if ((*sol)[0] == 1) (*sol)[1] = -5;
+      });
+
+  std::vector<int64_t> callback_objectives;
+  shared_response->AddSolutionCallback([&](const CpSolverResponse& response) {
+    callback_objectives.push_back(response.inner_objective_value());
+  });
+
+  // Raw solution (1, 8) has raw cost 25, but polishes to (1, 0) with cost 1,
+  // which matches the lower bound and immediately proves OPTIMAL.
+  const auto pushed = shared_response->NewSolution({1, 8}, "s1");
+  shared_response->Synchronize();
+  EXPECT_THAT(call_order, ElementsAre(2, 1));
+  EXPECT_THAT(pushed->variable_values, ElementsAre(1, 0));
+  EXPECT_THAT(callback_objectives, ElementsAre(1));
+  EXPECT_EQ(shared_response->BestSolutionInnerObjectiveValue(),
+            IntegerValue(1));
+  EXPECT_EQ(shared_response->GetInnerObjectiveUpperBound(), IntegerValue(0));
+  EXPECT_TRUE(shared_response->ProblemIsSolved());
+
+  // A second solution (0, 1) has raw cost 3 (< 25) and polished cost 3 (> 1);
+  // it must be ignored as non-improving.
+  const auto pushed2 = shared_response->NewSolution({0, 1}, "s2");
+  EXPECT_THAT(pushed2->variable_values, ElementsAre(0, 1));
+  EXPECT_THAT(callback_objectives, ElementsAre(1));
+
+  const CpSolverResponse response = shared_response->GetResponse();
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.inner_objective_value(), 1);
+  EXPECT_THAT(response.solution(), ElementsAre(1, 0));
 }
 
 TEST(SharedClausesManagerTest, GetRepresentatives) {

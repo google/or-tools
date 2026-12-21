@@ -19,12 +19,15 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/log.h"
+#include "absl/random/distributions.h"
+#include "absl/random/random.h"
 #include "absl/strings/str_join.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
@@ -41,6 +44,7 @@
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/subsolver.h"
 #include "ortools/sat/synchronization.h"
+#include "ortools/sat/util.h"
 #include "ortools/util/logging.h"
 #include "ortools/util/sorted_interval_list.h"
 
@@ -8704,6 +8708,414 @@ TEST(SolveCpModelTest, EnforcedRoutesWithRemovedDimensionVar) {
   const CpSolverResponse response = Solve(model_proto);
   EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
   EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+}
+
+TEST(SolveCpModelTest, ObserverAndFinalSolutionStayBestAfterLinMaxPostsolve) {
+  // Minimize a + 3*b with a = max(0, x - 2), b = max(0, y - 2), and two
+  // non-overlapping length-3 intervals at x, y in [0, 10].
+  // ExpandLinMaxInObjective() relaxes a and b to >= max(...) and records the
+  // lin_max constraints for postsolve, so an earlier presolved incumbent with
+  // larger presolved cost can polish to a strictly better original cost (1)
+  // than a later presolved incumbent (3).
+  CpModelProto model_proto;
+  const int x = AddVariable(0, 10, &model_proto);
+  const int y = AddVariable(0, 10, &model_proto);
+  const int a = AddVariable(0, 8, &model_proto);
+  const int b = AddVariable(0, 8, &model_proto);
+  auto add_interval = [&](int start_var) {
+    const int idx = model_proto.constraints_size();
+    IntervalConstraintProto* iv =
+        model_proto.add_constraints()->mutable_interval();
+    iv->mutable_start()->add_vars(start_var);
+    iv->mutable_start()->add_coeffs(1);
+    iv->mutable_end()->add_vars(start_var);
+    iv->mutable_end()->add_coeffs(1);
+    iv->mutable_end()->set_offset(3);
+    iv->mutable_size()->set_offset(3);
+    return idx;
+  };
+  const int iv_x = add_interval(x);
+  const int iv_y = add_interval(y);
+  NoOverlapConstraintProto* no_overlap =
+      model_proto.add_constraints()->mutable_no_overlap();
+  no_overlap->add_intervals(iv_x);
+  no_overlap->add_intervals(iv_y);
+  auto add_lin_max = [&](int target_var, int var) {
+    LinearArgumentProto* lm = model_proto.add_constraints()->mutable_lin_max();
+    lm->mutable_target()->add_vars(target_var);
+    lm->mutable_target()->add_coeffs(1);
+    lm->add_exprs();
+    LinearExpressionProto* expr = lm->add_exprs();
+    expr->add_vars(var);
+    expr->add_coeffs(1);
+    expr->set_offset(-2);
+  };
+  add_lin_max(a, x);
+  add_lin_max(b, y);
+  CpObjectiveProto* obj = model_proto.mutable_objective();
+  obj->add_vars(a);
+  obj->add_coeffs(1);
+  obj->add_vars(b);
+  obj->add_coeffs(3);
+  obj->set_scaling_factor(1);
+  DecisionStrategyProto* strat_b = model_proto.add_search_strategy();
+  strat_b->set_domain_reduction_strategy(
+      DecisionStrategyProto::SELECT_MAX_VALUE);
+  strat_b->add_exprs()->add_vars(b);
+  strat_b->mutable_exprs(0)->add_coeffs(1);
+  DecisionStrategyProto* strat_y = model_proto.add_search_strategy();
+  strat_y->set_domain_reduction_strategy(
+      DecisionStrategyProto::SELECT_MIN_VALUE);
+  strat_y->add_exprs()->add_vars(y);
+  strat_y->mutable_exprs(0)->add_coeffs(1);
+
+  auto make_params = []() {
+    SatParameters params;
+    params.set_num_workers(1);
+    params.set_random_seed(19);
+    params.set_search_branching(SatParameters::FIXED_SEARCH);
+    params.set_linearization_level(0);
+    params.set_cp_model_probing_level(0);
+    return params;
+  };
+
+  // Full solve: observer receives strictly improving postsolved objectives.
+  {
+    Model model;
+    model.Add(NewSatParameters(make_params()));
+    std::vector<int64_t> observed_costs;
+    model.Add(
+        NewFeasibleSolutionObserver([&](const CpSolverResponse& response) {
+          ASSERT_EQ(response.solution_size(), 4);
+          const int64_t cost = response.solution(2) + 3 * response.solution(3);
+          EXPECT_EQ(response.objective_value(), cost);
+          EXPECT_EQ(response.inner_objective_value(), cost);
+          if (!observed_costs.empty()) {
+            EXPECT_LT(cost, observed_costs.back());
+          }
+          observed_costs.push_back(cost);
+        }));
+    const CpSolverResponse response = SolveCpModel(model_proto, &model);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), 1);
+    ASSERT_FALSE(observed_costs.empty());
+    EXPECT_EQ(observed_costs.back(), 1);
+  }
+
+  // Early stop after a few presolved solutions (simulating a time limit):
+  // final returned solution must never be worse than the best observed one.
+  for (const int stop_after : {1, 2, 3, 5}) {
+    Model model;
+    model.Add(NewSatParameters(make_params()));
+    auto* shared_time_limit = model.GetOrCreate<ModelSharedTimeLimit>();
+    auto* shared_response = model.GetOrCreate<SharedResponseManager>();
+    int presolved_solutions = 0;
+    shared_response->AddStatusChangeCallback(
+        [&](const SolverStatusChangeInfo& info) {
+          if (info.new_best_solution && ++presolved_solutions >= stop_after) {
+            shared_time_limit->Stop();
+          }
+        });
+    std::vector<int64_t> observed_costs;
+    model.Add(
+        NewFeasibleSolutionObserver([&](const CpSolverResponse& response) {
+          const int64_t cost = response.solution(2) + 3 * response.solution(3);
+          if (!observed_costs.empty()) {
+            EXPECT_LT(cost, observed_costs.back());
+          }
+          observed_costs.push_back(cost);
+        }));
+    const CpSolverResponse response = SolveCpModel(model_proto, &model);
+    EXPECT_THAT(response.status(),
+                AnyOf(CpSolverStatus::FEASIBLE, CpSolverStatus::OPTIMAL));
+    ASSERT_FALSE(observed_costs.empty());
+    EXPECT_EQ(response.solution(2) + 3 * response.solution(3),
+              observed_costs.back());
+    EXPECT_EQ(response.objective_value(), observed_costs.back());
+    EXPECT_EQ(response.inner_objective_value(), observed_costs.back());
+  }
+}
+
+TEST(SolveCpModelTest, ExpandLinMaxInObjectivePolisherNegatedAndPermuted) {
+  // Maximize a + 3*b (i.e. minimize -a - 3*b) where
+  //   -a = max(0, x - 2)  (so a = -max(0, x - 2) in [-8, 0]),
+  //   -b = max(0, y - 2, u - 10)  (u in [0, 5] is subsumed and unused),
+  // with two non-overlapping length-3 intervals at x, y in [0, 10].
+  CpModelProto model_proto;
+  const int x = AddVariable(0, 10, &model_proto);
+  const int y = AddVariable(0, 10, &model_proto);
+  const int a = AddVariable(-8, 0, &model_proto);
+  const int b = AddVariable(-8, 0, &model_proto);
+  const int u = AddVariable(0, 5, &model_proto);
+
+  auto add_interval = [&](int start_var) {
+    const int idx = model_proto.constraints_size();
+    IntervalConstraintProto* iv =
+        model_proto.add_constraints()->mutable_interval();
+    iv->mutable_start()->add_vars(start_var);
+    iv->mutable_start()->add_coeffs(1);
+    iv->mutable_end()->add_vars(start_var);
+    iv->mutable_end()->add_coeffs(1);
+    iv->mutable_end()->set_offset(3);
+    iv->mutable_size()->set_offset(3);
+    return idx;
+  };
+  const int iv_x = add_interval(x);
+  const int iv_y = add_interval(y);
+  NoOverlapConstraintProto* no_overlap =
+      model_proto.add_constraints()->mutable_no_overlap();
+  no_overlap->add_intervals(iv_x);
+  no_overlap->add_intervals(iv_y);
+
+  // -a = max(0, x - 2)
+  {
+    LinearArgumentProto* lm = model_proto.add_constraints()->mutable_lin_max();
+    lm->mutable_target()->add_vars(a);
+    lm->mutable_target()->add_coeffs(-1);
+    lm->add_exprs();
+    LinearExpressionProto* expr = lm->add_exprs();
+    expr->add_vars(x);
+    expr->add_coeffs(1);
+    expr->set_offset(-2);
+  }
+  // -b = max(0, y - 2, u - 10)
+  {
+    LinearArgumentProto* lm = model_proto.add_constraints()->mutable_lin_max();
+    lm->mutable_target()->add_vars(b);
+    lm->mutable_target()->add_coeffs(-1);
+    lm->add_exprs();
+    LinearExpressionProto* expr1 = lm->add_exprs();
+    expr1->add_vars(y);
+    expr1->add_coeffs(1);
+    expr1->set_offset(-2);
+    LinearExpressionProto* expr2 = lm->add_exprs();
+    expr2->add_vars(u);
+    expr2->add_coeffs(1);
+    expr2->set_offset(-10);
+  }
+
+  CpObjectiveProto* obj = model_proto.mutable_objective();
+  obj->add_vars(a);
+  obj->add_coeffs(-1);
+  obj->add_vars(b);
+  obj->add_coeffs(-3);
+  obj->set_scaling_factor(1);
+
+  for (const int seed : {1, 7, 19}) {
+    Model model;
+    SatParameters params;
+    params.set_num_workers(1);
+    params.set_random_seed(seed);
+    params.set_permute_variable_randomly(true);
+    params.set_linearization_level(0);
+    params.set_cp_model_probing_level(0);
+    model.Add(NewSatParameters(params));
+
+    std::vector<int64_t> observed_costs;
+    model.Add(
+        NewFeasibleSolutionObserver([&](const CpSolverResponse& response) {
+          ASSERT_EQ(response.solution_size(), 5);
+          const int64_t cost = -response.solution(2) - 3 * response.solution(3);
+          EXPECT_EQ(response.objective_value(), cost);
+          EXPECT_EQ(response.inner_objective_value(), cost);
+          if (!observed_costs.empty()) {
+            EXPECT_LT(cost, observed_costs.back());
+          }
+          observed_costs.push_back(cost);
+        }));
+    const CpSolverResponse response = SolveCpModel(model_proto, &model);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), 1);
+    EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+    ASSERT_FALSE(observed_costs.empty());
+    EXPECT_EQ(observed_costs.back(), 1);
+  }
+}
+
+TEST(SolveCpModelTest, ExpandLinMaxInObjectiveWithTargetOffset) {
+  // target + 5 = max(0, x) with target, x in [0, 10], minimize target.
+  // Because target + 5 in [5, 15] does not cover 0, the target cannot be
+  // relaxed without preserving target >= 0; solving must stay feasible with
+  // target = 0, x = 0.
+  CpModelProto model_proto;
+  const int x = AddVariable(0, 10, &model_proto);
+  const int target = AddVariable(0, 10, &model_proto);
+  LinearArgumentProto* lm = model_proto.add_constraints()->mutable_lin_max();
+  lm->mutable_target()->add_vars(target);
+  lm->mutable_target()->add_coeffs(1);
+  lm->mutable_target()->set_offset(5);
+  lm->add_exprs();
+  LinearExpressionProto* expr = lm->add_exprs();
+  expr->add_vars(x);
+  expr->add_coeffs(1);
+  model_proto.mutable_objective()->add_vars(target);
+  model_proto.mutable_objective()->add_coeffs(1);
+
+  const CpSolverResponse response = Solve(model_proto);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+  EXPECT_EQ(response.objective_value(), 0);
+}
+
+TEST(SolveCpModelTest, ExpandLinMaxInObjectiveSelfReferentialTarget) {
+  // target = max(target, x) with target in [0, 10], x in [-5, 5], minimize
+  // target. When x = -5, polishing target must clamp at MinOf(target) = 0
+  // rather than setting target = -5 (out of domain).
+  CpModelProto model_proto;
+  const int x = AddVariable(-5, 5, &model_proto);
+  const int target = AddVariable(0, 10, &model_proto);
+  LinearArgumentProto* lm = model_proto.add_constraints()->mutable_lin_max();
+  lm->mutable_target()->add_vars(target);
+  lm->mutable_target()->add_coeffs(1);
+  LinearExpressionProto* self_expr = lm->add_exprs();
+  self_expr->add_vars(target);
+  self_expr->add_coeffs(1);
+  LinearExpressionProto* x_expr = lm->add_exprs();
+  x_expr->add_vars(x);
+  x_expr->add_coeffs(1);
+  model_proto.mutable_objective()->add_vars(target);
+  model_proto.mutable_objective()->add_coeffs(1);
+
+  for (const int seed : {1, 7, 19}) {
+    SatParameters params;
+    params.set_num_workers(1);
+    params.set_random_seed(seed);
+    params.set_cp_model_probing_level(0);
+    params.set_linearization_level(0);
+    const CpSolverResponse response = SolveWithParameters(model_proto, params);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+    EXPECT_EQ(response.objective_value(), 0);
+  }
+}
+
+TEST(SolveCpModelTest, ExpandLinMaxInObjectiveRandomizedAdversarial) {
+  // Stress-test ExpandLinMaxInObjective() + presolved-solution polishing across
+  // random models combining positive/negative targets, offsets, domain holes,
+  // self-referential target exprs, affine-related vars, unique removable vars,
+  // random variable permutations, and multi-worker interleaved search.
+  std::seed_seq seed{1, 2, 3, 4};
+  absl::BitGen rng(seed);
+  for (int trial = 0; trial < 40; ++trial) {
+    bool has_unique_var = false;
+    CpModelProto model_proto;
+    const int num_base_vars = 4;
+    for (int i = 0; i < num_base_vars; ++i) {
+      const int64_t lb = absl::Uniform<int64_t>(rng, -5, 3);
+      const int64_t ub = lb + absl::Uniform<int64_t>(rng, 2, 8);
+      AddVariable(lb, ub, &model_proto);
+    }
+    // Add a couple of coupling linear constraints so base vars aren't trivial.
+    for (int c = 0; c < 2; ++c) {
+      LinearConstraintProto* lin =
+          model_proto.add_constraints()->mutable_linear();
+      for (int i = 0; i < num_base_vars; ++i) {
+        const int64_t coeff = absl::Uniform<int64_t>(rng, -2, 3);
+        if (coeff != 0) {
+          lin->add_vars(i);
+          lin->add_coeffs(coeff);
+        }
+      }
+      lin->add_domain(absl::Uniform<int64_t>(rng, -5, 5));
+      lin->add_domain(std::numeric_limits<int64_t>::max());
+    }
+
+    // Add 2 objective lin_max constraints with varied structures.
+    CpObjectiveProto* obj = model_proto.mutable_objective();
+    obj->set_scaling_factor(1);
+    for (int m = 0; m < 2; ++m) {
+      const int64_t target_coeff = absl::Bernoulli(rng, 0.5) ? 1 : -1;
+      const int64_t target_offset = absl::Uniform<int64_t>(rng, -4, 5);
+      const int target_var = AddVariable(-30, 30, &model_proto);
+      LinearArgumentProto* lm =
+          model_proto.add_constraints()->mutable_lin_max();
+      lm->mutable_target()->add_vars(target_var);
+      lm->mutable_target()->add_coeffs(target_coeff);
+      lm->mutable_target()->set_offset(target_offset);
+
+      if (absl::Bernoulli(rng, 0.25)) {
+        // Self-referential expr == target.
+        *lm->add_exprs() = lm->target();
+      }
+      const int num_exprs = absl::Uniform<int>(rng, 2, 5);
+      for (int e = 0; e < num_exprs; ++e) {
+        LinearExpressionProto* expr = lm->add_exprs();
+        expr->set_offset(absl::Uniform<int64_t>(rng, -5, 6));
+        const int num_terms = absl::Uniform<int>(rng, 0, 3);
+        for (int t = 0; t < num_terms; ++t) {
+          const int v = absl::Uniform<int>(rng, 0, num_base_vars);
+          const int64_t c = absl::Uniform<int64_t>(rng, -2, 3);
+          if (c != 0) {
+            expr->add_vars(v);
+            expr->add_coeffs(c);
+          }
+        }
+      }
+      // Optionally add an expr containing a unique variable (which
+      // PresolveLinear may remove non-affinely).
+      if (absl::Bernoulli(rng, 0.3)) {
+        has_unique_var = true;
+        const int unique_var = AddVariable(0, 5, &model_proto);
+        LinearExpressionProto* expr = lm->add_exprs();
+        expr->add_vars(absl::Uniform<int>(rng, 0, num_base_vars));
+        expr->add_coeffs(1);
+        expr->add_vars(unique_var);
+        expr->add_coeffs(absl::Bernoulli(rng, 0.5) ? 1 : -1);
+      }
+
+      const int64_t obj_weight = absl::Uniform<int64_t>(rng, 1, 5);
+      obj->add_vars(target_var);
+      obj->add_coeffs(target_coeff * obj_weight);
+    }
+
+    ASSERT_EQ(ValidateCpModel(model_proto), "");
+
+    // Solve without presolve as ground truth.
+    SatParameters no_presolve_params;
+    no_presolve_params.set_cp_model_presolve(false);
+    no_presolve_params.set_num_workers(1);
+    const CpSolverResponse ref =
+        SolveWithParameters(model_proto, no_presolve_params);
+
+    // Solve with presolve + observer + random variable permutation.
+    Model model;
+    SatParameters params;
+    const bool use_parallel =
+        operations_research::kTargetOsSupportsThreads && (trial % 2 != 0);
+    params.set_num_workers(use_parallel ? 4 : 1);
+    params.set_interleave_search(use_parallel);
+    params.set_random_seed(trial + 1);
+    params.set_permute_variable_randomly(trial % 3 == 0);
+    params.set_cp_model_probing_level(0);
+    model.Add(NewSatParameters(params));
+
+    std::vector<int64_t> observed_objectives;
+    model.Add(
+        NewFeasibleSolutionObserver([&](const CpSolverResponse& response) {
+          EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+          const int64_t actual = ComputeInnerObjective(model_proto.objective(),
+                                                       response.solution());
+          EXPECT_EQ(response.inner_objective_value(), actual);
+          EXPECT_EQ(response.objective_value(), actual);
+          if (!has_unique_var && !observed_objectives.empty()) {
+            EXPECT_LT(actual, observed_objectives.back());
+          }
+          observed_objectives.push_back(actual);
+        }));
+
+    const CpSolverResponse response = SolveCpModel(model_proto, &model);
+    EXPECT_EQ(response.status(), ref.status());
+    if (ref.status() == CpSolverStatus::OPTIMAL) {
+      EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+      EXPECT_EQ(
+          ComputeInnerObjective(model_proto.objective(), response.solution()),
+          ComputeInnerObjective(model_proto.objective(), ref.solution()));
+      ASSERT_FALSE(observed_objectives.empty());
+      if (!has_unique_var) {
+        EXPECT_EQ(observed_objectives.back(), response.inner_objective_value());
+      }
+    }
+  }
 }
 
 }  // namespace

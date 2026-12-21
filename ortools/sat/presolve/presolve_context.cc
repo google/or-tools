@@ -53,12 +53,14 @@
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/lp_utils.h"
+#include "ortools/sat/lrat_proof_handler.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/presolve/cp_model_canonical_checker.h"
 #include "ortools/sat/presolve/presolve_util.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_status.h"
+#include "ortools/sat/synchronization.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/affine_relation.h"
 #include "ortools/util/bitset.h"
@@ -331,6 +333,23 @@ bool PresolveContext::ConstraintVariableUsageIsConsistent() const {
 
   return true;
 }
+
+PresolveContext::PresolveContext(Model* model, CpModelProto* cp_model,
+                                 CpModelProto* mapping,
+                                 SolutionCrushProto* solution_crush_proto)
+    : mapping_model_(mapping),
+      lrat_proof_handler_(model->Mutable<LratProofHandler>()),
+      shared_response_manager_(model->Mutable<SharedResponseManager>()),
+      logger_(model->GetOrCreate<SolverLogger>()),
+      params_(*model->GetOrCreate<SatParameters>()),
+      time_limit_(model->GetOrCreate<TimeLimit>()),
+      random_(model->GetOrCreate<ModelRandomGenerator>()),
+      working_model_(cp_model),
+      canonicalization_(cp_model->GetArena()),
+      solution_crush_(solution_crush_proto),
+      graph_(cp_model, &solution_crush_, time_limit_),
+      canonical_checker_(domains_.domains_ptr(),
+                         MakeCanonicalCheckerOptions()) {}
 
 void PresolveContext::ClearStats() {
   num_presolve_operations_ = 0;

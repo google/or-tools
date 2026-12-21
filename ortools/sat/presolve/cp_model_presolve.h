@@ -328,6 +328,7 @@ class CpModelPresolver {
   // appears in the objective (with matching optimization direction) into a
   // series of linear inequalities (`target >= expr_i`).
   FeasibilityStatus ExpandLinMaxInObjective();
+  void RegisterExpandedLinMaxPostprocessor(absl::Span<const int> mapping);
 
   // This makes a big difference on the flatzinc mznc2017_aes_opt* problems.
   // Where, with this, the core-based approach can find small cores and close
@@ -450,6 +451,11 @@ class CpModelPresolver {
   // Used by ProcessVariablesOnlyUsedInEncoding()
   int encoding_tmp_num_vars_ = 0;
   std::vector<int> encoding_tmp_vars_;
+
+  // LinMax constraints relaxed into precedences by ExpandLinMaxInObjective()
+  // (in pre-compaction working_model variable indices), used to register a
+  // presolved-solution postprocessor in FinalizeAndCompactVariables().
+  std::vector<LinearArgumentProto> expanded_objective_lin_max_;
 
   // Scratch storage for DetectIncludedEnforcement(), MergeClauses(), and
   // ProcessVariableInTwoAtMostOrExactlyOne().

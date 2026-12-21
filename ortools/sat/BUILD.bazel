@@ -1258,6 +1258,7 @@ or_cc_test(
         ":sat_parameters_cc_proto",
         ":subsolver",
         ":synchronization",
+        ":util",
         "//ortools/base:gmock_main",
         "//ortools/base:parse_test_proto",
         "//ortools/base/macros:os_support",
@@ -1266,6 +1267,8 @@ or_cc_test(
         "//ortools/util:sorted_interval_list",
         "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/log",
+        "@abseil-cpp//absl/random",
+        "@abseil-cpp//absl/random:distributions",
         "@abseil-cpp//absl/strings",
     ],
 )

@@ -477,6 +477,15 @@ class SharedResponseManager {
   // given to the AddSolutionCallback() will not call them.
   CpSolverResponse GetResponse();
 
+  // These will be called in REVERSE order on each presolved solution passed to
+  // NewSolution() before computing its objective, adding it to the solution
+  // pool, updating objective bounds, or invoking any callbacks.
+  //
+  // Each postprocessor must preserve feasibility of the presolved model and be
+  // deterministic.
+  void AddPresolvedSolutionPostprocessor(
+      std::function<void(std::vector<int64_t>*)> postprocessor);
+
   // These will be called in REVERSE order on any feasible solution returned
   // to the user.
   void AddSolutionPostprocessor(
@@ -741,6 +750,8 @@ class SharedResponseManager {
   std::function<double(int64_t)> best_bound_postprocessor_
       ABSL_GUARDED_BY(mutex_);
 
+  std::vector<std::function<void(std::vector<int64_t>*)>>
+      presolved_solution_postprocessors_ ABSL_GUARDED_BY(mutex_);
   std::vector<std::function<void(std::vector<int64_t>*)>>
       solution_postprocessors_ ABSL_GUARDED_BY(mutex_);
   std::vector<std::function<void(CpSolverResponse*)>> postprocessors_

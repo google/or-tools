@@ -88,6 +88,7 @@
 #include "ortools/sat/sat_trail.h"
 #include "ortools/sat/scheduling_model.h"
 #include "ortools/sat/simplification.h"
+#include "ortools/sat/synchronization.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/affine_relation.h"
 #include "ortools/util/deterministic_time.h"
@@ -2431,6 +2432,7 @@ FeasibilityStatus CpModelPresolver::ExpandLinMaxInObjective() {
       });
       if (context_->CanonicalizeConstraint(new_c).unsat()) return kUnsat;
     }
+    expanded_objective_lin_max_.push_back(ct.lin_max());
     context_->NewMappingConstraint(ct, __FILE__, __LINE__);
     context_->ClearConstraint(c);
 
@@ -8696,6 +8698,8 @@ FeasibilityStatus CpModelPresolver::RemoveUnusedVariablesAndCompact() {
 
   MaybePermuteVariablesRandomly(mapping);
 
+  RegisterExpandedLinMaxPostprocessor(mapping);
+
   DCHECK(context_->ConstraintVariableUsageIsConsistent());
   const int old_size = postsolve_mapping_->size();
   context_->RemapVariablesAndReset(absl::MakeSpan(mapping), postsolve_mapping_);
@@ -8817,6 +8821,8 @@ FeasibilityStatus CpModelPresolver::FinalizeAndCompactVariables() {
 
   MaybePermuteVariablesRandomly(mapping);
 
+  RegisterExpandedLinMaxPostprocessor(mapping);
+
   DCHECK(context_->ConstraintVariableUsageIsConsistent());
   context_->WriteHintToProto();
 
@@ -8835,6 +8841,170 @@ FeasibilityStatus CpModelPresolver::FinalizeAndCompactVariables() {
         absl::StrCat("deductions: ", context_->NumDeductions(), " stored"));
   }
   return kOk;
+}
+
+void CpModelPresolver::RegisterExpandedLinMaxPostprocessor(
+    absl::Span<const int> mapping) {
+  if (expanded_objective_lin_max_.empty()) return;
+  SharedResponseManager* const shared_response =
+      context_->shared_response_manager();
+  if (shared_response == nullptr) {
+    expanded_objective_lin_max_.clear();
+    return;
+  }
+
+  struct RemappedLinMax {
+    int target_var;
+    int64_t target_coeff;  // +1 or -1.
+    int64_t target_offset;
+    struct Expr {
+      std::vector<std::pair<int, int64_t>> terms;
+      int64_t offset = 0;
+    };
+    std::vector<Expr> exprs;
+  };
+
+  std::vector<RemappedLinMax> remapped;
+  remapped.reserve(expanded_objective_lin_max_.size());
+  for (const LinearArgumentProto& lin_max : expanded_objective_lin_max_) {
+    const LinearExpressionProto& target = lin_max.target();
+    DCHECK(ExpressionContainsSingleRef(target));
+    const int old_target_var = target.vars(0);
+    const int new_target_var = mapping[old_target_var];
+    if (new_target_var == -1 || context_->IsFixed(old_target_var)) continue;
+
+    RemappedLinMax entry;
+    entry.target_var = new_target_var;
+    entry.target_coeff = target.coeffs(0);
+    entry.target_offset = target.offset();
+    DCHECK_EQ(std::abs(entry.target_coeff), 1);
+
+    bool valid = true;
+    for (const LinearExpressionProto& expr : lin_max.exprs()) {
+      RemappedLinMax::Expr remapped_expr;
+      if (LinearExpressionProtosAreEqual(expr, target)) {
+        // `target = max(target, ...)` allows tightening `target` down to its
+        // minimum feasible value `MinOf(target)`, but no lower.
+        remapped_expr.offset = context_->MinOf(target);
+        entry.exprs.push_back(std::move(remapped_expr));
+        continue;
+      }
+      remapped_expr.offset = expr.offset();
+      absl::flat_hash_map<int, int64_t> term_coeffs;
+      for (int i = 0; i < expr.vars_size(); ++i) {
+        int var = expr.vars(i);
+        int64_t coeff = expr.coeffs(i);
+        if (context_->VariableWasRemoved(var)) {
+          const AffineRelation::Relation r = context_->GetAffineRelation(var);
+          int64_t delta = 0;
+          if (MulIntoOverflow(coeff, r.offset, &delta) ||
+              AddIntoOverflow(delta, &remapped_expr.offset) ||
+              MulIntoOverflow(coeff, r.coeff, &coeff)) {
+            valid = false;
+            break;
+          }
+          var = r.representative;
+          if (context_->VariableWasRemoved(var)) {
+            valid = false;
+            break;
+          }
+        }
+        if (coeff == 0) continue;
+        if (context_->IsFixed(var)) {
+          int64_t delta = 0;
+          if (MulIntoOverflow(coeff, context_->FixedValue(var), &delta) ||
+              AddIntoOverflow(delta, &remapped_expr.offset)) {
+            valid = false;
+            break;
+          }
+          continue;
+        }
+        if (var == old_target_var) {
+          valid = false;
+          break;
+        }
+        const int mapped_var = mapping[var];
+        if (mapped_var == -1) {
+          if (!context_->VariableIsNotUsedAnymore(var)) {
+            valid = false;
+            break;
+          }
+          // FinalizeAndCompactVariables() fixed this unused variable in
+          // mapping_model_ to DomainOf(var).SmallestValue().
+          int64_t delta = 0;
+          if (MulIntoOverflow(coeff, context_->DomainOf(var).SmallestValue(),
+                              &delta) ||
+              AddIntoOverflow(delta, &remapped_expr.offset)) {
+            valid = false;
+            break;
+          }
+          continue;
+        }
+        auto [it, inserted] = term_coeffs.emplace(mapped_var, coeff);
+        if (!inserted && AddIntoOverflow(coeff, &it->second)) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid) break;
+      // Verify that evaluating `remapped_expr` cannot overflow int64_t for any
+      // assignment in variable domains, and collect terms in deterministic
+      // order.
+      remapped_expr.terms.reserve(term_coeffs.size());
+      for (const auto& [mapped_var, coeff] : term_coeffs) {
+        if (coeff != 0) remapped_expr.terms.emplace_back(mapped_var, coeff);
+      }
+      absl::c_sort(remapped_expr.terms);
+      int64_t min_activity = remapped_expr.offset;
+      int64_t max_activity = remapped_expr.offset;
+      for (const auto& [mapped_var, coeff] : remapped_expr.terms) {
+        const int orig_var = (*postsolve_mapping_)[mapped_var];
+        const Domain& domain =
+            context_->MappingModel().variables(orig_var).domain().empty()
+                ? Domain::AllValues()
+                : ReadDomainFromProto(
+                      context_->MappingModel().variables(orig_var));
+        int64_t prod_lb = 0;
+        int64_t prod_ub = 0;
+        if (MulIntoOverflow(coeff, domain.Min(), &prod_lb) ||
+            MulIntoOverflow(coeff, domain.Max(), &prod_ub)) {
+          valid = false;
+          break;
+        }
+        if (prod_lb > prod_ub) std::swap(prod_lb, prod_ub);
+        if (AddIntoOverflow(prod_lb, &min_activity) ||
+            AddIntoOverflow(prod_ub, &max_activity)) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid) break;
+      entry.exprs.push_back(std::move(remapped_expr));
+    }
+    if (!valid || entry.exprs.empty()) continue;
+    remapped.push_back(std::move(entry));
+  }
+  expanded_objective_lin_max_.clear();
+
+  if (remapped.empty()) return;
+
+  shared_response->AddPresolvedSolutionPostprocessor(
+      [remapped = std::move(remapped)](std::vector<int64_t>* solution) {
+        for (const RemappedLinMax& entry : remapped) {
+          DCHECK_LT(entry.target_var, solution->size());
+          int64_t max_val = std::numeric_limits<int64_t>::min();
+          for (const RemappedLinMax::Expr& expr : entry.exprs) {
+            int64_t val = expr.offset;
+            for (const auto& [var, coeff] : expr.terms) {
+              DCHECK_LT(var, solution->size());
+              val += coeff * (*solution)[var];
+            }
+            max_val = std::max(max_val, val);
+          }
+          (*solution)[entry.target_var] =
+              entry.target_coeff * (max_val - entry.target_offset);
+        }
+      });
 }
 
 // The presolve works as follow:
