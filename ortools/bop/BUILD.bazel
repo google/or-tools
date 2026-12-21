@@ -195,6 +195,25 @@ or_cc_library(
     ],
 )
 
+or_cc_test(
+    name = "bop_lns_test",
+    size = "small",
+    srcs = ["bop_lns_test.cc"],
+    deps = [
+        ":boolean_problem_cc_proto",
+        ":bop_base",
+        ":bop_lns",
+        ":bop_solution",
+        ":bop_types",
+        "//ortools/base:gmock_main",
+        "//ortools/sat:sat_assignment",
+        "//ortools/sat:sat_base",
+        "//ortools/sat:sat_solver",
+        "@abseil-cpp//absl/random:bit_gen_ref",
+        "@abseil-cpp//absl/random:distributions",
+    ],
+)
+
 or_cc_library(
     name = "complete_optimizer",
     srcs = ["complete_optimizer.cc"],
