@@ -17,7 +17,7 @@ load("@rules_python//python:py_library.bzl", "py_library")
 load("@rules_python//python:py_test.bzl", "py_test")
 load("//bazel:or_cc_rules.bzl", "or_cc_binary", "or_cc_library")
 load("//bazel:or_codegen_rules.bzl", "or_pybind_proto_library")
-load("//bazel:or_pybind_rules.bzl", "or_pybind_extension", "or_pybind_library")
+load("//bazel:or_pybind_rules.bzl", "or_pybind_extension")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -38,17 +38,6 @@ or_pybind_extension(
     ],
 )
 
-or_pybind_library(
-    name = "sorted_interval_list_deps",
-    srcs = ["sorted_interval_list.cc"],
-    visibility = ["//visibility:public"],
-    deps = [
-        ":sorted_interval_list_doc_cc",
-        "//ortools/util:sorted_interval_list",
-        "@abseil-cpp//absl/strings",
-    ],
-)
-
 py_test(
     name = "sorted_interval_list_test",
     srcs = ["sorted_interval_list_test.py"],
@@ -60,15 +49,6 @@ py_test(
 
 or_pybind_extension(
     name = "piecewise_linear_function",
-    srcs = ["piecewise_linear_function.cc"],
-    visibility = ["//visibility:public"],
-    deps = [
-        "//ortools/util:piecewise_linear_function",
-    ],
-)
-
-or_pybind_library(
-    name = "piecewise_linear_function_deps",
     srcs = ["piecewise_linear_function.cc"],
     visibility = ["//visibility:public"],
     deps = [

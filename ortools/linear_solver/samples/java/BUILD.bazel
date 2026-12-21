@@ -1,0 +1,243 @@
+# Copyright 2010-2025 Google LLC
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@rules_java//java:java_binary.bzl", "java_binary")
+load("//bazel:run_binary_test.bzl", "run_binary_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# Testing code samples.
+java_binary(
+    name = "AssignmentMip",
+    srcs = ["AssignmentMip.java"],
+    main_class = "com.google.ortools.linearsolver.samples.AssignmentMip",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_scip",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "AssignmentMipTest",
+    binary = ":AssignmentMip",
+)
+
+java_binary(
+    name = "AssignmentGroupsMip",
+    srcs = ["AssignmentGroupsMip.java"],
+    main_class = "com.google.ortools.linearsolver.samples.AssignmentGroupsMip",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_scip",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "AssignmentGroupsMipTest",
+    binary = ":AssignmentGroupsMip",
+)
+
+java_binary(
+    name = "AssignmentTaskSizesMip",
+    srcs = ["AssignmentTaskSizesMip.java"],
+    main_class = "com.google.ortools.linearsolver.samples.AssignmentTaskSizesMip",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_scip",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "AssignmentTaskSizesMipTest",
+    binary = ":AssignmentTaskSizesMip",
+)
+
+java_binary(
+    name = "AssignmentTeamsMip",
+    srcs = ["AssignmentTeamsMip.java"],
+    main_class = "com.google.ortools.linearsolver.samples.AssignmentTeamsMip",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_scip",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "AssignmentTeamsMipTest",
+    binary = ":AssignmentTeamsMip",
+)
+
+java_binary(
+    name = "BasicExample",
+    srcs = ["BasicExample.java"],
+    main_class = "com.google.ortools.linearsolver.samples.BasicExample",
+    deps = [
+        "//ortools/init/java:init",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_glop",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "BasicExampleTest",
+    binary = ":BasicExample",
+)
+
+java_binary(
+    name = "BinPackingMip",
+    srcs = ["BinPackingMip.java"],
+    main_class = "com.google.ortools.linearsolver.samples.BinPackingMip",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_scip",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "BinPackingMipTest",
+    binary = ":BinPackingMip",
+)
+
+java_binary(
+    name = "LinearProgrammingExample",
+    srcs = ["LinearProgrammingExample.java"],
+    main_class = "com.google.ortools.linearsolver.samples.LinearProgrammingExample",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_glop",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "LinearProgrammingExampleTest",
+    binary = ":LinearProgrammingExample",
+)
+
+java_binary(
+    name = "MipVarArray",
+    srcs = ["MipVarArray.java"],
+    main_class = "com.google.ortools.linearsolver.samples.MipVarArray",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_scip",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "MipVarArrayTest",
+    binary = ":MipVarArray",
+)
+
+java_binary(
+    name = "MultipleKnapsackMip",
+    srcs = ["MultipleKnapsackMip.java"],
+    main_class = "com.google.ortools.linearsolver.samples.MultipleKnapsackMip",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_scip",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "MultipleKnapsackMipTest",
+    binary = ":MultipleKnapsackMip",
+)
+
+java_binary(
+    name = "SimpleLpProgram",
+    srcs = ["SimpleLpProgram.java"],
+    main_class = "com.google.ortools.linearsolver.samples.SimpleLpProgram",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_glop",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "SimpleLpProgramTest",
+    binary = ":SimpleLpProgram",
+)
+
+java_binary(
+    name = "SimpleMipProgram",
+    srcs = ["SimpleMipProgram.java"],
+    main_class = "com.google.ortools.linearsolver.samples.SimpleMipProgram",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_scip",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "SimpleMipProgramTest",
+    binary = ":SimpleMipProgram",
+)
+
+java_binary(
+    name = "StiglerDiet",
+    srcs = ["StiglerDiet.java"],
+    main_class = "com.google.ortools.linearsolver.samples.StiglerDiet",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_glop",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "StiglerDietTest",
+    binary = ":StiglerDiet",
+)
+
+java_binary(
+    name = "IntegerProgramming",
+    srcs = ["IntegerProgramming.java"],
+    main_class = "com.google.ortools.linearsolver.samples.IntegerProgramming",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:enabled_solvers",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "IntegerProgrammingTest",
+    binary = ":IntegerProgramming",
+)
+
+java_binary(
+    name = "LinearProgramming",
+    srcs = ["LinearProgramming.java"],
+    main_class = "com.google.ortools.linearsolver.samples.LinearProgramming",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:enabled_solvers",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "LinearProgrammingTest",
+    binary = ":LinearProgramming",
+)

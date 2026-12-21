@@ -12,33 +12,73 @@
 # limitations under the License.
 
 # SWIG generator
-add_executable(gen_cp_model_proto_swig gen_cp_model_proto_swig.cc)
-target_link_libraries(gen_cp_model_proto_swig PRIVATE
-  ortools::ortools
-  ${PROJECT_NAMESPACE}::util_java_wrappers
-  absl::flags_parse
-  absl::flags_usage
-  absl::die_if_null
-  absl::log_initialize
-  absl::str_format)
+set(CP_MODEL_PROTO ortools/sat/cp_model.proto)
+set(CP_MODEL_DESCRIPTOR_SET
+  ${CMAKE_CURRENT_BINARY_DIR}/cp_model_proto-descriptor-set.proto.bin)
+add_custom_command(
+  OUTPUT ${CP_MODEL_DESCRIPTOR_SET}
+  COMMAND ${PROTOC_PRG}
+    "--proto_path=${PROJECT_SOURCE_DIR}"
+    ${PROTO_DIRS}
+    "--descriptor_set_out=${CP_MODEL_DESCRIPTOR_SET}"
+    ${CP_MODEL_PROTO}
+  DEPENDS
+    ${PROJECT_SOURCE_DIR}/${CP_MODEL_PROTO}
+    ${PROTOC_PRG}
+  COMMENT "Generate proto descriptor set for ${CP_MODEL_PROTO}"
+  VERBATIM)
 
-include(GNUInstallDirs)
-if(APPLE)
-  set_target_properties(gen_cp_model_proto_swig PROPERTIES INSTALL_RPATH
-    "@loader_path/../${CMAKE_INSTALL_LIBDIR};@loader_path")
-elseif(UNIX)
-  cmake_path(RELATIVE_PATH CMAKE_INSTALL_FULL_LIBDIR
-             BASE_DIRECTORY ${CMAKE_INSTALL_FULL_BINDIR}
-             OUTPUT_VARIABLE libdir_relative_path)
-  set_target_properties(gen_cp_model_proto_swig PROPERTIES
-                        INSTALL_RPATH "$ORIGIN/${libdir_relative_path}")
-endif()
+set(CP_MODEL_PROTO_ROOTS
+  operations_research.sat.AllDifferentConstraintProto
+  operations_research.sat.AutomatonConstraintProto
+  operations_research.sat.BoolArgumentProto
+  operations_research.sat.CircuitConstraintProto
+  operations_research.sat.ConstraintProto
+  operations_research.sat.CpModelProto
+  operations_research.sat.CpObjectiveProto
+  operations_research.sat.CpSolverResponse
+  operations_research.sat.CpSolverSolution
+  operations_research.sat.CumulativeConstraintProto
+  operations_research.sat.DecisionStrategyProto
+  operations_research.sat.DenseMatrixProto
+  operations_research.sat.ElementConstraintProto
+  operations_research.sat.FloatObjectiveProto
+  operations_research.sat.IntegerVariableProto
+  operations_research.sat.IntervalConstraintProto
+  operations_research.sat.InverseConstraintProto
+  operations_research.sat.LinearArgumentProto
+  operations_research.sat.LinearConstraintProto
+  operations_research.sat.LinearExpressionProto
+  operations_research.sat.ListOfVariablesProto
+  operations_research.sat.NoOverlap2DConstraintProto
+  operations_research.sat.NoOverlapConstraintProto
+  operations_research.sat.PartialVariableAssignment
+  operations_research.sat.ReservoirConstraintProto
+  operations_research.sat.RoutesConstraintProto
+  operations_research.sat.SparsePermutationProto
+  operations_research.sat.SymmetryProto
+  operations_research.sat.TableConstraintProto)
+string(JOIN "," CP_MODEL_PROTO_ROOTS_ARG ${CP_MODEL_PROTO_ROOTS})
+
+set(CP_MODEL_PROTO_ENUMS
+  operations_research.sat.CpSolverStatus
+  operations_research.sat.DecisionStrategyProto.VariableSelectionStrategy
+  operations_research.sat.DecisionStrategyProto.DomainReductionStrategy)
+string(JOIN "," CP_MODEL_PROTO_ENUMS_ARG ${CP_MODEL_PROTO_ENUMS})
 
 add_custom_command(
   OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/java_cp_model_proto_timestamp
-  COMMAND gen_cp_model_proto_swig > "${CMAKE_CURRENT_BINARY_DIR}/cp_model_proto.swig"
+  COMMAND gen_proto_java_swig
+    --module_name=cp_model_proto
+    --public_javabody
+    --roots=${CP_MODEL_PROTO_ROOTS_ARG}
+    --enums=${CP_MODEL_PROTO_ENUMS_ARG}
+    --descriptor_set=${CP_MODEL_DESCRIPTOR_SET}
+    --output_file=${CMAKE_CURRENT_BINARY_DIR}/cp_model_proto.swig
   COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_CURRENT_BINARY_DIR}/java_cp_model_proto_timestamp
-  DEPENDS gen_cp_model_proto_swig
+  DEPENDS
+    gen_proto_java_swig
+    ${CP_MODEL_DESCRIPTOR_SET}
   BYPRODUCTS
     ${CMAKE_CURRENT_BINARY_DIR}/cp_model_proto.swig
   COMMENT "Generate java/cp_model_proto.swig (java_cp_model_proto_timestamp)"

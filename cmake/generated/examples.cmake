@@ -389,8 +389,8 @@ if(BUILD_CXX_EXAMPLES)
           absl::check
           absl::string_view
           absl::time
+          base_gmock_main
           cxx_example_cgc
-          GTest::gtest_main
       )
 
       ortools_cxx_bintest(

@@ -21,13 +21,16 @@ package(default_visibility = ["//visibility:public"])
 or_pybind_extension(
     name = "set_cover",
     srcs = ["set_cover.cc"],
+    py_deps = [
+        "@protobuf//:protobuf_python",
+        "//ortools/set_cover:set_cover_py_pb2",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         "//ortools/set_cover:base_types",
         "//ortools/set_cover:set_cover_cft",
         "//ortools/set_cover:set_cover_heuristics",
         "//ortools/set_cover:set_cover_invariant",
-        "//ortools/set_cover:set_cover_lagrangian",
         "//ortools/set_cover:set_cover_mip",
         "//ortools/set_cover:set_cover_model",
         "//ortools/set_cover:set_cover_reader",
@@ -42,7 +45,6 @@ py_test(
     srcs = ["set_cover_test.py"],
     deps = [
         ":set_cover",
-        "//ortools/set_cover:set_cover_py_pb2",
         "@pip_deps//absl_py",
     ],
 )

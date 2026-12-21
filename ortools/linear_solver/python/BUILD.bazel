@@ -32,6 +32,9 @@ _USE_GLOP = select({
 or_pybind_extension(
     name = "model_builder_helper",
     srcs = ["model_builder_helper.cc"],
+    py_deps = [
+        "@pip_deps//numpy",
+    ],
     tags = [
         "not_build:arm",
         "not_run:arm",
@@ -143,6 +146,9 @@ py_binary(
 or_pybind_extension(
     name = "pywraplp",
     srcs = ["pywraplp.cc"],
+    py_deps = [
+        "//ortools/linear_solver:linear_solver_py_pb2",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         "//ortools/linear_solver:enabled_solvers",

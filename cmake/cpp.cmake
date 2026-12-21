@@ -582,7 +582,7 @@ else()
   target_compile_definitions(ortools_proto PUBLIC "OR_PROTO_DLL=")
 endif()
 
-if(BUILD_CXX_TESTING AND ORTOOLS_CPP_TEST_PROTOS)
+if((BUILD_CXX_TESTING OR BUILD_PYTHON_TESTING) AND ORTOOLS_CPP_TEST_PROTOS)
   set(TEST_PROTO_HDRS)
   set(TEST_PROTO_SRCS)
   foreach(PROTO_FILE IN LISTS ORTOOLS_CPP_TEST_PROTOS)
@@ -604,6 +604,8 @@ if(BUILD_CXX_TESTING AND ORTOOLS_CPP_TEST_PROTOS)
     list(APPEND TEST_PROTO_SRCS ${PROTO_SRC})
   endforeach()
 
+  # Omit TESTING: `ortools_cxx_library()` gates it on `BUILD_CXX_TESTING`, while
+  # Python tests also link `ortools_test_proto` when `BUILD_PYTHON_TESTING` is ON.
   ortools_cxx_library(
     NAME
       ortools_test_proto
@@ -619,7 +621,6 @@ if(BUILD_CXX_TESTING AND ORTOOLS_CPP_TEST_PROTOS)
     LINK_LIBRARIES
       ${PROJECT_NAMESPACE}::ortools_proto
       protobuf::libprotobuf
-    TESTING
     NO_INSTALL
   )
 endif()

@@ -15,6 +15,31 @@ load("//bazel:or_java_wrap_cc.bzl", "or_java_wrap_cc")
 
 package(default_visibility = ["//visibility:public"])
 
+# IMPORTANT:
+# If you depend on this rule, you most likely also need to depend
+# on the linear solver implementation(s) that you are using.
+or_java_wrap_cc(
+    name = "linearsolver",
+    srcs = ["linear_solver.swig"],
+    java_deps = [
+        "//ortools/linear_solver:linear_solver_java_proto",
+        "@protobuf//java/core",
+    ],
+    module = "main",
+    package = "com.google.ortools.linearsolver",
+    swig_includes = [
+        "//ortools/base:base_swig",
+        "//ortools/util/java:proto.i",
+        "//ortools/util/java:vector.swig",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//ortools/linear_solver:linear_solver_cc_proto",
+        "//ortools/linear_solver:linear_solver_lib",
+        "//ortools/linear_solver:solve_mp_model",
+    ],
+)
+
 or_java_wrap_cc(
     name = "modelbuilder",
     srcs = ["modelbuilder.swig"],

@@ -12,7 +12,7 @@
 # limitations under the License.
 
 load("@rules_java//java:java_binary.bzl", "java_binary")
-load("//tools/testing:bintest.bzl", "bintest")
+load("//bazel:run_binary_test.bzl", "run_binary_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -26,10 +26,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "AssignmentLinearSumAssignmentTest",
-    srcs = [":AssignmentLinearSumAssignmentTest.bintest"],
-    named_data = {"AssignmentLinearSumAssignment": ":AssignmentLinearSumAssignment"},
+    binary = ":AssignmentLinearSumAssignment",
 )
 
 java_binary(
@@ -42,10 +41,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "AssignmentMinFlowTest",
-    srcs = [":AssignmentMinFlowTest.bintest"],
-    named_data = {"AssignmentMinFlow": ":AssignmentMinFlow"},
+    binary = ":AssignmentMinFlow",
 )
 
 java_binary(
@@ -58,10 +56,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "BalanceMinFlowTest",
-    srcs = [":BalanceMinFlowTest.bintest"],
-    named_data = {"BalanceMinFlow": ":BalanceMinFlow"},
+    binary = ":BalanceMinFlow",
 )
 
 java_binary(
@@ -74,10 +71,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "SimpleMaxFlowProgramTest",
-    srcs = [":SimpleMaxFlowProgramTest.bintest"],
-    named_data = {"SimpleMaxFlowProgram": ":SimpleMaxFlowProgram"},
+    binary = ":SimpleMaxFlowProgram",
 )
 
 java_binary(
@@ -90,10 +86,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "SimpleMinCostFlowProgramTest",
-    srcs = [":SimpleMinCostFlowProgramTest.bintest"],
-    named_data = {"SimpleMinCostFlowProgram": ":SimpleMinCostFlowProgram"},
+    binary = ":SimpleMinCostFlowProgram",
 )
 
 java_binary(
@@ -106,10 +101,9 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "FlowExampleTest",
-    srcs = [":FlowExampleTest.bintest"],
-    named_data = {"FlowExample": ":FlowExample"},
+    binary = ":FlowExample",
 )
 
 java_binary(
@@ -122,8 +116,7 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "LinearAssignmentAPITest",
-    srcs = [":LinearAssignmentAPITest.bintest"],
-    named_data = {"LinearAssignmentAPI": ":LinearAssignmentAPI"},
+    binary = ":LinearAssignmentAPI",
 )

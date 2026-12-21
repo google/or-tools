@@ -12,7 +12,7 @@
 # limitations under the License.
 
 load("@rules_java//java:java_binary.bzl", "java_binary")
-load("//tools/testing:bintest.bzl", "bintest")
+load("//bazel:run_binary_test.bzl", "run_binary_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -26,8 +26,7 @@ java_binary(
     ],
 )
 
-bintest(
+run_binary_test(
     name = "KnapsackTest",
-    srcs = [":KnapsackTest.bintest"],
-    named_data = {"Knapsack": ":Knapsack"},
+    binary = ":Knapsack",
 )

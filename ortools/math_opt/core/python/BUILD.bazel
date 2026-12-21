@@ -18,6 +18,10 @@ package(default_visibility = ["//ortools/math_opt:__subpackages__"])
 or_pybind_extension(
     name = "solver",
     srcs = ["solver.cc"],
+    py_deps = [
+        "//ortools/math_opt/elemental/python:cpp_elemental",
+        "//ortools/util/python:pybind_solve_interrupter",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         "//ortools/base:status_builder",

@@ -25,7 +25,6 @@
 #include "ortools/set_cover/set_cover_cft.h"
 #include "ortools/set_cover/set_cover_heuristics.h"
 #include "ortools/set_cover/set_cover_invariant.h"
-#include "ortools/set_cover/set_cover_lagrangian.h"
 #include "ortools/set_cover/set_cover_mip.h"
 #include "ortools/set_cover/set_cover_model.h"
 #include "ortools/set_cover/set_cover_reader.h"
@@ -75,7 +74,6 @@ using ::operations_research::GuidedLocalSearchParams;
 using ::operations_research::GuidedTabuSearchParams;
 using ::operations_research::LazyElementDegreeParams;
 using ::operations_research::SetCoverCftParams;
-using ::operations_research::SetCoverLagrangianParams;
 using ::operations_research::SetCoverMipParams;
 using ::operations_research::SetCoverMipSolver;
 using ::operations_research::SetCoverOptimizerParamsBase;
@@ -227,11 +225,6 @@ void BindParameters(py::module& m) {
       .def_readwrite("max_multiplier", &SetCoverCftParams::max_multiplier)
       .def_readwrite("fix_minimum", &SetCoverCftParams::fix_minimum)
       .def_readwrite("fix_increment", &SetCoverCftParams::fix_increment);
-
-  py::class_<SetCoverLagrangianParams, SetCoverOptimizerParamsBase>(
-      m, "SetCoverLagrangianParams")
-      .def(py::init<>())
-      .def_readwrite("num_threads", &SetCoverLagrangianParams::num_threads);
 }
 
 // Bindings for SetCoverModel and its statistics.
@@ -756,6 +749,4 @@ PYBIND11_MODULE(set_cover, m) {
   BindInvariant(m);
   BindHeuristics(m);
   BindReadersWriters(m);
-
-  // TODO(user): add support for SetCoverLagrangian.
 }
