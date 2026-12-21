@@ -102,13 +102,15 @@ if(BUILD_SCHEDULING)
         base_gmock_main
     )
 
-    ortools_cxx_test(
-      NAME scheduling_course_scheduling_test
-      SOURCES ${PROJECT_SOURCE_DIR}/ortools/scheduling/course_scheduling_test.cc
-      LINK_LIBRARIES
-        base_gmock_main
-        base_parse_test_proto
-    )
+    if(USE_SCIP)
+      ortools_cxx_test(
+        NAME scheduling_course_scheduling_test
+        SOURCES ${PROJECT_SOURCE_DIR}/ortools/scheduling/course_scheduling_test.cc
+        LINK_LIBRARIES
+          base_gmock_main
+          base_parse_test_proto
+      )
+    endif()
 
     ortools_cxx_test(
       NAME scheduling_jobshop_scheduling_parser_test
