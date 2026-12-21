@@ -69,6 +69,7 @@ constexpr int kAffineRelationConstraint = -2;
 constexpr int kAssumptionsConstraint = -3;
 
 class PresolveContext;
+class SharedResponseManager;
 
 // When storing a reference to a literal, it is important not to forget when
 // reading it back to take its representative. Otherwise, we might introduce
@@ -732,19 +733,7 @@ class ObjectiveState {
 class PresolveContext {
  public:
   PresolveContext(Model* model, CpModelProto* cp_model, CpModelProto* mapping,
-                  SolutionCrushProto* solution_crush_proto = nullptr)
-      : mapping_model_(mapping),
-        lrat_proof_handler_(model->Mutable<LratProofHandler>()),
-        logger_(model->GetOrCreate<SolverLogger>()),
-        params_(*model->GetOrCreate<SatParameters>()),
-        time_limit_(model->GetOrCreate<TimeLimit>()),
-        random_(model->GetOrCreate<ModelRandomGenerator>()),
-        working_model_(cp_model),
-        canonicalization_(cp_model->GetArena()),
-        solution_crush_(solution_crush_proto),
-        graph_(cp_model, &solution_crush_, time_limit_),
-        canonical_checker_(domains_.domains_ptr(),
-                           MakeCanonicalCheckerOptions()) {}
+                  SolutionCrushProto* solution_crush_proto = nullptr);
 
   // Helpers to add new variables to the presolved model.
 
@@ -1531,6 +1520,9 @@ class PresolveContext {
   bool DebugTestHintFeasibility();
 
   LratProofHandler* lrat_proof_handler() const { return lrat_proof_handler_; }
+  SharedResponseManager* shared_response_manager() const {
+    return shared_response_manager_;
+  }
   SolverLogger* logger() const { return logger_; }
   const SatParameters& params() const { return params_; }
   TimeLimit* time_limit() const { return time_limit_; }
@@ -1783,6 +1775,7 @@ class PresolveContext {
   // Used for the LRAT proof of inferred clauses during model copy and, if
   // applicable, during the pure SAT presolve.
   LratProofHandler* const lrat_proof_handler_ = nullptr;
+  SharedResponseManager* const shared_response_manager_ = nullptr;
 
   SolverLogger* logger_;
   const SatParameters& params_;

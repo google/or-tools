@@ -136,9 +136,10 @@ bool LinMaxAffineTargetCanBeEliminated(const ConstraintProto& ct,
 
   const int target_var = target.vars(0);
   DCHECK_EQ(std::abs(target.coeffs(0)), 1);
-  const Domain target_domain = target.coeffs(0) == 1
-                                   ? context.DomainOf(target_var)
-                                   : context.DomainOf(target_var).Negation();
+  const Domain target_domain =
+      (target.coeffs(0) == 1 ? context.DomainOf(target_var)
+                             : context.DomainOf(target_var).Negation())
+          .AdditionWith(Domain(target.offset()));
   if (!rhs_domain.IsIncludedIn(target_domain)) return false;
 
   // Avoid special cases where `target_var` also appears in `exprs`:

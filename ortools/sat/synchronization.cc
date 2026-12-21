@@ -644,6 +644,12 @@ double SharedResponseManager::GapIntegral() const {
   return gap_integral_;
 }
 
+void SharedResponseManager::AddPresolvedSolutionPostprocessor(
+    std::function<void(std::vector<int64_t>*)> postprocessor) {
+  absl::MutexLock mutex_lock(mutex_);
+  presolved_solution_postprocessors_.push_back(std::move(postprocessor));
+}
+
 void SharedResponseManager::AddSolutionPostprocessor(
     std::function<void(std::vector<int64_t>*)> postprocessor) {
   absl::MutexLock mutex_lock(mutex_);
@@ -881,28 +887,27 @@ SharedResponseManager::NewSolution(absl::Span<const int64_t> solution_values,
                                    Model* model, int source_id,
                                    bool with_callbacks) {
   absl::MutexLock mutex_lock(mutex_);
+  SharedSolutionRepository<int64_t>::Solution solution;
+  solution.variable_values.assign(solution_values.begin(),
+                                  solution_values.end());
+  solution.info = solution_info;
+  solution.source_id = source_id;
+  for (int i = presolved_solution_postprocessors_.size(); --i >= 0;) {
+    presolved_solution_postprocessors_[i](&solution.variable_values);
+  }
+
   std::shared_ptr<const SharedSolutionRepository<int64_t>::Solution> ret;
 
   // For SAT problems, we add the solution to the solution pool for retrieval
   // later.
   if (objective_or_null_ == nullptr) {
-    SharedSolutionRepository<int64_t>::Solution solution;
-    solution.variable_values.assign(solution_values.begin(),
-                                    solution_values.end());
-    solution.info = solution_info;
-    solution.source_id = source_id;
     ret = solution_pool_.Add(solution);
   } else {
     const int64_t objective_value =
-        ComputeInnerObjective(*objective_or_null_, solution_values);
+        ComputeInnerObjective(*objective_or_null_, solution.variable_values);
 
     // Add this solution to the pool, even if it is not improving.
-    SharedSolutionRepository<int64_t>::Solution solution;
-    solution.variable_values.assign(solution_values.begin(),
-                                    solution_values.end());
     solution.rank = objective_value;
-    solution.info = solution_info;
-    solution.source_id = source_id;
     ret = solution_pool_.Add(solution);
 
     // Ignore any non-strictly improving solution.
@@ -961,7 +966,7 @@ SharedResponseManager::NewSolution(absl::Span<const int64_t> solution_values,
   if ((!search_log_callbacks_.empty() && logger_->LoggingIsEnabled()) ||
       !status_change_callbacks_.empty() || !callbacks_.empty()) {
     tmp_postsolved_response =
-        GetResponseInternal(solution_values, solution_info);
+        GetResponseInternal(solution.variable_values, solution_info);
 
     // Same as FillSolveStatsInResponse() but since we already hold the mutex...
     if (model != nullptr && !statistics_postprocessors_.empty()) {
@@ -1014,8 +1019,8 @@ SharedResponseManager::NewSolution(absl::Span<const int64_t> solution_values,
     // Note that here we only want to dump the non-post-solved solution.
     // This is only used for debugging.
     CpSolverResponse response;
-    response.mutable_solution()->Assign(solution_values.begin(),
-                                        solution_values.end());
+    response.mutable_solution()->Assign(solution.variable_values.begin(),
+                                        solution.variable_values.end());
     CHECK_OK(file::SetTextProto(file, response, file::Defaults()));
   }
 #else

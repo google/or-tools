@@ -3702,6 +3702,8 @@ if(BUILD_CXX_TESTING)
     LINK_LIBRARIES
       absl::flat_hash_set
       absl::log
+      absl::random_distributions
+      absl::random_random
       absl::strings
       base_gmock_main
       base_parse_test_proto
