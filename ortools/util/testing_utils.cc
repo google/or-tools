@@ -15,8 +15,11 @@
 
 #include <cstdlib>
 
-#ifdef __GLIBC__
+#if defined(__GLIBC__)
 #include <errno.h>
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || \
+    defined(__OpenBSD__) || defined(_MSC_VER)
+#include <stdlib.h>
 #endif
 
 #include "absl/log/log.h"
@@ -34,8 +37,18 @@ absl::string_view GetEnv(absl::string_view name) {
 }
 
 absl::string_view GetProgramInvocationName() {
-#ifdef __GLIBC__
+#if defined(__GLIBC__)
   return program_invocation_name;
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || \
+    defined(__OpenBSD__)
+  const char* const name = getprogname();
+  return name != nullptr ? name : "";
+#elif defined(_MSC_VER)
+  char* pgmptr = nullptr;
+  if (_get_pgmptr(&pgmptr) == 0 && pgmptr != nullptr) {
+    return pgmptr;
+  }
+  return "";
 #else
   return "";
 #endif
@@ -58,7 +71,8 @@ bool UncachedProbablyRunningInsideUnitTest() {
   // in the function name): whether the binary name ends with "_test".
   // TODO(user): Verify whether this covers the most usual py_test, sh_test and
   // java_test rules.
-  if (program_invocation_name.ends_with("_test")) {
+  if (program_invocation_name.ends_with("_test") ||
+      absl::EndsWithIgnoreCase(program_invocation_name, "_test.exe")) {
     LOG(INFO) << "ProgramInvocationName() ends with '_test'";
     return true;
   }
