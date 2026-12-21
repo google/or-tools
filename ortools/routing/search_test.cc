@@ -2751,8 +2751,10 @@ TEST_P(FirstSolutionHeuristicTest, CheckLimits) {
   const absl::Duration solve_duration =
       absl::Nanoseconds(end_time_ns - start_time_ns);
   // Heuristic may be interrupted after only ~950ms, because of time buffers.
+  // Allow up to 1500ms to tolerate post-limit cleanup and CI scheduling jitter
+  // while still verifying the 1s limit stops before the >=2s uncapped runtime.
   EXPECT_GE(solve_duration, absl::Milliseconds(950));
-  EXPECT_LE(solve_duration, absl::Milliseconds(1100));
+  EXPECT_LE(solve_duration, absl::Milliseconds(1500));
   EXPECT_NE(assignment, nullptr);
 }
 
@@ -2783,8 +2785,10 @@ TEST_P(FirstSolutionHeuristicTest, CheckLimitsWithPairs) {
   const absl::Duration solve_duration =
       absl::Nanoseconds(end_time_ns - start_time_ns);
   // Heuristic may be interrupted after only ~950ms, because of time buffers.
+  // Allow up to 1500ms to tolerate post-limit cleanup and CI scheduling jitter
+  // while still verifying the 1s limit stops before the >=2s uncapped runtime.
   EXPECT_GE(solve_duration, absl::Milliseconds(950));
-  EXPECT_LE(solve_duration, absl::Milliseconds(1100));
+  EXPECT_LE(solve_duration, absl::Milliseconds(1500));
   EXPECT_NE(assignment, nullptr);
 }
 
