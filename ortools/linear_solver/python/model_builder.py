@@ -768,14 +768,10 @@ class Model:
             index=index,
             data=[
                 # pylint: disable=g-complex-comprehension
-                Variable(
-                    self.__helper,
-                    lower_bounds[i],
-                    upper_bounds[i],
-                    is_integrals[i],
-                    f"{name}[{i}]",
+                Variable(self.__helper, lb, ub, is_int, f"{name}[{i}]")
+                for i, lb, ub, is_int in zip(
+                    index, lower_bounds, upper_bounds, is_integrals
                 )
-                for i in index
             ],
         )
 
@@ -1048,13 +1044,11 @@ class Model:
                 index=ct.index,
                 data=[
                     _add_enforced_linear_constraint_to_helper(
-                        expr,
-                        self.__helper,
-                        ivar_series[i],
-                        ivalue_series[i],
-                        f"{name}[{i}]",
+                        expr, self.__helper, ivar, ivalue, f"{name}[{i}]"
                     )
-                    for (i, expr) in zip(ct.index, ct)
+                    for i, expr, ivar, ivalue in zip(
+                        ct.index, ct, ivar_series, ivalue_series
+                    )
                 ],
             )
         else:
@@ -1445,6 +1439,8 @@ def _convert_to_series_and_validate_index(
     if mbn.is_a_number(value_or_series) or isinstance(value_or_series, bool):
         result = pd.Series(data=value_or_series, index=index)
     elif isinstance(value_or_series, pd.Series):
+        # Matching indexes guarantee that callers can iterate corresponding
+        # rows by position, even when the labels are not unique.
         if value_or_series.index.equals(index):
             result = value_or_series
         else:
@@ -1473,6 +1469,8 @@ def _convert_to_var_series_and_validate_index(
     if isinstance(var_or_series, Variable):
         result = pd.Series(data=var_or_series, index=index)
     elif isinstance(var_or_series, pd.Series):
+        # Matching indexes guarantee that callers can iterate corresponding
+        # rows by position, even when the labels are not unique.
         if var_or_series.index.equals(index):
             result = var_or_series
         else:
