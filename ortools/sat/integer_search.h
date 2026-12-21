@@ -50,36 +50,6 @@
 namespace operations_research {
 namespace sat {
 
-// This is used to hold the next decision the solver will take. It is either
-// a pure Boolean literal decision or corresponds to an IntegerLiteral one.
-//
-// At most one of the two options should be set.
-struct BooleanOrIntegerLiteral {
-  BooleanOrIntegerLiteral() = default;
-  explicit BooleanOrIntegerLiteral(LiteralIndex index)
-      : boolean_literal_index(index) {}
-  explicit BooleanOrIntegerLiteral(IntegerLiteral i_lit)
-      : integer_literal(i_lit) {}
-
-  bool HasValue() const {
-    return boolean_literal_index != kNoLiteralIndex ||
-           integer_literal.var != kNoIntegerVariable;
-  }
-
-  LiteralIndex boolean_literal_index = kNoLiteralIndex;
-  IntegerLiteral integer_literal = IntegerLiteral();
-
-  template <typename Sink>
-  friend void AbslStringify(Sink& sink, const BooleanOrIntegerLiteral& lit) {
-    if (lit.boolean_literal_index != kNoLiteralIndex) {
-      absl::Format(&sink, "%v",
-                   Literal(lit.boolean_literal_index).DebugString());
-    } else {
-      absl::Format(&sink, "%v", lit.integer_literal.DebugString());
-    }
-  }
-};
-
 // Model struct that contains the search heuristics used to find a feasible
 // solution to an integer problem.
 //
@@ -333,6 +303,11 @@ class IntegerSearchHelper {
   // the decision instead.
   // Returns false if the model is UNSAT.
   bool TakeDecision(Literal decision);
+
+  // Returns true (and logs via SolverLogger / SharedResponseManager) when the
+  // integer trail or its reason buffers exceed a safe size threshold and we can
+  // safely restart to reclaim them without risking a kint32max crash or OOM.
+  bool ShouldRestartDueToTrailSize() const;
 
   // Tries to find a feasible solution to the current model.
   //

@@ -1256,6 +1256,15 @@ std::vector<int64_t> ComputeCpSatSolutionFromSchedulingSolution(
       assign_expr(interval.end(), new_end);
       assign_expr(interval.size(), duration);
     }
+
+    // 3c. Repair any inferred affine duration variable when the main interval
+    // was removed in presolve.
+    if (task.duration_expr.has_value()) {
+      const auto& [var, coeff, offset] = task.duration_expr.value();
+      if (var >= 0 && coeff != 0 && (duration - offset) % coeff == 0) {
+        new_solution[var] = (duration - offset) / coeff;
+      }
+    }
   }
 
   // 4. Update Makespan if present

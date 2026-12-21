@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "absl/base/thread_annotations.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/random/bit_gen_ref.h"
@@ -271,11 +272,16 @@ class NeighborhoodGeneratorHelper : public SubSolver {
   std::vector<std::vector<int>> GetUniqueIntervalSets() const;
 
   // Returns one sub-vector per circuit or per individual vehicle circuit in a
-  // routes constraint. Each circuit is non empty, and does not contain any
-  // self-looping arcs. Paths are sorted, starting from the arc with the lowest
-  // tail index, and going in sequence up to the last arc before the circuit is
-  // closed. Each entry corresponds to the Boolean variable of the arc literal
-  // on the circuit.
+  // routes constraint. Each path is non-empty and does not contain any
+  // self-looping arcs. Each entry corresponds to the Boolean variable of the
+  // arc literal along the path.
+  //
+  // For a kCircuit constraint that contains fixed-true non-self-loop arcs
+  // (e.g., wrap-around depot boundary arcs in a giant-tour multi-vehicle
+  // encoding), unrolling starts at a boundary node and splits the tour into
+  // separate per-vehicle paths omitting the fixed boundary arcs whenever
+  // splitting yields at least two non-empty paths. Otherwise, the circuit is
+  // unrolled as a single path starting from the arc with the lowest tail index.
   std::vector<std::vector<int>> GetRoutingPathBooleanVariables(
       const CpSolverResponse& initial_solution) const;
 
@@ -928,6 +934,55 @@ class RoutingPathNeighborhoodGenerator : public NeighborhoodGenerator {
 class RoutingFullPathNeighborhoodGenerator : public NeighborhoodGenerator {
  public:
   RoutingFullPathNeighborhoodGenerator(
+      NeighborhoodGeneratorHelper const* helper, absl::string_view name)
+      : NeighborhoodGenerator(name, helper) {}
+
+  Neighborhood Generate(const CpSolverResponse& initial_solution,
+                        SolveData& data, absl::BitGenRef random) final;
+};
+
+// Shaw relatedness ruin-and-recreate LNS generator for routing problems.
+//
+// Selects a random enforced kRoutes or kCircuit constraint and a random visited
+// customer `seed_node`, then ranks all visited customers by a normalized
+// relatedness score:
+//   0.6 * cost_term + 0.3 * dim_term + U(0, 0.2),
+// where `cost_term` is the minimum direct objective arc cost incident to
+// `seed_node` (normalized by the maximum finite arc cost, or 1.5 if no direct
+// arc exists) and `dim_term` is the average normalized difference in evaluated
+// kRoutes dimension cumul expressions (0 when no dimensions are populated).
+//
+// Relaxes the incoming, outgoing, and self-loop arc variables of the top-K
+// related customers (plus a `difficulty`-fraction of unvisited optional
+// customers' self-arcs) and fixes only the remaining active arcs from the
+// reference solution, leaving all inactive reconnection arcs free.
+class RoutingShawRelatednessNeighborhoodGenerator
+    : public NeighborhoodGenerator {
+ public:
+  RoutingShawRelatednessNeighborhoodGenerator(
+      NeighborhoodGeneratorHelper const* helper, absl::string_view name);
+
+  Neighborhood Generate(const CpSolverResponse& initial_solution,
+                        SolveData& data, absl::BitGenRef random) final;
+
+ private:
+  // Objective coefficients for positive variable indices appearing as literals
+  // in kRoutes or kCircuit constraints (computed once at construction).
+  absl::flat_hash_map<int, int64_t> var_to_obj_coeff_;
+};
+
+// Cross-route string ruin-and-recreate LNS generator for routing problems.
+//
+// Uses `GetRoutingPathBooleanVariables` to obtain active vehicle paths (and
+// splits a single long circuit of length >= 8 into two virtual halves so
+// cross-string exchange still applies to single-tour TSP/TSPTW models). Draws
+// a target string count in [2, 4] to size each string, then iterates over
+// paths in random order, relaxing one contiguous string of arcs per path until
+// the relaxation budget (`difficulty * |all_path_variables|`) is reached.
+class RoutingCrossRouteStringNeighborhoodGenerator
+    : public NeighborhoodGenerator {
+ public:
+  RoutingCrossRouteStringNeighborhoodGenerator(
       NeighborhoodGeneratorHelper const* helper, absl::string_view name)
       : NeighborhoodGenerator(name, helper) {}
 

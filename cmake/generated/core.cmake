@@ -240,8 +240,6 @@ ortools_cxx_library(
     ${PROJECT_SOURCE_DIR}/ortools/linear_solver/proto_solver/proto_utils.h
     ${PROJECT_SOURCE_DIR}/ortools/linear_solver/proto_solver/sat_proto_solver.cc
     ${PROJECT_SOURCE_DIR}/ortools/linear_solver/proto_solver/sat_proto_solver.h
-    ${PROJECT_SOURCE_DIR}/ortools/linear_solver/proto_solver/sat_solver_utils.cc
-    ${PROJECT_SOURCE_DIR}/ortools/linear_solver/proto_solver/sat_solver_utils.h
     ${PROJECT_SOURCE_DIR}/ortools/linear_solver/proto_solver/singleton_presolve.cc
     ${PROJECT_SOURCE_DIR}/ortools/linear_solver/proto_solver/singleton_presolve.h
     ${PROJECT_SOURCE_DIR}/ortools/linear_solver/sat_interface.cc
@@ -411,9 +409,9 @@ ortools_cxx_library(
     ${PROJECT_SOURCE_DIR}/ortools/sat/lrat_proof_handler.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/max_hs.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/max_hs.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/mip_model_wrapper.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/mip_model_wrapper.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/model.h
-    ${PROJECT_SOURCE_DIR}/ortools/sat/mp_model_wrapper.cc
-    ${PROJECT_SOURCE_DIR}/ortools/sat/mp_model_wrapper.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/no_overlap_2d_helper.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/no_overlap_2d_helper.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/old_precedences_propagator.cc
@@ -502,6 +500,8 @@ ortools_cxx_library(
     ${PROJECT_SOURCE_DIR}/ortools/sat/scheduling_local_search.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/scheduling_model.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/scheduling_model.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/shaving_search.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/shaving_search.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/shaving_solver.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/shaving_solver.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/simplification.cc
@@ -3029,14 +3029,6 @@ if(BUILD_CXX_TESTING)
       lp_data_lp_test_utils
   )
 
-  ortools_cxx_test(
-    NAME linear_solver_proto_solver_sat_solver_utils_test
-    SOURCES ${PROJECT_SOURCE_DIR}/ortools/linear_solver/proto_solver/sat_solver_utils_test.cc
-    LINK_LIBRARIES
-      base_gmock_main
-      base_parse_test_proto
-  )
-
   if(USE_SCIP)
     ortools_cxx_test(
       NAME linear_solver_proto_solver_scip_params_test
@@ -4058,17 +4050,17 @@ if(BUILD_CXX_TESTING)
   )
 
   ortools_cxx_test(
-    NAME sat_model_test
-    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/model_test.cc
-    LINK_LIBRARIES base_gmock_main
-  )
-
-  ortools_cxx_test(
-    NAME sat_mp_model_wrapper_test
-    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/mp_model_wrapper_test.cc
+    NAME sat_mip_model_wrapper_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/mip_model_wrapper_test.cc
     LINK_LIBRARIES
       base_gmock_main
       base_parse_test_proto
+  )
+
+  ortools_cxx_test(
+    NAME sat_model_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/model_test.cc
+    LINK_LIBRARIES base_gmock_main
   )
 
   ortools_cxx_test(
@@ -4259,6 +4251,12 @@ if(BUILD_CXX_TESTING)
     LINK_LIBRARIES
       absl::span
       base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_shaving_search_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/shaving_search_test.cc
+    LINK_LIBRARIES base_gmock_main
   )
 
   ortools_cxx_test(

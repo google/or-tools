@@ -13,14 +13,20 @@
 
 """Paired Bazel codegen macros for OR-Tools.
 
-Keep these macros in sync with `ortools_codegen_py_library` and
+Keep Python macros in sync with `ortools_codegen_py_library` and
 `ortools_pybind_proto_library` in `cmake/python.cmake`.
 """
 
 load("@rules_python//python:py_library.bzl", "py_library")
+
+load("//bazel:or_java_wrap_cc.bzl", "or_java_wrap_cc")
 load("//bazel:or_pybind_rules.bzl", pybind_library = "or_pybind_library")
 
+_GEN_PROTO_JAVA_SWIG = "//ortools/util/java:gen_proto_java_swig"
+
 _GEN_PROTO_PYBIND11 = "//ortools/util/python:gen_proto_pybind11"
+
+_GOOGLE_SWIG = "//ortools/base:base_swig"
 
 def _stdout_gen_cmd(tool, args):
     if args:
@@ -120,4 +126,93 @@ def or_pybind_proto_library(name, proto, wrapper_name, namespace_name, roots, de
         testonly = testonly,
         tags = tags,
         visibility = visibility,
+    )
+
+def or_java_swig_proto_library(
+        name,
+        proto,
+        package,
+        roots,
+        enums = [],
+        directors = False,
+        public_javabody = False,
+        deps = [],
+        java_deps = [],
+        visibility = None,
+        testonly = False,
+        tags = [],
+        **kwargs):
+    """Generates Java SWIG wrapper bindings for a `proto_library` via `gen_proto_java_swig`.
+
+    Args:
+      name: Name of the `or_java_wrap_cc` target, SWIG module, and output `<name>.swig` stem.
+      proto: Single-file `proto_library` label providing the descriptor set.
+      package: Java package for the generated SWIG classes.
+      roots: Root proto message names passed comma-joined to `--roots`.
+      enums: Optional top-level enum names passed comma-joined to `--enums`.
+      directors: Whether to enable SWIG directors (`--directors` and OSS `use_directors`).
+      public_javabody: Whether to pass `--public_javabody`.
+      deps: C++ dependencies forwarded to `or_java_wrap_cc`.
+      java_deps: Java dependencies forwarded to `or_java_wrap_cc`.
+      visibility: Visibility of the `or_java_wrap_cc` target.
+      testonly: Whether the target and its helper rules are test-only.
+      tags: Tags attached to the target and its helper rules.
+      **kwargs: Additional keyword arguments forwarded to `or_java_wrap_cc`.
+    """
+    desc_name = name + "_descriptor_set"
+    gen_name = name + "_gen"
+    swig_out = name + ".swig"
+
+    # Wrap the proto_library in a filegroup so genrule receives its DefaultInfo
+    # output (the direct descriptor set) instead of its transitive .proto sources.
+    native.filegroup(
+        name = desc_name,
+        srcs = [proto],
+        testonly = testonly,
+        tags = tags,
+        visibility = ["//visibility:private"],
+    )
+
+    cmd_parts = [
+        "$(execpath {tool})".format(tool = _GEN_PROTO_JAVA_SWIG),
+        "--module_name={name}".format(name = name),
+    ]
+    if directors:
+        cmd_parts.append("--directors")
+    if public_javabody:
+        cmd_parts.append("--public_javabody")
+    cmd_parts.append("--roots={roots}".format(roots = ",".join(roots)))
+    if enums:
+        cmd_parts.append("--enums={enums}".format(enums = ",".join(enums)))
+    cmd_parts.extend([
+        "--descriptor_set=$<",
+        "--output_file=$@",
+    ])
+
+    native.genrule(
+        name = gen_name,
+        srcs = [":" + desc_name],
+        outs = [swig_out],
+        cmd = " ".join(cmd_parts),
+        tools = [_GEN_PROTO_JAVA_SWIG],
+        testonly = testonly,
+        tags = tags,
+        visibility = ["//visibility:private"],
+    )
+
+    wrap_kwargs = dict(kwargs)
+
+    wrap_kwargs["use_directors"] = directors
+
+    or_java_wrap_cc(
+        name = name,
+        srcs = [swig_out],
+        package = package,
+        deps = deps,
+        java_deps = java_deps,
+        swig_includes = [_GOOGLE_SWIG],
+        visibility = visibility,
+        testonly = testonly,
+        tags = tags,
+        **wrap_kwargs
     )

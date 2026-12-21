@@ -27,7 +27,7 @@
 #include "ortools/base/parse_test_proto.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/linear_solver/proto_solver/mip_presolve_status.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/util/time_limit.h"
 
 namespace operations_research::sat {
@@ -64,7 +64,7 @@ BoundPropagatorParameters PrimalDualParams(
 }
 
 std::pair<std::vector<double>, std::vector<double>> ExtractBounds(
-    const MPModelProtoWrapper& model) {
+    const MipModelProtoWrapper& model) {
   std::vector<double> lbs(model.num_variables());
   std::vector<double> ubs(model.num_variables());
   for (int v = 0; v < model.num_variables(); ++v) {
@@ -75,7 +75,7 @@ std::pair<std::vector<double>, std::vector<double>> ExtractBounds(
 }
 
 MipPresolveStatus RunPropagateBounds(
-    const MPModelProtoWrapper& mp_model, absl::Span<double> var_lbs,
+    const MipModelProtoWrapper& mp_model, absl::Span<double> var_lbs,
     absl::Span<double> var_ubs, const BoundPropagatorParameters& parameters,
     double obj_lb = -kInf, double obj_ub = kInf) {
   TimeLimit time_limit;
@@ -84,22 +84,22 @@ MipPresolveStatus RunPropagateBounds(
 }
 
 TEST(ExactBoundPropagatorTest, EmptyModelReturnsTrue) {
-  const MPModelProtoWrapper model(MPModelProto{});
+  const MipModelProtoWrapper model(MPModelProto{});
   std::vector<double> lbs;
   std::vector<double> ubs;
 
   EXPECT_EQ(RunPropagateBounds(model, absl::MakeSpan(lbs), absl::MakeSpan(ubs),
                                PrimalOnlyParams()),
-            MipPresolveStatus::kReduced);
+            MipPresolveStatus::kUnchanged);
   EXPECT_EQ(RunPropagateBounds(model, absl::MakeSpan(lbs), absl::MakeSpan(ubs),
                                PrimalDualParams()),
-            MipPresolveStatus::kReduced);
+            MipPresolveStatus::kUnchanged);
 }
 
 TEST(ExactBoundPropagatorTest, UnconstrainedVariablesHandledWithoutCrash) {
   // Variable 0 is constrained; variables 1 and 2 appear in no constraints.
   // This exercises CompactVectorVector sizing for trailing unconstrained vars.
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: -10 upper_bound: 10 objective_coefficient: 0 }
     variable { lower_bound: -10 upper_bound: 10 objective_coefficient: 0 }
     variable { lower_bound: -5 upper_bound: 5 objective_coefficient: -1 }
@@ -123,7 +123,7 @@ TEST(ExactBoundPropagatorTest, UnconstrainedVariablesHandledWithoutCrash) {
 }
 
 TEST(ExactBoundPropagatorTest, OnlyUsesAndUpdatesPassedBoundSpans) {
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: -100 upper_bound: 100 }
     variable { lower_bound: -100 upper_bound: 100 }
     constraint {
@@ -158,7 +158,7 @@ TEST(ExactBoundPropagatorTest, PrimalPositiveAndNegativeCoeffsNonZeroIndices) {
   //   and x2 >= -15 + 2 * 3.5 = -8 (no change).
   // Then back in constraint 1:
   //   -3 * x2 >= 4 - 2 * 9.5 = -15 => x2 <= 5 (still 4).
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 1 }
     variable { lower_bound: 0 upper_bound: 1 }
     variable { lower_bound: 1 upper_bound: 4 }
@@ -192,7 +192,7 @@ TEST(ExactBoundPropagatorTest, PrimalCascadingRequeuesConstraints) {
   // Constraint 3: x0 + x1 + x2 >= 9  (forces x0 = x1 = x2 = 3 once x0..x2 <= 3)
   // Constraint 0 must be re-queued after Constraint 1 updates x1, and
   // Constraint 3 must be re-queued after x0, x1, x2 shrink.
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 10 }
     variable { lower_bound: 0 upper_bound: 10 }
     variable { lower_bound: 0 upper_bound: 10 }
@@ -233,7 +233,7 @@ TEST(ExactBoundPropagatorTest, PrimalCascadingRequeuesConstraints) {
 TEST(ExactBoundPropagatorTest, PrimalIntegerRoundingAndInfeasibility) {
   // 2 * x in [3, 5] for integer x => x in [ceil(1.5), floor(2.5)] = [2, 2].
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: 10 is_integer: true }
       constraint {
         var_index: [ 0 ]
@@ -251,7 +251,7 @@ TEST(ExactBoundPropagatorTest, PrimalIntegerRoundingAndInfeasibility) {
   }
   // 3 * x in [4, 5] for integer x => ceil(4/3)=2 > floor(5/3)=1 => infeasible.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: 10 is_integer: true }
       constraint {
         var_index: [ 0 ]
@@ -277,7 +277,7 @@ TEST(ExactBoundPropagatorTest, PrimalInfiniteTermsTransitionTwoToOneToZero) {
   //   activity_lb_[0] is already initialized; transitioning old_bnd = +inf to
   //   new_bnd = 2 must not poison TightSum.
   //   Then activity_lb_[0] = 4 + (-2)*2 + 0 = 0 => x2 <= 10 and x0 <= 14.
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: -inf upper_bound: inf }
     variable { lower_bound: -inf upper_bound: inf }
     variable { lower_bound: 0 upper_bound: inf }
@@ -315,7 +315,7 @@ TEST(ExactBoundPropagatorTest, PrimalOneInfiniteTermNegativeCoeffSoundness) {
   //   ub(y) = 3 (FINITE).
   //   Max activity = -2 + 3 = 1 < 5 => INFEASIBLE!
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 1 upper_bound: inf }
       variable { lower_bound: 0 upper_bound: 3 }
       constraint {
@@ -334,7 +334,7 @@ TEST(ExactBoundPropagatorTest, PrimalOneInfiniteTermNegativeCoeffSoundness) {
   //   ub(-2 * x) = -2 * (-inf) = +inf (the sole infinite term in activity_ub).
   //   -2 * x >= 5 - 3 = 2 => x <= -1. y must stay [0, 3] (cannot be tightened).
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: -inf upper_bound: 10 }
       variable { lower_bound: 0 upper_bound: 3 }
       constraint {
@@ -355,7 +355,7 @@ TEST(ExactBoundPropagatorTest, PrimalOneInfiniteTermNegativeCoeffSoundness) {
   //   ub(y) = +inf (the sole infinite term in activity_ub).
   //   y >= 5 - (-2 * 1) = 7. x must NOT be tightened!
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 1 upper_bound: 10 }
       variable { lower_bound: 0 upper_bound: inf }
       constraint {
@@ -378,7 +378,7 @@ TEST(ExactBoundPropagatorTest, PrimalSafetyMarginAndPropagationLimit) {
   // Constraint: 2 * x in [4, 10] with safety_margin = 1.0 =>
   //   2 * x in [3, 11] => x in [1.5, 5.5].
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: 10 }
       constraint {
         var_index: [ 0 ]
@@ -399,7 +399,7 @@ TEST(ExactBoundPropagatorTest, PrimalSafetyMarginAndPropagationLimit) {
   // Propagation limit skips small updates (0 -> 0.5 skipped when limit = 1.0),
   // but still detects infeasibility (x in [0, 0] with x >= 0.5).
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: 10 }
       constraint {
         var_index: [ 0 ]
@@ -412,7 +412,7 @@ TEST(ExactBoundPropagatorTest, PrimalSafetyMarginAndPropagationLimit) {
     EXPECT_EQ(RunPropagateBounds(
                   model, absl::MakeSpan(lbs), absl::MakeSpan(ubs),
                   PrimalOnlyParams(/*propagation_update_threshold=*/1.0)),
-              MipPresolveStatus::kReduced);
+              MipPresolveStatus::kUnchanged);
     EXPECT_THAT(lbs, ElementsAre(0.0));
     EXPECT_THAT(ubs, ElementsAre(10.0));
 
@@ -426,7 +426,7 @@ TEST(ExactBoundPropagatorTest, PrimalSafetyMarginAndPropagationLimit) {
 }
 
 TEST(ExactBoundPropagatorTest, PrimalSkipsEnforcedConstraints) {
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 1 is_integer: true }
     variable { lower_bound: 0 upper_bound: 10 }
     general_constraint {
@@ -447,7 +447,7 @@ TEST(ExactBoundPropagatorTest, PrimalSkipsEnforcedConstraints) {
   // x0 == 1, so primal propagation must not tighten x1 or report infeasibility.
   EXPECT_EQ(RunPropagateBounds(model, absl::MakeSpan(lbs), absl::MakeSpan(ubs),
                                PrimalOnlyParams()),
-            MipPresolveStatus::kReduced);
+            MipPresolveStatus::kUnchanged);
   EXPECT_THAT(lbs, ElementsAre(0.0, 0.0));
   EXPECT_THAT(ubs, ElementsAre(1.0, 10.0));
 }
@@ -481,7 +481,7 @@ TEST(ExactBoundPropagatorTest, PrimalExactPrecisionAndOverflowSafety) {
     ct->set_lower_bound(1.0 + std::ldexp(1.0, -52));
     ct->set_upper_bound(kInf);
 
-    const MPModelProtoWrapper model(std::move(proto));
+    const MipModelProtoWrapper model(std::move(proto));
     auto [lbs, ubs] = ExtractBounds(model);
     EXPECT_EQ(RunPropagateBounds(model, absl::MakeSpan(lbs),
                                  absl::MakeSpan(ubs), PrimalOnlyParams()),
@@ -491,7 +491,7 @@ TEST(ExactBoundPropagatorTest, PrimalExactPrecisionAndOverflowSafety) {
   // Overflowing product / quotient: 1e-300 * x >= 1e300 with x in [0, +inf].
   // Must tighten lb to DBL_MAX (finite, not +inf) and remain feasible.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: inf }
       constraint {
         var_index: [ 0 ]
@@ -513,7 +513,7 @@ TEST(ExactBoundPropagatorTest, DualZeroObjectiveTightensTowardZero) {
   // x0 in [-10, 10], x1 in [2, 10], x2 in [-10, -2], all obj = 0, no
   // constraints blocking movement toward 0 except x3 in [-10, 10] with
   // x3 + x4 >= 3 (x4 in [0, 10]) -> ub_barrier(x3) = 3 - 0 = 3.
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: -10 upper_bound: 10 objective_coefficient: 0 }
     variable { lower_bound: 2 upper_bound: 10 objective_coefficient: 0 }
     variable { lower_bound: -10 upper_bound: -2 objective_coefficient: 0 }
@@ -540,7 +540,7 @@ TEST(ExactBoundPropagatorTest, DualZeroObjectiveTightensTowardZero) {
 }
 
 TEST(ExactBoundPropagatorTest, DualNonZeroObjectiveTightensToFavorableBound) {
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: -100 upper_bound: 100 objective_coefficient: 2 }
     variable { lower_bound: -100 upper_bound: 100 objective_coefficient: -3 }
   )pb"));
@@ -567,7 +567,7 @@ TEST(ExactBoundPropagatorTest, DualZeroObjectiveRespectsNonObjectiveLimit) {
   //   0. x5 in [-100, 100], obj = 2  -> uncapped favorable direction -> -100.
   //   x6 in [-100, 100], obj = -3 -> uncapped favorable direction -> +100.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: -100 upper_bound: 100 objective_coefficient: 0 }
       variable { lower_bound: 5 upper_bound: 100 objective_coefficient: 0 }
       variable { lower_bound: 30 upper_bound: 100 objective_coefficient: 0 }
@@ -594,7 +594,7 @@ TEST(ExactBoundPropagatorTest, DualZeroObjectiveRespectsNonObjectiveLimit) {
   //   x_down (var 3) in [-100, 100], obj = 0, x_down + 10*y <= 0:
   //     primal UB = 0, dual LB barrier = -100; dual UB pushes across 0 to -25.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 0 }
       variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 0 }
       variable { lower_bound: -100 upper_bound: 100 objective_coefficient: 0 }
@@ -652,7 +652,7 @@ TEST(ExactBoundPropagatorTest,
   //    With limit = 20: x0's LB barrier (7) stops x0 before 20, fixing x0 = 7,
   //                     which relaxes x1's UB barrier to 10 - 7 = 3 -> x1 = 3.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: -inf upper_bound: inf objective_coefficient: 0 }
       variable { lower_bound: 0 upper_bound: 100 objective_coefficient: 1 }
       constraint {
@@ -699,7 +699,7 @@ TEST(ExactBoundPropagatorTest,
   //    0 while c3 lowers ub(x0) -> 3), then flushing deferred dual bounds fixes
   //    x0 -> [3, 3] (whereas with limit = 0, x0 stays [0, 3]).
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: 100 objective_coefficient: 0 }
       variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 1 }
       variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 0 }
@@ -768,7 +768,7 @@ TEST(ExactBoundPropagatorTest,
   //    x1 in [-10, 10] blocked from increasing by x1 + 10*y <= 0 -> primal UB
   //      = 0, dual UB = ceil(-2.5) = -2 -> [-10, -2].
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable {
         lower_bound: -10
         upper_bound: 10
@@ -831,7 +831,7 @@ TEST(ExactBoundPropagatorTest,
   //      tightens to [0, 1] and with limit = 10 it fixes to [1, 1] (UB moves
   //      toward 0 first to 1, then LB catches up to 1).
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable {
         lower_bound: 0
         upper_bound: 5
@@ -900,7 +900,7 @@ TEST(ExactBoundPropagatorTest,
   //    x1 in [-1, 1]: both LB (1 <= -1 + 3) and UB (-1 >= 1 - 3) skipped ->
   //      [-1, 1].
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 0 }
       variable { lower_bound: -1 upper_bound: 1 objective_coefficient: 0 }
     )pb"));
@@ -924,7 +924,7 @@ TEST(ExactBoundPropagatorTest,
   //    y + z == 1) stops at lb = 0 while constraints remain queued
   //    (max_iterations = 1) and flushes to [5, 10] once the queue empties.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: -10 upper_bound: 10 objective_coefficient: 0 }
       variable { lower_bound: -10 upper_bound: 10 objective_coefficient: 0 }
       variable {
@@ -981,7 +981,7 @@ TEST(ExactBoundPropagatorTest,
   //    y + z == 1. UB defers 2.5 at ceil(2.5) = 3, then LB raises to 3 -> [3,
   //    3] instead of [2.5, 2.5] or [3.5, 3.5].
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0.5 upper_bound: 4.5 objective_coefficient: 0 }
       variable {
         lower_bound: 0
@@ -1026,7 +1026,7 @@ TEST(ExactBoundPropagatorTest,
   //    max_iterations = 1); once the queue empties, flushing applies ub = 1.5
   //    -> [0.5, 1.5].
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0.5 upper_bound: 4.5 objective_coefficient: 0 }
       variable {
         lower_bound: 0
@@ -1093,7 +1093,7 @@ TEST(ExactBoundPropagatorTest, DualBarriersAllFourSignCombinations) {
   //   c3 (+coeff, lhs):  2*x3 + y0 >= 7  -> x3 >= (7 - 1)/2 = 3.0
   //   c4 (-coeff, rhs): -2*x3 + y0 <= -2 -> -2*x3 <= -2 - 2 = -4 -> x3 >= 2.0
   //   Tightest UB barrier for x3 is 3.0.
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 1 upper_bound: 2 objective_coefficient: 0 }
     variable { lower_bound: 1 upper_bound: 2 objective_coefficient: 0 }
     variable { lower_bound: 0 upper_bound: 20 objective_coefficient: -1 }
@@ -1155,7 +1155,7 @@ TEST(ExactBoundPropagatorTest,
   //                             primal UB: 40/4 = 10.0.
   // When y drops 10 -> 0, the priority queue must pop and recompute c2 (coeff
   // 5), c0 (coeff 2), c1 (coeff -3), and stop at c3 (coeff 4, lb = 9.0).
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 100 objective_coefficient: -1 }
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 0 }
     variable { lower_bound: 0 upper_bound: 1 objective_coefficient: 0 }
@@ -1217,7 +1217,7 @@ TEST(ExactBoundPropagatorTest, DualCascadesWithPrimalAcrossInfiniteBounds) {
   // c2: x3 - x2 >= 0   (once x2 = 5, primal gives x3 >= 5 and dual UB barrier
   //                     on x3 relaxes from +inf down to ub(x2) = 5, fixing
   //                     x3 = 5!)
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: inf objective_coefficient: -1 }
     variable { lower_bound: 0 upper_bound: inf objective_coefficient: 0 }
     variable { lower_bound: 0 upper_bound: inf objective_coefficient: 0 }
@@ -1255,7 +1255,7 @@ TEST(ExactBoundPropagatorTest, DualEqualityBlocksIndependentMovement) {
   // Primal deduces x1 in [5, 25], and the equality blocks x0 from increasing
   // independently (25 - ub(x1) = 0) and blocks x1 from decreasing independently
   // (25 - lb(x0) = 25).
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 20 objective_coefficient: -1 }
     variable { lower_bound: 0 upper_bound: inf objective_coefficient: 0 }
     constraint {
@@ -1284,7 +1284,7 @@ TEST(ExactBoundPropagatorTest, DualIntegerRoundingIsConservative) {
   //   Must round DOWN to floor(2.5) = 2 (NOT ceil(2.5) = 3, which would cut off
   //   the optimal solution x = 2, y = 1!).
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable {
         lower_bound: 0
         upper_bound: 10
@@ -1332,7 +1332,7 @@ TEST(ExactBoundPropagatorTest, DualIntegerRoundingIsConservative) {
   //   Must round UP to ceil(3.5) = 4 (NOT floor(3.5) = 3, which would cut off
   //   feasible solution x = 4, y = 0!).
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable {
         lower_bound: 0
         upper_bound: 10
@@ -1380,7 +1380,7 @@ TEST(ExactBoundPropagatorTest, DualDoesNotFalseInfeasibleWhenPrimalCrosses) {
   // Meanwhile x's dual UB barrier from x + y >= 5 starts at 5 and stays 5, and
   // let c1 be x >= 8 so primal pushes lb(x) = 8 ABOVE the dual barrier 5 (and
   // above minimum_dual_ub_ = -10)! Dual must clamp ub to lb = 8 and succeed.
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: -10 upper_bound: 10 objective_coefficient: 1 }
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 0 }
     variable { lower_bound: -10 upper_bound: 10 objective_coefficient: -1 }
@@ -1425,7 +1425,7 @@ TEST(ExactBoundPropagatorTest, DualHandlesEnforcedConstraintsSoundly) {
   //   x3 in [0, 4], obj = 0 (not blocked -> dual fixes x3 to 0!).
   //   Initially x2's LB barrier from enforced constraint is 6 - 4 = 2.
   //   After x3 -> 0, enforced constraint relaxes -> x2's LB barrier rises to 6!
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable {
       lower_bound: 0
       upper_bound: 1
@@ -1481,7 +1481,7 @@ TEST(ExactBoundPropagatorTest, DualConstraintToleranceOnlyAffectsPrimal) {
   // x1 in [0, 10], obj = +1, x1 >= 4 -> with constraint_tolerance = 1.0:
   //   primal: x1 >= 4 - 1 = 3
   //   dual:   x1 <= 4 (constraint_tolerance is primal-only)
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: -1 }
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 1 }
     constraint {
@@ -1512,7 +1512,7 @@ TEST(ExactBoundPropagatorTest, DualConstraintToleranceOnlyAffectsPrimal) {
 TEST(ExactBoundPropagatorTest, DualMaximizeObjectiveHandledViaWrapper) {
   // Maximize x0 subject to x0 <= 7 (x0 in [0, 20]): wrapper negates obj to -1,
   // so dual raises LB to 7 and primal lowers UB to 7.
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     maximize: true
     variable { lower_bound: 0 upper_bound: 20 objective_coefficient: 1 }
     constraint {
@@ -1567,7 +1567,7 @@ TEST(ExactBoundPropagatorTest, DualExactPrecisionDoesNotCrossTightBarrier) {
   ct->set_lower_bound(-kInf);
   ct->set_upper_bound(std::nextafter(3.0, 0.0));
 
-  const MPModelProtoWrapper model(std::move(proto));
+  const MipModelProtoWrapper model(std::move(proto));
   auto [lbs, ubs] = ExtractBounds(model);
 
   EXPECT_EQ(RunPropagateBounds(model, absl::MakeSpan(lbs), absl::MakeSpan(ubs),
@@ -1584,7 +1584,7 @@ TEST(ExactBoundPropagatorTest,
   //    c0 must re-insert it into the heap so c1 (6) still blocks x from jumping
   //    to 100.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable {
         lower_bound: -1e10
         upper_bound: 1e10
@@ -1621,7 +1621,7 @@ TEST(ExactBoundPropagatorTest,
   //    ahead of c1 (6). Re-inserting c0 after exact refinement must stop x1 at
   //    c1 (6), not jump to 10.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 1 }
       variable { lower_bound: 0 upper_bound: 10 objective_coefficient: -1 }
       constraint {
@@ -1649,7 +1649,7 @@ TEST(ExactBoundPropagatorTest,
   //    lower bound, keeping ub(x) = 5 (preserving feasible x = 5, y = 7, z = 0)
   //    rather than corrupting ub(x) to -2.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: -10 upper_bound: 10 objective_coefficient: 0 }
       variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 0 }
       variable { lower_bound: 0 upper_bound: 1 objective_coefficient: 0 }
@@ -1677,7 +1677,7 @@ TEST(ExactBoundPropagatorTest,
 
 TEST(ExactBoundPropagatorTest, TimeLimitAlreadyExpiredStopsImmediately) {
   // Without a time limit, x <= 2 and x >= 5 would prove infeasibility.
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: -1 }
     constraint {
       var_index: [ 0 ]
@@ -1703,7 +1703,7 @@ TEST(ExactBoundPropagatorTest, TimeLimitAlreadyExpiredStopsImmediately) {
     EXPECT_EQ(
         PropagateExactBounds(model, PrimalDualParams(), absl::MakeSpan(lbs),
                              absl::MakeSpan(ubs), -kInf, kInf, limit.get()),
-        MipPresolveStatus::kReduced);
+        MipPresolveStatus::kUnchanged);
     EXPECT_THAT(lbs, ElementsAre(0.0));
     EXPECT_THAT(ubs, ElementsAre(10.0));
   }
@@ -1717,7 +1717,7 @@ TEST(ExactBoundPropagatorTest, TimeLimitAlreadyExpiredStopsImmediately) {
     EXPECT_EQ(
         PropagateExactBounds(model, PrimalOnlyParams(), absl::MakeSpan(lbs),
                              absl::MakeSpan(ubs), -kInf, kInf, &limit),
-        MipPresolveStatus::kReduced);
+        MipPresolveStatus::kUnchanged);
     EXPECT_THAT(lbs, ElementsAre(0.0));
     EXPECT_THAT(ubs, ElementsAre(10.0));
   }
@@ -1726,7 +1726,7 @@ TEST(ExactBoundPropagatorTest, TimeLimitAlreadyExpiredStopsImmediately) {
 TEST(ExactBoundPropagatorTest, TimeLimitStopsMidPropagationWithValidBounds) {
   // Slow contraction: x - y <= -1 and y - x <= 0 over [0, 1e9] would otherwise
   // run ~2e9 iterations before detecting infeasibility.
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 1e9 }
     variable { lower_bound: 0 upper_bound: 1e9 }
     constraint {
@@ -1764,7 +1764,7 @@ TEST(ExactBoundPropagatorTest, TimeLimitDuringDualBarrierInitRemainsSound) {
   // constraint 0 during barrier initialization, PropagateBounds must NOT run
   // dual tightening with incomplete barriers (which would unsoundly push lb(x)
   // past 5 to 100!).
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 100 objective_coefficient: -1 }
     variable { lower_bound: 0 upper_bound: 1 is_integer: true }
     constraint {
@@ -1793,14 +1793,14 @@ TEST(ExactBoundPropagatorTest, TimeLimitDuringDualBarrierInitRemainsSound) {
 
   EXPECT_EQ(PropagateExactBounds(model, PrimalDualParams(), absl::MakeSpan(lbs),
                                  absl::MakeSpan(ubs), -kInf, kInf, limit.get()),
-            MipPresolveStatus::kReduced);
+            MipPresolveStatus::kUnchanged);
   EXPECT_TRUE(limit->LimitReached());
   EXPECT_EQ(lbs[0], 0.0);
   EXPECT_EQ(ubs[0], 100.0);
 }
 
 TEST(ExactBoundPropagatorTest, TimeLimitInfiniteCompletesAndAdvancesDtime) {
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: -1 }
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 0 }
     constraint {
@@ -1830,7 +1830,7 @@ TEST(ExactBoundPropagatorTest, MaxIterationsLimitsConstraintPropagations) {
   //   1 iter  -> lbs={0, 1}, ubs={ 99, 100}
   //   2 iters -> lbs={1, 1}, ubs={ 99,  99}
   //   6 iters -> lbs={3, 3}, ubs={ 97,  97}
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 100 }
     variable { lower_bound: 0 upper_bound: 100 }
     constraint {
@@ -1874,7 +1874,7 @@ TEST(ExactBoundPropagatorTest, MaxIterationsLimitsConstraintPropagations) {
   // cascade on (c0, kRhs) does not run yet (so x0 stops at [2, 6] instead of
   // [6, 6]).
   {
-    const MPModelProtoWrapper dual_model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper dual_model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: 10 objective_coefficient: -1 }
       variable { lower_bound: 0 upper_bound: 4 objective_coefficient: 0 }
       constraint {
@@ -1911,7 +1911,7 @@ TEST(ExactBoundPropagatorTest,
      ObjectiveBoundsPrimalPropagationWithOffsetAndSigns) {
   // Objective: 10 + 2*x0 - 3*x1 (x2 has coeff 0).
   // x0 in [0, 20], x1 in [0, 10], x2 in [0, 5].
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     objective_offset: 10
     variable { lower_bound: 0 upper_bound: 20 objective_coefficient: 2 }
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: -3 }
@@ -1985,7 +1985,7 @@ TEST(ExactBoundPropagatorTest,
   // +inf UB) ->
   //   obj_lb = 8 propagates the single infinite term x1 >= 3 ->
   //   c1: x2 - x1 >= 0 propagates x2 >= 3.
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: inf objective_coefficient: 1 }
     variable { lower_bound: 0 upper_bound: inf objective_coefficient: 1 }
     variable { lower_bound: 0 upper_bound: inf objective_coefficient: 0 }
@@ -2033,7 +2033,7 @@ TEST(ExactBoundPropagatorTest, ObjectiveBoundsDoNotBlockDualReasoning) {
   // Because the objective constraint (x0 + x1 - x2 >= -5) is skipped by dual
   // reasoning, x0 has no dual barrier and tightens to [0, 0] (instead of being
   // blocked at -5 - (lb(x1) - ub(x2)) = 5).
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 1 }
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 1 }
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: -1 }
@@ -2061,7 +2061,7 @@ TEST(ExactBoundPropagatorTest,
   // Passing obj_lb = -15, obj_ub = -9 imposes -15 <= -2*x0 - 5 <= -9, i.e.
   // x0 in [2, 5]. With safety_margin = 1.0: -16 <= -2*x0 - 5 <= -8 => [1.5,
   // 5.5].
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     maximize: true
     objective_offset: 5
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 2 }
@@ -2095,7 +2095,7 @@ TEST(ExactBoundPropagatorTest,
   // Exact objective equals x despite large cancelling offset/term.
   // Requiring nextafter(2, 3) <= obj <= nextafter(7, 6) must tighten integer x
   // to [3, 6].
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     objective_offset: 1e16
     variable {
       lower_bound: 0
@@ -2121,7 +2121,7 @@ TEST(ExactBoundPropagatorTest, PrimalIntegerExactQuotientRounding) {
   // even though 0.5 / 0.1 rounds to 5.0.
   ASSERT_EQ(0.5 / 0.1, 5.0);
   const double two_53 = std::ldexp(1.0, 53);
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 5 is_integer: true }
     variable { lower_bound: 0 upper_bound: 10 is_integer: true }
     variable { lower_bound: -10 upper_bound: 0 is_integer: true }
@@ -2189,8 +2189,8 @@ TEST(ExactBoundPropagatorTest, DualClampingRoundsNearIntegerContinuousVars) {
   //   to ceil(0.4) = 1.0, then dual lb raises to floor(1.0) = 1.0, fixing x2 at
   //   the integer 1.0 (not 0.4, which violates d = 0.0).
   // - x3 (d = 0.5, obj = +1, x3 in [0, 10], x3 >= 2.3): dual ub stays 2.3.
-  const MPModelProtoWrapper model =
-      MPModelProtoWrapper::FromMipModelProto(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model =
+      MipModelProtoWrapper::FromMipModelProto(ParseTestProto(R"pb(
         variables {
           lower_bound: 0
           upper_bound: 10
@@ -2245,7 +2245,7 @@ TEST(ExactBoundPropagatorTest, DualClampingRoundsNearIntegerContinuousVars) {
 TEST(ExactBoundPropagatorTest, DetectsEmptyAndAllZeroInfeasibleRows) {
   // Empty row: 0 >= 1.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       constraint { lower_bound: 1.0 upper_bound: inf }
     )pb"));
     auto [lbs, ubs] = ExtractBounds(model);
@@ -2255,7 +2255,7 @@ TEST(ExactBoundPropagatorTest, DetectsEmptyAndAllZeroInfeasibleRows) {
   }
   // All-zero row: 0 * x <= -1.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: -inf upper_bound: inf }
       constraint {
         var_index: [ 0 ]
@@ -2271,7 +2271,7 @@ TEST(ExactBoundPropagatorTest, DetectsEmptyAndAllZeroInfeasibleRows) {
   }
   // Empty row within constraint tolerance: 0 >= 0.5 with tol = 0.5 is feasible.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       constraint { lower_bound: 0.5 upper_bound: inf }
     )pb"));
     auto [lbs, ubs] = ExtractBounds(model);
@@ -2279,7 +2279,7 @@ TEST(ExactBoundPropagatorTest, DetectsEmptyAndAllZeroInfeasibleRows) {
     params.constraint_tolerance = 0.5;
     EXPECT_EQ(RunPropagateBounds(model, absl::MakeSpan(lbs),
                                  absl::MakeSpan(ubs), params),
-              MipPresolveStatus::kReduced);
+              MipPresolveStatus::kUnchanged);
     params.constraint_tolerance = std::nextafter(0.5, 0.0);
     EXPECT_EQ(RunPropagateBounds(model, absl::MakeSpan(lbs),
                                  absl::MakeSpan(ubs), params),
@@ -2287,7 +2287,7 @@ TEST(ExactBoundPropagatorTest, DetectsEmptyAndAllZeroInfeasibleRows) {
   }
   // Enforced empty row: e == 1 => 0 >= 1 is still feasible when e can be 0.
   {
-    MPModelProtoWrapper model(ParseTestProto(R"pb(
+    MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: 1 is_integer: true }
       constraint { lower_bound: 1.0 upper_bound: inf }
     )pb"));
@@ -2296,11 +2296,11 @@ TEST(ExactBoundPropagatorTest, DetectsEmptyAndAllZeroInfeasibleRows) {
     auto [lbs, ubs] = ExtractBounds(model);
     EXPECT_EQ(RunPropagateBounds(model, absl::MakeSpan(lbs),
                                  absl::MakeSpan(ubs), PrimalOnlyParams()),
-              MipPresolveStatus::kReduced);
+              MipPresolveStatus::kUnchanged);
   }
   // Constant objective violating obj_ub: offset 5.0 <= 3.0.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       objective_offset: 5.0
     )pb"));
     auto [lbs, ubs] = ExtractBounds(model);
@@ -2315,7 +2315,7 @@ TEST(ExactBoundPropagatorTest, TighterEnforcementDualClampAndAlwaysEnforced) {
   // Dual clamping stops at `value - 1` (for LB) and `value + 1` (for UB),
   // intersecting multiple enforcement values via `Loosest`.
   {
-    MPModelProtoWrapper model(ParseTestProto(R"pb(
+    MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable {
         lower_bound: 0
         upper_bound: 10
@@ -2366,7 +2366,7 @@ TEST(ExactBoundPropagatorTest, TighterEnforcementDualClampAndAlwaysEnforced) {
   }
   // Int64 boundary enforcement values do not overflow `value +- 1`.
   {
-    MPModelProtoWrapper model(ParseTestProto(R"pb(
+    MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable {
         lower_bound: -1e20
         upper_bound: 1e20
@@ -2399,7 +2399,7 @@ TEST(ExactBoundPropagatorTest, TighterEnforcementDualClampAndAlwaysEnforced) {
   // Enforced row whose enforcement literals are all fixed to their values
   // participates in primal propagation.
   {
-    MPModelProtoWrapper model(ParseTestProto(R"pb(
+    MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 1 upper_bound: 1 is_integer: true }
       variable { lower_bound: 0 upper_bound: 10 is_integer: true }
       constraint {
@@ -2424,7 +2424,7 @@ TEST(ExactBoundPropagatorTest, CanonicalizesNegativeZeroBounds) {
   // Dual tightening with limit = 0.0 computes `-limit = -0.0`; `Loosest()`
   // must canonicalize `-0.0` vs `+0.0` ties to `+0.0`.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 0 }
     )pb"));
     auto [lbs, ubs] = ExtractBounds(model);
@@ -2439,7 +2439,7 @@ TEST(ExactBoundPropagatorTest, CanonicalizesNegativeZeroBounds) {
   // `RoundToTighter<kLower>(-0.5)` and `RoundToLooser<kUpper>(-0.5)` must
   // return `+0.0` rather than `-0.0` (note `std::ceil(-0.5) == -0.0`).
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable {
         lower_bound: -10
         upper_bound: 10
@@ -2480,7 +2480,7 @@ TEST(ExactBoundPropagatorTest, DualDetectsUnblockedImprovingRays) {
   // Continuous variable with `obj < 0`, `ub = +inf`, and only a non-blocking
   // constraint `x + y >= 1` (`y in [-inf, 1]`).
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: inf objective_coefficient: -1 }
       variable { lower_bound: -inf upper_bound: 1 objective_coefficient: 0 }
       constraint {
@@ -2501,7 +2501,7 @@ TEST(ExactBoundPropagatorTest, DualDetectsUnblockedImprovingRays) {
       auto [lbs, ubs] = ExtractBounds(model);
       EXPECT_EQ(RunPropagateBounds(model, absl::MakeSpan(lbs),
                                    absl::MakeSpan(ubs), PrimalOnlyParams()),
-                MipPresolveStatus::kReduced);
+                MipPresolveStatus::kUnchanged);
       EXPECT_THAT(lbs, ElementsAre(0.0, -kInf));
       EXPECT_THAT(ubs, ElementsAre(kInf, 1.0));
     }
@@ -2509,7 +2509,7 @@ TEST(ExactBoundPropagatorTest, DualDetectsUnblockedImprovingRays) {
   // Integer variable with `obj > 0`, `lb = -inf`, and only a non-blocking
   // constraint `-2*x + y >= 0` (decreasing `x` increases `-2*x`).
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable {
         lower_bound: -inf
         upper_bound: 5
@@ -2531,7 +2531,7 @@ TEST(ExactBoundPropagatorTest, DualDetectsUnblockedImprovingRays) {
   }
   // Unblocked ray with large finite starting lower bound.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 200 upper_bound: inf objective_coefficient: -1 }
       variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 0 }
       constraint {
@@ -2549,7 +2549,7 @@ TEST(ExactBoundPropagatorTest, DualDetectsUnblockedImprovingRays) {
   // Same starting bound with a finite blocking constraint: rules out an
   // unblocked ray and tightens to the constraint barrier.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 200 upper_bound: inf objective_coefficient: -1 }
       variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 0 }
       constraint {
@@ -2568,7 +2568,7 @@ TEST(ExactBoundPropagatorTest, DualDetectsUnblockedImprovingRays) {
   }
   // Zero-objective unbounded variable is never an improving ray.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: -inf upper_bound: inf objective_coefficient: 0 }
     )pb"));
     auto [lbs, ubs] = ExtractBounds(model);
@@ -2583,7 +2583,7 @@ TEST(ExactBoundPropagatorTest, DualDetectsUnblockedImprovingRays) {
 TEST(ExactBoundPropagatorTest, DualUnblockedRayEnforcementAndOverflowSafety) {
   // Enforcement value strictly above `lb` blocks an upward ray (`x -> 4`).
   {
-    MPModelProtoWrapper model(ParseTestProto(R"pb(
+    MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable {
         lower_bound: 0
         upper_bound: inf
@@ -2610,7 +2610,7 @@ TEST(ExactBoundPropagatorTest, DualUnblockedRayEnforcementAndOverflowSafety) {
   // Enforcement value at or below `lb` cannot be activated by increasing `x`,
   // so `x` still witnesses an unblocked upward ray.
   {
-    MPModelProtoWrapper model(ParseTestProto(R"pb(
+    MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable {
         lower_bound: 5
         upper_bound: inf
@@ -2637,7 +2637,7 @@ TEST(ExactBoundPropagatorTest, DualUnblockedRayEnforcementAndOverflowSafety) {
   // tightens `x` to `DBL_MAX` and must NOT falsely report
   // `kInfeasibleOrUnbounded`.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: inf objective_coefficient: -1 }
       constraint {
         var_index: [ 0 ]
@@ -2657,7 +2657,7 @@ TEST(ExactBoundPropagatorTest, DualUnblockedRayEnforcementAndOverflowSafety) {
   // `y - 2*x <= 1`) terminates cleanly at `DBL_MAX` and returns `kReduced`
   // without producing an infinite lower bound or false single-variable ray.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: inf objective_coefficient: -1 }
       variable { lower_bound: 0 upper_bound: inf objective_coefficient: -1 }
       constraint {
@@ -2682,9 +2682,10 @@ TEST(ExactBoundPropagatorTest, DualUnblockedRayEnforcementAndOverflowSafety) {
     EXPECT_THAT(ubs, ElementsAre(kInf, kInf));
   }
   // Time limit expiring after a non-blocking constraint and before a blocking
-  // constraint must return `kReduced`, never a false `kInfeasibleOrUnbounded`.
+  // constraint must return `kUnchanged`, never a false
+  // `kInfeasibleOrUnbounded`.
   {
-    const MPModelProtoWrapper model(ParseTestProto(R"pb(
+    const MipModelProtoWrapper model(ParseTestProto(R"pb(
       variable { lower_bound: 0 upper_bound: inf objective_coefficient: -1 }
       variable { lower_bound: 0 upper_bound: 1 is_integer: true }
       constraint {
@@ -2711,7 +2712,7 @@ TEST(ExactBoundPropagatorTest, DualUnblockedRayEnforcementAndOverflowSafety) {
     EXPECT_EQ(
         PropagateExactBounds(model, PrimalDualParams(), absl::MakeSpan(lbs),
                              absl::MakeSpan(ubs), -kInf, kInf, limit.get()),
-        MipPresolveStatus::kReduced);
+        MipPresolveStatus::kUnchanged);
     EXPECT_TRUE(limit->LimitReached());
     EXPECT_EQ(lbs[0], 0.0);
     EXPECT_EQ(ubs[0], kInf);
@@ -2720,7 +2721,7 @@ TEST(ExactBoundPropagatorTest, DualUnblockedRayEnforcementAndOverflowSafety) {
 
 TEST(ExactBoundPropagatorTest,
      IncrementalBoundPropagatorTracksTightenedVariablesAndCascades) {
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 100 objective_coefficient: 1 }
     variable { lower_bound: 0 upper_bound: 100 objective_coefficient: 0 }
     variable { lower_bound: 0 upper_bound: 100 objective_coefficient: 0 }
@@ -2743,7 +2744,7 @@ TEST(ExactBoundPropagatorTest,
   TimeLimit limit;
 
   propagator.Propagate(-kInf, kInf, &limit);
-  EXPECT_EQ(propagator.status(), MipPresolveStatus::kReduced);
+  EXPECT_EQ(propagator.status(), MipPresolveStatus::kUnchanged);
   EXPECT_THAT(propagator.tightened_variables(), IsEmpty());
   EXPECT_EQ(propagator.applied_obj_lb(), -kInf);
   EXPECT_EQ(propagator.applied_obj_ub(), kInf);
@@ -2755,9 +2756,10 @@ TEST(ExactBoundPropagatorTest,
   EXPECT_THAT(ubs, ElementsAre(20.0, 20.0, 40.0));
   EXPECT_EQ(propagator.applied_obj_ub(), 20.0);
 
-  // Looser objective bounds are ignored and clear `tightened_variables()`.
+  // Looser objective bounds are ignored, clear `tightened_variables()`, and
+  // report `kUnchanged` for this call.
   propagator.Propagate(-kInf, 25.0, &limit);
-  EXPECT_EQ(propagator.status(), MipPresolveStatus::kReduced);
+  EXPECT_EQ(propagator.status(), MipPresolveStatus::kUnchanged);
   EXPECT_THAT(propagator.tightened_variables(), IsEmpty());
   EXPECT_EQ(propagator.applied_obj_ub(), 20.0);
 
@@ -2769,13 +2771,20 @@ TEST(ExactBoundPropagatorTest,
   EXPECT_THAT(ubs, ElementsAre(10.0, 10.0, 20.0));
   EXPECT_EQ(propagator.applied_obj_lb(), 5.0);
   EXPECT_EQ(propagator.applied_obj_ub(), 10.0);
+
+  // An expired time limit on a subsequent call resets `status()` to
+  // `kUnchanged` (not sticky `kReduced`).
+  std::unique_ptr<TimeLimit> expired = TimeLimit::FromDeterministicTime(0.0);
+  propagator.Propagate(5.0, 10.0, expired.get());
+  EXPECT_EQ(propagator.status(), MipPresolveStatus::kUnchanged);
+  EXPECT_THAT(propagator.tightened_variables(), IsEmpty());
 }
 
 TEST(ExactBoundPropagatorTest,
      IncrementalBoundPropagatorResumesAfterTimeLimit) {
   // Contraction pair: x0 - x1 <= -1, x1 - x0 <= 0 over [0, 100] is infeasible
   // after ~100 propagations.
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 100 }
     variable { lower_bound: 0 upper_bound: 100 }
     constraint {
@@ -2824,7 +2833,7 @@ TEST(ExactBoundPropagatorTest,
   // propagation on the objective row tightens x0 <= 6 (without primal-
   // tightening x1), which wakes c0's dual watcher and tightens x1's lower bound
   // via dual reasoning even though RunInitialDualPass() is not re-run.
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable {
       lower_bound: 0
       upper_bound: 10
@@ -2853,7 +2862,7 @@ TEST(ExactBoundPropagatorTest,
 
   // Call 1 finishes the initial dual pass with all variables blocked.
   propagator.Propagate(-kInf, kInf, &limit);
-  EXPECT_EQ(propagator.status(), MipPresolveStatus::kReduced);
+  EXPECT_EQ(propagator.status(), MipPresolveStatus::kUnchanged);
   EXPECT_THAT(lbs, ElementsAre(0.0, 0.0, 0.0));
   EXPECT_THAT(ubs, ElementsAre(10.0, 10.0, 10.0));
   EXPECT_THAT(propagator.tightened_variables(), IsEmpty());
@@ -2870,7 +2879,7 @@ TEST(ExactBoundPropagatorTest,
 
 TEST(ExactBoundPropagatorTest,
      IncrementalBoundPropagatorMultiRowContradictionIsSticky) {
-  const MPModelProtoWrapper model(ParseTestProto(R"pb(
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 1 }
     variable { lower_bound: 0 upper_bound: 4 objective_coefficient: 0 }
     constraint {
@@ -2896,6 +2905,64 @@ TEST(ExactBoundPropagatorTest,
 
   propagator.Propagate(-kInf, 5.0, &limit);
   EXPECT_EQ(propagator.status(), MipPresolveStatus::kInfeasible);
+}
+
+TEST(ExactBoundPropagatorTest,
+     DualWatcherUnchangedDoesNotSkipLaterWatchersOnSameConstraint) {
+  // min 100*x0 - x1 - x2 - x3 + x4 s.t.
+  //   c0: x0 + x1 + x2 <= 15   (initially blocks both x1 and x2 for dual LB)
+  //   c1: x1 + x3 <= 10        (blocks x1 at lb=0 once c0 loosens, and blocks
+  //   x3) c2: x0 + x4 >= 10        (blocks x0 and x4 for dual UB)
+  // x0 in [0, 10] integer; x1..x4 in [0, 10].
+  // When obj_ub = 70 tightens x0 <= 1 (and cascades to x0 = 0, x4 = 10),
+  // c0's dual watchers are revisited. Checking x1 first switches x1's watcher
+  // to c1 without tightening x1, which must NOT stop checking x2 (whose LB
+  // tightens to 5).
+  const MipModelProtoWrapper model(ParseTestProto(R"pb(
+    variable {
+      lower_bound: 0
+      upper_bound: 10
+      objective_coefficient: 100
+      is_integer: true
+    }
+    variable { lower_bound: 0 upper_bound: 10 objective_coefficient: -1 }
+    variable { lower_bound: 0 upper_bound: 10 objective_coefficient: -1 }
+    variable { lower_bound: 0 upper_bound: 10 objective_coefficient: -1 }
+    variable { lower_bound: 0 upper_bound: 10 objective_coefficient: 1 }
+    constraint {
+      var_index: [ 0, 1, 2 ]
+      coefficient: [ 1, 1, 1 ]
+      lower_bound: -inf
+      upper_bound: 15
+    }
+    constraint {
+      var_index: [ 1, 3 ]
+      coefficient: [ 1, 1 ]
+      lower_bound: -inf
+      upper_bound: 10
+    }
+    constraint {
+      var_index: [ 0, 4 ]
+      coefficient: [ 1, 1 ]
+      lower_bound: 10
+      upper_bound: inf
+    }
+  )pb"));
+  auto [lbs, ubs] = ExtractBounds(model);
+  BoundPropagator propagator(model, PrimalDualParams(), absl::MakeSpan(lbs),
+                             absl::MakeSpan(ubs));
+  TimeLimit limit;
+
+  propagator.Propagate(-kInf, kInf, &limit);
+  EXPECT_EQ(propagator.status(), MipPresolveStatus::kUnchanged);
+  EXPECT_THAT(propagator.tightened_variables(), IsEmpty());
+
+  propagator.Propagate(-kInf, 70.0, &limit);
+  EXPECT_EQ(propagator.status(), MipPresolveStatus::kReduced);
+  EXPECT_EQ(ubs[0], 0.0);
+  EXPECT_EQ(lbs[1], 0.0);
+  EXPECT_EQ(lbs[2], 5.0);
+  EXPECT_EQ(lbs[4], 10.0);
 }
 
 }  // namespace

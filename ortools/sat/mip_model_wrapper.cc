@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 
 #include <cmath>
 #include <cstdint>
@@ -72,8 +72,8 @@ void AddEnforcedSum(absl::Span<const int> vars, double lb, double ub,
 
 }  // namespace
 
-bool MPModelProtoWrapper::CanWrap(const MPModelProto& mp_model,
-                                  SolverLogger* logger) {
+bool MipModelProtoWrapper::CanWrap(const MPModelProto& mp_model,
+                                   SolverLogger* logger) {
   for (const MPGeneralConstraintProto& general_constraint :
        mp_model.general_constraint()) {
     switch (general_constraint.general_constraint_case()) {
@@ -91,8 +91,8 @@ bool MPModelProtoWrapper::CanWrap(const MPModelProto& mp_model,
   return true;
 }
 
-MPModelProtoWrapper::MPModelProtoWrapper(MPModelProto mp_model,
-                                         SolverLogger* logger) {
+MipModelProtoWrapper::MipModelProtoWrapper(MPModelProto mp_model,
+                                           SolverLogger* logger) {
   if (!mp_model.name().empty()) model_.set_name(mp_model.name());
 
   // Variables, with a minimization objective.
@@ -205,9 +205,9 @@ MPModelProtoWrapper::MPModelProtoWrapper(MPModelProto mp_model,
   }
 }
 
-MPModelProtoWrapper MPModelProtoWrapper::FromMipModelProto(
+MipModelProtoWrapper MipModelProtoWrapper::FromMipModelProto(
     MipModelProto model) {
-  MPModelProtoWrapper wrapper;
+  MipModelProtoWrapper wrapper;
   wrapper.model_ = std::move(model);
   const double offset = wrapper.model_.objective_offset();
   if (offset != 0.0 && !std::isnan(offset)) {
@@ -216,7 +216,7 @@ MPModelProtoWrapper MPModelProtoWrapper::FromMipModelProto(
   return wrapper;
 }
 
-void MPModelProtoWrapper::RelaxAllConstraintBounds(
+void MipModelProtoWrapper::RelaxAllConstraintBounds(
     const double tight_precision) {
   CHECK(std::isfinite(tight_precision) && tight_precision >= 0.0)
       << tight_precision;
@@ -227,7 +227,7 @@ void MPModelProtoWrapper::RelaxAllConstraintBounds(
   }
 }
 
-void MPModelProtoWrapper::SetAllConstraintToleranceBudget(
+void MipModelProtoWrapper::SetAllConstraintToleranceBudget(
     const double tolerance) {
   CHECK(std::isfinite(tolerance) && tolerance >= 0.0) << tolerance;
   for (EnforcedLinearConstraintProto& ct : *model_.mutable_constraints()) {

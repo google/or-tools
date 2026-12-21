@@ -61,11 +61,12 @@
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_trail.h"
 #include "ortools/sat/scheduling_helpers.h"
-#include "ortools/sat/symmetry_util.h"
+#include "ortools/sat/shaving_search.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/deterministic_time.h"
 #include "ortools/util/fp_utils.h"
+#include "ortools/util/logging.h"
 #include "ortools/util/strong_integers.h"
 #include "ortools/util/time_limit.h"
 
@@ -402,79 +403,6 @@ UnassignedVarWithLowestMinAtItsMinHeuristic(
         return BooleanOrIntegerLiteral(AtMinValue(candidate, integer_trail));
       };
 }
-
-namespace {
-std::function<BooleanOrIntegerLiteral()> ShaveModelIntegerVariableBounds(
-    const std::vector<IntegerVariable>& vars, Model* model) {
-  auto* integer_trail = model->GetOrCreate<IntegerTrail>();
-  auto* sat_solver = model->GetOrCreate<SatSolver>();
-  absl::BitGenRef random = *model->GetOrCreate<ModelRandomGenerator>();
-
-  int current_index = 0;
-  bool enable = true;
-  return [/*copy */ vars =
-              std::vector<IntegerVariable>(vars.begin(), vars.end()),
-          /*copy*/ current_index, /*copy*/ enable, integer_trail, sat_solver,
-          random = random]() mutable {
-    const int level = sat_solver->CurrentDecisionLevel();
-    if (level > 0 || !enable) return BooleanOrIntegerLiteral();
-
-    for (int i = 0; i < vars.size(); ++i) {
-      const IntegerVariable var = vars[current_index++];
-      if (current_index >= vars.size()) current_index = 0;
-
-      if (integer_trail->IsFixed(var)) continue;
-
-      const IntegerValue var_lb = integer_trail->LowerBound(var);
-      const IntegerValue var_ub = integer_trail->UpperBound(var);
-      DCHECK_LT(var_lb, var_ub);
-
-      const IntegerValue half_domain_range = (var_ub - var_lb) / 2;
-      const IntegerValue new_ub =
-          var_lb +
-          absl::LogUniform<int64_t>(random, 0, half_domain_range.value());
-
-      return BooleanOrIntegerLiteral(IntegerLiteral::LowerOrEqual(var, new_ub));
-    }
-
-    // We will disable this if all integer variables are fixed.
-    enable = false;
-    return BooleanOrIntegerLiteral();
-  };
-}
-
-std::function<BooleanOrIntegerLiteral()> ShaveModelBooleanVariables(
-    const std::vector<Literal>& literals, Model* model) {
-  auto* sat_solver = model->GetOrCreate<SatSolver>();
-  auto* binary_implication_graph = model->GetOrCreate<BinaryImplicationGraph>();
-  int current_index = 0;
-  bool enable = true;
-  return [/*copy */ literals =
-              std::vector<Literal>(literals.begin(), literals.end()),
-          /*copy*/ current_index, /*copy*/ enable, sat_solver,
-          binary_implication_graph]() mutable {
-    const int level = sat_solver->CurrentDecisionLevel();
-    if (level > 0 || !enable) return BooleanOrIntegerLiteral();
-
-    for (int i = 0; i < literals.size(); ++i) {
-      const Literal lit = literals[current_index++];
-      if (current_index >= literals.size()) current_index = 0;
-
-      if (sat_solver->Assignment().LiteralIsAssigned(lit) ||
-          binary_implication_graph->IsRedundant(
-              Literal(lit.Variable(), true))) {
-        continue;
-      }
-
-      return BooleanOrIntegerLiteral(lit.Index());
-    }
-
-    // We will disable this if all literals are fixed.
-    enable = false;
-    return BooleanOrIntegerLiteral();
-  };
-}
-}  // namespace
 
 std::function<BooleanOrIntegerLiteral()> SequentialSearch(
     const std::vector<std::function<BooleanOrIntegerLiteral()>>& heuristics) {
@@ -1939,6 +1867,7 @@ void ConfigureSearchHeuristics(Model* model) {
       heuristics.decision_policies = {
           SequentialSearch({heuristics.hint_search, SatSolverHeuristic(model),
                             heuristics.fixed_search})};
+      // TODO(user): Revisit `no_restart` on HINT_SEARCH.
       auto no_restart = []() { return false; };
       heuristics.restart_policies = {no_restart};
       return;
@@ -1996,91 +1925,52 @@ void ConfigureSearchHeuristics(Model* model) {
       return;
     }
     case SatParameters::ROUND_ROBIN_SHAVING_SEARCH: {
-      // Model objects.
-      auto* mapping = model->GetOrCreate<CpModelMapping>();
-      auto* integer_trail = model->GetOrCreate<IntegerTrail>();
-      const auto& assignment = model->GetOrCreate<Trail>()->Assignment();
+      RoundRobinShavingSearch* const shaving =
+          model->TakeOwnership(new RoundRobinShavingSearch(model));
+      // Subsearch used below decision level 0 (and as fallback once all
+      // shaving candidates are fixed).
+      std::function<BooleanOrIntegerLiteral()> subsearch =
+          parameters.shaving_search_use_random_search()
+              ? SequentialSearch({RandomizeOnRestartHeuristic(
+                                      /*lns_mode=*/false, model),
+                                  heuristics.fixed_search})
+              : IntegerValueSelectionHeuristic(
+                    SequentialSearch(
+                        {SatSolverHeuristic(model), heuristics.fixed_search}),
+                    model);
 
-      // Temporary storage.
-      CompactVectorVector<int, int> orbits;
-      std::vector<int> var_to_orbit_index;
-      std::vector<int> var_to_representative;
-      GetOrbitsAndRepresentatives(*mapping->ModelProto(), orbits,
-                                  var_to_orbit_index, var_to_representative);
-
-      // Collect variables and literals to shave.
-      const int num_model_vars = mapping->ModelProto()->variables_size();
-      const int num_bool_vars = mapping->NumBooleanVariables();
-      std::vector<Literal> literals;
-      std::vector<IntegerVariable> integer_vars;
-      literals.reserve(2 * num_bool_vars);
-      integer_vars.reserve(2 * (num_model_vars - num_bool_vars));
-      for (int v = 0; v < num_model_vars; ++v) {
-        // Skip non-representative variables in symmetry orbits.
-        if (!var_to_representative.empty() && var_to_representative[v] != v) {
-          continue;
-        }
-        if (mapping->IsBoolean(v)) {
-          const BooleanVariable bool_var = mapping->Literal(v).Variable();
-          if (assignment.LiteralIsAssigned(Literal(bool_var, true))) continue;
-          literals.push_back(Literal(bool_var, true));
-          literals.push_back(Literal(bool_var, false));
-        } else {
-          IntegerVariable var = mapping->Integer(v);
-          if (integer_trail->IsFixed(var)) continue;
-          integer_vars.push_back(var);
-          integer_vars.push_back(NegationOf(var));
-        }
+      if (!shaving->HasCandidates()) {
+        heuristics.decision_policies.push_back(std::move(subsearch));
+        heuristics.restart_policies.push_back(SatSolverRestartPolicy(model));
+        return;
       }
 
-      const auto search = [&parameters, model, &heuristics]() {
-        return parameters.shaving_search_use_random_search()
-                   ? SequentialSearch({RandomizeOnRestartHeuristic(
-                                           /*lns_mode=*/false, model),
-                                       heuristics.fixed_search})
-                   : IntegerValueSelectionHeuristic(
-                         SequentialSearch({SatSolverHeuristic(model),
-                                           heuristics.fixed_search}),
-                         model);
-      };
+      // At decision level 0, `shaving->NextDecision()` picks a root-level
+      // bound/literal to test; below level 0 it returns empty and delegates to
+      // `subsearch`.
+      heuristics.decision_policies.push_back(
+          SequentialSearch({[shaving]() { return shaving->NextDecision(); },
+                            std::move(subsearch)}));
 
       const int conflict_restart_limit =
           parameters.shaving_search_restart_limit();
       const double dtime_restart_limit =
           parameters.shaving_search_deterministic_time();
-      const auto restart_policy = [conflict_restart_limit, dtime_restart_limit,
-                                   model]() {
-        if (conflict_restart_limit <= 0 && dtime_restart_limit <= 0.0) {
-          return SatSolverRestartPolicy(model);
-        } else if (dtime_restart_limit <= 0.0) {
-          return RestartEveryKFailures(conflict_restart_limit,
-                                       model->GetOrCreate<SatSolver>());
-        } else if (conflict_restart_limit <= 0) {
-          return RestartAfterDeterministicTime(dtime_restart_limit,
-                                               model->GetOrCreate<TimeLimit>());
-        } else {
-          LOG(ERROR) << "Should not happen";
-          return SatSolverRestartPolicy(model);
-        }
-      };
-
-      if (!integer_vars.empty()) {
-        heuristics.decision_policies.push_back(SequentialSearch(
-            {ShaveModelIntegerVariableBounds(integer_vars, model), search()}));
-        heuristics.restart_policies.push_back(restart_policy());
-      }
-
-      if (!literals.empty()) {
-        heuristics.decision_policies.push_back(SequentialSearch(
-            {ShaveModelBooleanVariables(literals, model), search()}));
-        heuristics.restart_policies.push_back(restart_policy());
-      }
-
-      if (heuristics.decision_policies.empty()) {
-        heuristics.decision_policies.push_back(search());
+      if (conflict_restart_limit <= 0 && dtime_restart_limit <= 0.0) {
         heuristics.restart_policies.push_back(SatSolverRestartPolicy(model));
+      } else {
+        std::function<bool()> sat_restart = SatSolverRestartPolicy(model);
+        heuristics.restart_policies.push_back(
+            [shaving, conflict_restart_limit, dtime_restart_limit,
+             sat_restart = std::move(sat_restart)]() {
+              // Once all shaving candidates are fixed, fall back to the
+              // standard SAT restart policy instead of checking stale attempt
+              // counters.
+              if (!shaving->HasCandidates()) return sat_restart();
+              return shaving->ShouldRestart(conflict_restart_limit,
+                                            dtime_restart_limit);
+            });
       }
-
       return;
     }
     case SatParameters::ALT_FIXED_SEARCH: {
@@ -2304,6 +2194,26 @@ bool IntegerSearchHelper::TakeDecision(Literal decision) {
   return sat_solver_->ReapplyAssumptionsIfNeeded();
 }
 
+bool IntegerSearchHelper::ShouldRestartDueToTrailSize() const {
+  if (!integer_trail_->TrailSizeExceedsSafeLimit()) return false;
+  if (sat_solver_->CurrentDecisionLevel() <= sat_solver_->AssumptionLevel()) {
+    return false;
+  }
+  const std::string message = absl::StrCat(
+      model_->Name().empty() ? "" : absl::StrCat("[", model_->Name(), "] "),
+      "forcing restart due to large integer trail (",
+      integer_trail_->TrailSizeStatsString(), ")");
+  // In multi-threaded solves, the worker's local SolverLogger is disabled so
+  // route through SharedResponseManager when present.
+  if (auto* shared_response = model_->Mutable<SharedResponseManager>();
+      shared_response != nullptr) {
+    shared_response->LogMessage("Trail", message);
+  } else {
+    SOLVER_LOG(model_->GetOrCreate<SolverLogger>(), "#Trail ", message);
+  }
+  return true;
+}
+
 SatSolver::Status IntegerSearchHelper::SolveIntegerProblem() {
   if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
 
@@ -2330,7 +2240,8 @@ SatSolver::Status IntegerSearchHelper::SolveIntegerProblem() {
   while (!time_limit_->LimitReached() &&
          (sat_solver_->num_failures() - old_num_conflicts < conflict_limit)) {
     // If needed, restart and switch decision_policy.
-    if (heuristics.restart_policies[heuristics.policy_index]()) {
+    if (heuristics.restart_policies[heuristics.policy_index]() ||
+        ShouldRestartDueToTrailSize()) {
       // Note that in the presence of assumptions, BeforeTakingDecision()
       // will make sure to restore them. On restart, we always call Propagate()
       // as we might want to spend more effort on the root level LP relaxation

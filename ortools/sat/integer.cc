@@ -1687,6 +1687,21 @@ void IntegerTrail::NotifyThatPropagationWasAborted() {
   }
 }
 
+bool IntegerTrail::TrailSizeExceedsSafeLimit() const {
+  constexpr int64_t kMaxTrailSize = 1'000'000'000;
+  return static_cast<int64_t>(integer_trail_.size()) >= kMaxTrailSize ||
+         static_cast<int64_t>(lazy_reasons_.size()) >= kMaxTrailSize ||
+         static_cast<int64_t>(bounds_reason_buffer_.size()) >= kMaxTrailSize ||
+         static_cast<int64_t>(literals_reason_buffer_.size()) >= kMaxTrailSize;
+}
+
+std::string IntegerTrail::TrailSizeStatsString() const {
+  return absl::StrCat("trail=", integer_trail_.size(),
+                      " lazy_reasons=", lazy_reasons_.size(),
+                      " bounds_reasons=", bounds_reason_buffer_.size(),
+                      " literal_reasons=", literals_reason_buffer_.size());
+}
+
 // We try to select a variable with a large domain that was propagated a lot
 // already.
 IntegerVariable IntegerTrail::NextVariableToBranchOnInPropagationLoop() const {

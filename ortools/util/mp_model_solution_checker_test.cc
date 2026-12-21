@@ -25,7 +25,7 @@
 #include "ortools/base/parse_text_proto.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/sat/mip_model.pb.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/util/full_precision_inequalities.h"
 #include "ortools/util/logging.h"
 
@@ -43,7 +43,7 @@ using ::testing::status::StatusIs;
 TEST(IsSolutionFeasibleAndGetTightObjectiveBoundsTest, EmptyModel) {
   MPModelProto model;
   std::vector<double> solution;
-  const sat::MPModelProtoWrapper wrapper(std::move(model));
+  const sat::MipModelProtoWrapper wrapper(std::move(model));
   EXPECT_THAT(SolutionIsFeasible(wrapper, solution, {}), IsOkAndHolds(true));
   EXPECT_THAT(GetTightObjectiveBounds(wrapper, solution),
               IsOkAndHolds(Pair(0.0, 0.0)));
@@ -111,7 +111,7 @@ TEST_P(IsSolutionFeasibleTest, FeasibleSolutionWithIndicatorConstraint) {
   logger.EnableLogging(true);
   int num_logs = 0;
   logger.AddInfoLoggingCallback([&](const std::string&) { ++num_logs; });
-  const sat::MPModelProtoWrapper wrapper(TestModel());
+  const sat::MipModelProtoWrapper wrapper(TestModel());
   EXPECT_THAT(SolutionIsFeasible(wrapper, test_case.sol, {.logger = &logger}),
               IsOkAndHolds(test_case.feas));
   if (test_case.feas) {
@@ -159,7 +159,7 @@ TEST(IsSolutionFeasibleTest, ConstraintTolerance) {
       upper_bound: 0.0
     }
   )pb");
-  const sat::MPModelProtoWrapper wrapper(std::move(model));
+  const sat::MipModelProtoWrapper wrapper(std::move(model));
   // Usual sum would make the solution feasible.
   const std::vector<double> solution = {1e100, std::nextafter(0.0, 1.0),
                                         -1e100};
@@ -168,7 +168,7 @@ TEST(IsSolutionFeasibleTest, ConstraintTolerance) {
 
 TEST(IsSolutionFeasibleTest, NegativeVariableTolerance) {
   MPModelProto model;
-  const sat::MPModelProtoWrapper wrapper(std::move(model));
+  const sat::MipModelProtoWrapper wrapper(std::move(model));
   EXPECT_THAT(
       SolutionIsFeasible(wrapper, {}, {.variable_tolerance = -0.1}),
       StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("negative")));
@@ -176,14 +176,14 @@ TEST(IsSolutionFeasibleTest, NegativeVariableTolerance) {
 
 TEST(IsSolutionFeasibleTest, NegativeIntegerTolerance) {
   MPModelProto model;
-  const sat::MPModelProtoWrapper wrapper(std::move(model));
+  const sat::MipModelProtoWrapper wrapper(std::move(model));
   EXPECT_THAT(
       SolutionIsFeasible(wrapper, {}, {.integer_tolerance = -0.1}),
       StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("negative")));
 }
 
 TEST(IsSolutionFeasibleTest, WrongSolutionSize) {
-  const sat::MPModelProtoWrapper wrapper(TestModel());
+  const sat::MipModelProtoWrapper wrapper(TestModel());
   EXPECT_THAT(SolutionIsFeasible(wrapper, {1.0, 2.0}, {}),
               StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("size")));
   EXPECT_THAT(GetTightObjectiveBounds(wrapper, {1.0, 2.0}),
@@ -194,7 +194,7 @@ TEST(IsSolutionFeasibleTest, WrongVarIndex) {
   MPModelProto model = ParseTextProtoOrDie(R"pb(
     constraint { var_index: 123 coefficient: 1.0 lower_bound: 0.0 }
   )pb");
-  const sat::MPModelProtoWrapper wrapper(std::move(model));
+  const sat::MipModelProtoWrapper wrapper(std::move(model));
   EXPECT_THAT(
       SolutionIsFeasible(wrapper, {}, {}),
       StatusIs(absl::StatusCode::kInvalidArgument, HasSubstr("index 123")));
@@ -232,8 +232,8 @@ TEST(IsSolutionFeasibleTest,
       tolerance: 0.125
     }
   )pb");
-  const sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(proto);
+  const sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(proto);
 
   // Points right on `lb - t` and `ub + t` are feasible.
   EXPECT_THAT(SolutionIsFeasible(wrapper, {0.75, 0.875, 1.0}, {}),
@@ -276,8 +276,8 @@ TEST(IsSolutionFeasibleTest,
       tolerance: 1e-6
     }
   )pb");
-  const sat::MPModelProtoWrapper exact_wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(exact_proto);
+  const sat::MipModelProtoWrapper exact_wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(exact_proto);
 
   // Materializing F_out by rounding `1.0 - 1e-6` up and `1.0 + 1e-6` down to
   // double produces a strictly narrower interval that wrongly rejects points in
@@ -290,8 +290,8 @@ TEST(IsSolutionFeasibleTest,
   inward_rounded_proto.mutable_constraints(0)->set_lower_bound(lb_ceil);
   inward_rounded_proto.mutable_constraints(0)->set_upper_bound(ub_floor);
   inward_rounded_proto.mutable_constraints(0)->set_tolerance(0.0);
-  const sat::MPModelProtoWrapper inward_rounded_wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(inward_rounded_proto);
+  const sat::MipModelProtoWrapper inward_rounded_wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(inward_rounded_proto);
   EXPECT_THAT(SolutionIsFeasible(inward_rounded_wrapper, {1.0, -kTol}, {}),
               IsOkAndHolds(false));
   EXPECT_THAT(SolutionIsFeasible(inward_rounded_wrapper, {1.0, kTol}, {}),
@@ -335,8 +335,8 @@ TEST(IsSolutionFeasibleTest,
       tolerance: 1e-20
     }
   )pb");
-  const sat::MPModelProtoWrapper combined_wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(combined_proto);
+  const sat::MipModelProtoWrapper combined_wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(combined_proto);
   EXPECT_THAT(SolutionIsFeasible(combined_wrapper, {-1e-20, 0.0}, {}),
               IsOkAndHolds(true));
   EXPECT_THAT(SolutionIsFeasible(combined_wrapper,
@@ -381,8 +381,8 @@ TEST(IsSolutionFeasibleTest,
       tolerance: 1.0
     }
   )pb");
-  const sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(proto);
+  const sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(proto);
   SolverLogger logger;
   logger.EnableLogging(true);
   std::vector<std::string> logs;

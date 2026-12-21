@@ -1121,6 +1121,51 @@ or_cc_library(
 )
 
 or_cc_library(
+    name = "shaving_search",
+    srcs = ["shaving_search.cc"],
+    hdrs = ["shaving_search.h"],
+    deps = [
+        ":clause",
+        ":cp_model_cc_proto",
+        ":cp_model_mapping",
+        ":integer",
+        ":integer_base",
+        ":model",
+        ":sat_literal",
+        ":sat_solver",
+        ":symmetry_util",
+        ":util",
+        "//ortools/util:time_limit",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/random:bit_gen_ref",
+        "@abseil-cpp//absl/random:distributions",
+    ],
+)
+
+or_cc_test(
+    name = "shaving_search_test",
+    size = "small",
+    srcs = ["shaving_search_test.cc"],
+    deps = [
+        ":cp_model",
+        ":cp_model_cc_proto",
+        ":cp_model_mapping",
+        ":cp_model_solver",
+        ":cp_model_solver_helpers",
+        ":integer",
+        ":integer_base",
+        ":model",
+        ":sat_literal",
+        ":sat_parameters_cc_proto",
+        ":sat_solver",
+        ":shaving_search",
+        ":synchronization",
+        "//ortools/base:gmock_main",
+        "//ortools/util:time_limit",
+    ],
+)
+
+or_cc_library(
     name = "shaving_solver",
     srcs = ["shaving_solver.cc"],
     hdrs = ["shaving_solver.h"],
@@ -1253,8 +1298,8 @@ or_cc_test(
         ":cp_model_test_utils",
         ":cp_model_utils",
         ":lp_utils",
+        ":mip_model_wrapper",
         ":model",
-        ":mp_model_wrapper",
         ":sat_parameters_cc_proto",
         ":subsolver",
         ":synchronization",
@@ -2083,7 +2128,7 @@ or_cc_library(
         ":sat_solver",
         ":sat_trail",
         ":scheduling_helpers",
-        ":symmetry_util",
+        ":shaving_search",
         ":synchronization",
         ":util",
         "//ortools/base:log_severity",
@@ -2793,6 +2838,7 @@ or_cc_library(
     copts = SAFE_FP_CODE,
     deps = [
         ":cumulative_energy",
+        ":diffn_util",
         ":disjunctive",
         ":integer",
         ":integer_base",
@@ -2806,8 +2852,10 @@ or_cc_library(
         ":sat_parameters_cc_proto",
         ":sat_solver",
         ":scheduling_helpers",
+        ":scheduling_model",
         ":timetable",
         ":timetable_edgefinding",
+        ":util",
         "//ortools/util:deterministic_time",
         "//ortools/util:strong_integers",
         "//ortools/util:time_limit",
@@ -2827,15 +2875,21 @@ or_cc_test(
     srcs = ["cumulative_test.cc"],
     shard_count = 32,
     deps = [
+        ":cp_model",
+        ":cp_model_cc_proto",
+        ":cp_model_solver_helpers",
         ":cumulative",
         ":integer",
         ":integer_base",
+        ":integer_expr",
         ":integer_search",
         ":intervals",
         ":model",
+        ":precedences",
         ":sat_literal",
         ":sat_parameters_cc_proto",
         ":sat_solver",
+        ":scheduling_helpers",
         "//ortools/base:gmock_main",
         "//ortools/base:log_severity",
         "//ortools/util:time_limit",
@@ -3496,9 +3550,9 @@ or_cc_test(
 )
 
 or_cc_library(
-    name = "mp_model_wrapper",
-    srcs = ["mp_model_wrapper.cc"],
-    hdrs = ["mp_model_wrapper.h"],
+    name = "mip_model_wrapper",
+    srcs = ["mip_model_wrapper.cc"],
+    hdrs = ["mip_model_wrapper.h"],
     visibility = [
         "//ortools/bop:__pkg__",
         "//ortools/linear_solver/proto_solver:__pkg__",
@@ -3523,12 +3577,12 @@ or_cc_library(
 )
 
 or_cc_test(
-    name = "mp_model_wrapper_test",
+    name = "mip_model_wrapper_test",
     size = "small",
-    srcs = ["mp_model_wrapper_test.cc"],
+    srcs = ["mip_model_wrapper_test.cc"],
     deps = [
         ":mip_model_cc_proto",
-        ":mp_model_wrapper",
+        ":mip_model_wrapper",
         "//ortools/base:gmock_main",
         "//ortools/base:parse_test_proto",
         "//ortools/linear_solver:linear_solver_cc_proto",
@@ -3554,7 +3608,7 @@ or_cc_library(
         ":cp_model_utils",
         ":integer_base",
         ":mip_model_cc_proto",
-        ":mp_model_wrapper",
+        ":mip_model_wrapper",
         ":sat_parameters_cc_proto",
         "//ortools/base:accurate_sum",
         "//ortools/base:types",
@@ -3590,7 +3644,7 @@ or_cc_library(
         ":cp_model_checker",
         ":lp_utils",
         ":mip_model_cc_proto",
-        ":mp_model_wrapper",
+        ":mip_model_wrapper",
         ":sat_parameters_cc_proto",
         ":util",
         "//ortools/base:types",
@@ -3615,7 +3669,7 @@ or_cc_test(
         ":cp_model_checker",
         ":lp_utils",
         ":mip_model_cc_proto",
-        ":mp_model_wrapper",
+        ":mip_model_wrapper",
         ":sat_parameters_cc_proto",
         ":tum",
         "//ortools/base:gmock_main",
@@ -4406,6 +4460,7 @@ or_cc_library(
     hdrs = ["cp_model_lns.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":circuit",
         ":cp_model_cc_proto",
         ":cp_model_mapping",
         ":cp_model_solver_helpers",
@@ -5108,7 +5163,7 @@ or_cc_library(
         "//ortools/sat:__subpackages__",
     ],
     deps = [
-        ":mp_model_wrapper",
+        ":mip_model_wrapper",
         ":util",
         "//ortools/linear_solver/proto_solver:mip_presolve_status",
         "//ortools/util:deterministic_time",
@@ -5128,7 +5183,7 @@ or_cc_test(
     srcs = ["exact_bound_propagator_test.cc"],
     deps = [
         ":exact_bound_propagator",
-        ":mp_model_wrapper",
+        ":mip_model_wrapper",
         "//ortools/base:gmock_main",
         "//ortools/base:parse_test_proto",
         "//ortools/linear_solver:linear_solver_cc_proto",
@@ -5144,7 +5199,7 @@ or_cc_binary(
     srcs = ["exact_bound_propagator_benchmark.cc"],
     deps = [
         ":exact_bound_propagator",
-        ":mp_model_wrapper",
+        ":mip_model_wrapper",
         "//ortools/linear_solver:linear_solver_cc_proto",
         "//ortools/linear_solver/proto_solver:mip_presolve_status",
         "//ortools/util:time_limit",

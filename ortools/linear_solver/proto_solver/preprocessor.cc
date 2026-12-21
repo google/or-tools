@@ -43,7 +43,7 @@
 #include "ortools/sat/exact_bound_propagator.h"
 #include "ortools/sat/lp_utils.h"
 #include "ortools/sat/mip_model.pb.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/fp_roundtrip_conv.h"
@@ -80,25 +80,16 @@ inline bool AreBoundsValid(Fractional lower_bound, Fractional upper_bound) {
 // MakeBoundsInteger
 // --------------------------------------------------------
 
-bool MakeBoundsInteger(double variable_tolerance, double constraint_tolerance,
-                       sat::MPModelProtoWrapper* model, SolverLogger* logger) {
+bool MakeBoundsInteger(sat::MipModelProtoWrapper* model, SolverLogger* logger) {
   CHECK(model != nullptr);
-  CHECK(std::isfinite(variable_tolerance) && variable_tolerance >= 0.0)
-      << variable_tolerance;
-  CHECK(std::isfinite(constraint_tolerance) && constraint_tolerance >= 0.0)
-      << constraint_tolerance;
-  // Make integer the bounds of integer variables. A bound within
-  // `variable_tolerance` of an integer is relaxed outward to that integer, so
-  // the new bounds can be looser than the original ones by at most
-  // `variable_tolerance`. With a zero `variable_tolerance`, bounds are only
-  // tightened.
+  // Tighten the bounds of integer variables strictly inward to integers.
   int64_t num_changed_var_bounds = 0;
   const int num_variables = model->num_variables();
   for (int col = 0; col < num_variables; ++col) {
     const sat::MipVariableProto& var = model->variables(col);
     if (!var.is_integer()) continue;
-    const Fractional lb = std::ceil(var.lower_bound() - variable_tolerance);
-    const Fractional ub = std::floor(var.upper_bound() + variable_tolerance);
+    const Fractional lb = std::ceil(var.lower_bound()) + 0.0;
+    const Fractional ub = std::floor(var.upper_bound()) + 0.0;
     if (!AreBoundsValid(lb, ub)) {
       return false;
     }
@@ -136,9 +127,8 @@ bool MakeBoundsInteger(double variable_tolerance, double constraint_tolerance,
     }
     if (!integer_constraint) continue;
 
-    const double row_tol = ct.tolerance();
-    CHECK(std::isfinite(row_tol) && row_tol >= 0.0) << row_tol;
-    const double max_relax = std::min(constraint_tolerance, row_tol);
+    const double max_relax = ct.tolerance();
+    CHECK(std::isfinite(max_relax) && max_relax >= 0.0) << max_relax;
     const double old_lb = ct.lower_bound();
     const double old_ub = ct.upper_bound();
     double lb = old_lb;
@@ -440,7 +430,7 @@ double UnshiftVariableValue(const double value, const double offset,
 }
 
 VariableShiftPostsolve ShiftVariableBounds(std::vector<double> offsets,
-                                           sat::MPModelProtoWrapper* model,
+                                           sat::MipModelProtoWrapper* model,
                                            SolverLogger* logger,
                                            const double max_objective_error) {
   const int num_cols = model->num_variables();
@@ -689,7 +679,7 @@ void VariableShiftPostsolve::Postsolve(absl::Span<double> values) const {
 
 VariableShiftPostsolve ShiftVariableBounds(
     const std::function<double(const sat::MipVariableProto&)>& get_var_shift,
-    sat::MPModelProtoWrapper* model, SolverLogger* logger,
+    sat::MipModelProtoWrapper* model, SolverLogger* logger,
     const double max_objective_error) {
   const int num_cols = model->num_variables();
   std::vector<double> offsets(num_cols, 0.0);
@@ -731,7 +721,7 @@ std::function<double(const sat::MipVariableProto&)> IntegerShifts() {
 
 VariableShiftPostsolve ShiftToZeroAndMarkAsIntegerUnusedVariables(
     const sat::SatParameters& params, const double max_objective_error,
-    sat::MPModelProtoWrapper* model, SolverLogger* logger) {
+    sat::MipModelProtoWrapper* model, SolverLogger* logger) {
   if (params.keep_all_feasible_solutions_in_presolve()) return {};
 
   const int num_variables = model->num_variables();
@@ -830,31 +820,19 @@ VariableShiftPostsolve ShiftToZeroAndMarkAsIntegerUnusedVariables(
 
 MipPresolveStatus ExactBoundPropagate(
     const sat::SatParameters& params,
-    sat::MPModelProtoWrapper* mp_model_wrapper, SolverLogger* logger) {
-  // For now we use the same variable/constraint tolerance and use the tight
-  // one.
-  const double tolerance = params.mip_tight_precision();
+    sat::MipModelProtoWrapper* mp_model_wrapper, SolverLogger* logger) {
+  const double constraint_tolerance = params.mip_tight_precision();
 
-  // Enlarge the variables by tolerance. The algorithm will directly work on
-  // these vectors. We will push the computed bounds at the end.
-  //
-  // Note that using the tolerance initially allows chaining propagation in
-  // an exact way (without re-adding tolerance in the middle).
+  // Copy exact variable bounds (snapping integer variable bounds inward). The
+  // algorithm works directly on these vectors and writes tightened bounds back
+  // at the end.
   const int num_variables = mp_model_wrapper->num_variables();
   std::vector<double> var_lbs(num_variables);
   std::vector<double> var_ubs(num_variables);
   for (int v = 0; v < num_variables; ++v) {
     const sat::MipVariableProto& var_proto = mp_model_wrapper->variables(v);
-    var_lbs[v] = ExactSumLb(var_proto.lower_bound(), -tolerance);
-    var_ubs[v] = ExactSumUb(var_proto.upper_bound(), tolerance);
-    // Keep finite bounds finite so widening by `tolerance` never turns a
-    // finite bound into an unbounded ray.
-    if (std::isfinite(var_proto.lower_bound()) && !std::isfinite(var_lbs[v])) {
-      var_lbs[v] = -std::numeric_limits<double>::max();
-    }
-    if (std::isfinite(var_proto.upper_bound()) && !std::isfinite(var_ubs[v])) {
-      var_ubs[v] = std::numeric_limits<double>::max();
-    }
+    var_lbs[v] = var_proto.lower_bound();
+    var_ubs[v] = var_proto.upper_bound();
     if (var_proto.is_integer()) {
       var_lbs[v] = std::ceil(var_lbs[v]);
       var_ubs[v] = std::floor(var_ubs[v]);
@@ -879,12 +857,12 @@ MipPresolveStatus ExactBoundPropagate(
                params.mip_presolve_restrict_bounds() &&
                !params.keep_all_feasible_solutions_in_presolve(),
            .propagation_update_threshold = 0.0,
-           .constraint_tolerance = tolerance,
+           .constraint_tolerance = constraint_tolerance,
            .non_objective_var_tightening_limit = 1e4,
            .max_iterations = 1 + 60 * static_cast<uint64_t>(num_constraints)},
           absl::MakeSpan(var_lbs), absl::MakeSpan(var_ubs), -kInfinity,
           kInfinity, &time_limit);
-      status != MipPresolveStatus::kReduced) {
+      StatusIsClosed(status)) {
     return status;
   }
 
@@ -899,13 +877,10 @@ MipPresolveStatus ExactBoundPropagate(
   for (int v = 0; v < num_variables; ++v) {
     sat::MipVariableProto* var_proto = mp_model_wrapper->mutable_variables(v);
     DCHECK_LE(var_lbs[v], var_ubs[v]);
+    DCHECK_GE(var_lbs[v], var_proto->lower_bound());
+    DCHECK_LE(var_ubs[v], var_proto->upper_bound());
     const bool was_unfixed =
         var_proto->lower_bound() < var_proto->upper_bound();
-    // As we enlarged variable bounds, it is possible that the dual reasoning
-    // pushed the bounds beyond the original bounds without making it
-    // infeasible. We still want bounds to stay within the original bounds.
-    var_lbs[v] = std::min(var_lbs[v], var_proto->upper_bound());
-    var_ubs[v] = std::max(var_ubs[v], var_proto->lower_bound());
     if (var_ubs[v] != var_lbs[v]) {
       // Push the bounds outward to the nearest integer except if we fixed the
       // variable.
@@ -937,9 +912,9 @@ MipPresolveStatus ExactBoundPropagate(
                  RoundTripDoubleFormat(max_change), ". All variables in [",
                  min_of_all_domains, ",", max_of_all_domains, "].");
     }
+    return MipPresolveStatus::kReduced;
   }
-
-  return MipPresolveStatus::kReduced;
+  return MipPresolveStatus::kUnchanged;
 }
 
 // --------------------------------------------------------
@@ -993,12 +968,12 @@ struct RowKey {
 
 }  // namespace
 
-bool MergeExactDuplicateRows(
-    sat::MPModelProtoWrapper* model, SolverLogger* logger,
+MipPresolveStatus MergeExactDuplicateRows(
+    sat::MipModelProtoWrapper* model, SolverLogger* logger,
     const bool locally_consume_tolerance_to_avoid_infeasibility) {
   CHECK(model != nullptr);
   const int num_constraints = model->num_constraints();
-  if (num_constraints < 2) return true;
+  if (num_constraints < 2) return MipPresolveStatus::kUnchanged;
 
   // Normalize -0.0 to +0.0 so hash keys and bounds match regardless of sign.
   const auto normalize_zero = [](double x) { return x == 0.0 ? 0.0 : x; };
@@ -1140,7 +1115,7 @@ bool MergeExactDuplicateRows(
       if (!rep_ct->enforcement_vars().empty()) continue;
       if (!locally_consume_tolerance_to_avoid_infeasibility ||
           !std::isfinite(new_lb) || !std::isfinite(new_ub)) {
-        return false;
+        return MipPresolveStatus::kInfeasible;
       }
       if (!std::isfinite(dup_tol)) continue;
       const double feas_lo =
@@ -1158,7 +1133,7 @@ bool MergeExactDuplicateRows(
             if (!std::isfinite(ub)) continue;
             TightSum gap;
             gap.Add(lb).Add(-lb_tol).Add(-ub).Add(-ub_tol);
-            if (gap > 0.0) return false;
+            if (gap > 0.0) return MipPresolveStatus::kInfeasible;
           }
         }
         continue;
@@ -1213,16 +1188,20 @@ bool MergeExactDuplicateRows(
     if (repaired_feasibility) ++num_feasibility_repairs;
   }
 
-  if (logger != nullptr && num_merged > 0) {
-    SOLVER_LOG(logger, "[DuplicateRows] Merged ", FormatCounter(num_merged),
-               " duplicate constraints",
-               num_feasibility_repairs > 0
-                   ? absl::StrCat(" (", FormatCounter(num_feasibility_repairs),
-                                  " feasibility repairs)")
-                   : "",
-               ".");
+  if (num_merged > 0) {
+    if (logger != nullptr) {
+      SOLVER_LOG(
+          logger, "[DuplicateRows] Merged ", FormatCounter(num_merged),
+          " duplicate constraints",
+          num_feasibility_repairs > 0
+              ? absl::StrCat(" (", FormatCounter(num_feasibility_repairs),
+                             " feasibility repairs)")
+              : "",
+          ".");
+    }
+    return MipPresolveStatus::kReduced;
   }
-  return true;
+  return MipPresolveStatus::kUnchanged;
 }
 
 // --------------------------------------------------------
@@ -1259,7 +1238,7 @@ struct TwoTerms {
 // row `ct`, or returns `std::nullopt` if the row does not have exactly two such
 // terms on distinct variables.
 std::optional<TwoTerms> ExtractTwoTerms(
-    const sat::MPModelProtoWrapper& model,
+    const sat::MipModelProtoWrapper& model,
     const sat::EnforcedLinearConstraintProto& ct) {
   if (!ct.enforcement_vars().empty()) return std::nullopt;
   if (ct.lower_bound() == -kInfinity && ct.upper_bound() == kInfinity) {
@@ -1296,6 +1275,166 @@ struct SubstitutionCandidate {
   TwoTerms terms;
 };
 
+// Lazily-built spanning-forest index used on the conflict path of
+// `SubstituteExactEquivalentVariables()` to find the unique path between two
+// conflicting variables and repair row bounds in-place within `tolerance()`.
+class EqualityForestRepairer {
+ public:
+  EqualityForestRepairer(int num_vars,
+                         absl::Span<const SubstitutionCandidate> tree_edges)
+      : seen_stamp_(num_vars, 0), parent_(num_vars) {
+    sat::CompactVectorVectorBuilder<int, Adj> adj_builder;
+    for (const SubstitutionCandidate& e : tree_edges) {
+      adj_builder.Add(
+          e.terms.v0,
+          {.neighbor = e.terms.v1, .row = e.row, .coeff = e.terms.c1});
+      adj_builder.Add(
+          e.terms.v1,
+          {.neighbor = e.terms.v0, .row = e.row, .coeff = e.terms.c0});
+    }
+    tree_adj_.ResetFromBuilder(std::move(adj_builder), num_vars);
+  }
+
+  // Tries to expand `[0, 0]` bounds outward along the unique spanning-tree path
+  // from `v_hi` to `v_lo` to allow
+  // `sign(v_lo) * x[v_lo] - sign(v_hi) * x[v_hi]` to reach `gap > 0` within the
+  // path rows' `tolerance()` budgets. Returns true if repaired in-place, or
+  // false without modifying `model` if the path cannot cover `gap`.
+  bool TryRepairPath(sat::MipModelProtoWrapper* model,
+                     DenseConnectedComponentsFinder* components, int rep,
+                     int v_hi, int v_lo, const TightSum& gap) {
+    DCHECK_NE(v_hi, v_lo);
+    DCHECK_GT(gap, 0.0);
+
+    ++current_stamp_;
+    queue_.clear();
+    queue_.push_back(v_hi);
+    seen_stamp_[v_hi] = current_stamp_;
+    bool found = false;
+    for (size_t head = 0; head < queue_.size() && !found; ++head) {
+      const int u = queue_[head];
+      for (const Adj& adj : tree_adj_[u]) {
+        if (seen_stamp_[adj.neighbor] == current_stamp_) continue;
+        seen_stamp_[adj.neighbor] = current_stamp_;
+        parent_[adj.neighbor] = {
+            .neighbor = u, .row = adj.row, .coeff = adj.coeff};
+        if (adj.neighbor == v_lo) {
+          found = true;
+          break;
+        }
+        queue_.push_back(adj.neighbor);
+      }
+    }
+    DCHECK(found);
+
+    const bool rep_pos_is_smaller =
+        components->FindRoot(2 * rep) < components->FindRoot(2 * rep + 1);
+    const auto var_sign = [&](int v) -> double {
+      return ((components->FindRoot(2 * v) < components->FindRoot(2 * v + 1)) ==
+              rep_pos_is_smaller)
+                 ? 1.0
+                 : -1.0;
+    };
+
+    struct PathEdge {
+      int row;
+      double abs_coeff;
+      double tol;
+      double q_lo;
+      bool expand_upper;
+    };
+    std::vector<PathEdge> path_edges;
+    for (int curr = v_lo; curr != v_hi; curr = parent_[curr].neighbor) {
+      const int row = parent_[curr].row;
+      const double c_curr = parent_[curr].coeff;
+      const double abs_coeff = std::abs(c_curr);
+      const double tol = model->constraints(row).tolerance();
+      DCHECK(std::isfinite(tol) && tol >= 0.0);
+      const double q_lo = ExactQuotientLb(tol, abs_coeff);
+      // Edges with `q_lo == 0` have `tol / abs_coeff < DBL_TRUE_MIN`, so they
+      // can never cover any positive double residual.
+      if (q_lo == 0.0) continue;
+      // Along step `prev -> curr`, `c_curr * x_curr + c_prev * x_prev =
+      // (c_curr * s_curr) * (s_curr * x_curr - s_prev * x_prev)`, so allowing a
+      // positive shift in `s_curr * x_curr - s_prev * x_prev` expands the upper
+      // bound iff `c_curr * s_curr > 0`.
+      path_edges.push_back({.row = row,
+                            .abs_coeff = abs_coeff,
+                            .tol = tol,
+                            .q_lo = q_lo,
+                            .expand_upper = (c_curr * var_sign(curr) > 0.0)});
+    }
+
+    // Prefer edges with larger scaled tolerance capacity to touch as few rows
+    // as possible. Tie-break by row index for determinism.
+    absl::c_sort(path_edges, [](const PathEdge& a, const PathEdge& b) {
+      if (a.q_lo != b.q_lo) return a.q_lo > b.q_lo;
+      return a.row < b.row;
+    });
+
+    // Check greedy coverage first so a failed integer-bracketing attempt leaves
+    // shared edges untouched for the alternate bracketing integer.
+    TightSum remaining = gap;
+    int num_edits = 0;
+    double last_delta = 0.0;
+    for (const PathEdge& edge : path_edges) {
+      const double needed_delta =
+          ExactProdUb(edge.abs_coeff, remaining.TightUpperBound());
+      if (needed_delta <= edge.tol) {
+        DCHECK_GT(needed_delta, 0.0);
+        last_delta = needed_delta;
+        ++num_edits;
+        remaining.Clear();
+        break;
+      }
+      last_delta = edge.tol;
+      ++num_edits;
+      remaining.Add(-edge.q_lo);
+      if (remaining <= 0.0) break;
+    }
+    if (remaining > 0.0) return false;
+
+    for (int i = 0; i < num_edits; ++i) {
+      const PathEdge& edge = path_edges[i];
+      const bool is_last = (i + 1 == num_edits);
+      const double delta = is_last ? last_delta : edge.tol;
+      const double new_tol = is_last ? ExactSumLb(edge.tol, -delta) : 0.0;
+      sat::EnforcedLinearConstraintProto* ct =
+          model->mutable_constraints(edge.row);
+      DCHECK_EQ(ct->lower_bound(), 0.0);
+      DCHECK_EQ(ct->upper_bound(), 0.0);
+      DCHECK_GT(delta, 0.0);
+      DCHECK_GE(new_tol, 0.0);
+      if (edge.expand_upper) {
+        ct->set_upper_bound(delta);
+      } else {
+        ct->set_lower_bound(-delta);
+      }
+      if (new_tol == 0.0) {
+        ct->clear_tolerance();
+      } else {
+        ct->set_tolerance(new_tol);
+      }
+    }
+    return true;
+  }
+
+ private:
+  struct Adj {
+    int neighbor;
+    int row;
+    // Coefficient of `neighbor` (in `tree_adj_`) or of the child (in `parent_`)
+    // in `row`.
+    double coeff;
+  };
+
+  sat::CompactVectorVector<int, Adj> tree_adj_;
+  std::vector<int> seen_stamp_;
+  int current_stamp_ = 0;
+  std::vector<Adj> parent_;
+  std::vector<int> queue_;
+};
+
 // Per-variable state tracked across a batch round of
 // `SubstituteExactEquivalentVariables()`.
 struct VariableInfo {
@@ -1314,14 +1453,20 @@ struct VariableInfo {
   double target_sign = 1.0;
 
   // Representative state: if `skip_representative` becomes true (e.g. an
-  // inexact objective or row-term merge), every planned substitution targeting
-  // this variable is aborted for the current round.
+  // inexact objective or row-term merge, or a repaired bound conflict), every
+  // planned substitution targeting this variable is aborted for the current
+  // round. `repaired_conflict` marks that a bound conflict on this component
+  // was already handled in this round so its spanning tree is stale.
   bool is_representative_changed = false;
   bool skip_representative = false;
-  // Intersected bounds, distance-to-integer, and merged objective coefficient
-  // to commit onto this representative if `!skip_representative`.
-  double new_lb = 0.0;
-  double new_ub = 0.0;
+  bool repaired_conflict = false;
+  // Unrounded intersected bounds (in the representative's sign frame, with
+  // individual integer variables already rounded to their effective integer
+  // domains) and the source variable that established each bound.
+  double raw_lb = 0.0;
+  double raw_ub = 0.0;
+  int lb_source = -1;
+  int ub_source = -1;
   double new_max_distance_to_integer = 0.0;
   double accumulated_objective = 0.0;
 
@@ -1348,17 +1493,19 @@ void VariableSubstitutionPostsolve::Postsolve(
 }
 
 MipPresolveStatus SubstituteExactEquivalentVariables(
-    sat::MPModelProtoWrapper* absl_nonnull model,
+    sat::MipModelProtoWrapper* absl_nonnull model,
     VariableSubstitutionPostsolve* absl_nonnull postsolve, SolverLogger* logger,
-    double inexact_tolerance, bool allow_dual_reductions) {
+    const bool locally_consume_tolerance_to_avoid_infeasibility,
+    const bool allow_dual_reductions) {
   *postsolve = VariableSubstitutionPostsolve();
 
   const int num_vars = model->num_variables();
   const int num_rows = model->num_constraints();
-  if (num_vars < 2 || num_rows == 0) return MipPresolveStatus::kReduced;
+  if (num_vars < 2 || num_rows == 0) return MipPresolveStatus::kUnchanged;
 
   std::vector<VariableInfo> var_info(num_vars);
   std::vector<SubstitutionCandidate> substitution_candidates;
+  std::vector<SubstitutionCandidate> tree_edges;
   std::vector<int> component_representative;
   int current_stamp = 0;
   std::vector<int> out_vars;
@@ -1367,6 +1514,7 @@ MipPresolveStatus SubstituteExactEquivalentVariables(
   std::vector<VariableSubstitutionPostsolve::Substitution> substitutions;
   int64_t num_equality_substitutions = 0;
   int64_t num_single_lock_substitutions = 0;
+  int64_t num_feasibility_repairs = 0;
 
   const auto is_better_representative = [&](int var_a, int var_b) -> bool {
     if (var_info[var_a].is_enforcement != var_info[var_b].is_enforcement) {
@@ -1385,6 +1533,7 @@ MipPresolveStatus SubstituteExactEquivalentVariables(
       info.is_enforcement = false;
     }
     substitution_candidates.clear();
+    tree_edges.clear();
 
     // Signed equivalence graph over nodes `2 * v` (+v) and `2 * v + 1` (-v),
     // allocated lazily only when a `+/-X == +/-Y` row is found.
@@ -1427,6 +1576,9 @@ MipPresolveStatus SubstituteExactEquivalentVariables(
             (two_terms->c0 == two_terms->c1) ? (literal1 ^ 1) : literal1;
         components.AddEdge(literal0, target1);
         components.AddEdge(literal0 ^ 1, target1 ^ 1);
+        if (locally_consume_tolerance_to_avoid_infeasibility) {
+          tree_edges.push_back({.row = r, .terms = *two_terms});
+        }
       } else if (allow_dual_reductions && ((lb == 0.0 && !std::isfinite(ub)) ||
                                            (ub == 0.0 && !std::isfinite(lb)))) {
         substitution_candidates.push_back({.row = r, .terms = *two_terms});
@@ -1440,13 +1592,31 @@ MipPresolveStatus SubstituteExactEquivalentVariables(
       info.target_var = -1;
       info.is_representative_changed = false;
       info.skip_representative = false;
+      info.repaired_conflict = false;
       const sat::MipVariableProto& var_proto = model->variables(var);
-      info.new_lb = var_proto.lower_bound();
-      info.new_ub = var_proto.upper_bound();
+      info.raw_lb = var_proto.lower_bound();
+      info.raw_ub = var_proto.upper_bound();
+      if (var_proto.is_integer()) {
+        info.raw_lb = std::ceil(info.raw_lb) + 0.0;
+        info.raw_ub = std::floor(info.raw_ub) + 0.0;
+      }
+      info.lb_source = var;
+      info.ub_source = var;
       info.new_max_distance_to_integer =
           var_proto.maximum_distance_to_integer();
       info.accumulated_objective = var_proto.objective_coefficient();
     }
+
+    int64_t round_repairs = 0;
+    // Lazily built once per round only if a bound conflict needs tolerance
+    // repair along the spanning forest.
+    std::optional<EqualityForestRepairer> forest_repairer;
+    const auto get_forest_repairer = [&]() -> EqualityForestRepairer& {
+      if (!forest_repairer.has_value()) {
+        forest_repairer.emplace(num_vars, tree_edges);
+      }
+      return *forest_repairer;
+    };
 
     // 1) Collect substitutions from `+/-X == +/-Y` equivalence classes.
     if (has_equality_graph) {
@@ -1467,9 +1637,16 @@ MipPresolveStatus SubstituteExactEquivalentVariables(
         const int neg_root = components.FindRoot(2 * var + 1);
         const int rep = component_representative[std::min(pos_root, neg_root)];
         if (rep == var || var_info[var].is_enforcement) continue;
+        VariableInfo& rep_info = var_info[rep];
+        if (rep_info.repaired_conflict) continue;
         const sat::MipVariableProto& var_proto = model->variables(var);
         const sat::MipVariableProto& rep_proto = model->variables(rep);
         if (var_proto.is_integer() && !rep_proto.is_integer()) continue;
+
+        if (!AreBoundsValid(rep_info.raw_lb, rep_info.raw_ub) ||
+            !AreBoundsValid(var_info[var].raw_lb, var_info[var].raw_ub)) {
+          return MipPresolveStatus::kInfeasible;
+        }
 
         const double sign =
             ((pos_root < neg_root) ==
@@ -1478,45 +1655,96 @@ MipPresolveStatus SubstituteExactEquivalentVariables(
                 : -1.0;
         var_info[var].target_var = rep;
         var_info[var].target_sign = sign;
-        VariableInfo& rep_info = var_info[rep];
         rep_info.is_representative_changed = true;
 
-        const double mapped_lb = sign > 0.0 ? var_proto.lower_bound()
-                                            : -var_proto.upper_bound() + 0.0;
-        const double mapped_ub = sign > 0.0 ? var_proto.upper_bound()
-                                            : -var_proto.lower_bound() + 0.0;
-        double candidate_lb = std::max(rep_info.new_lb, mapped_lb);
-        double candidate_ub = std::min(rep_info.new_ub, mapped_ub);
-        if (rep_proto.is_integer()) {
-          if (std::isfinite(candidate_lb) &&
-              std::ceil(candidate_lb) != candidate_lb) {
-            if (inexact_tolerance > 0.0 &&
-                candidate_lb - std::floor(candidate_lb) <= inexact_tolerance) {
-              rep_info.skip_representative = true;
-              continue;
-            }
-            candidate_lb = std::ceil(candidate_lb) + 0.0;
-          }
-          if (std::isfinite(candidate_ub) &&
-              std::floor(candidate_ub) != candidate_ub) {
-            if (inexact_tolerance > 0.0 &&
-                std::ceil(candidate_ub) - candidate_ub <= inexact_tolerance) {
-              rep_info.skip_representative = true;
-              continue;
-            }
-            candidate_ub = std::floor(candidate_ub) + 0.0;
-          }
+        const double mapped_lb =
+            sign > 0.0 ? var_info[var].raw_lb : -var_info[var].raw_ub + 0.0;
+        const double mapped_ub =
+            sign > 0.0 ? var_info[var].raw_ub : -var_info[var].raw_lb + 0.0;
+        double candidate_lb = rep_info.raw_lb;
+        int candidate_lb_source = rep_info.lb_source;
+        if (mapped_lb > candidate_lb) {
+          candidate_lb = mapped_lb;
+          candidate_lb_source = var;
         }
+        double candidate_ub = rep_info.raw_ub;
+        int candidate_ub_source = rep_info.ub_source;
+        if (mapped_ub < candidate_ub) {
+          candidate_ub = mapped_ub;
+          candidate_ub_source = var;
+        }
+
         if (!AreBoundsValid(candidate_lb, candidate_ub)) {
-          if (!AreBoundsValid(ExactSumLb(candidate_lb, -inexact_tolerance),
-                              ExactSumUb(candidate_ub, inexact_tolerance))) {
+          if (!locally_consume_tolerance_to_avoid_infeasibility) {
             return MipPresolveStatus::kInfeasible;
           }
+          TightSum gap;
+          gap.Add(candidate_lb).Add(-candidate_ub);
+          if (!get_forest_repairer().TryRepairPath(model, &components, rep,
+                                                   /*v_hi=*/candidate_ub_source,
+                                                   /*v_lo=*/candidate_lb_source,
+                                                   gap)) {
+            return MipPresolveStatus::kInfeasible;
+          }
+          ++round_repairs;
+          ++num_feasibility_repairs;
+          rep_info.repaired_conflict = true;
           rep_info.skip_representative = true;
           continue;
         }
-        rep_info.new_lb = candidate_lb;
-        rep_info.new_ub = candidate_ub;
+
+        if (rep_proto.is_integer()) {
+          const double snapped_lb = std::ceil(candidate_lb) + 0.0;
+          const double snapped_ub = std::floor(candidate_ub) + 0.0;
+          if (snapped_lb > snapped_ub) {
+            if (!locally_consume_tolerance_to_avoid_infeasibility) {
+              return MipPresolveStatus::kInfeasible;
+            }
+            // No integer lies in `[candidate_lb, candidate_ub]`, so both bounds
+            // are strictly fractional and come from non-representative
+            // continuous variables, with `snapped_ub = floor(candidate_lb)` and
+            // `snapped_lb = ceil(candidate_ub)` bracketing them inside `rep`'s
+            // integer domain. Try the closer integer first.
+            DCHECK_NE(candidate_lb_source, rep);
+            DCHECK_NE(candidate_ub_source, rep);
+            DCHECK_EQ(snapped_ub, std::floor(candidate_lb));
+            DCHECK_EQ(snapped_lb, std::ceil(candidate_ub));
+            DCHECK_GE(snapped_ub, std::ceil(rep_proto.lower_bound()));
+            DCHECK_LE(snapped_lb, std::floor(rep_proto.upper_bound()));
+
+            TightSum gap_lo;
+            gap_lo.Add(candidate_lb).Add(-snapped_ub);
+            TightSum gap_hi;
+            gap_hi.Add(snapped_lb).Add(-candidate_ub);
+            TightSum diff = gap_lo;
+            diff.AddProd(gap_hi, /*negate=*/true);
+
+            EqualityForestRepairer& repairer = get_forest_repairer();
+            const auto try_lo = [&]() {
+              return repairer.TryRepairPath(
+                  model, &components, rep,
+                  /*v_hi=*/rep, /*v_lo=*/candidate_lb_source, gap_lo);
+            };
+            const auto try_hi = [&]() {
+              return repairer.TryRepairPath(model, &components, rep,
+                                            /*v_hi=*/candidate_ub_source,
+                                            /*v_lo=*/rep, gap_hi);
+            };
+            const bool repaired =
+                (diff <= 0.0) ? (try_lo() || try_hi()) : (try_hi() || try_lo());
+            if (!repaired) return MipPresolveStatus::kInfeasible;
+            ++round_repairs;
+            ++num_feasibility_repairs;
+            rep_info.repaired_conflict = true;
+            rep_info.skip_representative = true;
+            continue;
+          }
+        }
+
+        rep_info.raw_lb = candidate_lb;
+        rep_info.lb_source = candidate_lb_source;
+        rep_info.raw_ub = candidate_ub;
+        rep_info.ub_source = candidate_ub_source;
         if (!rep_proto.is_integer()) {
           rep_info.new_max_distance_to_integer =
               std::min(rep_info.new_max_distance_to_integer,
@@ -1569,17 +1797,13 @@ MipPresolveStatus SubstituteExactEquivalentVariables(
           continue;
         }
         const double scale = (var_coeff == target_coeff) ? -1.0 : 1.0;
-        const sat::MipVariableProto& target_proto = model->variables(target);
-        if (!AreBoundsValid(target_proto.lower_bound(),
-                            target_proto.upper_bound())) {
+        if (!AreBoundsValid(target_info.raw_lb, target_info.raw_ub)) {
           continue;
         }
         const double min_scaled_target =
-            scale > 0.0 ? target_proto.lower_bound()
-                        : -target_proto.upper_bound() + 0.0;
+            scale > 0.0 ? target_info.raw_lb : -target_info.raw_ub + 0.0;
         const double max_scaled_target =
-            scale > 0.0 ? target_proto.upper_bound()
-                        : -target_proto.lower_bound() + 0.0;
+            scale > 0.0 ? target_info.raw_ub : -target_info.raw_lb + 0.0;
         if (var_proto.lower_bound() > min_scaled_target ||
             max_scaled_target > var_proto.upper_bound()) {
           continue;
@@ -1657,7 +1881,8 @@ MipPresolveStatus SubstituteExactEquivalentVariables(
       }
       ++round_substitutions;
     }
-    if (round_substitutions == 0) break;
+    if (round_substitutions == 0 && round_repairs == 0) break;
+    if (round_substitutions == 0) continue;
 
     for (int rep = 0; rep < num_vars; ++rep) {
       const VariableInfo& rep_info = var_info[rep];
@@ -1665,8 +1890,15 @@ MipPresolveStatus SubstituteExactEquivalentVariables(
         continue;
       }
       sat::MipVariableProto* mutable_rep = model->mutable_variables(rep);
-      mutable_rep->set_lower_bound(rep_info.new_lb);
-      mutable_rep->set_upper_bound(rep_info.new_ub);
+      const double commit_lb = mutable_rep->is_integer()
+                                   ? std::ceil(rep_info.raw_lb) + 0.0
+                                   : rep_info.raw_lb;
+      const double commit_ub = mutable_rep->is_integer()
+                                   ? std::floor(rep_info.raw_ub) + 0.0
+                                   : rep_info.raw_ub;
+      DCHECK(AreBoundsValid(commit_lb, commit_ub));
+      mutable_rep->set_lower_bound(commit_lb);
+      mutable_rep->set_upper_bound(commit_ub);
       if (!mutable_rep->is_integer()) {
         mutable_rep->set_maximum_distance_to_integer(
             rep_info.new_max_distance_to_integer);
@@ -1735,9 +1967,7 @@ MipPresolveStatus SubstituteExactEquivalentVariables(
     }
   }
 
-  if (substitutions.empty()) return MipPresolveStatus::kReduced;
-
-  if (model->has_solution_hint()) {
+  if (!substitutions.empty() && model->has_solution_hint()) {
     sat::MipPartialVariableAssignment* hint = model->mutable_solution_hint();
     const int hint_size = std::min(hint->vars_size(), hint->values_size());
     std::vector<int> hint_idx(num_vars, -1);
@@ -1768,15 +1998,23 @@ MipPresolveStatus SubstituteExactEquivalentVariables(
     }
   }
 
-  if (logger != nullptr) {
+  const bool reduced = !substitutions.empty() || num_feasibility_repairs > 0;
+  if (logger != nullptr && reduced) {
     SOLVER_LOG(logger, "[ExactEquivalences] Substituted ",
                FormatCounter(substitutions.size()), " variables (",
                FormatCounter(num_equality_substitutions), " from +/-X = +/-Y, ",
                FormatCounter(num_single_lock_substitutions),
-               " from single-lock continuous).");
+               " from single-lock continuous)",
+               num_feasibility_repairs > 0
+                   ? absl::StrCat(" (", FormatCounter(num_feasibility_repairs),
+                                  " feasibility repairs)")
+                   : "",
+               ".");
   }
-  *postsolve = VariableSubstitutionPostsolve(std::move(substitutions));
-  return MipPresolveStatus::kReduced;
+  if (!substitutions.empty()) {
+    *postsolve = VariableSubstitutionPostsolve(std::move(substitutions));
+  }
+  return reduced ? MipPresolveStatus::kReduced : MipPresolveStatus::kUnchanged;
 }
 
 // --------------------------------------------------------
@@ -1794,7 +2032,7 @@ double BaseValue(double lb, double ub) {
 // Computes the exact minimum and maximum activity of constraint `row` over the
 // current variable bounds, skipping zero coefficients.
 std::pair<TightSum, TightSum> ComputeExactActivityBounds(
-    const sat::MPModelProtoWrapper& model, const int row) {
+    const sat::MipModelProtoWrapper& model, const int row) {
   const sat::EnforcedLinearConstraintProto& constraint = model.constraints(row);
   const int num_terms = constraint.vars().size();
   TightSum min_activity;
@@ -1813,7 +2051,7 @@ std::pair<TightSum, TightSum> ComputeExactActivityBounds(
 
 // Returns, for every variable, whether it appears in some remaining constraint
 // with a non-zero coefficient or as an enforcement literal.
-std::vector<bool> FindUsedVariables(const sat::MPModelProtoWrapper& model) {
+std::vector<bool> FindUsedVariables(const sat::MipModelProtoWrapper& model) {
   std::vector<bool> used(model.num_variables(), false);
   const int num_constraints = model.num_constraints();
   for (int row = 0; row < num_constraints; ++row) {
@@ -1834,11 +2072,11 @@ std::vector<bool> FindUsedVariables(const sat::MPModelProtoWrapper& model) {
 
 // Fixes every variable appearing in no remaining constraint by dual reasoning
 // on its inner minimization objective coefficient.
-MipPresolveStatus FixEmptyColumns(sat::MPModelProtoWrapper* model,
-                                  const double inexact_tolerance,
+MipPresolveStatus FixEmptyColumns(sat::MipModelProtoWrapper* model,
                                   int64_t* num_fixed_empty_cols) {
   const std::vector<bool> used = FindUsedVariables(*model);
   const int num_variables = model->num_variables();
+  MipPresolveStatus status = MipPresolveStatus::kUnchanged;
   for (int j = 0; j < num_variables; ++j) {
     if (used[j]) continue;
     sat::MipVariableProto* var = model->mutable_variables(j);
@@ -1850,13 +2088,7 @@ MipPresolveStatus FixEmptyColumns(sat::MPModelProtoWrapper* model,
     if (var->is_integer()) {
       lb = std::ceil(old_lb);
       ub = std::floor(old_ub);
-      if (lb > ub) {
-        if (inexact_tolerance > 0.0) {
-          lb = std::ceil(ExactSumLb(old_lb, -inexact_tolerance));
-          ub = std::floor(ExactSumUb(old_ub, inexact_tolerance));
-        }
-        if (lb > ub) return MipPresolveStatus::kInfeasible;
-      }
+      if (lb > ub) return MipPresolveStatus::kInfeasible;
     }
     double value;
     if (cost > 0.0) {
@@ -1873,34 +2105,25 @@ MipPresolveStatus FixEmptyColumns(sat::MPModelProtoWrapper* model,
     var->set_lower_bound(value);
     var->set_upper_bound(value);
     var->clear_maximum_distance_to_integer();
-    if (old_lb != value || old_ub != value) ++(*num_fixed_empty_cols);
+    if (old_lb != value || old_ub != value) {
+      ++(*num_fixed_empty_cols);
+      status = MipPresolveStatus::kReduced;
+    }
   }
-  return MipPresolveStatus::kReduced;
+  return status;
 }
 
 }  // namespace
 
-MipPresolveStatus PresolveTrivialConstraints(sat::MPModelProtoWrapper* model,
+MipPresolveStatus PresolveTrivialConstraints(sat::MipModelProtoWrapper* model,
                                              SolverLogger* logger,
-                                             const double inexact_tolerance,
                                              const bool allow_dual_reductions) {
-  DCHECK_GE(inexact_tolerance, 0.0);
-  bool has_soft_crossing_var = false;
   for (int j = 0; j < model->num_variables(); ++j) {
     const sat::MipVariableProto& var = model->variables(j);
     if (var.lower_bound() > var.upper_bound()) {
-      if (inexact_tolerance == 0.0 ||
-          ExactSumLb(var.lower_bound(), -inexact_tolerance) >
-              ExactSumUb(var.upper_bound(), inexact_tolerance)) {
-        return MipPresolveStatus::kInfeasible;
-      }
-      has_soft_crossing_var = true;
+      return MipPresolveStatus::kInfeasible;
     }
   }
-  // If a variable has crossing bounds within `inexact_tolerance`, skip the pass
-  // so activity bounds below remain well-ordered
-  // (`min_activity <= max_activity`).
-  if (has_soft_crossing_var) return MipPresolveStatus::kReduced;
 
   int64_t num_relaxed_sides = 0;
   int64_t num_removed_rows = 0;
@@ -1955,31 +2178,24 @@ MipPresolveStatus PresolveTrivialConstraints(sat::MPModelProtoWrapper* model,
     ct->mutable_enforcement_values()->Truncate(new_num_enforcements);
 
     auto [min_activity, max_activity] = ComputeExactActivityBounds(*model, row);
+    const double ct_tolerance = ct->tolerance();
     if (ct->enforcement_vars().empty()) {
-      const double relaxed_lb = lb - inexact_tolerance;
-      const double relaxed_ub = ub + inexact_tolerance;
-      if (relaxed_lb > relaxed_ub) return MipPresolveStatus::kInfeasible;
-      if (max_activity < relaxed_lb || min_activity > relaxed_ub) {
-        if (inexact_tolerance == 0.0) return MipPresolveStatus::kInfeasible;
-        // Also relax each variable bound outward by `inexact_tolerance`,
-        // matching `ExactBoundPropagate()`.
-        TightSum var_tol_slack;
-        for (const double coeff : ct->coeffs()) {
-          if (coeff != 0.0) {
-            var_tol_slack.AddProd(std::abs(coeff), inexact_tolerance);
-          }
-        }
-        TightSum widened_max = max_activity;
-        widened_max.Add(var_tol_slack);
-        TightSum widened_min = min_activity;
-        widened_min.AddProd(var_tol_slack, /*negate=*/true);
-        if (widened_max < relaxed_lb || widened_min > relaxed_ub) {
+      if (std::isfinite(lb) && std::isfinite(ub)) {
+        if (TightSum().Add(lb).Add(-ub).AddProd(-2.0, ct_tolerance) > 0.0) {
           return MipPresolveStatus::kInfeasible;
         }
+      } else if (lb == kInfinity || ub == -kInfinity) {
+        return MipPresolveStatus::kInfeasible;
+      }
+      TightSum outer_max = max_activity;
+      outer_max.Add(ct_tolerance);
+      TightSum outer_min = min_activity;
+      outer_min.Add(-ct_tolerance);
+      if (outer_max < lb || outer_min > ub) {
+        return MipPresolveStatus::kInfeasible;
       }
     }
 
-    const double ct_tolerance = ct->tolerance();
     min_activity.Add(ct_tolerance);
     max_activity.Add(-ct_tolerance);
     const bool lb_redundant = min_activity >= lb;
@@ -2000,25 +2216,27 @@ MipPresolveStatus PresolveTrivialConstraints(sat::MPModelProtoWrapper* model,
   int64_t num_fixed_empty_cols = 0;
   if (allow_dual_reductions) {
     const MipPresolveStatus col_status =
-        FixEmptyColumns(model, inexact_tolerance, &num_fixed_empty_cols);
-    if (col_status != MipPresolveStatus::kReduced) return col_status;
+        FixEmptyColumns(model, &num_fixed_empty_cols);
+    if (StatusIsClosed(col_status)) return col_status;
   }
 
-  if (logger != nullptr &&
-      (num_removed_rows > 0 || num_relaxed_sides > 0 ||
-       num_removed_enforcements > 0 || num_fixed_empty_cols > 0)) {
-    SOLVER_LOG(logger, "[PresolveTrivialConstraint] Removed ",
-               FormatCounter(num_removed_rows), " rows, relaxed ",
-               FormatCounter(num_relaxed_sides), " bounds",
-               num_removed_enforcements > 0
-                   ? absl::StrCat(", removed ",
-                                  FormatCounter(num_removed_enforcements),
-                                  " enforcements")
-                   : "",
-               " and fixed ", FormatCounter(num_fixed_empty_cols),
-               " empty columns.");
+  if (num_removed_rows > 0 || num_relaxed_sides > 0 ||
+      num_removed_enforcements > 0 || num_fixed_empty_cols > 0) {
+    if (logger != nullptr) {
+      SOLVER_LOG(logger, "[PresolveTrivialConstraint] Removed ",
+                 FormatCounter(num_removed_rows), " rows, relaxed ",
+                 FormatCounter(num_relaxed_sides), " bounds",
+                 num_removed_enforcements > 0
+                     ? absl::StrCat(", removed ",
+                                    FormatCounter(num_removed_enforcements),
+                                    " enforcements")
+                     : "",
+                 " and fixed ", FormatCounter(num_fixed_empty_cols),
+                 " empty columns.");
+    }
+    return MipPresolveStatus::kReduced;
   }
-  return MipPresolveStatus::kReduced;
+  return MipPresolveStatus::kUnchanged;
 }
 
 // --------------------------------------------------------
@@ -2086,8 +2304,8 @@ bool TryFoldFixedConstraintBounds(const TightSum& shift,
 
 }  // namespace
 
-void PresolveFixedVariables(sat::MPModelProtoWrapper* model,
-                            SolverLogger* logger) {
+MipPresolveStatus PresolveFixedVariables(sat::MipModelProtoWrapper* model,
+                                         SolverLogger* logger) {
   const int num_variables = model->num_variables();
   std::vector<bool> is_fixed(num_variables, false);
   bool has_fixed = false;
@@ -2100,7 +2318,7 @@ void PresolveFixedVariables(sat::MPModelProtoWrapper* model,
     is_fixed[j] = true;
     has_fixed = true;
   }
-  if (!has_fixed) return;
+  if (!has_fixed) return MipPresolveStatus::kUnchanged;
 
   // Rewrite constraints in-place: remove constraints with falsified fixed
   // enforcement literals, drop satisfied fixed enforcement literals, and fold
@@ -2109,6 +2327,7 @@ void PresolveFixedVariables(sat::MPModelProtoWrapper* model,
   const int num_constraints = model->num_constraints();
   std::vector<int> rows_to_remove;
   int64_t num_folded_terms = 0;
+  int64_t num_removed_enforcements = 0;
   TightSum shift;
   for (int row = 0; row < num_constraints; ++row) {
     sat::EnforcedLinearConstraintProto* ct = model->mutable_constraints(row);
@@ -2140,6 +2359,7 @@ void PresolveFixedVariables(sat::MPModelProtoWrapper* model,
       }
     }
     if (new_num_ev < num_ev) {
+      num_removed_enforcements += num_ev - new_num_ev;
       ct->mutable_enforcement_vars()->Truncate(new_num_ev);
       ct->mutable_enforcement_values()->Truncate(new_num_ev);
     }
@@ -2201,13 +2421,17 @@ void PresolveFixedVariables(sat::MPModelProtoWrapper* model,
 
   if (logger != nullptr && (num_folded_terms > 0 || num_folded_obj_terms > 0 ||
                             !rows_to_remove.empty())) {
-    SOLVER_LOG(logger, "[FixedVariablesPresolve] Folded ",
+    SOLVER_LOG(logger, "[FixedVariablesPresolve] Removed ",
                FormatCounter(num_folded_terms), " constraint terms and ",
                FormatCounter(num_folded_obj_terms),
                " objective terms; removed ",
                FormatCounter(rows_to_remove.size()),
                " inactive enforced constraints.");
   }
+  return (num_folded_terms > 0 || num_folded_obj_terms > 0 ||
+          !rows_to_remove.empty() || num_removed_enforcements > 0)
+             ? MipPresolveStatus::kReduced
+             : MipPresolveStatus::kUnchanged;
 }
 
 // --------------------------------------------------------
@@ -2262,7 +2486,7 @@ struct ColumnKey {
 
 void UpdateSolutionHintForMergedColumns(
     absl::Span<const std::vector<DuplicateColumnsPostsolve::MergedVar>> classes,
-    sat::MPModelProtoWrapper* model) {
+    sat::MipModelProtoWrapper* model) {
   if (!model->has_solution_hint()) return;
   const int num_variables = model->num_variables();
   sat::MipPartialVariableAssignment* hint = model->mutable_solution_hint();
@@ -2385,7 +2609,7 @@ void DuplicateColumnsPostsolve::Postsolve(absl::Span<double> solution) const {
 }
 
 DuplicateColumnsPostsolve MergeExactDuplicateColumns(
-    const sat::SatParameters& params, sat::MPModelProtoWrapper* model,
+    const sat::SatParameters& params, sat::MipModelProtoWrapper* model,
     SolverLogger* logger) {
   if (params.keep_all_feasible_solutions_in_presolve()) {
     return {};
@@ -2572,77 +2796,93 @@ void MipPostsolveChain::Postsolve(absl::Span<double> values) const {
 // --------------------------------------------------------
 
 MipPresolveStatus ExactPresolve(const sat::SatParameters& params,
-                                sat::MPModelProtoWrapper* const
+                                sat::MipModelProtoWrapper* const
                                 absl_nonnull mp_model_wrapper,
                                 MipPostsolveChain* const absl_nonnull postsolve,
                                 const double max_objective_error,
                                 SolverLogger* const logger) {
   const bool allow_dual_reductions =
       !params.keep_all_feasible_solutions_in_presolve();
-  if (const MipPresolveStatus status = PresolveTrivialConstraints(
-          mp_model_wrapper, logger, params.mip_tight_precision(),
-          allow_dual_reductions);
-      status != MipPresolveStatus::kReduced) {
-    return status;
+  MipPresolveStatus status = PresolveFixedVariables(mp_model_wrapper, logger);
+  if (StatusIsClosed(status)) return status;
+
+  // Remove near-zero constraint terms within each row's `tolerance()` budget
+  // after folding fixed variables and before trivial constraints, singletons,
+  // bound propagation, and duplicate-column merging. This only shifts bounds
+  // outward within `ct.tolerance()`, so it preserves `F_in` and `F_out` and is
+  // valid even when keeping all feasible solutions.
+  if (sat::RemoveNearZeroConstraintTerms(mp_model_wrapper, logger)) {
+    status = ChainStatus(status, MipPresolveStatus::kReduced);
   }
+
+  status =
+      ChainStatus(status, PresolveTrivialConstraints(mp_model_wrapper, logger,
+                                                     allow_dual_reductions));
+  if (StatusIsClosed(status)) return status;
   // Run singleton presolve before bound propagation so originally-free or
   // unbounded singleton columns can eliminate their defining rows before
   // `ExactBoundPropagate()` tightens them to finite bounds.
   if (allow_dual_reductions) {
     SingletonColumnsPostsolve singleton_postsolve;
-    if (const MipPresolveStatus status = PresolveSingletons(
-            mp_model_wrapper, logger, &singleton_postsolve, max_objective_error,
-            /*locally_consume_tolerance_to_avoid_infeasibility=*/
-            params.mip_tight_precision() > 0.0,
-            params.mip_allow_rational_postsolve());
-        status != MipPresolveStatus::kReduced) {
-      return status;
-    }
+    status = ChainStatus(
+        status,
+        PresolveSingletons(mp_model_wrapper, logger, &singleton_postsolve,
+                           max_objective_error,
+                           /*locally_consume_tolerance_to_avoid_infeasibility=*/
+                           params.mip_tight_precision() > 0.0,
+                           params.mip_allow_rational_postsolve()));
+    if (StatusIsClosed(status)) return status;
     postsolve->Add(std::move(singleton_postsolve));
   }
-  if (const MipPresolveStatus status =
-          ExactBoundPropagate(params, mp_model_wrapper, logger);
-      status != MipPresolveStatus::kReduced) {
-    return status;
-  }
-  if (const MipPresolveStatus status = PresolveTrivialConstraints(
-          mp_model_wrapper, logger, params.mip_tight_precision(),
-          allow_dual_reductions);
-      status != MipPresolveStatus::kReduced) {
-    return status;
-  }
-  if (!MergeExactDuplicateRows(
-          mp_model_wrapper, logger,
-          /*locally_consume_tolerance_to_avoid_infeasibility=*/
-          params.mip_tight_precision() > 0.0)) {
-    return MipPresolveStatus::kInfeasible;
-  }
+  status = ChainStatus(status,
+                       ExactBoundPropagate(params, mp_model_wrapper, logger));
+  if (StatusIsClosed(status)) return status;
+  status =
+      ChainStatus(status, PresolveFixedVariables(mp_model_wrapper, logger));
+  if (StatusIsClosed(status)) return status;
+  status =
+      ChainStatus(status, PresolveTrivialConstraints(mp_model_wrapper, logger,
+                                                     allow_dual_reductions));
+  if (StatusIsClosed(status)) return status;
+  status = ChainStatus(status,
+                       MergeExactDuplicateRows(
+                           mp_model_wrapper, logger,
+                           /*locally_consume_tolerance_to_avoid_infeasibility=*/
+                           params.mip_tight_precision() > 0.0));
+  if (StatusIsClosed(status)) return status;
   if (allow_dual_reductions) {
     SingletonColumnsPostsolve singleton_postsolve;
-    if (const MipPresolveStatus status = PresolveSingletons(
-            mp_model_wrapper, logger, &singleton_postsolve, max_objective_error,
-            /*locally_consume_tolerance_to_avoid_infeasibility=*/
-            params.mip_tight_precision() > 0.0,
-            params.mip_allow_rational_postsolve());
-        status != MipPresolveStatus::kReduced) {
-      return status;
-    }
+    status = ChainStatus(
+        status,
+        PresolveSingletons(mp_model_wrapper, logger, &singleton_postsolve,
+                           max_objective_error,
+                           /*locally_consume_tolerance_to_avoid_infeasibility=*/
+                           params.mip_tight_precision() > 0.0,
+                           params.mip_allow_rational_postsolve()));
+    if (StatusIsClosed(status)) return status;
     postsolve->Add(std::move(singleton_postsolve));
     VariableSubstitutionPostsolve substitution_postsolve;
-    if (const MipPresolveStatus status = SubstituteExactEquivalentVariables(
-            mp_model_wrapper, &substitution_postsolve, logger,
-            params.mip_tight_precision(),
-            /*allow_dual_reductions=*/
-            !params.enumerate_all_solutions() &&
-                params.mip_presolve_restrict_bounds());
-        status != MipPresolveStatus::kReduced) {
-      return status;
-    }
+    status = ChainStatus(
+        status, SubstituteExactEquivalentVariables(
+                    mp_model_wrapper, &substitution_postsolve, logger,
+                    /*locally_consume_tolerance_to_avoid_infeasibility=*/
+                    params.mip_tight_precision() > 0.0,
+                    /*allow_dual_reductions=*/
+                    !params.enumerate_all_solutions() &&
+                        params.mip_presolve_restrict_bounds()));
+    if (StatusIsClosed(status)) return status;
     postsolve->Add(std::move(substitution_postsolve));
-    postsolve->Add(
-        MergeExactDuplicateColumns(params, mp_model_wrapper, logger));
+    status =
+        ChainStatus(status, PresolveFixedVariables(mp_model_wrapper, logger));
+    if (StatusIsClosed(status)) return status;
+    DuplicateColumnsPostsolve duplicate_columns_postsolve =
+        MergeExactDuplicateColumns(params, mp_model_wrapper, logger);
+    if (!duplicate_columns_postsolve.empty()) {
+      status = ChainStatus(status, MipPresolveStatus::kReduced);
+      postsolve->Add(std::move(duplicate_columns_postsolve));
+    }
   }
-  return MipPresolveStatus::kReduced;
+  return status;
 }
 
 }  // namespace operations_research

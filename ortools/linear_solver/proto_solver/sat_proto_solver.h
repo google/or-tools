@@ -21,8 +21,8 @@
 
 #include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/sat/cp_model.pb.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/model.h"
-#include "ortools/sat/mp_model_wrapper.h"
 #include "ortools/util/lazy_mutable_copy.h"
 #include "ortools/util/logging.h"
 
@@ -73,7 +73,7 @@ std::string SatSolverVersion();
 // CP-SAT) and wraps it. Returns std::nullopt and fills `response` if the model
 // is invalid, or if its status could be decided without solving it (e.g. an
 // empty model). Note that the model is moved out of `request` when possible.
-std::optional<sat::MPModelProtoWrapper> WrapMPModelOrPopulateResponse(
+std::optional<sat::MipModelProtoWrapper> WrapMPModelOrPopulateResponse(
     LazyMutableCopy<MPModelRequest> request, SolverLogger* logger,
     MPSolutionResponse* response);
 
@@ -81,7 +81,7 @@ std::optional<sat::MPModelProtoWrapper> WrapMPModelOrPopulateResponse(
 // WrapMPModelOrPopulateResponse()), can configure a sat::Model object before
 // the solve, and returns the CpSolverResponse proto to extract statistics.
 MPSolutionResponse SatSolveProtoInternal(
-    sat::MPModelProtoWrapper model, sat::Model* sat_model,
+    sat::MipModelProtoWrapper model, sat::Model* sat_model,
     sat::CpSolverResponse* cp_response,
     std::function<void(const MPSolution&)> solution_callback = nullptr);
 

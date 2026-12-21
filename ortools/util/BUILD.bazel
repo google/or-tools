@@ -1034,7 +1034,7 @@ or_cc_library(
         "//ortools/base:status_builder",
         "//ortools/linear_solver:linear_solver_cc_proto",
         "//ortools/sat:mip_model_cc_proto",
-        "//ortools/sat:mp_model_wrapper",
+        "//ortools/sat:mip_model_wrapper",
         "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",
@@ -1058,7 +1058,7 @@ or_cc_test(
         "//ortools/base:parse_text_proto",
         "//ortools/linear_solver:linear_solver_cc_proto",
         "//ortools/sat:mip_model_cc_proto",
-        "//ortools/sat:mp_model_wrapper",
+        "//ortools/sat:mip_model_wrapper",
         "@abseil-cpp//absl/status",
     ],
 )

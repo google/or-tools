@@ -12,7 +12,7 @@
 // limitations under the License.
 
 // Protocol buffers describing a Mixed-Integer Programming (MIP) model for
-// presolve, as seen by operations_research::sat::MPModelProtoWrapper.
+// presolve, as seen by operations_research::sat::MipModelProtoWrapper.
 
 syntax = "proto2";
 
@@ -104,6 +104,21 @@ message EnforcedLinearConstraintProto {
 // Input (and intermediate) MIP model for presolve, representing the problem as
 // a minimization over `MipVariableProto` variables subject to uniform
 // `EnforcedLinearConstraintProto` constraints.
+//
+// Inner/outer `(F_in, F_out)` feasibility and presolve contract:
+// - Variable bounds and integrality are exact (`variable_tolerance == 0`); only
+//   constraints carry a per-constraint `tolerance` budget.
+// - `F_in` is the set of points satisfying all variable bounds, integrality,
+//   and active constraints with zero tolerance; `F_out` (`F_in <= F_out`)
+//   relaxes each active constraint by its `tolerance`.
+// - Every valid presolve transformation must preserve `F_in` (every point in
+//   `F_in` maps to an inner-feasible point with no worse objective, or at least
+//   one optimal point is preserved when dual reductions are allowed) and must
+//   never grow `F_out` (every outer-feasible presolved point postsolves to a
+//   point in the original `F_out`).
+// - Consequently, cutting points in `F_out \ F_in`, shrinking `F_out` toward
+//   `F_in`, or returning `INFEASIBLE` whenever `F_in` is empty (even if `F_out`
+//   is non-empty) is always sound.
 //
 // Next ID: 8.
 message MipModelProto {

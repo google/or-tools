@@ -1034,6 +1034,15 @@ class IntegerTrail final : public SatPropagator {
   }
   IntegerVariable NextVariableToBranchOnInPropagationLoop() const;
 
+  // Returns true if the integer trail or one of its int32-indexed reason
+  // buffers has grown past a safe threshold (1 billion, well below kint32max).
+  // Callers in the search loop should log and force a mandatory restart to
+  // backtrack to level 0 and avoid crashing on int32 index overflow.
+  bool TrailSizeExceedsSafeLimit() const;
+
+  // Formats current integer trail and reason buffer sizes for logging.
+  std::string TrailSizeStatsString() const;
+
   // If we had an incomplete propagation, it is important to fix all the
   // variables and not rely on the propagation to do so. This is related to
   // the InPropagationLoop() code above.

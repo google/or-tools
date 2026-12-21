@@ -224,6 +224,37 @@ TEST(CompactVectorVectorTest, RemoveBySwap) {
   EXPECT_THAT(storage[2], ElementsAre(0, 8, 7));
 }
 
+TEST(CompactVectorVectorTest, RemoveLast) {
+  CompactVectorVector<int, int> storage;
+  storage.Add({1, 2});
+  storage.Add({3, 4, 5});
+  storage.Add({});
+  EXPECT_EQ(storage.size(), 3);
+  EXPECT_EQ(storage.num_entries(), 5);
+
+  // Removing an empty trailing vector leaves previous entries intact.
+  storage.RemoveLast();
+  EXPECT_EQ(storage.size(), 2);
+  EXPECT_EQ(storage.num_entries(), 5);
+
+  // Removing a shrunk trailing vector also drops its leftover buffer entries.
+  storage.Shrink(1, 1);
+  storage.RemoveLast();
+  EXPECT_EQ(storage.size(), 1);
+  EXPECT_EQ(storage.num_entries(), 2);
+  EXPECT_THAT(storage[0], ElementsAre(1, 2));
+
+  // Adding again reuses the freed tail and assigns the next sequential index.
+  EXPECT_EQ(storage.Add({6, 7, 8}), 1);
+  EXPECT_EQ(storage.num_entries(), 5);
+  EXPECT_THAT(storage[1], ElementsAre(6, 7, 8));
+
+  storage.RemoveLast();
+  storage.RemoveLast();
+  EXPECT_TRUE(storage.empty());
+  EXPECT_EQ(storage.num_entries(), 0);
+}
+
 TEST(CompactVectorVectorTest, ShrinkValues) {
   CompactVectorVector<int, int> storage;
   EXPECT_EQ(storage.size(), 0);

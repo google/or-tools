@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -32,7 +33,7 @@
 #include "ortools/sat/cp_model_checker.h"
 #include "ortools/sat/lp_utils.h"
 #include "ortools/sat/mip_model.pb.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/fp_utils.h"
@@ -341,7 +342,7 @@ struct ComponentScaling {
 // scaled to a totally unimodular or 2-modular matrix, see ComponentScaling.
 ComponentScaling DetectComponentModularity(
     const ResidualContinuousComponent& compo,
-    const MPModelProtoWrapper& mp_model, double tolerance) {
+    const MipModelProtoWrapper& mp_model, double tolerance) {
   CHECK(!compo.var_to_local_col.empty());
 
   glop::CompactSparseMatrix row_matrix;
@@ -402,7 +403,7 @@ ComponentScaling DetectComponentModularity(
 //   this is at most `base_factor` times the sum of the `n` largest magnitudes.
 void TightenComponentBounds(const ResidualContinuousComponent& compo,
                             const ComponentScaling& scaling,
-                            const MPModelProtoWrapper& mp_model,
+                            const MipModelProtoWrapper& mp_model,
                             double bound_tol,
                             absl::Span<MipVariableState> states,
                             TumStats* stats) {
@@ -414,9 +415,10 @@ void TightenComponentBounds(const ResidualContinuousComponent& compo,
   const double base_factor = static_cast<double>(scaling.modular_factor());
   if (compo_rows.empty()) return;
 
-  // Some half-spaces (variable bounds or constraint sides) can be relaxed
-  // (dropped) without changing the optimal value as long as they contain the
-  // vertex box `[-L_low, L_low]^n` of the relaxed polyhedron `P_low`.
+  // Restricting the component to its vertex box `[-L, L]^n` (and dropping
+  // half-spaces that contain `[-L_low, L_low]^n`) is sound only when the
+  // component LP has no improving recession rays, so that its minimum is
+  // achieved at a basic solution (vertex).
   //
   // Specifically, in a minimization problem with objective `c_j`, provided
   // every variable in the component is bounded in its improving direction
@@ -429,15 +431,18 @@ void TightenComponentBounds(const ResidualContinuousComponent& compo,
   // `[-L_low, +L_low]^n`, `v*` automatically satisfies it and is optimal for
   // the original polyhedron.
   //
+  // If any variable is unbounded in its improving direction, an improving
+  // recession ray may exist (e.g. `x_1 - x_2 = rhs` with `x_1, x_2 >= 0` and
+  // negative costs), in which case clamping to the vertex box would cut off
+  // unbounded solutions and turn an unbounded MIP into a bounded one.
+  //
   // Note that the wrapper always holds a minimization problem.
-  bool can_drop = true;
   for (int local_col = 0; local_col < compo_vars.size(); ++local_col) {
     const int var = compo_vars[local_col];
     const double obj = mp_model.variables(var).objective_coefficient();
     if ((obj > 0.0 && !std::isfinite(states[var].lb)) ||
         (obj < 0.0 && !std::isfinite(states[var].ub))) {
-      can_drop = false;
-      break;
+      return;
     }
   }
 
@@ -537,7 +542,7 @@ void TightenComponentBounds(const ResidualContinuousComponent& compo,
 
     const bool has_lb = std::isfinite(row_lb);
     const bool has_ub = std::isfinite(row_ub);
-    if (!can_drop || has_lb == has_ub) {
+    if (has_lb == has_ub) {
       // Keep both sides: `M_row(r)` is the maximum finite magnitude of the
       // effective RHS.
       double max_of_finite_rhs_magnitude = 0.0;
@@ -620,7 +625,7 @@ void TightenComponentBounds(const ResidualContinuousComponent& compo,
     const double raw_ub = states[var].ub;
     if (std::isfinite(raw_lb) && std::isfinite(raw_ub)) {
       const double obj = mp_model.variables(var).objective_coefficient();
-      if (can_drop && obj >= 0.0 && raw_ub > std::abs(raw_lb)) {
+      if (obj >= 0.0 && raw_ub > std::abs(raw_lb)) {
         const double kept_unscaled = std::abs(raw_lb);
         magnitude[item] = ProdBounds(kept_unscaled, c_scale).second;
         const double delta = TightSum()
@@ -628,7 +633,7 @@ void TightenComponentBounds(const ResidualContinuousComponent& compo,
                                  .AddProd(-kept_unscaled, c_scale)
                                  .TightUpperBound();
         droppable.push_back({ProdBounds(raw_ub, c_scale).first, delta, item});
-      } else if (can_drop && obj <= 0.0 && -raw_lb > std::abs(raw_ub)) {
+      } else if (obj <= 0.0 && -raw_lb > std::abs(raw_ub)) {
         const double kept_unscaled = std::abs(raw_ub);
         magnitude[item] = ProdBounds(kept_unscaled, c_scale).second;
         const double delta = TightSum()
@@ -727,7 +732,7 @@ void TightenComponentBounds(const ResidualContinuousComponent& compo,
 // effective RHS `(b_r - A_{r, ext} z*) / row_scale[r]` is integer).
 bool ComponentHasIntegralVertices(const ResidualContinuousComponent& compo,
                                   const ComponentScaling& scaling,
-                                  const MPModelProtoWrapper& mp_model,
+                                  const MipModelProtoWrapper& mp_model,
                                   absl::Span<const MipVariableState> states,
                                   double tolerance) {
   if (scaling.status != ModularityStatus::kTotallyUnimodular) return false;
@@ -768,6 +773,36 @@ bool ComponentHasIntegralVertices(const ResidualContinuousComponent& compo,
   return true;
 }
 
+// Returns upper bounds `{lb_relax, ub_relax}` (both >= 0) on how far an
+// unscaled integer value `(y + state.shift) / state.scaling` with `y` in
+// `[int_lb, int_ub]` can lie outside `mp_var`'s bounds `[orig_lb, orig_ub]`,
+// i.e. how much postsolve clamping can shift the variable upward or downward.
+std::pair<double, double> VariableBoundRelaxation(
+    const MipVariableProto& mp_var, const MipVariableState& state,
+    double int_lb, double int_ub) {
+  double lb_relax = 0.0;
+  const double orig_lb = mp_var.lower_bound();
+  if (std::isfinite(orig_lb)) {
+    const double lb_num = TightSum()
+                              .AddProd(state.scaling, orig_lb)
+                              .Add(-int_lb)
+                              .Add(-state.shift)
+                              .TightUpperBound();
+    if (lb_num > 0.0) lb_relax = ExactQuotientUb(lb_num, state.scaling);
+  }
+  double ub_relax = 0.0;
+  const double orig_ub = mp_var.upper_bound();
+  if (std::isfinite(orig_ub)) {
+    const double ub_num = TightSum()
+                              .Add(int_ub)
+                              .Add(state.shift)
+                              .AddProd(-state.scaling, orig_ub)
+                              .TightUpperBound();
+    if (ub_num > 0.0) ub_relax = ExactQuotientUb(ub_num, state.scaling);
+  }
+  return {lb_relax, ub_relax};
+}
+
 // Result of trying to make a component integral with a given multiplier.
 enum class ScalingOutcome {
   kSuccess,
@@ -793,7 +828,7 @@ class ModularComponentConverter {
   ModularComponentConverter(const SatParameters& params,
                             const ResidualContinuousComponent& compo,
                             const ComponentScaling& scaling,
-                            const MPModelProtoWrapper& mp_model,
+                            const MipModelProtoWrapper& mp_model,
                             absl::Span<MipVariableState> states,
                             ConstraintScaler* scaler, CpModelProto* cp_model,
                             TumStats* stats);
@@ -898,7 +933,7 @@ class ModularComponentConverter {
   const SatParameters& params_;
   const ResidualContinuousComponent& compo_;
   const ComponentScaling& scaling_;
-  const MPModelProtoWrapper& mp_model_;
+  const MipModelProtoWrapper& mp_model_;
   absl::Span<MipVariableState> states_;
   ConstraintScaler* scaler_;
   CpModelProto* cp_model_;
@@ -924,10 +959,22 @@ class ModularComponentConverter {
   std::vector<ValueItem> all_items_;
   std::vector<BoundItem> bound_items_;
 
+  // A term whose variable has an outward-rounded CP-SAT bound that postsolve
+  // clamping can pull back into `[orig_lb, orig_ub]`.
+  struct ClampedTerm {
+    double coeff;
+    double orig_lb;
+    double orig_ub;
+    double lb_relax;
+    double ub_relax;
+  };
+
   // Filled by TryConvert().
   std::vector<MipVariableState> new_states_;
   std::vector<double> lb_tightening_;
   std::vector<double> ub_tightening_;
+  std::vector<double> lb_relaxation_;
+  std::vector<double> ub_relaxation_;
   double max_bound_error_ = 0.0;
   std::vector<ScaledLinearConstraint> rows_;
   TightSum total_tightening_;
@@ -939,6 +986,7 @@ class ModularComponentConverter {
   std::vector<double> coeffs_ub_;
   std::vector<int64_t> int_lbs_;
   std::vector<int64_t> int_ubs_;
+  std::vector<ClampedTerm> clamped_terms_;
   TightScalingErrorHelper tight_error_helper_;
 };
 
@@ -950,7 +998,7 @@ constexpr double kTumPrecisionMaxBound = 1e11;
 
 ModularComponentConverter::ModularComponentConverter(
     const SatParameters& params, const ResidualContinuousComponent& compo,
-    const ComponentScaling& scaling, const MPModelProtoWrapper& mp_model,
+    const ComponentScaling& scaling, const MipModelProtoWrapper& mp_model,
     absl::Span<MipVariableState> states, ConstraintScaler* scaler,
     CpModelProto* cp_model, TumStats* stats)
     : params_(params),
@@ -1361,6 +1409,8 @@ ScalingOutcome ModularComponentConverter::ScaleVariables(
   new_states_.resize(compo_vars.size());
   lb_tightening_.assign(compo_vars.size(), 0.0);
   ub_tightening_.assign(compo_vars.size(), 0.0);
+  lb_relaxation_.assign(compo_vars.size(), 0.0);
+  ub_relaxation_.assign(compo_vars.size(), 0.0);
   max_bound_error_ = 0.0;
   bool bound_imprecise = false;
   for (int local_col = 0; local_col < compo_vars.size(); ++local_col) {
@@ -1420,6 +1470,9 @@ ScalingOutcome ModularComponentConverter::ScaleVariables(
                                          /*is_integer=*/true, wanted_tol_),
                     &new_state);
     }
+    std::tie(lb_relaxation_[local_col], ub_relaxation_[local_col]) =
+        VariableBoundRelaxation(mp_model_.variables(compo_vars[local_col]),
+                                new_state, new_state.lb, new_state.ub);
   }
   return ScalingOutcome::kSuccess;
 }
@@ -1441,6 +1494,7 @@ ScalingOutcome ModularComponentConverter::ScaleRow(const Attempt& attempt,
   coeffs_ub_.clear();
   int_lbs_.clear();
   int_ubs_.clear();
+  clamped_terms_.clear();
   LinearOverflowChecker checker;
   ExactActivityBounds exact_activity;
   TightSum neg_offset_lb;
@@ -1503,6 +1557,23 @@ ScalingOutcome ModularComponentConverter::ScaleRow(const Attempt& attempt,
       return ScalingOutcome::kOverflow;
     }
     if (lb > ub) return ScalingOutcome::kFailure;
+    const MipVariableProto& mp_var = mp_model_.variables(var);
+    double lb_relax = 0.0;
+    double ub_relax = 0.0;
+    if (!is_external) {
+      lb_relax = lb_relaxation_[local_col];
+      ub_relax = ub_relaxation_[local_col];
+    } else if (!mp_var.is_integer()) {
+      std::tie(lb_relax, ub_relax) =
+          VariableBoundRelaxation(mp_var, state, lb, ub);
+    }
+    if (lb_relax > 0.0 || ub_relax > 0.0) {
+      clamped_terms_.push_back({.coeff = ct.coeffs(i),
+                                .orig_lb = mp_var.lower_bound(),
+                                .orig_ub = mp_var.upper_bound(),
+                                .lb_relax = lb_relax,
+                                .ub_relax = ub_relax});
+    }
     if (lb == 0.0 && ub == 0.0) continue;
     is_constant = false;
 
@@ -1553,22 +1624,95 @@ ScalingOutcome ModularComponentConverter::ScaleRow(const Attempt& attempt,
   // ConstraintScaler::ScaleAndAddConstraint().
   double ct_lb = ct.lower_bound();
   double ct_ub = ct.upper_bound();
+  const bool orig_has_lb = std::isfinite(ct_lb);
+  const bool orig_has_ub = std::isfinite(ct_ub);
   const double orig_lb_upper =
-      std::isfinite(ct_lb)
-          ? (neg_offset_ub.IsFinite()
-                 ? TightSum(neg_offset_ub).Add(ct_lb).TightUpperBound()
-                 : kInfinity)
-          : ct_lb;
+      orig_has_lb ? (neg_offset_ub.IsFinite()
+                         ? TightSum(neg_offset_ub).Add(ct_lb).TightUpperBound()
+                         : kInfinity)
+                  : ct_lb;
   const double orig_ub_lower =
-      std::isfinite(ct_ub)
-          ? (neg_offset_lb.IsFinite()
-                 ? TightSum(neg_offset_lb).Add(ct_ub).TightLowerBound()
-                 : -kInfinity)
-          : ct_ub;
+      orig_has_ub ? (neg_offset_lb.IsFinite()
+                         ? TightSum(neg_offset_lb).Add(ct_ub).TightLowerBound()
+                         : -kInfinity)
+                  : ct_ub;
+
+  // Bound how much postsolve clamping of variables whose CP-SAT domain extends
+  // outside `[orig_lb, orig_ub]` can worsen a lower- or upper-bound violation
+  // of `ct`. Computed for the original finite bounds before redundancy clearing
+  // so inward-snapped variables cannot hide a post-clamping violation.
+  // Clamping a variable can only hurt `ct.lower_bound()` when the variable sits
+  // at its maximizing bound (which raises the minimum possible clamped activity
+  // by `|a| * (orig_ub - orig_lb)`); if that already satisfies
+  // `ct.lower_bound()`, the term cannot contribute to a lower-bound violation.
+  // The upper-bound check is symmetric.
+  double var_clamp_lb_err = 0.0;
+  double var_clamp_ub_err = 0.0;
+  if (!clamped_terms_.empty() && (orig_has_lb || orig_has_ub)) {
+    TightSum orig_min_activity;
+    TightSum orig_max_activity;
+    bool orig_min_finite = true;
+    bool orig_max_finite = true;
+    for (int i = 0; i < ct.vars().size(); ++i) {
+      const double a = ct.coeffs(i);
+      if (a == 0.0) continue;
+      const MipVariableProto& mp_var = mp_model_.variables(ct.vars(i));
+      const double v_min =
+          a > 0.0 ? mp_var.lower_bound() : mp_var.upper_bound();
+      const double v_max =
+          a > 0.0 ? mp_var.upper_bound() : mp_var.lower_bound();
+      if (std::isfinite(v_min)) {
+        orig_min_activity.AddProd(a, v_min);
+      } else {
+        orig_min_finite = false;
+      }
+      if (std::isfinite(v_max)) {
+        orig_max_activity.AddProd(a, v_max);
+      } else {
+        orig_max_finite = false;
+      }
+    }
+    TightSum clamp_lb_viol;
+    TightSum clamp_ub_viol;
+    for (const ClampedTerm& term : clamped_terms_) {
+      const double a = term.coeff;
+      if (orig_has_lb) {
+        const double relax = a > 0.0 ? term.ub_relax : term.lb_relax;
+        if (relax > 0.0) {
+          bool can_violate = true;
+          if (orig_min_finite && std::isfinite(term.orig_lb) &&
+              std::isfinite(term.orig_ub)) {
+            TightSum alt_min = orig_min_activity;
+            alt_min.AddProd(a, a > 0.0 ? term.orig_ub : term.orig_lb);
+            alt_min.AddProd(-a, a > 0.0 ? term.orig_lb : term.orig_ub);
+            if (alt_min >= ct.lower_bound()) can_violate = false;
+          }
+          if (can_violate) clamp_lb_viol.AddProd(std::abs(a), relax);
+        }
+      }
+      if (orig_has_ub) {
+        const double relax = a > 0.0 ? term.lb_relax : term.ub_relax;
+        if (relax > 0.0) {
+          bool can_violate = true;
+          if (orig_max_finite && std::isfinite(term.orig_lb) &&
+              std::isfinite(term.orig_ub)) {
+            TightSum alt_max = orig_max_activity;
+            alt_max.AddProd(a, a > 0.0 ? term.orig_lb : term.orig_ub);
+            alt_max.AddProd(-a, a > 0.0 ? term.orig_ub : term.orig_lb);
+            if (alt_max <= ct.upper_bound()) can_violate = false;
+          }
+          if (can_violate) clamp_ub_viol.AddProd(std::abs(a), relax);
+        }
+      }
+    }
+    var_clamp_lb_err = clamp_lb_viol.TightUpperBound();
+    var_clamp_ub_err = clamp_ub_viol.TightUpperBound();
+  }
+
   const double max_disc_snap =
       std::max(wanted_tol_, params_.mip_check_precision());
   double pre_tol_lb = ct_lb;
-  if (std::isfinite(ct_lb)) {
+  if (orig_has_lb) {
     const double raw_lb = neg_offset_lb.Add(ct_lb).TightLowerBound();
     const double tol_lb = raw_lb - tight_tol_;
     row.discretization_error =
@@ -1582,7 +1726,7 @@ ScalingOutcome ModularComponentConverter::ScaleRow(const Attempt& attempt,
     if (min_activity >= ct_lb) ct_lb = -kInfinity;
   }
   double pre_tol_ub = ct_ub;
-  if (std::isfinite(ct_ub)) {
+  if (orig_has_ub) {
     const double raw_ub = neg_offset_ub.Add(ct_ub).TightUpperBound();
     const double tol_ub = raw_ub + tight_tol_;
     row.discretization_error =
@@ -1602,9 +1746,16 @@ ScalingOutcome ModularComponentConverter::ScaleRow(const Attempt& attempt,
       row.lb = 1;
       row.ub = 0;
     } else {
+      row.unrounding_error =
+          std::max({row.unrounding_error, var_clamp_lb_err, var_clamp_ub_err});
+      if (!attempt.allow_imprecise && row.unrounding_error > wanted_tol_) {
+        return ScalingOutcome::kNeedMorePrecision;
+      }
       row.total_unscaling_error =
-          std::max(exact_activity.MaxLowerViolation(orig_lb_upper),
-                   exact_activity.MaxUpperViolation(orig_ub_lower));
+          std::max(ExactSumUb(exact_activity.MaxLowerViolation(orig_lb_upper),
+                              var_clamp_lb_err),
+                   ExactSumUb(exact_activity.MaxUpperViolation(orig_ub_lower),
+                              var_clamp_ub_err));
     }
     return ScalingOutcome::kSuccess;
   }
@@ -1614,9 +1765,16 @@ ScalingOutcome ModularComponentConverter::ScaleRow(const Attempt& attempt,
   const bool has_lb = std::isfinite(ct_lb);
   const bool has_ub = std::isfinite(ct_ub);
   if (!has_lb && !has_ub) {
+    row.unrounding_error =
+        std::max({row.unrounding_error, var_clamp_lb_err, var_clamp_ub_err});
+    if (!attempt.allow_imprecise && row.unrounding_error > wanted_tol_) {
+      return ScalingOutcome::kNeedMorePrecision;
+    }
     row.total_unscaling_error =
-        std::max(exact_activity.MaxLowerViolation(orig_lb_upper),
-                 exact_activity.MaxUpperViolation(orig_ub_lower));
+        std::max(ExactSumUb(exact_activity.MaxLowerViolation(orig_lb_upper),
+                            var_clamp_lb_err),
+                 ExactSumUb(exact_activity.MaxUpperViolation(orig_ub_lower),
+                            var_clamp_ub_err));
     return ScalingOutcome::kSuccess;
   }
   if ((has_lb && !std::isfinite(pre_tol_lb)) ||
@@ -1724,8 +1882,12 @@ ScalingOutcome ModularComponentConverter::ScaleRow(const Attempt& attempt,
     max_coeff_unround = std::max(max_coeff_unround, coeff_unround);
     row.unrounding_error = std::max(
         row.unrounding_error,
-        coeff_unround +
-            std::max(0.0, (row_scaled_lb.TightUpperBound() - lb) / factor));
+        ExactSumUb(
+            coeff_unround +
+                std::max(0.0, (row_scaled_lb.TightUpperBound() - lb) / factor),
+            var_clamp_lb_err));
+  } else {
+    row.unrounding_error = std::max(row.unrounding_error, var_clamp_lb_err);
   }
   if (has_ub) {
     const double ub = std::min(scaled_ub, max_activity * factor);
@@ -1734,8 +1896,12 @@ ScalingOutcome ModularComponentConverter::ScaleRow(const Attempt& attempt,
     max_coeff_unround = std::max(max_coeff_unround, coeff_unround);
     row.unrounding_error = std::max(
         row.unrounding_error,
-        coeff_unround +
-            std::max(0.0, (ub - row_scaled_ub.TightLowerBound()) / factor));
+        ExactSumUb(
+            coeff_unround +
+                std::max(0.0, (ub - row_scaled_ub.TightLowerBound()) / factor),
+            var_clamp_ub_err));
+  } else {
+    row.unrounding_error = std::max(row.unrounding_error, var_clamp_ub_err);
   }
   const double row_error = attempt.allow_imprecise
                                ? row.rounding_error + max_coeff_unround
@@ -1749,7 +1915,8 @@ ScalingOutcome ModularComponentConverter::ScaleRow(const Attempt& attempt,
   row.ub = SafeDoubleToInt64(scaled_ub);
   row.total_unscaling_error = ComputeBoundedRowTotalUnscalingError(
       factor, /*gcd=*/1, row.lb, row.ub, orig_lb_upper, orig_ub_lower,
-      exact_activity, &tight_error_helper_);
+      exact_activity, &tight_error_helper_, /*max_unrounding_error=*/nullptr,
+      var_clamp_lb_err, var_clamp_ub_err);
   return ScalingOutcome::kSuccess;
 }
 
@@ -1805,7 +1972,7 @@ void LogTumStats(const TumStats& stats, SolverLogger* logger) {
 
 bool DetectAndConvertTotallyUnimodularComponent(
     const SatParameters& params, const ResidualContinuousComponent& compo,
-    const MPModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
+    const MipModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
     ConstraintScaler* scaler, CpModelProto* cp_model, TumStats* stats) {
   CHECK_EQ(compo.var_to_local_col.size(), mp_model.num_variables());
   CHECK_EQ(states.size(), mp_model.num_variables());
@@ -1833,7 +2000,7 @@ bool DetectAndConvertTotallyUnimodularComponent(
 }
 
 void TightenResidualTotallyUnimodularVariableBounds(
-    const SatParameters& params, MPModelProtoWrapper* mp_model,
+    const SatParameters& params, MipModelProtoWrapper* mp_model,
     SolverLogger* logger) {
   if (params.keep_all_feasible_solutions_in_presolve()) return;
 

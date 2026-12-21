@@ -21,7 +21,6 @@
 #include <vector>
 
 #include "absl/base/nullability.h"
-#include "absl/log/check.h"
 #include "absl/types/span.h"
 #include "ortools/glop/parameters.pb.h"
 #include "ortools/glop/preprocessor.h"
@@ -31,7 +30,7 @@
 #include "ortools/lp_data/lp_types.h"
 #include "ortools/sat/lp_utils.h"
 #include "ortools/sat/mip_model.pb.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/util/logging.h"
 
@@ -153,37 +152,52 @@ class ReduceCostOverExclusiveOrConstraintPreprocessor
 };
 
 // --------------------------------------------------------
-// MakeBoundsInteger (work on the MPModelProtoWrapper)
+// Native MIP presolve passes on MipModelProtoWrapper
+// --------------------------------------------------------
+//
+// All `MipModelProtoWrapper` passes below follow the `(F_in, F_out)` contract
+// documented on `sat::MipModelProto` (`ortools/sat/mip_model.proto`):
+// - Variable bounds are exact; only constraints carry a `tolerance` budget.
+// - Passes must preserve `F_in` (up to dual reductions when allowed) and never
+//   grow `F_out` (`F_out_new <= F_out_old` after postsolve).
+// - Cutting solutions in `F_out \ F_in` or returning infeasible whenever `F_in`
+//   is empty is always sound. Options named
+//   `locally_consume_tolerance_to_avoid_infeasibility` are best-effort repairs
+//   for numerical-noise conflicts when `F_in` is empty: they may narrow `F_out`
+//   (never grow it) and may still return infeasible if the local repair fails.
+
+// --------------------------------------------------------
+// MakeBoundsInteger (work on the MipModelProtoWrapper)
 // --------------------------------------------------------
 
-// Makes the bounds of integer variables integer (relaxing outward by at most
-// `variable_tolerance`), and snaps the bounds of constraints involving only
-// integer variables with integer coefficients to integers (relaxing outward by
-// at most `min(constraint_tolerance, ct.tolerance())`), subtracting the exact
-// outward relaxation spent from `ct.tolerance()`. Inward tightenings spend no
-// budget, and passing `0.0` performs no outward relaxation and spends nothing.
+// Tightens the bounds of integer variables inward to integers (with no outward
+// relaxation), and snaps the bounds of constraints involving only integer
+// variables with integer coefficients to integers (relaxing outward by at most
+// `ct.tolerance()`), subtracting the exact outward relaxation spent from
+// `ct.tolerance()`. Inward tightenings spend no budget.
 //
 // Returns false if the model is proven infeasible.
-bool MakeBoundsInteger(double variable_tolerance, double constraint_tolerance,
-                       sat::MPModelProtoWrapper* model,
+bool MakeBoundsInteger(sat::MipModelProtoWrapper* model,
                        SolverLogger* logger = nullptr);
 
 // --------------------------------------------------------
-// ExactBoundPropagate (work on the MPModelProtoWrapper)
+// ExactBoundPropagate (work on the MipModelProtoWrapper)
 // --------------------------------------------------------
 
 // Uses sat::PropagateExactBounds() to tighten variable bounds using only exact
 // bound computation.
 //
-// This will relax variable/constraint bounds by params.mip_tight_precision()
-// before propagation, so it will never cut solutions that were feasible up
-// to that tolerance and not dominated via dual reasoning.
+// This relaxes constraint bounds (not variable bounds) by
+// params.mip_tight_precision() before propagation, so it will never cut
+// solutions that were feasible up to that constraint tolerance and not
+// dominated via dual reasoning.
 MipPresolveStatus ExactBoundPropagate(
     const sat::SatParameters& params,
-    sat::MPModelProtoWrapper* mp_model_wrapper, SolverLogger* logger = nullptr);
+    sat::MipModelProtoWrapper* mp_model_wrapper,
+    SolverLogger* logger = nullptr);
 
 // --------------------------------------------------------
-// PresolveTrivialConstraints (work on the MPModelProtoWrapper)
+// PresolveTrivialConstraints (work on the MipModelProtoWrapper)
 // --------------------------------------------------------
 
 // Exact enforcement-literal simplification and empty, free, and redundant
@@ -193,24 +207,19 @@ MipPresolveStatus ExactBoundPropagate(
 // Simplifies enforcement literals on fixed variables (removing literals that
 // always hold and deleting constraints with a literal that can never hold),
 // computes exact constraint activity bounds in TightSum arithmetic, detects
-// infeasible unconditional constraints, relaxes constraint sides implied within
-// `ct.tolerance()` (also on enforced constraints), deletes free constraints,
-// and (when `allow_dual_reductions` is true) fixes variables absent from all
-// remaining constraints by dual reasoning on the inner minimization objective
-// (picking the value closest to zero when the cost is zero). Fixed variables
-// are left in place without reindexing variables or modifying the objective
-// (identity postsolve).
-//
-// When `inexact_tolerance > 0` (non-exact paths), infeasibility checks relax
-// variable and constraint bounds outward by `inexact_tolerance` so rounding
-// noise does not trigger false infeasibility. Exact callers must pass `0.0`.
-MipPresolveStatus PresolveTrivialConstraints(sat::MPModelProtoWrapper* model,
+// unconditional constraints infeasible even within `ct.tolerance()`, relaxes
+// constraint sides implied within `ct.tolerance()` (also on enforced
+// constraints), deletes free constraints, and (when `allow_dual_reductions` is
+// true) fixes variables absent from all remaining constraints by dual reasoning
+// on the inner minimization objective (picking the value closest to zero when
+// the cost is zero). Fixed variables are left in place without reindexing
+// variables or modifying the objective (identity postsolve).
+MipPresolveStatus PresolveTrivialConstraints(sat::MipModelProtoWrapper* model,
                                              SolverLogger* logger = nullptr,
-                                             double inexact_tolerance = 0.0,
                                              bool allow_dual_reductions = true);
 
 // --------------------------------------------------------
-// MergeExactDuplicateRows (work on the MPModelProtoWrapper)
+// MergeExactDuplicateRows (work on the MipModelProtoWrapper)
 // --------------------------------------------------------
 
 // Merges constraints with identical (up to exact sign flip or power-of-2
@@ -226,24 +235,28 @@ MipPresolveStatus PresolveTrivialConstraints(sat::MPModelProtoWrapper* model,
 // - When merging two unenforced duplicate constraints produces conflicting
 //   bounds (`max(lb1, lb2) > min(ub1, ub2)`):
 //   - If `locally_consume_tolerance_to_avoid_infeasibility` is false, returns
-//     `false` (infeasible).
-//   - If `locally_consume_tolerance_to_avoid_infeasibility` is true, checks
-//     whether the outer intervals `[lb_i - tol_i, ub_i + tol_i]` intersect;
-//     returns `false` if they do not, otherwise repairs the conflict by merging
-//     into an equality `[m, m]` in their intersection using the minimum
-//     tolerance consumption (leaving them unmerged if the outer intersection
-//     is non-empty in R but contains no representable `double`).
+//     `MipPresolveStatus::kInfeasible`.
+//   - If `locally_consume_tolerance_to_avoid_infeasibility` is true, performs a
+//     best-effort repair under the `(F_in, F_out)` contract: checks whether the
+//     outer intervals `[lb_i - tol_i, ub_i + tol_i]` intersect; returns
+//     `MipPresolveStatus::kInfeasible` if they do not, otherwise repairs the
+//     conflict by merging into an equality `[m, m]` in their intersection using
+//     the minimum tolerance consumption (leaving them unmerged if the outer
+//     intersection is non-empty in R but contains no representable `double`).
 // - Conflicting enforced duplicates are always left unmerged.
 // - Two opposite one-sided constraints whose merged bounds are strictly ranged
 //   (`lb < ub`) are left unmerged, because forming a two-sided constraint here
 //   currently prevents `ExtractEnforcementLiterals()` from extracting big-M
 //   enforcement literals.
-bool MergeExactDuplicateRows(
-    sat::MPModelProtoWrapper* model, SolverLogger* logger = nullptr,
+//
+// If no infeasibility is detected, returns `MipPresolveStatus::kReduced` if any
+// rows were merged and `MipPresolveStatus::kUnchanged` otherwise.
+MipPresolveStatus MergeExactDuplicateRows(
+    sat::MipModelProtoWrapper* model, SolverLogger* logger = nullptr,
     bool locally_consume_tolerance_to_avoid_infeasibility = false);
 
 // --------------------------------------------------------
-// PresolveFixedVariables (work on the MPModelProtoWrapper)
+// PresolveFixedVariables (work on the MipModelProtoWrapper)
 // --------------------------------------------------------
 
 // Removes fixed variables (`lower_bound == upper_bound`) from constraints and
@@ -258,11 +271,15 @@ bool MergeExactDuplicateRows(
 // rounding error. Fixed objective terms are accumulated exactly into
 // `exact_objective_offset()` whenever its tight double bounds remain finite,
 // clearing each removed variable's `objective_coefficient`.
-void PresolveFixedVariables(sat::MPModelProtoWrapper* model,
-                            SolverLogger* logger = nullptr);
+//
+// Returns `MipPresolveStatus::kReduced` if any constraint, enforcement literal,
+// or objective term was modified or removed, and
+// `MipPresolveStatus::kUnchanged` otherwise.
+MipPresolveStatus PresolveFixedVariables(sat::MipModelProtoWrapper* model,
+                                         SolverLogger* logger = nullptr);
 
 // --------------------------------------------------------
-// SubstituteExactEquivalentVariables (work on the MPModelProtoWrapper)
+// SubstituteExactEquivalentVariables (work on the MipModelProtoWrapper)
 // --------------------------------------------------------
 
 // Postsolve data returned by SubstituteExactEquivalentVariables() to recover
@@ -306,17 +323,30 @@ class VariableSubstitutionPostsolve {
 // Substituted variables become unused [0, 0] integer placeholders in `model`
 // and are restored by `postsolve->Postsolve()`.
 //
-// When `inexact_tolerance > 0` (non-exact paths), infeasibility checks and
-// integer bound snapping avoid cutting solutions within `inexact_tolerance` of
-// a bound; exact callers must pass `0.0`.
+// When `locally_consume_tolerance_to_avoid_infeasibility` is false, a bound
+// conflict within an equivalence class returns `kInfeasible`. When it is true,
+// performs a best-effort repair under the `MipModelProto` `(F_in, F_out)`
+// contract: if an equivalence class has conflicting bounds (or no integer in
+// the intersected domain of an integer representative), the pass tries to
+// absorb the gap along the spanning-tree path of equality rows between the
+// conflicting variables within their `tolerance()` budgets: if it cannot, it
+// returns `kInfeasible` (sound because `F_in` is empty); otherwise it expands
+// the affected equality rows' `[0, 0]` bounds outward by the minimum needed
+// amount, deducts that amount from their `tolerance()` so `F_out` never grows,
+// and leaves the conflicting class unmerged for that round.
+//
+// If no infeasibility is detected, returns `MipPresolveStatus::kReduced` if any
+// substitution or feasibility repair was performed, and
+// `MipPresolveStatus::kUnchanged` otherwise.
 MipPresolveStatus SubstituteExactEquivalentVariables(
-    sat::MPModelProtoWrapper* absl_nonnull model,
+    sat::MipModelProtoWrapper* absl_nonnull model,
     VariableSubstitutionPostsolve* absl_nonnull postsolve,
-    SolverLogger* logger = nullptr, double inexact_tolerance = 0.0,
+    SolverLogger* logger = nullptr,
+    bool locally_consume_tolerance_to_avoid_infeasibility = false,
     bool allow_dual_reductions = true);
 
 // --------------------------------------------------------
-// MergeExactDuplicateColumns (work on the MPModelProtoWrapper)
+// MergeExactDuplicateColumns (work on the MipModelProtoWrapper)
 // --------------------------------------------------------
 
 // Postsolve data returned by MergeExactDuplicateColumns() to split the value of
@@ -356,7 +386,7 @@ class DuplicateColumnsPostsolve {
 // not representable in IEEE-754 double precision so no feasible solution is
 // cut (unless finite bounds would overflow double).
 //
-// Because MPModelProtoWrapper preserves variable indices, absorbed variables
+// Because MipModelProtoWrapper preserves variable indices, absorbed variables
 // have their constraint entries and objective coefficient removed and become
 // unused [0, 0] integer placeholders in `model`; their values within their
 // original [lb, ub] bounds are recovered greedily via TightSum in
@@ -364,11 +394,11 @@ class DuplicateColumnsPostsolve {
 //
 // Does nothing when params.keep_all_feasible_solutions_in_presolve() is true.
 DuplicateColumnsPostsolve MergeExactDuplicateColumns(
-    const sat::SatParameters& params, sat::MPModelProtoWrapper* model,
+    const sat::SatParameters& params, sat::MipModelProtoWrapper* model,
     SolverLogger* logger = nullptr);
 
 // --------------------------------------------------------
-// ShiftVariableBounds (work on the MPModelProtoWrapper)
+// ShiftVariableBounds (work on the MipModelProtoWrapper)
 // --------------------------------------------------------
 
 // Postsolve data returned by ShiftVariableBounds() and
@@ -418,7 +448,7 @@ class VariableShiftPostsolve {
 // postsolver is returned.
 VariableShiftPostsolve ShiftVariableBounds(
     const std::function<double(const sat::MipVariableProto&)>& get_var_shift,
-    sat::MPModelProtoWrapper* model, SolverLogger* logger,
+    sat::MipModelProtoWrapper* model, SolverLogger* logger,
     double max_objective_error);
 
 // Fixes unused variables (not appearing in any constraint) whose optimal bound
@@ -427,7 +457,7 @@ VariableShiftPostsolve ShiftVariableBounds(
 // variable was shifted) to recover their fixed pre-shift values.
 VariableShiftPostsolve ShiftToZeroAndMarkAsIntegerUnusedVariables(
     const sat::SatParameters& params, double max_objective_error,
-    sat::MPModelProtoWrapper* model, SolverLogger* logger = nullptr);
+    sat::MipModelProtoWrapper* model, SolverLogger* logger = nullptr);
 
 // Returns a shift function for ShiftVariableBounds() that moves bounded
 // domains not containing zero towards zero, such that the shifted bounds
@@ -500,7 +530,7 @@ class MipPostsolveChain {
 };
 
 // --------------------------------------------------------
-// ExactPresolve (work on the MPModelProtoWrapper)
+// ExactPresolve (work on the MipModelProtoWrapper)
 // --------------------------------------------------------
 
 // Runs exact MIP presolve passes on `mp_model_wrapper`, appending any
@@ -512,7 +542,7 @@ class MipPostsolveChain {
 // TODO(user): Add more passes such as enforcement extraction.
 MipPresolveStatus ExactPresolve(
     const sat::SatParameters& params,
-    sat::MPModelProtoWrapper* absl_nonnull mp_model_wrapper,
+    sat::MipModelProtoWrapper* absl_nonnull mp_model_wrapper,
     MipPostsolveChain* absl_nonnull postsolve, double max_objective_error,
     SolverLogger* logger = nullptr);
 

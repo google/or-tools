@@ -33,7 +33,7 @@
 #include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/mip_model.pb.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/util/fp_utils.h"
 #include "ortools/util/full_precision_inequalities.h"
@@ -42,7 +42,7 @@
 namespace operations_research {
 namespace sat {
 
-// Once a MPModelProtoWrapper is ready to be converted to CP-SAT, we split it
+// Once a MipModelProtoWrapper is ready to be converted to CP-SAT, we split it
 // into disjoint residual continuous components and process them one by one. The
 // wrapper is never modified during that phase: instead, each wrapper variable x
 // is mapped to a CP-SAT variable x' with
@@ -80,7 +80,7 @@ inline void ScaleVariableState(double scaling, MipVariableState* state) {
 // A residual continuous component: a set of continuous variables and the
 // constraints in which they appear, such that no constraint of the component
 // contains a continuous variable outside of it. All indices refer to the
-// variables and constraints of the MPModelProtoWrapper being converted.
+// variables and constraints of the MipModelProtoWrapper being converted.
 //
 // Note that in `constraints`, all the variables that are not in
 // `continuous_vars` must be integer ("external" variables).
@@ -289,7 +289,7 @@ struct ConstraintScaler {
 // Initializes the state of all variables from the current wrapper bounds and
 // integrality (no scaling, no shift, no error).
 std::vector<MipVariableState> InitialVariableStates(
-    const MPModelProtoWrapper& mp_model);
+    const MipModelProtoWrapper& mp_model);
 
 // Helpers for transforming constraints and propagating discretization errors
 // according to MipVariableState.
@@ -306,13 +306,16 @@ void TransformConstraint(const EnforcedLinearConstraintProto& ct,
 // final_ub` (with `final_lb <= final_ub`) within the bounded variable domains
 // loaded in `tight_error_helper`. When `max_unrounding_error` is non-null, also
 // updates it with the unrounding error evaluated at `gcd * final_lb` and `gcd *
-// final_ub`.
+// final_ub`. `extra_lb_error` and `extra_ub_error` add non-negative postsolve
+// perturbation bounds (e.g. from clamping outward-rounded variables back to
+// their original bounds) to the finite lower/upper bound violations.
 double ComputeBoundedRowTotalUnscalingError(
     double scaling_factor, int64_t gcd, int64_t final_lb, int64_t final_ub,
     double orig_lb_upper, double orig_ub_lower,
     const ExactActivityBounds& activity_bounds,
     TightScalingErrorHelper* tight_error_helper,
-    double* max_unrounding_error = nullptr);
+    double* max_unrounding_error = nullptr, double extra_lb_error = 0.0,
+    double extra_ub_error = 0.0);
 
 // Writes back the given states into `mp_model`: variable bounds and
 // integrality, scaled constraint coefficients, shifted constraint bounds,
@@ -326,7 +329,7 @@ void ApplyVariableStatesToModel(absl::Span<const MipVariableState> states,
 // residual components. Optionally records constraints with no residual variable
 // in `pure_integer_constraints`.
 std::vector<ResidualContinuousComponent> PartitionResidualComponents(
-    const MPModelProtoWrapper& mp_model,
+    const MipModelProtoWrapper& mp_model,
     absl::Span<const int> residual_var_indices,
     absl::Span<const int> to_dense_index,
     std::vector<int>* pure_integer_constraints = nullptr);
@@ -337,13 +340,13 @@ std::vector<ResidualContinuousComponent> PartitionResidualComponents(
 // by shared constraints). When `states` is non-empty, `states[v].is_integer`
 // determines variable integrality instead of `mp_model.variables(v)`.
 // Always-true constraints (`lb == -inf && ub == +inf`) are omitted. All indices
-// refer to the MPModelProtoWrapper.
+// refer to the MipModelProtoWrapper.
 struct ResidualContinuousComponents {
   std::vector<int> pure_integer_constraints;
   std::vector<ResidualContinuousComponent> components;
 };
 ResidualContinuousComponents SplitIntoResidualContinuousComponents(
-    const MPModelProtoWrapper& mp_model,
+    const MipModelProtoWrapper& mp_model,
     absl::Span<const MipVariableState> states = {});
 
 // Statistics accumulated by the per-component functions below, and the
@@ -384,7 +387,7 @@ struct PrecisionScalingStats {
   int max_exponent = 0;
 };
 void LogPrecisionScalingStats(const SatParameters& params,
-                              const MPModelProtoWrapper& mp_model,
+                              const MipModelProtoWrapper& mp_model,
                               absl::Span<const MipVariableState> states,
                               const PrecisionScalingStats& stats,
                               SolverLogger* logger);
@@ -427,7 +430,7 @@ enum class OneVariableComponentStatus {
 // overflow.
 OneVariableComponentStatus DetectAndConvertOneVariableComponent(
     const SatParameters& params, const ResidualContinuousComponent& component,
-    const MPModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
+    const MipModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
     ConstraintScaler* scaler, CpModelProto* cp_model,
     OneVariableComponentStats* stats, SolverLogger* logger = nullptr);
 
@@ -458,7 +461,7 @@ enum class PrecisionHeadroomMode {
 // mip_wanted_precision and the maximum valid CP-SAT variable domain.
 void ScaleComponentContinuousVariablesForGivenPrecision(
     const SatParameters& params, const ResidualContinuousComponent& compo,
-    const MPModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
+    const MipModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
     PrecisionScalingStats* stats,
     PrecisionHeadroomMode headroom_mode = PrecisionHeadroomMode::kPerTerm);
 
@@ -501,10 +504,12 @@ void ShiftVariables(
     absl::Span<const int> vars, absl::Span<MipVariableState> states,
     ShiftStats* stats);
 
-// This simple step helps and should be done first. Returns false if the model
-// is trivially infeasible because of crossing bounds.
-bool MakeBoundsOfIntegerVariablesInteger(const SatParameters& params,
-                                         MPModelProtoWrapper* mp_model,
+// Makes bounds of integer variables integer. Each finite bound is relaxed
+// outward by `outer_tolerance` before rounding to integer:
+// `ceil(lb - outer_tolerance)` and `floor(ub + outer_tolerance)`. Returns false
+// if any integer variable ends up with an empty domain.
+bool MakeBoundsOfIntegerVariablesInteger(double outer_tolerance,
+                                         MipModelProtoWrapper* mp_model,
                                          SolverLogger* logger);
 
 // Prints a single-line with variable stats and whether the problem is a MIP or
@@ -515,7 +520,7 @@ void DisplayVariableStatistics(absl::Span<const MipVariableState> states,
 // This function changes bounds of variables or constraints that have a
 // magnitude greater than mip_max_valid_magnitude.
 void ChangeLargeBoundsToInfinity(double max_magnitude,
-                                 MPModelProtoWrapper* mp_model,
+                                 MipModelProtoWrapper* mp_model,
                                  SolverLogger* logger);
 
 // Subtracts `amount` from `ct->tolerance()`, rounding the remaining tolerance
@@ -531,12 +536,38 @@ bool MipModelProtoValidationBeforeConversion(const SatParameters& params,
                                              const MipModelProto& model,
                                              SolverLogger* logger);
 
-// To satisfy our scaling requirements, any term that is almost zero can just
-// be set to zero. We need to do that before operations like
-// DetectImpliedIntegers(), because really low coefficients can cause issues
-// and might lead to less detection.
-void RemoveNearZeroTerms(const SatParameters& params,
-                         MPModelProtoWrapper* mp_model, SolverLogger* logger);
+// Sets non-zero variable and constraint bounds whose magnitude is strictly
+// smaller than `params.mip_drop_tolerance()` to zero.
+void SnapNearZeroBounds(const SatParameters& params,
+                        MipModelProtoWrapper* mp_model,
+                        SolverLogger* logger = nullptr);
+
+// Removes near-zero linear terms from each constraint within its remaining
+// `tolerance()` budget. For each constraint with positive `tolerance()`, terms
+// with `|coeff| * max(|lb|, |ub|) < ct.tolerance() / (2 * size)` are dropped,
+// constraint bounds are shifted outward by the exact range of the removed terms
+// via `TightSum`, and `ct.tolerance()` is updated to the exact remaining
+// tolerance budget. Constraints with zero tolerance or whose bound shift would
+// overflow or exceed `ct.tolerance()` are left unchanged, and the whole pass is
+// skipped if any variable has crossing bounds (`lower_bound() >
+// upper_bound()`).
+//
+// This pass never cuts any feasible point in `F_in`, preserves outer soundness
+// in `F_out`, leaves variables and objective unchanged (identity postsolve),
+// and returns true iff at least one term was removed.
+//
+// TODO(user): Improve the heuristics ? rather than capping each term by tol / 2
+// * size, we could at least ignore term with |coeff * range| > 1 in the "size"
+// computation so that we potentially remove more non-important non-zeros.
+bool RemoveNearZeroConstraintTerms(MipModelProtoWrapper* mp_model,
+                                   SolverLogger* logger = nullptr);
+
+// Clears objective coefficients whose maximum contribution across the
+// variable's domain is strictly smaller than
+// `params.mip_wanted_precision() / num_variables`.
+void RemoveNearZeroObjectiveTerms(const SatParameters& params,
+                                  MipModelProtoWrapper* mp_model,
+                                  SolverLogger* logger = nullptr);
 
 // Marks as integer in `states` the continuous variables that are the unique
 // non-integer of an unenforced near-equality constraint with a rational
@@ -553,13 +584,13 @@ void RemoveNearZeroTerms(const SatParameters& params,
 // TODO(user): Support non-integer affine offsets (e.g. on the 3 neos-46470*
 // MIPLIB problems where we have a non-integer RHS).
 std::vector<std::pair<int, ConstraintScalingOptions>> DetectImpliedIntegers(
-    const SatParameters& params, const MPModelProtoWrapper& mp_model,
+    const SatParameters& params, const MipModelProtoWrapper& mp_model,
     absl::Span<MipVariableState> states, SolverLogger* logger = nullptr);
 
 // Clamps variable bounds to [-mip_max_bound, mip_max_bound]. Returns false if
 // a variable domain does not intersect this interval.
 bool ClampVariableBounds(const SatParameters& params,
-                         MPModelProtoWrapper* mp_model, SolverLogger* logger,
+                         MipModelProtoWrapper* mp_model, SolverLogger* logger,
                          int* num_clamped = nullptr);
 
 // Same as above, but only for the variables in `vars` and without logging the
@@ -570,9 +601,9 @@ bool ClampVariableBounds(const SatParameters& params,
                          SolverLogger* logger, int* num_clamped);
 
 // Extracts enforcement literals (and integer enforcements) from one-sided
-// constraints in the given MPModelProtoWrapper.
+// constraints in the given MipModelProtoWrapper.
 void ExtractEnforcementLiterals(const SatParameters& params,
-                                MPModelProtoWrapper* mp_model,
+                                MipModelProtoWrapper* mp_model,
                                 SolverLogger* logger);
 
 // Converts a single variable into an IntegerVariableProto and updates its
@@ -602,7 +633,7 @@ enum class VariableConversionStatus {
 // after the failing one are left untouched.
 VariableConversionStatus FinalizeAndConvertVariables(
     const SatParameters& params, absl::Span<const int> vars,
-    const MPModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
+    const MipModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
     CpModelProto* cp_model, int64_t* num_int_bound_changes,
     ShiftStats* shift_stats, int* num_small_domains = nullptr,
     SolverLogger* logger = nullptr);
@@ -611,7 +642,7 @@ VariableConversionStatus FinalizeAndConvertVariables(
 // variable violation of any CP-SAT feasible integer solution `y` (mapped back
 // via `x_v = (y_v + states[v].shift) / states[v].scaling`).
 double ComputeMaxVariableUnscalingError(
-    const MPModelProtoWrapper& mp_model,
+    const MipModelProtoWrapper& mp_model,
     absl::Span<const MipVariableState> states, const CpModelProto& cp_model);
 
 // Logs variable and constraint scaling and discretization statistics.
@@ -628,7 +659,7 @@ void DisplayConstraintScalingStats(const SatParameters& params,
 // objective). Returns false if a scaled objective coefficient or offset
 // overflows `double`.
 bool PopulateCpModelFloatingPointObjective(
-    const MPModelProtoWrapper& mp_model,
+    const MipModelProtoWrapper& mp_model,
     absl::Span<const MipVariableState> states, CpModelProto* cp_model);
 
 // Converts a MIP problem to a CpModel. Returns false if the coefficients
@@ -643,7 +674,7 @@ bool PopulateCpModelFloatingPointObjective(
 // There are a bunch of caveats and you can find more details on the
 // SatParameters proto documentation for the mip_* parameters.
 bool ConvertMPModelProtoToCpModelProto(
-    const SatParameters& params, const MPModelProtoWrapper& mp_model,
+    const SatParameters& params, const MipModelProtoWrapper& mp_model,
     int num_clamped, absl::Span<const double> integer_error_lb,
     absl::Span<const double> integer_error_ub, CpModelProto* cp_model,
     SolverLogger* logger);

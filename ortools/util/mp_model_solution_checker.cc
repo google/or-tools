@@ -30,7 +30,7 @@
 #include "ortools/base/status_builder.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/sat/mip_model.pb.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/util/fp_roundtrip_conv.h"
 #include "ortools/util/full_precision_inequalities.h"
 #include "ortools/util/logging.h"
@@ -136,7 +136,7 @@ ConstraintChecker(const ViolationAdder&, const CheckerOptions&,
 
 }  // namespace
 
-absl::StatusOr<bool> SolutionIsFeasible(const sat::MPModelProtoWrapper& model,
+absl::StatusOr<bool> SolutionIsFeasible(const sat::MipModelProtoWrapper& model,
                                         const absl::Span<const double> solution,
                                         const CheckerOptions& options) {
   if (options.variable_tolerance < 0) {
@@ -230,7 +230,7 @@ absl::StatusOr<bool> SolutionIsFeasible(const sat::MPModelProtoWrapper& model,
 }
 
 absl::StatusOr<std::pair<double, double>> GetTightObjectiveBounds(
-    const sat::MPModelProtoWrapper& model,
+    const sat::MipModelProtoWrapper& model,
     const absl::Span<const double> solution) {
   if (solution.size() != model.num_variables()) {
     return ortools::InvalidArgumentErrorBuilder()

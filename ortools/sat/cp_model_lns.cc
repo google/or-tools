@@ -20,6 +20,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <string>
 #include <tuple>
@@ -45,6 +46,7 @@
 #include "ortools/base/stl_util.h"
 #include "ortools/base/types.h"
 #include "ortools/graph/connected_components.h"
+#include "ortools/sat/circuit.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_mapping.h"
 #include "ortools/sat/cp_model_solver_helpers.h"
@@ -889,8 +891,10 @@ void InsertPrecedencesFromSortedListOfNonOverlapingIntervals(
   }
 }
 
-bool IsPresent(const ConstraintProto& ct,
-               const CpSolverResponse& initial_solution) {
+// Returns true iff all enforcement literals of `ct` are true in
+// `initial_solution`.
+bool IsConstraintEnforcedInSolution(const ConstraintProto& ct,
+                                    const CpSolverResponse& initial_solution) {
   for (const int enforcement_ref : ct.enforcement_literal()) {
     const int enforcement_var = PositiveRef(enforcement_ref);
     const int64_t value = initial_solution.solution(enforcement_var);
@@ -904,7 +908,8 @@ void InsertNoOverlapPrecedences(
     const CpSolverResponse& initial_solution, const CpModelProto& model_proto,
     int no_overlap_index,
     absl::flat_hash_set<std::pair<int, int>>* precedences) {
-  if (!IsPresent(model_proto.constraints(no_overlap_index), initial_solution)) {
+  if (!IsConstraintEnforcedInSolution(model_proto.constraints(no_overlap_index),
+                                      initial_solution)) {
     return;
   }
   std::vector<Demand> demands;
@@ -914,7 +919,9 @@ void InsertNoOverlapPrecedences(
     if (ignored_intervals.contains(interval_index)) continue;
     const ConstraintProto& interval_ct =
         model_proto.constraints(interval_index);
-    if (!IsPresent(interval_ct, initial_solution)) continue;
+    if (!IsConstraintEnforcedInSolution(interval_ct, initial_solution)) {
+      continue;
+    }
 
     const int64_t start_value = GetLinearExpressionValue(
         interval_ct.interval().start(), initial_solution);
@@ -1040,7 +1047,8 @@ void InsertCumulativePrecedences(
     const CpSolverResponse& initial_solution, const CpModelProto& model_proto,
     int cumulative_index, absl::BitGenRef random,
     absl::flat_hash_set<std::pair<int, int>>* precedences) {
-  if (!IsPresent(model_proto.constraints(cumulative_index), initial_solution)) {
+  if (!IsConstraintEnforcedInSolution(model_proto.constraints(cumulative_index),
+                                      initial_solution)) {
     return;
   }
   const CumulativeConstraintProto& cumulative =
@@ -1052,7 +1060,9 @@ void InsertCumulativePrecedences(
     if (ignored_intervals.contains(interval_index)) continue;
     const ConstraintProto& interval_ct =
         model_proto.constraints(interval_index);
-    if (!IsPresent(interval_ct, initial_solution)) continue;
+    if (!IsConstraintEnforcedInSolution(interval_ct, initial_solution)) {
+      continue;
+    }
 
     const int64_t start_value = GetLinearExpressionValue(
         interval_ct.interval().start(), initial_solution);
@@ -1122,8 +1132,8 @@ void InsertNoOverlap2dPrecedences(
     const CpSolverResponse& initial_solution, const CpModelProto& model_proto,
     int no_overlap_2d_index,
     absl::flat_hash_set<std::pair<int, int>>* precedences) {
-  if (!IsPresent(model_proto.constraints(no_overlap_2d_index),
-                 initial_solution)) {
+  if (!IsConstraintEnforcedInSolution(
+          model_proto.constraints(no_overlap_2d_index), initial_solution)) {
     return;
   }
   std::vector<Demand> demands;
@@ -1137,13 +1147,17 @@ void InsertNoOverlap2dPrecedences(
     if (ignored_intervals.contains(x_interval_index)) continue;
     const ConstraintProto& x_interval_ct =
         model_proto.constraints(x_interval_index);
-    if (!IsPresent(x_interval_ct, initial_solution)) continue;
+    if (!IsConstraintEnforcedInSolution(x_interval_ct, initial_solution)) {
+      continue;
+    }
 
     const int y_interval_index = no_overlap_2d.y_intervals(i);
     if (ignored_intervals.contains(y_interval_index)) continue;
     const ConstraintProto& y_interval_ct =
         model_proto.constraints(y_interval_index);
-    if (!IsPresent(y_interval_ct, initial_solution)) continue;
+    if (!IsConstraintEnforcedInSolution(y_interval_ct, initial_solution)) {
+      continue;
+    }
 
     const int64_t x_start_value = GetLinearExpressionValue(
         x_interval_ct.interval().start(), initial_solution);
@@ -1213,30 +1227,27 @@ NeighborhoodGeneratorHelper::GetRoutingPathBooleanVariables(
   struct HeadAndArcBooleanVariable {
     int head;
     int bool_var;
+    bool is_fixed = false;
   };
 
   std::vector<std::vector<int>> result;
   absl::flat_hash_map<int, HeadAndArcBooleanVariable>
       tail_to_head_and_arc_bool_var;
 
-  auto is_enforced = [&](const ConstraintProto& ct) {
-    for (int i = 0; i < ct.enforcement_literal_size(); ++i) {
-      const int literal = ct.enforcement_literal(i);
-      const int bool_var = PositiveRef(literal);
-      const int64_t value = initial_solution.solution(bool_var);
-      if (RefIsPositive(literal) == (value == 0)) {
-        return false;
-      }
+  for (const int ct_index : TypeToConstraints(ConstraintProto::kCircuit)) {
+    if (!IsConstraintEnforcedInSolution(ModelProto().constraints(ct_index),
+                                        initial_solution)) {
+      continue;
     }
-    return true;
-  };
+    const CircuitConstraintProto& ct =
+        ModelProto().constraints(ct_index).circuit();
 
-  for (const int i : TypeToConstraints(ConstraintProto::kCircuit)) {
-    if (!is_enforced(ModelProto().constraints(i))) continue;
-    const CircuitConstraintProto& ct = ModelProto().constraints(i).circuit();
-
-    // Collect arcs.
+    // Collect selected arcs and detect fixed-true boundary arcs (e.g., giant
+    // tour wrap-around depot arcs) that partition the circuit into separate
+    // vehicle paths.
     int min_node = kint32max;
+    int num_fixed_arcs = 0;
+    int split_start_node = kint32max;
     tail_to_head_and_arc_bool_var.clear();
     for (int i = 0; i < ct.literals_size(); ++i) {
       const int literal = ct.literals(i);
@@ -1248,12 +1259,51 @@ NeighborhoodGeneratorHelper::GetRoutingPathBooleanVariables(
       if (RefIsPositive(literal) == (value == 0)) continue;
       // Ignore self loops.
       if (head == tail) continue;
-      tail_to_head_and_arc_bool_var[tail] = {head, bool_var};
+      // Unselected arcs were skipped above, so any arc whose Boolean variable
+      // has a singleton domain in ModelProto is fixed true in the model.
+      const auto& dom = ModelProto().variables(bool_var).domain();
+      const bool is_fixed = dom.size() == 2 && dom.Get(0) == dom.Get(1);
+      tail_to_head_and_arc_bool_var[tail] = {head, bool_var, is_fixed};
       min_node = std::min(tail, min_node);
+      if (is_fixed) {
+        ++num_fixed_arcs;
+        // Starting unrolling at the `head` of a fixed arc ensures the final arc
+        // returning to `split_start_node` is fixed, so `current_path` is always
+        // flushed before the loop exits.
+        split_start_node = std::min(split_start_node, head);
+      }
     }
     if (tail_to_head_and_arc_bool_var.empty()) continue;
 
-    // Unroll the path.
+    // When at least two fixed-true boundary arcs exist, unroll starting from
+    // `split_start_node` so each segment between fixed boundary arcs becomes
+    // its own vehicle path (omitting the fixed boundary arcs themselves).
+    if (num_fixed_arcs >= 2) {
+      int current_node = split_start_node;
+      std::vector<int> current_path;
+      std::vector<std::vector<int>> split_paths;
+      do {
+        const auto it = tail_to_head_and_arc_bool_var.find(current_node);
+        CHECK(it != tail_to_head_and_arc_bool_var.end());
+        const HeadAndArcBooleanVariable head_arc_bool_var = it->second;
+        if (!head_arc_bool_var.is_fixed) {
+          current_path.push_back(head_arc_bool_var.bool_var);
+        } else if (!current_path.empty()) {
+          split_paths.push_back(std::move(current_path));
+          current_path.clear();
+        }
+        current_node = head_arc_bool_var.head;
+      } while (current_node != split_start_node);
+      DCHECK(current_path.empty());
+      if (split_paths.size() > 1) {
+        for (std::vector<int>& path : split_paths) {
+          result.push_back(std::move(path));
+        }
+        continue;
+      }
+    }
+
+    // Unroll the path as a single circuit.
     int current_node = min_node;
     std::vector<int> path;
     do {
@@ -1267,7 +1317,10 @@ NeighborhoodGeneratorHelper::GetRoutingPathBooleanVariables(
 
   std::vector<HeadAndArcBooleanVariable> route_starts;
   for (const int i : TypeToConstraints(ConstraintProto::kRoutes)) {
-    if (!is_enforced(ModelProto().constraints(i))) continue;
+    if (!IsConstraintEnforcedInSolution(ModelProto().constraints(i),
+                                        initial_solution)) {
+      continue;
+    }
     const RoutesConstraintProto& ct = ModelProto().constraints(i).routes();
     tail_to_head_and_arc_bool_var.clear();
     route_starts.clear();
@@ -3028,8 +3081,8 @@ Neighborhood RoutingPathNeighborhoodGenerator::Generate(
       static_cast<int>(all_path_variables.size() * data.difficulty);
   absl::flat_hash_set<int> relaxed_variables;
 
-  while (relaxed_variables.size() < num_variables_to_relax) {
-    DCHECK(!all_paths.empty());
+  while (relaxed_variables.size() < num_variables_to_relax &&
+         !all_paths.empty()) {
     const int path_index = absl::Uniform<int>(random, 0, all_paths.size());
     std::vector<int>& path = all_paths[path_index];
     const int path_size = path.size();
@@ -3114,6 +3167,351 @@ Neighborhood RoutingFullPathNeighborhoodGenerator::Generate(
   }
 
   // Compute the set of variables to fix.
+  Bitset64<int> to_fix(helper_.NumVariables());
+  for (const int var : all_path_variables) {
+    if (!relaxed_variables.contains(var)) to_fix.Set(var);
+  }
+  return helper_.FixGivenVariables(initial_solution, to_fix);
+}
+
+namespace {
+
+struct EvaluatedDimensions {
+  // values[dim][node] is the evaluated linear expression of `dim` at `node`.
+  std::vector<std::vector<double>> values;
+  // spans[dim] = max(1.0, max_node - min_node) used to normalize differences.
+  std::vector<double> spans;
+};
+
+// Evaluates all populated `routes.dimensions()` node expressions in `solution`.
+EvaluatedDimensions EvaluateRoutesDimensions(
+    const RoutesConstraintProto& routes, int num_nodes,
+    const CpSolverResponse& solution) {
+  const int num_dims = routes.dimensions_size();
+  EvaluatedDimensions result;
+  result.values.assign(num_dims, std::vector<double>(num_nodes, 0.0));
+  result.spans.assign(num_dims, 1.0);
+  for (int dim = 0; dim < num_dims; ++dim) {
+    const RoutesConstraintProto::NodeExpressions& node_exprs =
+        routes.dimensions(dim);
+    double min_val = std::numeric_limits<double>::infinity();
+    double max_val = -std::numeric_limits<double>::infinity();
+    for (int node = 0; node < num_nodes && node < node_exprs.exprs_size();
+         ++node) {
+      const double val = static_cast<double>(
+          GetLinearExpressionValue(node_exprs.exprs(node), solution));
+      result.values[dim][node] = val;
+      min_val = std::min(min_val, val);
+      max_val = std::max(max_val, val);
+    }
+    if (max_val > min_val) {
+      result.spans[dim] = max_val - min_val;
+    }
+  }
+  return result;
+}
+
+struct SeedTransitionCosts {
+  // Minimum non-negative direct objective cost between `seed_node` and `node`
+  // in either direction, or kint64max if no direct arc connects them.
+  std::vector<int64_t> node_to_min_cost;
+  // Maximum finite non-negative arc cost across the graph (at least 1).
+  int64_t max_finite_cost = 1;
+};
+
+SeedTransitionCosts ComputeSeedTransitionCosts(
+    int seed_node, int num_nodes, absl::Span<const int32_t> tails,
+    absl::Span<const int32_t> heads, absl::Span<const int32_t> literals,
+    const absl::flat_hash_map<int, int64_t>& var_to_obj_coeff) {
+  SeedTransitionCosts result;
+  result.node_to_min_cost.assign(num_nodes, kint64max);
+  for (int i = 0; i < literals.size(); ++i) {
+    const int tail = tails[i];
+    const int head = heads[i];
+    if (tail == head) continue;
+    const int lit = literals[i];
+    const auto it = var_to_obj_coeff.find(PositiveRef(lit));
+    const int64_t raw_cost =
+        it == var_to_obj_coeff.end()
+            ? 0
+            : (RefIsPositive(lit) ? it->second : -it->second);
+    const int64_t arc_cost = std::max<int64_t>(0, raw_cost);
+    result.max_finite_cost = std::max(result.max_finite_cost, arc_cost);
+    if (tail == seed_node) {
+      result.node_to_min_cost[head] =
+          std::min(result.node_to_min_cost[head], arc_cost);
+    } else if (head == seed_node) {
+      result.node_to_min_cost[tail] =
+          std::min(result.node_to_min_cost[tail], arc_cost);
+    }
+  }
+  return result;
+}
+
+}  // namespace
+
+RoutingShawRelatednessNeighborhoodGenerator::
+    RoutingShawRelatednessNeighborhoodGenerator(
+        NeighborhoodGeneratorHelper const* helper, absl::string_view name)
+    : NeighborhoodGenerator(name, helper) {
+  const CpModelProto& model_proto = helper_.ModelProto();
+  if (!model_proto.has_objective()) return;
+
+  absl::flat_hash_set<int> routing_arc_vars;
+  for (const auto type :
+       {ConstraintProto::kRoutes, ConstraintProto::kCircuit}) {
+    for (const int ct_index : helper_.TypeToConstraints(type)) {
+      const ConstraintProto& ct = model_proto.constraints(ct_index);
+      const absl::Span<const int32_t> literals =
+          type == ConstraintProto::kRoutes
+              ? absl::MakeConstSpan(ct.routes().literals())
+              : absl::MakeConstSpan(ct.circuit().literals());
+      for (const int lit : literals) {
+        routing_arc_vars.insert(PositiveRef(lit));
+      }
+    }
+  }
+  if (routing_arc_vars.empty()) return;
+
+  const CpObjectiveProto& objective = model_proto.objective();
+  for (int i = 0; i < objective.vars_size(); ++i) {
+    const int var = objective.vars(i);
+    DCHECK(RefIsPositive(var));
+    if (!routing_arc_vars.contains(var)) continue;
+    var_to_obj_coeff_[var] += objective.coeffs(i);
+  }
+}
+
+Neighborhood RoutingShawRelatednessNeighborhoodGenerator::Generate(
+    const CpSolverResponse& initial_solution, SolveData& data,
+    absl::BitGenRef random) {
+  const CpModelProto& model_proto = helper_.ModelProto();
+  std::vector<int> routing_constraints;
+  for (const auto type :
+       {ConstraintProto::kRoutes, ConstraintProto::kCircuit}) {
+    for (const int ct_index : helper_.TypeToConstraints(type)) {
+      if (IsConstraintEnforcedInSolution(model_proto.constraints(ct_index),
+                                         initial_solution)) {
+        routing_constraints.push_back(ct_index);
+      }
+    }
+  }
+  if (routing_constraints.empty()) return helper_.NoNeighborhood();
+
+  const int ct_index = routing_constraints[absl::Uniform<int>(
+      random, 0, routing_constraints.size())];
+  const ConstraintProto& ct = model_proto.constraints(ct_index);
+  const bool is_routes = (ct.constraint_case() == ConstraintProto::kRoutes);
+  const absl::Span<const int32_t> literals =
+      is_routes ? absl::MakeConstSpan(ct.routes().literals())
+                : absl::MakeConstSpan(ct.circuit().literals());
+
+  // kCircuit allows negative and sparse int32_t node IDs (e.g., when enforced
+  // or when presolve is disabled), whereas kRoutes uses dense non-negative node
+  // indices starting at depot 0. Reindex kCircuit arcs into [0, num_nodes)
+  // before sizing or indexing node-based vectors.
+  std::vector<int32_t> reindexed_tails;
+  std::vector<int32_t> reindexed_heads;
+  absl::Span<const int32_t> tails;
+  absl::Span<const int32_t> heads;
+  int num_nodes = 0;
+  if (is_routes) {
+    tails = absl::MakeConstSpan(ct.routes().tails());
+    heads = absl::MakeConstSpan(ct.routes().heads());
+    for (int i = 0; i < literals.size(); ++i) {
+      DCHECK_GE(tails[i], 0);
+      DCHECK_GE(heads[i], 0);
+      num_nodes = std::max(num_nodes, std::max(tails[i], heads[i]) + 1);
+    }
+  } else {
+    reindexed_tails.assign(ct.circuit().tails().begin(),
+                           ct.circuit().tails().end());
+    reindexed_heads.assign(ct.circuit().heads().begin(),
+                           ct.circuit().heads().end());
+    num_nodes = ReindexArcs(&reindexed_tails, &reindexed_heads);
+    tails = reindexed_tails;
+    heads = reindexed_heads;
+  }
+  if (num_nodes <= 3) return helper_.FullNeighborhood();
+
+  std::vector<bool> node_is_depot(num_nodes, false);
+  if (is_routes) {
+    node_is_depot[0] = true;
+  } else {
+    // For giant-tour kCircuit constraints, endpoints of fixed-true
+    // non-self-loop arcs act as depot/boundary nodes.
+    for (int i = 0; i < literals.size(); ++i) {
+      if (tails[i] == heads[i]) continue;
+      const int lit = literals[i];
+      const auto& dom = model_proto.variables(PositiveRef(lit)).domain();
+      if (dom.size() == 2 && dom.Get(0) == dom.Get(1) &&
+          RefIsPositive(lit) == (dom.Get(0) == 1)) {
+        node_is_depot[tails[i]] = true;
+        node_is_depot[heads[i]] = true;
+      }
+    }
+  }
+
+  // Record active incoming/outgoing arcs per node and collect all currently
+  // active arc variables (including active self-arcs of unvisited optional
+  // customers). Fixing only the unrelaxed active arcs leaves all inactive
+  // reconnection arcs between the relaxed customers free to be chosen by the
+  // LNS subproblem.
+  std::vector<int> node_to_in_arc_var(num_nodes, -1);
+  std::vector<int> node_to_out_arc_var(num_nodes, -1);
+  std::vector<int> node_to_self_arc_var(num_nodes, -1);
+  std::vector<int> active_arc_vars;
+  active_arc_vars.reserve(num_nodes);
+
+  for (int i = 0; i < literals.size(); ++i) {
+    const int tail = tails[i];
+    const int head = heads[i];
+    const int lit = literals[i];
+    const int bool_var = PositiveRef(lit);
+    const bool is_active =
+        (initial_solution.solution(bool_var) != 0) == RefIsPositive(lit);
+    if (tail == head) {
+      node_to_self_arc_var[tail] = bool_var;
+      if (is_active) active_arc_vars.push_back(bool_var);
+      continue;
+    }
+    if (!is_active) continue;
+    active_arc_vars.push_back(bool_var);
+    node_to_out_arc_var[tail] = bool_var;
+    node_to_in_arc_var[head] = bool_var;
+  }
+  gtl::STLSortAndRemoveDuplicates(&active_arc_vars);
+
+  std::vector<int> visited_customers;
+  for (int node = 0; node < num_nodes; ++node) {
+    if (node_is_depot[node]) continue;
+    if (node_to_in_arc_var[node] != -1 || node_to_out_arc_var[node] != -1) {
+      visited_customers.push_back(node);
+    }
+  }
+  if (visited_customers.size() <= 2) return helper_.FullNeighborhood();
+
+  const int seed_node = visited_customers[absl::Uniform<int>(
+      random, 0, visited_customers.size())];
+  const SeedTransitionCosts costs = ComputeSeedTransitionCosts(
+      seed_node, num_nodes, tails, heads, literals, var_to_obj_coeff_);
+  const EvaluatedDimensions dims =
+      is_routes
+          ? EvaluateRoutesDimensions(ct.routes(), num_nodes, initial_solution)
+          : EvaluatedDimensions{};
+  const int num_dims = dims.spans.size();
+
+  // Score each visited customer by relatedness to `seed_node` (lower is closer)
+  // and relax the top-K customers.
+  std::vector<std::pair<double, int>> scored_customers;
+  scored_customers.reserve(visited_customers.size());
+  for (const int node : visited_customers) {
+    if (node == seed_node) {
+      scored_customers.push_back({-1.0, node});
+      continue;
+    }
+    const double cost_term =
+        costs.node_to_min_cost[node] == kint64max
+            ? 1.5
+            : static_cast<double>(costs.node_to_min_cost[node]) /
+                  static_cast<double>(costs.max_finite_cost);
+    double dim_term = 0.0;
+    for (int dim = 0; dim < num_dims; ++dim) {
+      dim_term +=
+          std::abs(dims.values[dim][seed_node] - dims.values[dim][node]) /
+          dims.spans[dim];
+    }
+    if (num_dims > 0) dim_term /= num_dims;
+    const double noise = absl::Uniform<double>(random, 0.0, 0.2);
+    scored_customers.push_back(
+        {0.6 * cost_term + 0.3 * dim_term + noise, node});
+  }
+  absl::c_sort(scored_customers);
+
+  const int target_customers = std::clamp<int>(
+      static_cast<int>(std::ceil(data.difficulty * visited_customers.size())),
+      2, visited_customers.size());
+
+  absl::flat_hash_set<int> relaxed_variables;
+  for (int i = 0; i < target_customers; ++i) {
+    const int node = scored_customers[i].second;
+    if (node_to_in_arc_var[node] != -1) {
+      relaxed_variables.insert(node_to_in_arc_var[node]);
+    }
+    if (node_to_out_arc_var[node] != -1) {
+      relaxed_variables.insert(node_to_out_arc_var[node]);
+    }
+    if (node_to_self_arc_var[node] != -1) {
+      relaxed_variables.insert(node_to_self_arc_var[node]);
+    }
+  }
+  // Also relax a small fraction of optional unvisited nodes' self-arcs if any.
+  for (int node = 0; node < num_nodes; ++node) {
+    if (!node_is_depot[node] && node_to_in_arc_var[node] == -1 &&
+        node_to_self_arc_var[node] != -1 &&
+        absl::Bernoulli(random, data.difficulty)) {
+      relaxed_variables.insert(node_to_self_arc_var[node]);
+    }
+  }
+
+  Bitset64<int> to_fix(helper_.NumVariables());
+  for (const int var : active_arc_vars) {
+    if (!relaxed_variables.contains(var)) to_fix.Set(var);
+  }
+  return helper_.FixGivenVariables(initial_solution, to_fix);
+}
+
+Neighborhood RoutingCrossRouteStringNeighborhoodGenerator::Generate(
+    const CpSolverResponse& initial_solution, SolveData& data,
+    absl::BitGenRef random) {
+  std::vector<std::vector<int>> all_paths =
+      helper_.GetRoutingPathBooleanVariables(initial_solution);
+  if (all_paths.empty()) return helper_.NoNeighborhood();
+
+  std::vector<int> all_path_variables;
+  for (const std::vector<int>& path : all_paths) {
+    all_path_variables.insert(all_path_variables.end(), path.begin(),
+                              path.end());
+  }
+  gtl::STLSortAndRemoveDuplicates(&all_path_variables);
+  if (all_path_variables.empty()) return helper_.NoNeighborhood();
+
+  const int num_variables_to_relax = std::max<int>(
+      2, static_cast<int>(all_path_variables.size() * data.difficulty));
+  absl::flat_hash_set<int> relaxed_variables;
+
+  // If there is only a single long circuit, split it into two virtual strings
+  // so cross-string exchange can still relax two opposite segments.
+  if (all_paths.size() == 1 && all_paths[0].size() >= 8) {
+    std::vector<int> full = std::move(all_paths[0]);
+    const int half = full.size() / 2;
+    all_paths[0].assign(full.begin(), full.begin() + half);
+    all_paths.push_back(std::vector<int>(full.begin() + half, full.end()));
+  }
+
+  // Size each relaxed string for 2..4 routes; if selected routes are shorter
+  // than `target_per_string`, the loop naturally continues to additional routes
+  // until the total relaxation budget is met.
+  const int num_strings =
+      std::min<int>(all_paths.size(), absl::Uniform<int>(random, 2, 5));
+  const int target_per_string =
+      std::max(2, (num_variables_to_relax + num_strings - 1) / num_strings);
+
+  std::vector<int> path_order(all_paths.size());
+  std::iota(path_order.begin(), path_order.end(), 0);
+  std::shuffle(path_order.begin(), path_order.end(), random);
+
+  for (const int path_index : path_order) {
+    if (relaxed_variables.size() >= num_variables_to_relax) break;
+    const std::vector<int>& path = all_paths[path_index];
+    if (path.empty()) continue;
+    const int len = std::min<int>(path.size(), target_per_string);
+    const int start = absl::Uniform<int>(random, 0, path.size() - len + 1);
+    for (int i = start; i < start + len; ++i) {
+      relaxed_variables.insert(path[i]);
+    }
+  }
+
   Bitset64<int> to_fix(helper_.NumVariables());
   for (const int var : all_path_variables) {
     if (!relaxed_variables.contains(var)) to_fix.Set(var);

@@ -21,7 +21,7 @@
 #include "ortools/linear_solver/linear_solver.pb.h"
 #include "ortools/linear_solver/proto_solver/mip_presolve_status.h"
 #include "ortools/sat/exact_bound_propagator.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/util/time_limit.h"
 
 namespace operations_research::sat {
@@ -95,7 +95,7 @@ void BM_Propagation(benchmark::State& state) {
       ct2->add_coefficient(1.0);
     }
   }
-  MPModelProtoWrapper wrapper(std::move(model), nullptr);
+  MipModelProtoWrapper wrapper(std::move(model), nullptr);
   const int num_variables = wrapper.num_variables();
   std::vector<double> var_lbs(num_variables);
   std::vector<double> var_ubs(num_variables);

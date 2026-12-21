@@ -1259,11 +1259,19 @@ void LoadBaseModel(const CpModelProto& model_proto, Model* model) {
   // Load the constraints.
   int num_ignored_constraints = 0;
 
+  // Load cumulative constraints after all other constraints and the initial
+  // transitive precedence closure so AddCumulative() sees full root-level
+  // precedences when extracting disjunctive cliques and precedence constraints.
+  std::vector<const ConstraintProto*> deferred_cumulatives;
   TimeLimitCheckEveryNCalls time_limit_check(1000, time_limit);
   absl::flat_hash_set<ConstraintProto::ConstraintCase> unsupported_types;
   for (const ConstraintProto& ct : model_proto.constraints()) {
     if (mapping->ConstraintIsAlreadyLoaded(&ct)) {
       ++num_ignored_constraints;
+      continue;
+    }
+    if (ct.constraint_case() == ConstraintProto::ConstraintCase::kCumulative) {
+      deferred_cumulatives.push_back(&ct);
       continue;
     }
 
@@ -1294,6 +1302,15 @@ void LoadBaseModel(const CpModelProto& model_proto, Model* model) {
               << ConstraintCaseName(ct.constraint_case()) << "'). "
               << ProtobufDebugString(ct);
       return unsat();
+    }
+  }
+  if (!deferred_cumulatives.empty()) {
+    model->GetOrCreate<TransitivePrecedencesEvaluator>()->Build();
+    if (time_limit->LimitReached()) return;
+    for (const ConstraintProto* ct : deferred_cumulatives) {
+      LoadCumulativeConstraint(*ct, model);
+      if (time_limit->LimitReached()) return;
+      if (sat_solver->ModelIsUnsat()) return unsat();
     }
   }
   if (num_ignored_constraints > 0) {

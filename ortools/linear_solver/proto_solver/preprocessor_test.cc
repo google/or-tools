@@ -44,9 +44,10 @@
 #include "ortools/lp_data/proto_utils.h"
 #include "ortools/lp_data/sparse_column.h"
 #include "ortools/sat/mip_model.pb.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/util/full_precision_inequalities.h"
+#include "ortools/util/logging.h"
 #include "ortools/util/time_limit.h"
 
 namespace operations_research {
@@ -170,7 +171,7 @@ void CheckMipPreprocessorBehavior(
 
 // Returns the model seen by `wrapper` as an MPModelProto. All its constraints
 // must be unenforced.
-MPModelProto ToMPModelProto(const sat::MPModelProtoWrapper& wrapper) {
+MPModelProto ToMPModelProto(const sat::MipModelProtoWrapper& wrapper) {
   MPModelProto result;
   if (!wrapper.name().empty()) result.set_name(wrapper.name());
   if (wrapper.objective_offset() != 0.0) {
@@ -206,12 +207,11 @@ void CheckMakeBoundsIntegerBehavior(
   ASSERT_TRUE(ParseLp(input_problem, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   for (int c = 0; c < wrapper.num_constraints(); ++c) {
     wrapper.mutable_constraints(c)->set_tolerance(integer_solution_tolerance);
   }
-  EXPECT_TRUE(MakeBoundsInteger(integer_solution_tolerance,
-                                integer_solution_tolerance, &wrapper));
+  EXPECT_TRUE(MakeBoundsInteger(&wrapper));
   glop::MPModelProtoToLinearProgram(ToMPModelProto(wrapper), &linear_program);
 
   ExpectLinearProgramMatches(linear_program, expected_preprocessed_problem);
@@ -235,9 +235,9 @@ TEST(IntegerBoundsPreprocessorTest, MakeColBoundsInteger1) {
   const std::string kOutputProgram =
       "x1 = 1;"
       "0 <= x2 <= 1;"
-      "0 <= x3 <= 1;"
+      "x3 = 1;"
       "x4 = 1;"
-      "-1 <= x5 <= 0;"
+      "x5 = -1;"
       "x6 = -1;"
       "0.5 <= x7 <= 1.5;"  // Non-integer variable has the same bounds.
       "int x1, x2, x3, x4, x5, x6";
@@ -253,9 +253,8 @@ TEST(IntegerBoundsPreprocessorTest, MakeColBoundsInteger2) {
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
-  EXPECT_FALSE(MakeBoundsInteger(/*variable_tolerance=*/1e-6,
-                                 /*constraint_tolerance=*/1e-6, &wrapper));
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  EXPECT_FALSE(MakeBoundsInteger(&wrapper));
 }
 
 TEST(IntegerBoundsPreprocessorTest, MakeRowBoundsInteger1) {
@@ -290,10 +289,9 @@ TEST(IntegerBoundsPreprocessorTest, MakeRowBoundsInteger2) {
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   wrapper.mutable_constraints(0)->set_tolerance(1e-6);
-  EXPECT_FALSE(MakeBoundsInteger(/*variable_tolerance=*/1e-6,
-                                 /*constraint_tolerance=*/1e-6, &wrapper));
+  EXPECT_FALSE(MakeBoundsInteger(&wrapper));
 }
 
 TEST(IntegerBoundsPreprocessorTest,
@@ -309,7 +307,7 @@ TEST(IntegerBoundsPreprocessorTest,
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   wrapper.mutable_constraints(0)->set_tolerance(1e-3);
   wrapper.mutable_constraints(1)->set_tolerance(1e-3);
   wrapper.mutable_constraints(2)->set_tolerance(1e-3);
@@ -323,8 +321,7 @@ TEST(IntegerBoundsPreprocessorTest,
   wrapper.mutable_constraints(4)->set_lower_bound(half_ulp_lb);
   wrapper.mutable_constraints(4)->set_tolerance(half_ulp_tol);
 
-  ASSERT_TRUE(MakeBoundsInteger(/*variable_tolerance=*/1e-3,
-                                /*constraint_tolerance=*/1e-3, &wrapper));
+  ASSERT_TRUE(MakeBoundsInteger(&wrapper));
 
   // Row 0 relaxes 1e-3 down to 0, spending its entire 1e-3 budget.
   EXPECT_EQ(wrapper.constraints(0).lower_bound(), 0.0);
@@ -369,26 +366,23 @@ TEST(IntegerBoundsPreprocessorTest,
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   wrapper.mutable_constraints(0)->set_tolerance(1e-6);
 
   // Unconditional crossing integer bounds prove infeasibility.
-  sat::MPModelProtoWrapper unconditional = wrapper;
-  EXPECT_FALSE(MakeBoundsInteger(/*variable_tolerance=*/1e-6,
-                                 /*constraint_tolerance=*/1e-6,
-                                 &unconditional));
+  sat::MipModelProtoWrapper unconditional = wrapper;
+  EXPECT_FALSE(MakeBoundsInteger(&unconditional));
 
   // Enforced crossing integer bounds leave the row and its tolerance untouched.
   sat::AddEnforcement(0, 1, wrapper.mutable_constraints(0));
-  EXPECT_TRUE(MakeBoundsInteger(/*variable_tolerance=*/1e-6,
-                                /*constraint_tolerance=*/1e-6, &wrapper));
+  EXPECT_TRUE(MakeBoundsInteger(&wrapper));
   EXPECT_EQ(wrapper.constraints(0).lower_bound(), 0.5);
   EXPECT_EQ(wrapper.constraints(0).upper_bound(), 0.8);
   EXPECT_EQ(wrapper.constraints(0).tolerance(), 1e-6);
 }
 
 TEST(IntegerBoundsPreprocessorTest,
-     MakeBoundsIntegerZeroTolerancesNeverRelaxOrSpend) {
+     MakeBoundsIntegerZeroRowTolerancesNeverRelaxOrSpend) {
   LinearProgram linear_program;
   ASSERT_TRUE(
       ParseLp("1e-3 <= x1 <= 1.999;"
@@ -398,21 +392,19 @@ TEST(IntegerBoundsPreprocessorTest,
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
-  wrapper.mutable_constraints(0)->set_tolerance(1e-3);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
 
-  ASSERT_TRUE(MakeBoundsInteger(/*variable_tolerance=*/0.0,
-                                /*constraint_tolerance=*/0.0, &wrapper));
+  ASSERT_TRUE(MakeBoundsInteger(&wrapper));
   EXPECT_EQ(wrapper.variables(0).lower_bound(), 1.0);
   EXPECT_EQ(wrapper.variables(0).upper_bound(), 1.0);
   EXPECT_EQ(wrapper.variables(1).lower_bound(), 1.0);
   EXPECT_EQ(wrapper.variables(1).upper_bound(), 1.0);
   EXPECT_EQ(wrapper.constraints(0).lower_bound(), 1.0);
   EXPECT_EQ(wrapper.constraints(0).upper_bound(), 3.0);
-  EXPECT_EQ(wrapper.constraints(0).tolerance(), 1e-3);
+  EXPECT_EQ(wrapper.constraints(0).tolerance(), 0.0);
 
-  // Even with positive row tolerance, zero constraint tolerance tightens
-  // strictly inward and detects infeasibility.
+  // With zero row tolerance, bounds tighten strictly inward and detect
+  // infeasibility.
   LinearProgram infeasible_lp;
   ASSERT_TRUE(
       ParseLp("1e-3 <= x1 + x2 <= 0.999;"
@@ -420,16 +412,13 @@ TEST(IntegerBoundsPreprocessorTest,
               &infeasible_lp));
   MPModelProto infeasible_proto;
   glop::LinearProgramToMPModelProto(infeasible_lp, &infeasible_proto);
-  sat::MPModelProtoWrapper infeasible_wrapper(std::move(infeasible_proto),
-                                              nullptr);
-  infeasible_wrapper.mutable_constraints(0)->set_tolerance(1e-3);
-  EXPECT_FALSE(MakeBoundsInteger(/*variable_tolerance=*/0.0,
-                                 /*constraint_tolerance=*/0.0,
-                                 &infeasible_wrapper));
+  sat::MipModelProtoWrapper infeasible_wrapper(std::move(infeasible_proto),
+                                               nullptr);
+  EXPECT_FALSE(MakeBoundsInteger(&infeasible_wrapper));
 }
 
 TEST(IntegerBoundsPreprocessorTest,
-     MakeBoundsIntegerUsesSeparateConstraintToleranceAndBudget) {
+     MakeBoundsIntegerUsesPerConstraintToleranceBudget) {
   LinearProgram linear_program;
   ASSERT_TRUE(
       ParseLp("1e-3 <= x1 <= 2;"
@@ -441,23 +430,23 @@ TEST(IntegerBoundsPreprocessorTest,
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
-  wrapper.mutable_constraints(0)->set_tolerance(1e-3);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  wrapper.mutable_constraints(0)->set_tolerance(1e-6);
   wrapper.mutable_constraints(1)->set_tolerance(1e-3);
   wrapper.mutable_constraints(2)->set_tolerance(1e-6);
 
-  ASSERT_TRUE(MakeBoundsInteger(/*variable_tolerance=*/1e-3,
-                                /*constraint_tolerance=*/1e-6, &wrapper));
+  ASSERT_TRUE(MakeBoundsInteger(&wrapper));
 
-  // Variable x1 uses `variable_tolerance` (1e-3) and relaxes outward to 0.
-  EXPECT_EQ(wrapper.variables(0).lower_bound(), 0.0);
+  // Variable x1 always tightens strictly inward to [1, 2] with no outer
+  // relaxation.
+  EXPECT_EQ(wrapper.variables(0).lower_bound(), 1.0);
   EXPECT_EQ(wrapper.variables(0).upper_bound(), 2.0);
 
-  // Row 0 is capped by `constraint_tolerance` (1e-6) < `ct.tolerance()` (1e-3),
-  // so it tightens inward to 1 without spending its budget.
+  // Row 0's lower bound 1e-3 exceeds its `ct.tolerance()` (1e-6), so it
+  // tightens inward to 1 without spending its budget.
   EXPECT_EQ(wrapper.constraints(0).lower_bound(), 1.0);
   EXPECT_EQ(wrapper.constraints(0).upper_bound(), 2.0);
-  EXPECT_EQ(wrapper.constraints(0).tolerance(), 1e-3);
+  EXPECT_EQ(wrapper.constraints(0).tolerance(), 1e-6);
 
   // Row 1 relaxes outward by 1e-6 and deducts 1e-6 from its 1e-3 budget.
   EXPECT_EQ(wrapper.constraints(1).lower_bound(), 0.0);
@@ -474,8 +463,7 @@ TEST(IntegerBoundsPreprocessorTest,
 
   // A second call cannot relax row 2 again because its budget is exhausted.
   wrapper.mutable_constraints(2)->set_lower_bound(1e-6);
-  ASSERT_TRUE(MakeBoundsInteger(/*variable_tolerance=*/1e-3,
-                                /*constraint_tolerance=*/1e-6, &wrapper));
+  ASSERT_TRUE(MakeBoundsInteger(&wrapper));
   EXPECT_EQ(wrapper.constraints(2).lower_bound(), 1.0);
   EXPECT_EQ(wrapper.constraints(2).upper_bound(), 2.0);
   EXPECT_EQ(wrapper.constraints(2).tolerance(), 0.0);
@@ -494,7 +482,7 @@ TEST(BoundPropagationPreprocessorTest, AlmostInfeasibleMerge) {
   ASSERT_TRUE(ParseLp(kLinearProgram, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   EXPECT_EQ(ExactBoundPropagate(sat::SatParameters(), &wrapper),
             MipPresolveStatus::kReduced);
   glop::MPModelProtoToLinearProgram(ToMPModelProto(wrapper), &linear_program);
@@ -516,7 +504,7 @@ TEST(BoundPropagationPreprocessorTest, ExactPresolveDualRestrictionOnIntegers) {
                 &linear_program));
     MPModelProto model_proto;
     glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-    sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+    sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
     // Variables: x = 0, b = 1.
     sat::AddEnforcement(1, 1, wrapper.mutable_constraints(0));
 
@@ -542,11 +530,11 @@ TEST(BoundPropagationPreprocessorTest, ExactPresolveDualRestrictionOnIntegers) {
                 &linear_program));
     MPModelProto model_proto;
     glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-    sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+    sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
     // Variables: x = 0, b = 1.
     sat::AddEnforcement(1, 1, wrapper.mutable_constraints(0));
 
-    sat::MPModelProtoWrapper prop_only = wrapper;
+    sat::MipModelProtoWrapper prop_only = wrapper;
     EXPECT_EQ(ExactBoundPropagate(sat::SatParameters(), &prop_only),
               MipPresolveStatus::kReduced);
     EXPECT_EQ(prop_only.variables(0).lower_bound(), 0.0);
@@ -573,7 +561,7 @@ TEST(BoundPropagationPreprocessorTest, ExactPresolveDualRestrictionOnIntegers) {
                 &linear_program));
     MPModelProto model_proto;
     glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-    sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+    sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
     sat::AddEnforcement(0, 1, wrapper.mutable_constraints(0));
 
     MipPostsolveChain postsolve;
@@ -589,8 +577,8 @@ TEST(BoundPropagationPreprocessorTest, ExactPresolveDetectsUnblockedRays) {
   // Unblocked ray on a non-empty column (`x + y >= 1` with `y in [-inf, 1]` and
   // `x >= 0`, `min -x`) is detected directly by `ExactBoundPropagate()`.
   {
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
           variables { lower_bound: 0.0 objective_coefficient: -1.0 }
           variables { upper_bound: 1.0 }
           constraints {
@@ -604,8 +592,8 @@ TEST(BoundPropagationPreprocessorTest, ExactPresolveDetectsUnblockedRays) {
   }
   // Unblocked ray with a large finite lower bound is still detected.
   {
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
           variables { lower_bound: 2e7 objective_coefficient: -1.0 }
           variables { upper_bound: 1.0 }
           constraints {
@@ -627,8 +615,8 @@ TEST(BoundPropagationPreprocessorTest, ExactPresolveDetectsUnblockedRays) {
     )pb");
     proto.mutable_variables(0)->set_upper_bound(
         std::numeric_limits<double>::max());
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(proto);
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(proto);
     sat::SatParameters params;
     params.set_mip_tight_precision(1e-6);
     EXPECT_EQ(ExactBoundPropagate(params, &wrapper),
@@ -637,6 +625,36 @@ TEST(BoundPropagationPreprocessorTest, ExactPresolveDetectsUnblockedRays) {
               std::numeric_limits<double>::max());
     EXPECT_EQ(wrapper.variables(0).upper_bound(),
               std::numeric_limits<double>::max());
+  }
+  // ExactBoundPropagate() relaxes constraint bounds by `mip_tight_precision`
+  // but does not relax variable bounds.
+  {
+    sat::SatParameters params;
+    params.set_mip_tight_precision(1e-9);
+    // Violation 1.5e-9 > constraint_tolerance (1e-9): proven infeasible.
+    sat::MipModelProtoWrapper infeasible =
+        sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+          variables { lower_bound: 0.5 upper_bound: 5.0 }
+          constraints {
+            vars: [ 0 ]
+            coeffs: [ 1.0 ]
+            upper_bound: 0.4999999985
+          }
+        )pb"));
+    EXPECT_EQ(ExactBoundPropagate(params, &infeasible),
+              MipPresolveStatus::kInfeasible);
+    // Violation 0.5e-9 < constraint_tolerance (1e-9): survives propagation.
+    sat::MipModelProtoWrapper feasible =
+        sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+          variables { lower_bound: 0.5 upper_bound: 5.0 }
+          constraints {
+            vars: [ 0 ]
+            coeffs: [ 1.0 ]
+            upper_bound: 0.4999999995
+          }
+        )pb"));
+    EXPECT_EQ(ExactBoundPropagate(params, &feasible),
+              MipPresolveStatus::kReduced);
   }
 }
 
@@ -655,16 +673,14 @@ TEST(BoundPropagationPreprocessorTest, ExactPresolveRemovesTrivialConstraints) {
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   // Variables: x = 0, y = 1, z = 2, b = 3.
   sat::AddEnforcement(3, 1, wrapper.mutable_constraints(2));
   wrapper.mutable_constraints(1)->set_tolerance(1e-5);
 
   const sat::SatParameters params;
   ASSERT_EQ(ExactBoundPropagate(params, &wrapper), MipPresolveStatus::kReduced);
-  ASSERT_EQ(PresolveTrivialConstraints(&wrapper, /*logger=*/nullptr,
-                                       params.mip_tight_precision()),
-            MipPresolveStatus::kReduced);
+  ASSERT_EQ(PresolveTrivialConstraints(&wrapper), MipPresolveStatus::kReduced);
   // Primal propagation tightens ub(y) to 3 and dual reasoning raises lb(y) to
   // 3 - ub(x) = 1, giving y in [1, 3]. r_tighten remains active (max activity
   // 2 + 3 = 5 > 3), whereas using the exact z upper bound 0.101 (rather than
@@ -707,7 +723,7 @@ TEST(BoundPropagationPreprocessorTest,
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   // Variables: b = 0, x = 1. Enforcing b == 0 => x <= 5 would block dual
   // restriction from decreasing b to 0 unless cleared at the start of
   // ExactPresolve().
@@ -735,7 +751,7 @@ TEST(PresolveTrivialConstraintsTest,
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
 
   ASSERT_EQ(PresolveTrivialConstraints(&wrapper), MipPresolveStatus::kReduced);
   ASSERT_EQ(wrapper.num_constraints(), 2);
@@ -758,7 +774,7 @@ TEST(PresolveTrivialConstraintsTest,
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
 
   ASSERT_EQ(PresolveTrivialConstraints(&wrapper), MipPresolveStatus::kReduced);
   ASSERT_EQ(wrapper.num_constraints(), 1);
@@ -783,7 +799,7 @@ TEST(PresolveTrivialConstraintsTest, HandlesEnforcementOnFixedVariables) {
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   // Variables: x = 0, b1 = 1, b2 = 2, b3 = 3.
   ASSERT_EQ(wrapper.variables(1).name(), "b1");
   ASSERT_EQ(wrapper.variables(3).name(), "b3");
@@ -852,10 +868,9 @@ TEST(PresolveTrivialConstraintsTest,
   add_enforced(7, kMin);           // 7: always enforced (exact double -2^63).
   add_enforced(7, kMin + 1);       // 8: never enforced (rounded to -2^63).
 
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(proto);
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(proto);
   ASSERT_EQ(PresolveTrivialConstraints(&wrapper, /*logger=*/nullptr,
-                                       /*inexact_tolerance=*/0.0,
                                        /*allow_dual_reductions=*/false),
             MipPresolveStatus::kReduced);
 
@@ -889,7 +904,7 @@ TEST(BoundPropagationPreprocessorTest,
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   // Variables: x = 0, b = 1.
   ASSERT_EQ(wrapper.variables(1).name(), "b");
   sat::AddEnforcement(1, 1, wrapper.mutable_constraints(0));
@@ -911,8 +926,8 @@ TEST(BoundPropagationPreprocessorTest,
   )pb");
   {
     MipPostsolveChain postsolve;
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(model);
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(model);
     EXPECT_EQ(ExactPresolve(sat::SatParameters(), &wrapper, &postsolve,
                             /*max_objective_error=*/0.0),
               MipPresolveStatus::kInfeasibleOrUnbounded);
@@ -921,11 +936,11 @@ TEST(BoundPropagationPreprocessorTest,
     sat::SatParameters params;
     params.set_keep_all_feasible_solutions_in_presolve(true);
     MipPostsolveChain postsolve;
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(model);
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(model);
     EXPECT_EQ(ExactPresolve(params, &wrapper, &postsolve,
                             /*max_objective_error=*/0.0),
-              MipPresolveStatus::kReduced);
+              MipPresolveStatus::kUnchanged);
     EXPECT_EQ(wrapper.variables(0).lower_bound(), 0.0);
     EXPECT_EQ(wrapper.variables(0).upper_bound(), kInfinity);
   }
@@ -1225,7 +1240,7 @@ TEST(ShiftVariableBoundsTest, BoundShift) {
   ASSERT_TRUE(ParseLp(kLinearProgram, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   wrapper.mutable_constraints(0)->set_tolerance(1e-9);
   EXPECT_THAT(ShiftVariableBounds(IntegerShifts(), &wrapper, /*logger=*/nullptr,
                                   /*max_objective_error=*/1e-9)
@@ -1253,7 +1268,7 @@ TEST(ShiftVariableBoundsTest, UpdatesSolutionHint) {
   hint->add_var_index(1);
   hint->add_var_value(-3.0);
 
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   EXPECT_THAT(ShiftVariableBounds(IntegerShifts(), &wrapper, /*logger=*/nullptr,
                                   /*max_objective_error=*/0.0)
                   .offsets(),
@@ -1272,7 +1287,7 @@ TEST(ShiftVariableBoundsTest, ShiftsEnforcementValues) {
   ASSERT_TRUE(ParseLp(kLinearProgram, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   sat::AddEnforcement(0, 2, wrapper.mutable_constraints(0));
   sat::AddEnforcement(1, -2, wrapper.mutable_constraints(0));
 
@@ -1298,7 +1313,7 @@ TEST(ShiftVariableBoundsTest, ShiftsFixedVariablesToZero) {
   ASSERT_TRUE(ParseLp(kLinearProgram, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   EXPECT_THAT(ShiftVariableBounds(IntegerShifts(), &wrapper, /*logger=*/nullptr,
                                   /*max_objective_error=*/0.0)
                   .offsets(),
@@ -1322,7 +1337,7 @@ TEST(ShiftVariableBoundsTest, NoShiftWhenAllDomainsContainZero) {
   ASSERT_TRUE(ParseLp(kLinearProgram, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   EXPECT_THAT(ShiftVariableBounds(IntegerShifts(), &wrapper, /*logger=*/nullptr,
                                   /*max_objective_error=*/0.0)
                   .offsets(),
@@ -1331,12 +1346,12 @@ TEST(ShiftVariableBoundsTest, NoShiftWhenAllDomainsContainZero) {
   ExpectLinearProgramMatches(linear_program, kLinearProgram);
 }
 
-sat::MPModelProtoWrapper WrapLinearProgram(absl::string_view lp_string) {
+sat::MipModelProtoWrapper WrapLinearProgram(absl::string_view lp_string) {
   LinearProgram linear_program;
   CHECK(ParseLp(lp_string, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  return sat::MPModelProtoWrapper(std::move(model_proto), nullptr);
+  return sat::MipModelProtoWrapper(std::move(model_proto), nullptr);
 }
 
 // Shifting y by 1 requires the constraint bound 1 - 0.1, which is not
@@ -1349,7 +1364,7 @@ constexpr absl::string_view kInexactShiftProgram =
     "int y;";
 
 TEST(ShiftVariableBoundsTest, NoShiftWhenConstraintToleranceIsTooSmall) {
-  sat::MPModelProtoWrapper wrapper = WrapLinearProgram(kInexactShiftProgram);
+  sat::MipModelProtoWrapper wrapper = WrapLinearProgram(kInexactShiftProgram);
   const MPModelProto original = ToMPModelProto(wrapper);
   EXPECT_THAT(ShiftVariableBounds(IntegerShifts(), &wrapper, /*logger=*/nullptr,
                                   /*max_objective_error=*/0.0)
@@ -1361,7 +1376,7 @@ TEST(ShiftVariableBoundsTest, NoShiftWhenConstraintToleranceIsTooSmall) {
 TEST(ShiftVariableBoundsTest, RoundsConstraintBoundOutwardWithinTolerance) {
   const auto [lb, ub] = SumBounds(1.0, -0.1);
   ASSERT_LT(lb, ub);
-  sat::MPModelProtoWrapper wrapper = WrapLinearProgram(kInexactShiftProgram);
+  sat::MipModelProtoWrapper wrapper = WrapLinearProgram(kInexactShiftProgram);
   wrapper.mutable_constraints(0)->set_tolerance(1e-9);
   EXPECT_THAT(ShiftVariableBounds(IntegerShifts(), &wrapper, /*logger=*/nullptr,
                                   /*max_objective_error=*/0.0)
@@ -1381,7 +1396,7 @@ TEST(ShiftVariableBoundsTest, ExactObjectiveOffsetRequiresNoErrorBudget) {
   const auto [lb, ub] = SumBounds(1.0, 0.1);
   ASSERT_LT(lb, ub);
 
-  sat::MPModelProtoWrapper wrapper = WrapLinearProgram(kProgram);
+  sat::MipModelProtoWrapper wrapper = WrapLinearProgram(kProgram);
   EXPECT_THAT(ShiftVariableBounds(IntegerShifts(), &wrapper, /*logger=*/nullptr,
                                   /*max_objective_error=*/0.0)
                   .offsets(),
@@ -1399,7 +1414,7 @@ TEST(ShiftVariableBoundsTest,
       "x - z = 1;"
       "1 <= x <= 2;"
       "0 <= z <= 1;";
-  sat::MPModelProtoWrapper zero_tol = WrapLinearProgram(kProgram);
+  sat::MipModelProtoWrapper zero_tol = WrapLinearProgram(kProgram);
   const MPModelProto original = ToMPModelProto(zero_tol);
   EXPECT_THAT(ShiftVariableBounds(IntegerShifts(), &zero_tol,
                                   /*logger=*/nullptr,
@@ -1410,7 +1425,7 @@ TEST(ShiftVariableBoundsTest,
 
   const double gap =
       TightSum().AddProd(2.0, 0x1p-52).Add(0x1p-1022).TightUpperBound();
-  sat::MPModelProtoWrapper with_tol = WrapLinearProgram(kProgram);
+  sat::MipModelProtoWrapper with_tol = WrapLinearProgram(kProgram);
   with_tol.mutable_constraints(0)->set_tolerance(1e-9);
   const VariableShiftPostsolve postsolve =
       ShiftVariableBounds(IntegerShifts(), &with_tol, /*logger=*/nullptr,
@@ -1461,7 +1476,7 @@ TEST(ShiftVariableBoundsTest,
       TightSum().AddProd(kBase + 4.0, 0x1p-52).Add(0x1p-1022).TightUpperBound();
   ASSERT_GT(gap, 2.0);
 
-  sat::MPModelProtoWrapper too_small(proto, nullptr);
+  sat::MipModelProtoWrapper too_small(proto, nullptr);
   too_small.mutable_constraints(0)->set_tolerance(1.0);
   EXPECT_THAT(ShiftVariableBounds(IntegerShifts(), &too_small,
                                   /*logger=*/nullptr,
@@ -1470,7 +1485,7 @@ TEST(ShiftVariableBoundsTest,
               IsEmpty());
   EXPECT_EQ(too_small.variables(0).lower_bound(), kBase);
 
-  sat::MPModelProtoWrapper enough(proto, nullptr);
+  sat::MipModelProtoWrapper enough(proto, nullptr);
   enough.mutable_constraints(0)->set_tolerance(4.0);
   const VariableShiftPostsolve postsolve =
       ShiftVariableBounds(IntegerShifts(), &enough, /*logger=*/nullptr,
@@ -1492,7 +1507,7 @@ TEST(ShiftVariableBoundsTest,
 }
 
 TEST(ShiftVariableBoundsTest, UnboundedVariableIsFilteredOutBeforeShifting) {
-  sat::MPModelProtoWrapper wrapper = WrapLinearProgram(
+  sat::MipModelProtoWrapper wrapper = WrapLinearProgram(
       "x + y >= 3;"
       "1 <= x;"
       "2 <= y <= 5;"
@@ -1523,7 +1538,7 @@ TEST(ShiftVariableBoundsTest,
   ct->add_var_index(1);
   ct->add_coefficient(1.0);
   ct->set_upper_bound(0.0);
-  sat::MPModelProtoWrapper wrapper(proto, nullptr);
+  sat::MipModelProtoWrapper wrapper(proto, nullptr);
   sat::EnforcedLinearConstraintProto* wrapped_ct =
       wrapper.mutable_constraints(0);
   wrapped_ct->add_enforcement_vars(0);
@@ -1544,7 +1559,7 @@ TEST(ShiftVariableBoundsTest,
   MPVariableProto* x = proto.add_variable();
   x->set_lower_bound(2.0);
   x->set_upper_bound(2.0);
-  sat::MPModelProtoWrapper wrapper(proto, nullptr);
+  sat::MipModelProtoWrapper wrapper(proto, nullptr);
   wrapper.mutable_variables(0)->set_maximum_distance_to_integer(0.1);
 
   EXPECT_THAT(
@@ -1563,7 +1578,7 @@ TEST(ShiftVariableBoundsTest,
   // leaves x unshifted instead of proposing 1.0 (which would make 1e20 - 1.0
   // inexact and abort shifting y as well).
   {
-    sat::MPModelProtoWrapper wrapper = WrapLinearProgram(
+    sat::MipModelProtoWrapper wrapper = WrapLinearProgram(
         "x + y >= 4;"
         "1.5 <= x <= 1e20;"
         "2 <= y <= 5;"
@@ -1582,7 +1597,7 @@ TEST(ShiftVariableBoundsTest,
   // When lb >= ulp(1e20) = 16384, IntegerShifts() rounds down to a multiple of
   // 16384 so both bounds shift exactly.
   {
-    sat::MPModelProtoWrapper wrapper = WrapLinearProgram(
+    sat::MipModelProtoWrapper wrapper = WrapLinearProgram(
         "20000.5 <= x <= 1e20;"
         "-1e20 <= y <= -20000.5;"
         "-1e20 <= z <= -1.5;");
@@ -1607,7 +1622,7 @@ TEST(ShiftVariableBoundsTest,
 TEST(ShiftToZeroAndMarkAsIntegerUnusedVariablesTest,
      FixesContinuousVariableWithInexactlyShiftedUpperBound) {
   // 1 - 0.1 is not representable as a double, but x is fixed at 0.1 anyway.
-  sat::MPModelProtoWrapper wrapper = WrapLinearProgram(
+  sat::MipModelProtoWrapper wrapper = WrapLinearProgram(
       "min: x;"
       "0.1 <= x <= 1;");
   EXPECT_THAT(ShiftToZeroAndMarkAsIntegerUnusedVariables(
@@ -1625,7 +1640,7 @@ TEST(ShiftToZeroAndMarkAsIntegerUnusedVariablesTest,
   // overflows finite objective offset bounds, so shifting fails. Both x1
   // (non-zero target) and x2 (zero target) must keep their bounds.
   const double huge = std::numeric_limits<double>::max();
-  sat::MPModelProtoWrapper wrapper = WrapLinearProgram(
+  sat::MipModelProtoWrapper wrapper = WrapLinearProgram(
       "min: x1 + 0 x2;"
       "1 <= x1 <= 10;"
       "-2 <= x2 <= 5;");
@@ -1663,7 +1678,7 @@ TEST(ShiftToZeroAndMarkAsIntegerUnusedVariablesTest,
   ASSERT_TRUE(ParseLp(kLinearProgram, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   const VariableShiftPostsolve postsolve =
       ShiftToZeroAndMarkAsIntegerUnusedVariables(
           sat::SatParameters(), /*max_objective_error=*/1e-5, &wrapper);
@@ -1696,7 +1711,7 @@ TEST(MergeExactDuplicateColumnsTest,
   ASSERT_TRUE(ParseLp(linear_program_str, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
 
   const DuplicateColumnsPostsolve postsolve =
       MergeExactDuplicateColumns(sat::SatParameters(), &wrapper);
@@ -1748,7 +1763,7 @@ TEST(MergeExactDuplicateColumnsTest,
   const double one_plus_ulp = std::nextafter(1.0, kInfinity);
   model_proto.mutable_variable(4)->set_upper_bound(one_plus_ulp);
   model_proto.mutable_variable(5)->set_upper_bound(one_plus_ulp);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
 
   const DuplicateColumnsPostsolve postsolve =
       MergeExactDuplicateColumns(sat::SatParameters(), &wrapper);
@@ -1800,7 +1815,7 @@ TEST(MergeExactDuplicateColumnsTest,
   ASSERT_TRUE(ParseLp(linear_program_str, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   sat::AddEnforcement(8, 1, wrapper.mutable_constraints(0));
 
   const DuplicateColumnsPostsolve postsolve =
@@ -1820,7 +1835,7 @@ TEST(MergeExactDuplicateColumnsTest, RespectsKeepAllFeasibleSolutionsParams) {
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
 
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   sat::SatParameters keep_all_params;
   keep_all_params.set_keep_all_feasible_solutions_in_presolve(true);
   EXPECT_TRUE(MergeExactDuplicateColumns(keep_all_params, &wrapper).empty());
@@ -1841,7 +1856,7 @@ TEST(MergeExactDuplicateColumnsTest, UpdatesSolutionHint) {
   hint->add_var_index(1);
   hint->add_var_value(3.5);
 
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   const DuplicateColumnsPostsolve postsolve =
       MergeExactDuplicateColumns(sat::SatParameters(), &wrapper);
   EXPECT_EQ(postsolve.num_classes(), 1);
@@ -1866,7 +1881,7 @@ TEST(MergeExactDuplicateColumnsTest,
   ASSERT_TRUE(ParseLp(linear_program_str, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
 
   const DuplicateColumnsPostsolve postsolve =
       MergeExactDuplicateColumns(sat::SatParameters(), &wrapper);
@@ -1901,7 +1916,7 @@ TEST(MergeExactDuplicateColumnsTest,
   ASSERT_TRUE(ParseLp(linear_program_str, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
 
   const DuplicateColumnsPostsolve postsolve =
       MergeExactDuplicateColumns(sat::SatParameters(), &wrapper);
@@ -1917,15 +1932,16 @@ TEST(MergeExactDuplicateColumnsTest,
 TEST(PresolveTrivialConstraintsTest, DeletesEmptyFreeAndRedundantConstraints) {
   // Empty model stays unchanged.
   {
-    sat::MPModelProtoWrapper empty =
-        sat::MPModelProtoWrapper::FromMipModelProto(sat::MipModelProto());
-    EXPECT_EQ(PresolveTrivialConstraints(&empty), MipPresolveStatus::kReduced);
+    sat::MipModelProtoWrapper empty =
+        sat::MipModelProtoWrapper::FromMipModelProto(sat::MipModelProto());
+    EXPECT_EQ(PresolveTrivialConstraints(&empty),
+              MipPresolveStatus::kUnchanged);
     EXPECT_THAT(empty.proto(), EqualsProto(sat::MipModelProto()));
   }
 
   // Free, satisfied-empty, all-zero-coeff, and fully/partially redundant rows.
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables { lower_bound: 0.0 upper_bound: 1.0 }
         variables { lower_bound: -1.0 upper_bound: 1.0 }
         variables { upper_bound: 0.0 }
@@ -1995,8 +2011,8 @@ TEST(PresolveTrivialConstraintsTest,
   // Enforced rows: redundant (even within tolerance) are deleted; violated or
   // crossing enforced rows are kept (relaxing any implied side) and their
   // enforcement literals are not treated as empty columns.
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables {
           lower_bound: 0.0
           upper_bound: 1.0
@@ -2055,14 +2071,14 @@ TEST(PresolveTrivialConstraintsTest,
 
 TEST(PresolveTrivialConstraintsTest, DetectsInfeasibleRowsAndCrossingBounds) {
   auto expect_infeasible = [](absl::string_view proto_text) {
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(
             ParseTextProtoOrDie(proto_text));
     EXPECT_EQ(PresolveTrivialConstraints(&wrapper),
               MipPresolveStatus::kInfeasible)
         << proto_text;
   };
-  // Empty row, zero-coeff row, empty row within ct.tolerance() (F_in is exact),
+  // Empty row, zero-coeff row, empty row violating beyond ct.tolerance(),
   // crossing constraint bounds, crossing variable bounds, activity > ub.
   expect_infeasible(
       R"pb(constraints { lower_bound: 1e-300 upper_bound: 1.0 })pb");
@@ -2075,7 +2091,7 @@ TEST(PresolveTrivialConstraintsTest, DetectsInfeasibleRowsAndCrossingBounds) {
     }
   )pb");
   expect_infeasible(R"pb(
-    constraints { lower_bound: 1e-9 upper_bound: 1.0 tolerance: 1e-9 }
+    constraints { lower_bound: 2e-9 upper_bound: 1.0 tolerance: 1e-9 }
   )pb");
   expect_infeasible(R"pb(
     variables { objective_coefficient: 1.0 }
@@ -2106,15 +2122,15 @@ TEST(PresolveTrivialConstraintsTest, DetectsInfeasibleRowsAndCrossingBounds) {
     }
   )pb");
   sum_proto.mutable_constraints(0)->set_lower_bound(0.1 + 0.2);
-  sat::MPModelProtoWrapper sum_wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(sum_proto);
+  sat::MipModelProtoWrapper sum_wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(sum_proto);
   EXPECT_EQ(PresolveTrivialConstraints(&sum_wrapper),
             MipPresolveStatus::kInfeasible);
 }
 
 TEST(PresolveTrivialConstraintsTest, EmptyColumnsDualFixingAndUnboundedness) {
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         objective_scaling: -1.0
         variables {
           lower_bound: -2.0
@@ -2177,15 +2193,15 @@ TEST(PresolveTrivialConstraintsTest, EmptyColumnsDualFixingAndUnboundedness) {
 
   // Unbounded empty columns return kInfeasibleOrUnbounded; empty integer domain
   // returns kInfeasible.
-  sat::MPModelProtoWrapper unbounded =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper unbounded =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables { lower_bound: 0.0 objective_coefficient: -1.0 }
       )pb"));
   EXPECT_EQ(PresolveTrivialConstraints(&unbounded),
             MipPresolveStatus::kInfeasibleOrUnbounded);
 
-  sat::MPModelProtoWrapper empty_int =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper empty_int =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables { lower_bound: 0.25 upper_bound: 0.75 is_integer: true }
       )pb"));
   EXPECT_EQ(PresolveTrivialConstraints(&empty_int),
@@ -2194,13 +2210,12 @@ TEST(PresolveTrivialConstraintsTest, EmptyColumnsDualFixingAndUnboundedness) {
 
 TEST(PresolveTrivialConstraintsTest,
      AllowDualReductionsFalseSkipsEmptyColumns) {
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables { lower_bound: 0.0 objective_coefficient: -1.0 }
         constraints { lower_bound: -1.0 upper_bound: 1.0 }
       )pb"));
   EXPECT_EQ(PresolveTrivialConstraints(&wrapper, /*logger=*/nullptr,
-                                       /*inexact_tolerance=*/0.0,
                                        /*allow_dual_reductions=*/false),
             MipPresolveStatus::kReduced);
   EXPECT_EQ(wrapper.num_constraints(), 0);
@@ -2212,8 +2227,8 @@ TEST(PresolveTrivialConstraintsTest,
      ExactActivityPrecisionForExtremeMagnitudes) {
   // Exact activity bounds are `[-1e300 + 1e-300, 1e300 + 1e-300]`: lower side
   // `-1e300` is implied, upper side `1e300` is strictly below max activity.
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables { lower_bound: -1.0 upper_bound: 1.0 }
         variables { lower_bound: 1.0 upper_bound: 1.0 }
         constraints {
@@ -2227,8 +2242,8 @@ TEST(PresolveTrivialConstraintsTest,
   EXPECT_EQ(wrapper.constraints(0).lower_bound(), -kInfinity);
   EXPECT_EQ(wrapper.constraints(0).upper_bound(), 1e300);
 
-  sat::MPModelProtoWrapper infeasible =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper infeasible =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables { lower_bound: -1.0 upper_bound: 1.0 }
         variables { lower_bound: 1.0 upper_bound: 1.0 }
         constraints {
@@ -2241,66 +2256,80 @@ TEST(PresolveTrivialConstraintsTest,
             MipPresolveStatus::kInfeasible);
 }
 
-TEST(PresolveTrivialConstraintsTest, ToleranceAvoidsFalseInfeasibility) {
-  // Large-coefficient row `1e6 * x >= 1e6 + 0.5` with `x in [0, 1]` is
-  // infeasible at 0 tolerance (and even with row tolerance 1e-6 alone), but
-  // feasible when variable bounds also widen by `inexact_tolerance = 1e-6`.
+TEST(PresolveTrivialConstraintsTest,
+     PerConstraintToleranceAvoidsFalseInfeasibilityWithoutVariableTolerance) {
+  // Row `x >= 1 + 0.5e-6` with `x in [0, 1]` is infeasible at 0 tolerance,
+  // but survives when `ct.tolerance() = 1e-6` covers the violation.
   const sat::MipModelProto row_model = ParseTextProtoOrDie(R"pb(
     variables { lower_bound: 0.0 upper_bound: 1.0 }
     constraints {
       vars: [ 0 ]
-      coeffs: [ 1e6 ]
-      lower_bound: 1000000.5
+      coeffs: [ 1.0 ]
+      lower_bound: 1.0000005
     }
   )pb");
   {
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(row_model);
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(row_model);
     EXPECT_EQ(PresolveTrivialConstraints(&wrapper),
               MipPresolveStatus::kInfeasible);
   }
   {
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(row_model);
-    EXPECT_EQ(PresolveTrivialConstraints(&wrapper, /*logger=*/nullptr,
-                                         /*inexact_tolerance=*/1e-6),
-              MipPresolveStatus::kReduced);
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(row_model);
+    wrapper.mutable_constraints(0)->set_tolerance(1e-6);
+    EXPECT_EQ(PresolveTrivialConstraints(&wrapper),
+              MipPresolveStatus::kUnchanged);
     EXPECT_EQ(wrapper.num_constraints(), 1);
   }
 
-  // Slightly crossing variable bounds within tolerance are not infeasible.
-  sat::MPModelProtoWrapper soft_cross =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  // Empty row within `ct.tolerance()` is treated as redundant and removed.
+  {
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+          constraints { lower_bound: 1e-9 upper_bound: 1.0 tolerance: 1e-9 }
+        )pb"));
+    EXPECT_EQ(PresolveTrivialConstraints(&wrapper),
+              MipPresolveStatus::kReduced);
+    EXPECT_EQ(wrapper.num_constraints(), 0);
+  }
+
+  // Large-coefficient row `1e6 * x >= 1e6 + 0.5` with `x in [0, 1]` is
+  // infeasible even with `ct.tolerance() = 1e-6` (no variable tolerance).
+  {
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+          variables { lower_bound: 0.0 upper_bound: 1.0 }
+          constraints {
+            vars: [ 0 ]
+            coeffs: [ 1e6 ]
+            lower_bound: 1000000.5
+            tolerance: 1e-6
+          }
+        )pb"));
+    EXPECT_EQ(PresolveTrivialConstraints(&wrapper),
+              MipPresolveStatus::kInfeasible);
+  }
+
+  // Crossing variable bounds are always infeasible (no variable tolerance).
+  sat::MipModelProtoWrapper soft_cross =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables { lower_bound: 1.000000000001 upper_bound: 1.0 }
       )pb"));
-  EXPECT_EQ(PresolveTrivialConstraints(&soft_cross, /*logger=*/nullptr,
-                                       /*inexact_tolerance=*/1e-9),
-            MipPresolveStatus::kReduced);
+  EXPECT_EQ(PresolveTrivialConstraints(&soft_cross),
+            MipPresolveStatus::kInfeasible);
 
-  // Noisy fractional bounds on an integer empty column around `2.0` stay
-  // feasible under `inexact_tolerance = 1e-9`, while exact `1e16` is not
-  // widened.
-  sat::MPModelProtoWrapper col_wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  // Empty integer columns tighten strictly inward with no variable tolerance.
+  sat::MipModelProtoWrapper col_wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables {
           lower_bound: 2.000000000001
           upper_bound: 2.000000000002
           is_integer: true
         }
-        variables {
-          lower_bound: 1e16
-          upper_bound: 1e16
-          objective_coefficient: 1.0
-          is_integer: true
-        }
       )pb"));
-  EXPECT_EQ(PresolveTrivialConstraints(&col_wrapper, /*logger=*/nullptr,
-                                       /*inexact_tolerance=*/1e-9),
-            MipPresolveStatus::kReduced);
-  EXPECT_EQ(col_wrapper.variables(0).lower_bound(), 2.0);
-  EXPECT_EQ(col_wrapper.variables(0).upper_bound(), 2.0);
-  EXPECT_EQ(col_wrapper.variables(1).lower_bound(), 1e16);
-  EXPECT_EQ(col_wrapper.variables(1).upper_bound(), 1e16);
+  EXPECT_EQ(PresolveTrivialConstraints(&col_wrapper),
+            MipPresolveStatus::kInfeasible);
 }
 
 TEST(MergeExactDuplicateRowsTest,
@@ -2343,9 +2372,9 @@ TEST(MergeExactDuplicateRowsTest,
   // c6: non-power-of-2 multiple 3x + 6y <= 9 (must NOT merge).
   add_row({0, 1}, {3.0, 6.0}, -kInfinity, 9.0);
 
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
-  ASSERT_TRUE(MergeExactDuplicateRows(&wrapper));
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
+  ASSERT_EQ(MergeExactDuplicateRows(&wrapper), MipPresolveStatus::kReduced);
 
   EXPECT_DOUBLE_EQ(wrapper.constraints(0).lower_bound(), 3.0);
   EXPECT_DOUBLE_EQ(wrapper.constraints(0).upper_bound(), 3.25);
@@ -2402,9 +2431,9 @@ TEST(MergeExactDuplicateRowsTest, PreservesExactOuterTolerancesWhenMerging) {
   add_row(5, 2.0, -kInfinity, 1e308, 1e-6);
   add_row(5, 1.0, -kInfinity, 1e308, 1e-6);
 
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
-  ASSERT_TRUE(MergeExactDuplicateRows(&wrapper));
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
+  ASSERT_EQ(MergeExactDuplicateRows(&wrapper), MipPresolveStatus::kReduced);
 
   // Pair 0.
   EXPECT_DOUBLE_EQ(wrapper.constraints(0).upper_bound(), 5.0);
@@ -2479,9 +2508,9 @@ TEST(MergeExactDuplicateRowsTest, HandlesEnforcementsAndInfeasibility) {
     add_enforced(5.0, kInfinity, {{2, 0}});
     add_enforced(-kInfinity, 3.0, {{2, 0}});
 
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
-    ASSERT_TRUE(MergeExactDuplicateRows(&wrapper));
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
+    ASSERT_EQ(MergeExactDuplicateRows(&wrapper), MipPresolveStatus::kReduced);
     EXPECT_DOUBLE_EQ(wrapper.constraints(0).lower_bound(), 2.0);
     EXPECT_EQ(wrapper.constraints(0).upper_bound(), kInfinity);
     EXPECT_TRUE(wrapper.constraints(1).vars().empty());
@@ -2509,11 +2538,12 @@ TEST(MergeExactDuplicateRowsTest, HandlesEnforcementsAndInfeasibility) {
 
     // Zero per-constraint tolerance: infeasible even when repair is enabled.
     {
-      sat::MPModelProtoWrapper zero_tol_wrapper =
-          sat::MPModelProtoWrapper::FromMipModelProto(proto);
-      EXPECT_FALSE(MergeExactDuplicateRows(
-          &zero_tol_wrapper, /*logger=*/nullptr,
-          /*locally_consume_tolerance_to_avoid_infeasibility=*/true));
+      sat::MipModelProtoWrapper zero_tol_wrapper =
+          sat::MipModelProtoWrapper::FromMipModelProto(proto);
+      EXPECT_EQ(MergeExactDuplicateRows(
+                    &zero_tol_wrapper, /*logger=*/nullptr,
+                    /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+                MipPresolveStatus::kInfeasible);
     }
 
     c0->set_tolerance(1e-6);
@@ -2521,18 +2551,20 @@ TEST(MergeExactDuplicateRowsTest, HandlesEnforcementsAndInfeasibility) {
 
     // Repair disabled: infeasible even with positive per-constraint tolerance.
     {
-      sat::MPModelProtoWrapper exact_wrapper =
-          sat::MPModelProtoWrapper::FromMipModelProto(proto);
-      EXPECT_FALSE(MergeExactDuplicateRows(&exact_wrapper));
+      sat::MipModelProtoWrapper exact_wrapper =
+          sat::MipModelProtoWrapper::FromMipModelProto(proto);
+      EXPECT_EQ(MergeExactDuplicateRows(&exact_wrapper),
+                MipPresolveStatus::kInfeasible);
     }
 
     // Repair enabled: merges into the midpoint equality and spends `0.5e-13`.
     {
-      sat::MPModelProtoWrapper tol_wrapper =
-          sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
-      ASSERT_TRUE(MergeExactDuplicateRows(
-          &tol_wrapper, /*logger=*/nullptr,
-          /*locally_consume_tolerance_to_avoid_infeasibility=*/true));
+      sat::MipModelProtoWrapper tol_wrapper =
+          sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
+      ASSERT_EQ(MergeExactDuplicateRows(
+                    &tol_wrapper, /*logger=*/nullptr,
+                    /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+                MipPresolveStatus::kReduced);
       EXPECT_EQ(tol_wrapper.constraints(0).vars().size(), 1);
       EXPECT_TRUE(tol_wrapper.constraints(1).vars().empty());
       const double expected_mid = std::midpoint(1.0, 1.0 + 1e-13);
@@ -2561,11 +2593,12 @@ TEST(MergeExactDuplicateRowsTest, HandlesEnforcementsAndInfeasibility) {
     c1->set_upper_bound(1.0);
     c1->set_tolerance(0.0);
 
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(proto);
-    ASSERT_TRUE(MergeExactDuplicateRows(
-        &wrapper, /*logger=*/nullptr,
-        /*locally_consume_tolerance_to_avoid_infeasibility=*/true));
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(proto);
+    ASSERT_EQ(MergeExactDuplicateRows(
+                  &wrapper, /*logger=*/nullptr,
+                  /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+              MipPresolveStatus::kReduced);
     EXPECT_DOUBLE_EQ(wrapper.constraints(0).lower_bound(), 1.0);
     EXPECT_DOUBLE_EQ(wrapper.constraints(0).upper_bound(), 1.0);
     EXPECT_DOUBLE_EQ(wrapper.constraints(0).tolerance(), 0.0);
@@ -2573,11 +2606,12 @@ TEST(MergeExactDuplicateRowsTest, HandlesEnforcementsAndInfeasibility) {
 
     // Violation exceeding c0's tolerance is proven infeasible.
     proto.mutable_constraints(0)->set_lower_bound(1.0 + 2e-6);
-    sat::MPModelProtoWrapper infeasible_wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
-    EXPECT_FALSE(MergeExactDuplicateRows(
-        &infeasible_wrapper, /*logger=*/nullptr,
-        /*locally_consume_tolerance_to_avoid_infeasibility=*/true));
+    sat::MipModelProtoWrapper infeasible_wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
+    EXPECT_EQ(MergeExactDuplicateRows(
+                  &infeasible_wrapper, /*logger=*/nullptr,
+                  /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+              MipPresolveStatus::kInfeasible);
   }
 
   // Outer intersection on large-magnitude consecutive doubles:
@@ -2602,21 +2636,23 @@ TEST(MergeExactDuplicateRowsTest, HandlesEnforcementsAndInfeasibility) {
     c1->set_upper_bound(base);
     c1->set_tolerance(1e-9);
 
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(proto);
-    EXPECT_TRUE(MergeExactDuplicateRows(
-        &wrapper, /*logger=*/nullptr,
-        /*locally_consume_tolerance_to_avoid_infeasibility=*/true));
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(proto);
+    EXPECT_EQ(MergeExactDuplicateRows(
+                  &wrapper, /*logger=*/nullptr,
+                  /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+              MipPresolveStatus::kUnchanged);
     EXPECT_EQ(wrapper.constraints(0).vars().size(), 1);
     EXPECT_EQ(wrapper.constraints(1).vars().size(), 1);
 
     proto.mutable_constraints(0)->set_tolerance(0.5e-9);
     proto.mutable_constraints(1)->set_tolerance(0.5e-9);
-    sat::MPModelProtoWrapper infeasible_wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
-    EXPECT_FALSE(MergeExactDuplicateRows(
-        &infeasible_wrapper, /*logger=*/nullptr,
-        /*locally_consume_tolerance_to_avoid_infeasibility=*/true));
+    sat::MipModelProtoWrapper infeasible_wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
+    EXPECT_EQ(MergeExactDuplicateRows(
+                  &infeasible_wrapper, /*logger=*/nullptr,
+                  /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+              MipPresolveStatus::kInfeasible);
   }
 
   // Conflicting duplicates where scaling `dup_ct.tolerance()` overflows to
@@ -2637,11 +2673,12 @@ TEST(MergeExactDuplicateRowsTest, HandlesEnforcementsAndInfeasibility) {
     dup->set_upper_bound(kInfinity);
     dup->set_tolerance(1.7e7);
 
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
-    EXPECT_TRUE(MergeExactDuplicateRows(
-        &wrapper, /*logger=*/nullptr,
-        /*locally_consume_tolerance_to_avoid_infeasibility=*/true));
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
+    EXPECT_EQ(MergeExactDuplicateRows(
+                  &wrapper, /*logger=*/nullptr,
+                  /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+              MipPresolveStatus::kUnchanged);
     EXPECT_EQ(wrapper.constraints(0).vars().size(), 1);
     EXPECT_EQ(wrapper.constraints(1).vars().size(), 1);
     EXPECT_EQ(wrapper.constraints(0).lower_bound(), -kInfinity);
@@ -2661,9 +2698,9 @@ TEST(MergeExactDuplicateRowsTest, HandlesEnforcementsAndInfeasibility) {
       ct->set_lower_bound(-kInfinity);
       ct->set_upper_bound(ub);
     }
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
-    ASSERT_TRUE(MergeExactDuplicateRows(&wrapper));
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
+    ASSERT_EQ(MergeExactDuplicateRows(&wrapper), MipPresolveStatus::kReduced);
     EXPECT_DOUBLE_EQ(wrapper.constraints(0).upper_bound(), 3.0);
     EXPECT_TRUE(wrapper.constraints(1).vars().empty());
   }
@@ -2688,9 +2725,9 @@ TEST(MergeExactDuplicateRowsTest, HandlesEnforcementsAndInfeasibility) {
     add_row(1, 3.0, kInfinity);
     add_row(1, -kInfinity, 3.0);
 
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
-    ASSERT_TRUE(MergeExactDuplicateRows(&wrapper));
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
+    ASSERT_EQ(MergeExactDuplicateRows(&wrapper), MipPresolveStatus::kReduced);
     EXPECT_EQ(wrapper.constraints(0).vars().size(), 1);
     EXPECT_EQ(wrapper.constraints(0).upper_bound(), kInfinity);
     EXPECT_EQ(wrapper.constraints(1).vars().size(), 1);
@@ -2730,7 +2767,7 @@ TEST(MipPostsolveChainTest, SkipsEmptyStepsAndReplaysInReverseOrder) {
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   ASSERT_EQ(wrapper.variables(0).name(), "x");
   ASSERT_EQ(wrapper.variables(1).name(), "y");
   ASSERT_EQ(wrapper.variables(2).name(), "s");
@@ -2776,15 +2813,15 @@ TEST(ExactPresolveTest, DetectsInfeasibleOrUnboundedRay) {
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   wrapper.SetAllConstraintToleranceBudget(1e-6);
 
   sat::SatParameters params;
   params.set_mip_tight_precision(0.0);
   params.set_mip_presolve_restrict_bounds(false);
-  sat::MPModelProtoWrapper prop_only = wrapper;
+  sat::MipModelProtoWrapper prop_only = wrapper;
   ASSERT_EQ(ExactBoundPropagate(params, &prop_only),
-            MipPresolveStatus::kReduced);
+            MipPresolveStatus::kUnchanged);
 
   MipPostsolveChain chain;
   EXPECT_EQ(ExactPresolve(params, &wrapper, &chain,
@@ -2811,7 +2848,7 @@ TEST(ExactPresolveTest, PresolveTrivialConstraintsExposesSingletonColumn) {
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   ASSERT_EQ(wrapper.variables(0).name(), "x");
   ASSERT_EQ(wrapper.variables(1).name(), "y");
   ASSERT_EQ(wrapper.variables(2).name(), "s");
@@ -2846,7 +2883,7 @@ TEST(ExactPresolveTest,
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   ASSERT_EQ(wrapper.variables(0).name(), "x");
   ASSERT_EQ(wrapper.variables(1).name(), "y");
   ASSERT_EQ(wrapper.variables(2).name(), "s");
@@ -2898,21 +2935,21 @@ TEST(ExactPresolveTest, RespectsMipAllowRationalPostsolveParameter) {
   )pb");
 
   {
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(mip);
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(mip);
     MipPostsolveChain chain;
     sat::SatParameters params;
     params.set_mip_tight_precision(0.0);
     params.set_mip_allow_rational_postsolve(false);
     ASSERT_EQ(ExactPresolve(params, &wrapper, &chain,
                             /*max_objective_error=*/0.0),
-              MipPresolveStatus::kReduced);
+              MipPresolveStatus::kUnchanged);
     EXPECT_TRUE(chain.empty());
     EXPECT_EQ(wrapper.num_constraints(), 3);
   }
   {
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(mip);
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(mip);
     MipPostsolveChain chain;
     sat::SatParameters params;
     params.set_mip_tight_precision(0.0);
@@ -2928,10 +2965,82 @@ TEST(ExactPresolveTest, RespectsMipAllowRationalPostsolveParameter) {
   }
 }
 
+TEST(ExactPresolveTest, RemovesFixedVariables) {
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+        variables {
+          lower_bound: 2.0
+          upper_bound: 2.0
+          objective_coefficient: 3.0
+        }
+        variables {
+          lower_bound: 0.0
+          upper_bound: 10.0
+          objective_coefficient: 1.0
+        }
+        variables {
+          lower_bound: 0.0
+          upper_bound: 10.0
+          objective_coefficient: 1.0
+        }
+        variables {
+          lower_bound: 0.0
+          upper_bound: 4.0
+          objective_coefficient: 2.0
+        }
+        variables {
+          lower_bound: 0.0
+          upper_bound: 6.0
+          objective_coefficient: 5.0
+        }
+        constraints {
+          vars: [ 0, 1, 2 ]
+          coeffs: [ 1.0, 1.0, 1.0 ]
+          lower_bound: 5.0
+          tolerance: 1e-6
+        }
+        constraints {
+          vars: [ 1, 2 ]
+          coeffs: [ 1.0, 2.0 ]
+          upper_bound: 10.0
+          tolerance: 1e-6
+        }
+        constraints {
+          vars: [ 1, 2, 3 ]
+          coeffs: [ 1.0, 1.0, 1.0 ]
+          upper_bound: 12.0
+          tolerance: 1e-6
+        }
+        constraints {
+          vars: [ 3, 4 ]
+          coeffs: [ 1.0, 1.0 ]
+          lower_bound: 10.0
+          tolerance: 1e-6
+        }
+      )pb"));
+
+  MipPostsolveChain chain;
+  sat::SatParameters params;
+  params.set_mip_tight_precision(0.0);
+  params.set_keep_all_feasible_solutions_in_presolve(true);
+  ASSERT_EQ(ExactPresolve(params, &wrapper, &chain,
+                          /*max_objective_error=*/1e-6),
+            MipPresolveStatus::kReduced);
+  EXPECT_DOUBLE_EQ(wrapper.objective_offset(), 44.0);
+  EXPECT_DOUBLE_EQ(wrapper.variables(0).objective_coefficient(), 0.0);
+  EXPECT_DOUBLE_EQ(wrapper.variables(3).objective_coefficient(), 0.0);
+  EXPECT_DOUBLE_EQ(wrapper.variables(4).objective_coefficient(), 0.0);
+  ASSERT_EQ(wrapper.num_constraints(), 3);
+  EXPECT_THAT(wrapper.constraints(0).vars(), ElementsAre(1, 2));
+  EXPECT_DOUBLE_EQ(wrapper.constraints(0).lower_bound(), 3.0);
+  EXPECT_THAT(wrapper.constraints(2).vars(), ElementsAre(1, 2));
+  EXPECT_DOUBLE_EQ(wrapper.constraints(2).upper_bound(), 8.0);
+}
+
 TEST(PresolveFixedVariablesTest,
      FoldsFixedVariableBoundsAndOffsetExactlyInPlace) {
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables {
           lower_bound: 2.0
           upper_bound: 2.0
@@ -2959,7 +3068,8 @@ TEST(PresolveFixedVariablesTest,
           values: [ 2.0, 4.0 ]
         }
       )pb"));
-  PresolveFixedVariables(&wrapper);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kReduced);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kUnchanged);
   EXPECT_THAT(wrapper.proto(), EqualsProto(R"pb(
                 variables { lower_bound: 2.0 upper_bound: 2.0 name: "x" }
                 variables {
@@ -2986,8 +3096,8 @@ TEST(PresolveFixedVariablesTest,
 }
 
 TEST(PresolveFixedVariablesTest, OneSidedExactFoldKeepsZeroTolerance) {
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables { lower_bound: 0.5 upper_bound: 0.5 }
         variables { lower_bound: 0.0 upper_bound: 5.0 }
         constraints {
@@ -3001,7 +3111,7 @@ TEST(PresolveFixedVariablesTest, OneSidedExactFoldKeepsZeroTolerance) {
           upper_bound: 1.0
         }
       )pb"));
-  PresolveFixedVariables(&wrapper);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kReduced);
   EXPECT_THAT(wrapper.proto(), EqualsProto(R"pb(
                 variables { lower_bound: 0.5 upper_bound: 0.5 }
                 variables { lower_bound: 0.0 upper_bound: 5.0 }
@@ -3029,16 +3139,16 @@ TEST(PresolveFixedVariablesTest, ModelWithoutFixedVariablesIsUnchanged) {
     }
     objective_offset: 0.25
   )pb");
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(original);
-  PresolveFixedVariables(&wrapper);
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(original);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kUnchanged);
   EXPECT_THAT(wrapper.proto(), EqualsProto(original));
 }
 
 TEST(PresolveFixedVariablesTest, InexactFoldRoundsOutwardAndPaysFromTolerance) {
   // `1.0 - 1e-30` and `2.0 - 1e-30` are not representable.
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables { lower_bound: 1e-30 upper_bound: 1e-30 }
         variables { lower_bound: 0.0 upper_bound: 5.0 }
         constraints {
@@ -3049,7 +3159,7 @@ TEST(PresolveFixedVariablesTest, InexactFoldRoundsOutwardAndPaysFromTolerance) {
           tolerance: 1e-9
         }
       )pb"));
-  PresolveFixedVariables(&wrapper);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kReduced);
   ASSERT_EQ(wrapper.num_variables(), 2);
   ASSERT_EQ(wrapper.num_constraints(), 1);
   const sat::EnforcedLinearConstraintProto& ct = wrapper.constraints(0);
@@ -3066,8 +3176,8 @@ TEST(PresolveFixedVariablesTest, InexactFoldRoundsOutwardAndPaysFromTolerance) {
 
 TEST(PresolveFixedVariablesTest,
      InexactFoldWithoutToleranceKeepsConstraintAndFoldsObjective) {
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables {
           lower_bound: 1e-30
           upper_bound: 1e-30
@@ -3085,7 +3195,7 @@ TEST(PresolveFixedVariablesTest,
           coeffs: [ 2.0, 1.0 ]
         }
       )pb"));
-  PresolveFixedVariables(&wrapper);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kReduced);
   EXPECT_THAT(wrapper.proto(), EqualsProto(R"pb(
                 variables { lower_bound: 1e-30 upper_bound: 1e-30 }
                 variables { lower_bound: 0.0 upper_bound: 5.0 }
@@ -3113,15 +3223,15 @@ TEST(PresolveFixedVariablesTest, OverflowingFoldKeepsConstraint) {
       tolerance: 1.0
     }
   )pb");
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(original);
-  PresolveFixedVariables(&wrapper);
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(original);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kUnchanged);
   EXPECT_THAT(wrapper.proto(), EqualsProto(original));
 }
 
 TEST(PresolveFixedVariablesTest, EqualityConstraintFoldsToEqualityWhenExact) {
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables { lower_bound: 0.0 upper_bound: 3.0 }
         variables { lower_bound: -4.0 upper_bound: -4.0 is_integer: true }
         variables {
@@ -3137,7 +3247,7 @@ TEST(PresolveFixedVariablesTest, EqualityConstraintFoldsToEqualityWhenExact) {
         }
         objective_offset: 0.5
       )pb"));
-  PresolveFixedVariables(&wrapper);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kReduced);
   EXPECT_THAT(
       wrapper.proto(), EqualsProto(R"pb(
         variables { lower_bound: 0.0 upper_bound: 3.0 }
@@ -3198,9 +3308,10 @@ TEST(PresolveFixedVariablesTest, DecidesEnforcementLiteralsOnFixedVariables) {
   proto.mutable_constraints(2)->add_enforcement_values(
       std::numeric_limits<int64_t>::min());
 
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(proto);
-  PresolveFixedVariables(&wrapper);
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(proto);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kReduced);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kUnchanged);
   EXPECT_THAT(wrapper.proto(), EqualsProto(R"pb(
                 variables { lower_bound: 1.0 upper_bound: 1.0 is_integer: true }
                 variables { lower_bound: 0.0 upper_bound: 1.0 is_integer: true }
@@ -3239,9 +3350,9 @@ TEST(PresolveFixedVariablesTest,
       upper_bound: 2.0
     }
   )pb");
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(original);
-  PresolveFixedVariables(&wrapper);
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(original);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kUnchanged);
   EXPECT_THAT(wrapper.proto(), EqualsProto(original));
 }
 
@@ -3256,9 +3367,9 @@ TEST(PresolveFixedVariablesTest,
   )pb");
   proto.mutable_variables(2)->set_lower_bound(-0.0);
 
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(proto);
-  PresolveFixedVariables(&wrapper);
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(proto);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kReduced);
   ASSERT_EQ(wrapper.num_variables(), 3);
   EXPECT_EQ(wrapper.variables(0).objective_coefficient(), 0.0);
   EXPECT_EQ(wrapper.variables(1).objective_coefficient(), 0.0);
@@ -3285,9 +3396,9 @@ TEST(PresolveFixedVariablesTest, SkipsOverflowingObjectiveOffsetTerm) {
   v1->set_objective_coefficient(2.0);
   proto.set_objective_offset(1.0);
 
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(proto);
-  PresolveFixedVariables(&wrapper);
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(proto);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kReduced);
   EXPECT_EQ(wrapper.variables(0).objective_coefficient(), huge);
   EXPECT_EQ(wrapper.variables(1).objective_coefficient(), 0.0);
   EXPECT_EQ(wrapper.objective_offset(), 7.0);
@@ -3299,8 +3410,8 @@ TEST(PresolveFixedVariablesTest, ComposesAcrossMultipleRounds) {
   // singleton row `x1 == 3`; `PresolveSingletons()` fixes `x1 = 3.0` and
   // removes the singleton row; round 2 folds `x1 = 3.0` out of
   // `x1 + x2 + x3 <= 10`, leaving `x2 + x3 <= 7`.
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
         variables { lower_bound: 2.0 upper_bound: 2.0 }
         variables { lower_bound: 0.0 upper_bound: 10.0 }
         variables { lower_bound: 0.0 upper_bound: 10.0 }
@@ -3323,7 +3434,7 @@ TEST(PresolveFixedVariablesTest, ComposesAcrossMultipleRounds) {
           upper_bound: 5.0
         }
       )pb"));
-  PresolveFixedVariables(&wrapper);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kReduced);
   ASSERT_EQ(wrapper.num_constraints(), 3);
   EXPECT_THAT(wrapper.constraints(0).vars(), ElementsAre(1));
 
@@ -3341,13 +3452,32 @@ TEST(PresolveFixedVariablesTest, ComposesAcrossMultipleRounds) {
   // `-5 <= x2 - x3 <= 5` (`-9 <= -x3 <= 1`).
   wrapper.mutable_variables(2)->set_lower_bound(4.0);
   wrapper.mutable_variables(2)->set_upper_bound(4.0);
-  PresolveFixedVariables(&wrapper);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kReduced);
   EXPECT_EQ(wrapper.num_variables(), 4);
   EXPECT_THAT(wrapper.constraints(0).vars(), ElementsAre(3));
   EXPECT_EQ(wrapper.constraints(0).upper_bound(), 3.0);
   EXPECT_THAT(wrapper.constraints(1).vars(), ElementsAre(3));
   EXPECT_EQ(wrapper.constraints(1).lower_bound(), -9.0);
   EXPECT_EQ(wrapper.constraints(1).upper_bound(), 1.0);
+}
+
+TEST(PresolveFixedVariablesTest,
+     DroppingSatisfiedEnforcementLiteralAloneReturnsReduced) {
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+        variables { lower_bound: 1.0 upper_bound: 1.0 is_integer: true }
+        variables { lower_bound: 0.0 upper_bound: 9.0 }
+        constraints {
+          vars: [ 1 ]
+          coeffs: [ 1.0 ]
+          upper_bound: 4.0
+          enforcement_vars: [ 0 ]
+          enforcement_values: [ 1 ]
+        }
+      )pb"));
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kReduced);
+  EXPECT_EQ(PresolveFixedVariables(&wrapper), MipPresolveStatus::kUnchanged);
+  EXPECT_TRUE(wrapper.constraints(0).enforcement_vars().empty());
 }
 
 TEST(ExactPresolveTest, PrePropagationSingletonDeletesFreeRow) {
@@ -3371,7 +3501,7 @@ TEST(ExactPresolveTest, PrePropagationSingletonDeletesFreeRow) {
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   ASSERT_EQ(wrapper.variables(0).name(), "s");
   ASSERT_EQ(wrapper.variables(1).name(), "x");
   ASSERT_EQ(wrapper.variables(2).name(), "y");
@@ -3412,7 +3542,7 @@ TEST(ExactPresolveTest, SubstitutesEquivalentVariablesThroughPostsolveChain) {
               &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   ASSERT_EQ(wrapper.variables(0).name(), "x");
   ASSERT_EQ(wrapper.variables(1).name(), "y");
   ASSERT_EQ(wrapper.variables(2).name(), "z");
@@ -3472,12 +3602,13 @@ TEST(SubstituteExactEquivalentVariablesTest,
   // c3: y_cont + z_cont <= 0 -> 0 <= 0 (exact cancellation clears row).
   add_row({1, 2}, {1.0, 1.0}, -kInfinity, 0.0);
 
-  sat::MPModelProtoWrapper wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
   VariableSubstitutionPostsolve postsolve;
   ASSERT_EQ(SubstituteExactEquivalentVariables(
                 &wrapper, &postsolve, /*logger=*/nullptr,
-                /*inexact_tolerance=*/0.0, /*allow_dual_reductions=*/false),
+                /*locally_consume_tolerance_to_avoid_infeasibility=*/false,
+                /*allow_dual_reductions=*/false),
             MipPresolveStatus::kReduced);
 
   EXPECT_EQ(postsolve.num_substitutions(), 2);
@@ -3503,7 +3634,7 @@ TEST(SubstituteExactEquivalentVariablesTest,
 }
 
 TEST(SubstituteExactEquivalentVariablesTest,
-     DetectsInfeasibilityAndRespectsInexactTolerance) {
+     DetectsInfeasibilityAndConsumesRowToleranceToRepair) {
   sat::MipModelProto proto;
   auto* v0 = proto.add_variables();
   v0->set_lower_bound(0.0);
@@ -3518,20 +3649,245 @@ TEST(SubstituteExactEquivalentVariablesTest,
   ct->add_coeffs(-1.0);
   ct->set_lower_bound(0.0);
   ct->set_upper_bound(0.0);
+  ct->set_tolerance(1e-6);
 
   VariableSubstitutionPostsolve postsolve;
-  sat::MPModelProtoWrapper exact_wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(proto);
-  EXPECT_EQ(SubstituteExactEquivalentVariables(&exact_wrapper, &postsolve),
+  // Exact mode ignores row tolerance and proves inner infeasibility.
+  sat::MipModelProtoWrapper exact_wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(proto);
+  EXPECT_EQ(SubstituteExactEquivalentVariables(
+                &exact_wrapper, &postsolve, /*logger=*/nullptr,
+                /*locally_consume_tolerance_to_avoid_infeasibility=*/false),
             MipPresolveStatus::kInfeasible);
 
-  sat::MPModelProtoWrapper tol_wrapper =
-      sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
-  EXPECT_EQ(SubstituteExactEquivalentVariables(&tol_wrapper, &postsolve,
-                                               /*logger=*/nullptr,
-                                               /*inexact_tolerance=*/1e-12),
+  // Repair mode expands the equality row within its tolerance and deducts the
+  // consumed amount so the outer feasible region never grows.
+  sat::MipModelProtoWrapper repair_wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(proto);
+  SolverLogger logger;
+  logger.EnableLogging(true);
+  std::string logs;
+  logger.AddInfoLoggingCallback(
+      [&](const std::string& msg) { absl::StrAppend(&logs, msg, "\n"); });
+  EXPECT_EQ(SubstituteExactEquivalentVariables(
+                &repair_wrapper, &postsolve, &logger,
+                /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
             MipPresolveStatus::kReduced);
   EXPECT_TRUE(postsolve.empty());
+  const sat::EnforcedLinearConstraintProto& repaired =
+      repair_wrapper.constraints(0);
+  const double exact_gap = (1.0 + 1e-13) - 1.0;
+  EXPECT_LT(repaired.lower_bound(), 0.0);
+  EXPECT_LE(repaired.lower_bound(), -exact_gap);
+  EXPECT_DOUBLE_EQ(repaired.upper_bound(), 0.0);
+  EXPECT_LT(repaired.tolerance(), 1e-6);
+  EXPECT_GE(repaired.lower_bound() - repaired.tolerance(), -1e-6);
+  EXPECT_THAT(logs, ::testing::HasSubstr("1 feasibility repairs"));
+  // `(v0 = 1.0, v1 = 1.0 + 1e-13)` is now inner-feasible on the repaired row.
+  EXPECT_GE(1.0 - (1.0 + 1e-13), repaired.lower_bound());
+
+  // Large row coefficient scales the required tolerance above `ct.tolerance()`,
+  // proving outer infeasibility even in repair mode.
+  sat::MipModelProto scaled_proto = proto;
+  scaled_proto.mutable_constraints(0)->set_coeffs(0, 1e8);
+  scaled_proto.mutable_constraints(0)->set_coeffs(1, -1e8);
+  sat::MipModelProtoWrapper scaled_wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(std::move(scaled_proto));
+  EXPECT_EQ(SubstituteExactEquivalentVariables(
+                &scaled_wrapper, &postsolve, /*logger=*/nullptr,
+                /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+            MipPresolveStatus::kInfeasible);
+}
+
+TEST(SubstituteExactEquivalentVariablesTest,
+     RepairsMultiEdgeChainAndSubstitutesRemainingSubcomponents) {
+  // Chain: 2*v0 - 2*v1 == 0 (tol 0), 2*v1 + 2*v2 == 0 (tol 1e-6),
+  // v2 - v3 == 0 (tol 0).
+  // v0, v1 in [0, 1]; v2, v3 in [-2, -(1 + 1e-13)].
+  // Round 0 repairs the middle bridge `2*v1 + 2*v2 == 0` into `[-delta, 0]`,
+  // and round 1 still substitutes `v1 = v0` and `v3 = v2`.
+  sat::MipModelProto proto;
+  auto add_var = [&](double lb, double ub) {
+    auto* v = proto.add_variables();
+    v->set_lower_bound(lb);
+    v->set_upper_bound(ub);
+  };
+  add_var(0.0, 1.0);
+  add_var(0.0, 1.0);
+  add_var(-2.0, -(1.0 + 1e-13));
+  add_var(-2.0, -(1.0 + 1e-13));
+
+  auto add_eq = [&](int a, double ca, int b, double cb, double tol) {
+    auto* ct = proto.add_constraints();
+    ct->add_vars(a);
+    ct->add_coeffs(ca);
+    ct->add_vars(b);
+    ct->add_coeffs(cb);
+    ct->set_lower_bound(0.0);
+    ct->set_upper_bound(0.0);
+    if (tol > 0.0) ct->set_tolerance(tol);
+  };
+  add_eq(0, 2.0, 1, -2.0, 0.0);
+  add_eq(1, 2.0, 2, 2.0, 1e-6);
+  add_eq(2, 1.0, 3, -1.0, 0.0);
+
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
+  VariableSubstitutionPostsolve postsolve;
+  ASSERT_EQ(SubstituteExactEquivalentVariables(
+                &wrapper, &postsolve, /*logger=*/nullptr,
+                /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+            MipPresolveStatus::kReduced);
+  EXPECT_EQ(postsolve.num_substitutions(), 2);
+
+  // Bridge row was rewritten in terms of representatives `v0` and `v2` and
+  // expanded on the lower side to cover `2 * 1.0 + 2 * (-(1.0 + 1e-13))`.
+  const sat::EnforcedLinearConstraintProto& bridge = wrapper.constraints(1);
+  EXPECT_LT(bridge.lower_bound(), 0.0);
+  EXPECT_DOUBLE_EQ(bridge.upper_bound(), 0.0);
+  EXPECT_GE(bridge.lower_bound() - bridge.tolerance(), -1e-6);
+  EXPECT_THAT(bridge.vars(), ::testing::UnorderedElementsAre(0, 2));
+
+  std::vector<double> sol = {1.0, 0.0, -(1.0 + 1e-13), 0.0};
+  postsolve.Postsolve(absl::MakeSpan(sol));
+  EXPECT_DOUBLE_EQ(sol[0], 1.0);
+  EXPECT_DOUBLE_EQ(sol[1], 1.0);
+  EXPECT_DOUBLE_EQ(sol[2], -(1.0 + 1e-13));
+  EXPECT_DOUBLE_EQ(sol[3], -(1.0 + 1e-13));
+}
+
+TEST(SubstituteExactEquivalentVariablesTest,
+     SplitsRepairAcrossMultipleChainEdgesAndDetectsInsufficientSum) {
+  // v0 - v1 == 0 (tol 6e-7), v1 - v2 == 0 (tol 6e-7).
+  // v0 in [0, 1], v1 in [0, 2], v2 in [1 + 1e-6, 2] -> total tol 1.2e-6 covers
+  // gap 1e-6 across both rows.
+  auto make_proto = [](double v2_lb) {
+    sat::MipModelProto proto;
+    auto add_var = [&](double lb, double ub) {
+      auto* v = proto.add_variables();
+      v->set_lower_bound(lb);
+      v->set_upper_bound(ub);
+    };
+    add_var(0.0, 1.0);
+    add_var(0.0, 2.0);
+    add_var(v2_lb, 2.0);
+    auto add_eq = [&](int a, int b) {
+      auto* ct = proto.add_constraints();
+      ct->add_vars(a);
+      ct->add_coeffs(1.0);
+      ct->add_vars(b);
+      ct->add_coeffs(-1.0);
+      ct->set_lower_bound(0.0);
+      ct->set_upper_bound(0.0);
+      ct->set_tolerance(6e-7);
+    };
+    add_eq(0, 1);
+    add_eq(1, 2);
+    return proto;
+  };
+
+  VariableSubstitutionPostsolve postsolve;
+  sat::MipModelProtoWrapper feasible_wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(make_proto(1.0 + 1e-6));
+  ASSERT_EQ(SubstituteExactEquivalentVariables(
+                &feasible_wrapper, &postsolve, /*logger=*/nullptr,
+                /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+            MipPresolveStatus::kReduced);
+  EXPECT_TRUE(postsolve.empty());
+  const auto& r0 = feasible_wrapper.constraints(0);
+  const auto& r1 = feasible_wrapper.constraints(1);
+  const double exact_gap = (1.0 + 1e-6) - 1.0;
+  EXPECT_LT(r0.lower_bound(), 0.0);
+  EXPECT_LT(r1.lower_bound(), 0.0);
+  EXPECT_LE(r0.lower_bound() + r1.lower_bound(), -exact_gap);
+  EXPECT_GE(r0.lower_bound() - r0.tolerance(), -6e-7);
+  EXPECT_GE(r1.lower_bound() - r1.tolerance(), -6e-7);
+
+  // Gap 1.3e-6 exceeds combined tolerance 1.2e-6 -> proven infeasible.
+  sat::MipModelProtoWrapper infeasible_wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(make_proto(1.0 + 1.3e-6));
+  EXPECT_EQ(SubstituteExactEquivalentVariables(
+                &infeasible_wrapper, &postsolve, /*logger=*/nullptr,
+                /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+            MipPresolveStatus::kInfeasible);
+}
+
+TEST(SubstituteExactEquivalentVariablesTest,
+     RepairsIntegerRepresentativeWithFractionalContinuousBounds) {
+  auto make_proto = [](double int_lb, double int_ub, double cont_lb,
+                       double cont_ub, double tol) {
+    sat::MipModelProto proto;
+    auto* x = proto.add_variables();
+    x->set_lower_bound(int_lb);
+    x->set_upper_bound(int_ub);
+    x->set_is_integer(true);
+    auto* y = proto.add_variables();
+    y->set_lower_bound(cont_lb);
+    y->set_upper_bound(cont_ub);
+    auto* ct = proto.add_constraints();
+    ct->add_vars(0);
+    ct->add_coeffs(1.0);
+    ct->add_vars(1);
+    ct->add_coeffs(-1.0);
+    ct->set_lower_bound(0.0);
+    ct->set_upper_bound(0.0);
+    ct->set_tolerance(tol);
+    return proto;
+  };
+
+  VariableSubstitutionPostsolve postsolve;
+  // 1) Nearest integer is k_lo = 1 (`y in [1 + 1e-13, 1.5]`).
+  {
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(
+            make_proto(0.0, 10.0, 1.0 + 1e-13, 1.5, 1e-6));
+    ASSERT_EQ(SubstituteExactEquivalentVariables(
+                  &wrapper, &postsolve, /*logger=*/nullptr,
+                  /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+              MipPresolveStatus::kReduced);
+    EXPECT_TRUE(postsolve.empty());
+    const auto& ct = wrapper.constraints(0);
+    EXPECT_LE(ct.lower_bound(), 1.0 - (1.0 + 1e-13));
+    EXPECT_DOUBLE_EQ(ct.upper_bound(), 0.0);
+    EXPECT_GE(ct.lower_bound() - ct.tolerance(), -1e-6);
+  }
+  // 2) Nearest integer is k_hi = 1 (`y in [0.5, 1 - 1e-13]`).
+  {
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(
+            make_proto(0.0, 10.0, 0.5, 1.0 - 1e-13, 1e-6));
+    ASSERT_EQ(SubstituteExactEquivalentVariables(
+                  &wrapper, &postsolve, /*logger=*/nullptr,
+                  /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+              MipPresolveStatus::kReduced);
+    EXPECT_TRUE(postsolve.empty());
+    const auto& ct = wrapper.constraints(0);
+    EXPECT_DOUBLE_EQ(ct.lower_bound(), 0.0);
+    EXPECT_GE(ct.upper_bound(), 1.0 - (1.0 - 1e-13));
+    EXPECT_LE(ct.upper_bound() + ct.tolerance(), 1e-6);
+  }
+  // 3) Neither bracketing integer (`k_lo = 0`, `k_hi = 1`) is reachable within
+  // `tol = 1e-6` (`y in [0.4, 0.6]`) -> proven infeasible.
+  {
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(
+            make_proto(0.0, 10.0, 0.4, 0.6, 1e-6));
+    EXPECT_EQ(SubstituteExactEquivalentVariables(
+                  &wrapper, &postsolve, /*logger=*/nullptr,
+                  /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+              MipPresolveStatus::kInfeasible);
+  }
+  // 4) `x` integer in `[1, 10]` and `y` in `[1e-13, 0.5]` -> `raw_lb = 1 >
+  // raw_ub = 0.5`, gap 0.5 exceeds `tol = 1e-6` -> proven infeasible.
+  {
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(
+            make_proto(1.0, 10.0, 1e-13, 0.5, 1e-6));
+    EXPECT_EQ(SubstituteExactEquivalentVariables(
+                  &wrapper, &postsolve, /*logger=*/nullptr,
+                  /*locally_consume_tolerance_to_avoid_infeasibility=*/true),
+              MipPresolveStatus::kInfeasible);
+  }
 }
 
 TEST(SubstituteExactEquivalentVariablesTest,
@@ -3558,7 +3914,7 @@ TEST(SubstituteExactEquivalentVariablesTest,
   // Hint only d = 1.0; should propagate back to a = 1.0 and zero out d.
   model_proto.mutable_solution_hint()->add_var_index(3);
   model_proto.mutable_solution_hint()->add_var_value(1.0);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
 
   VariableSubstitutionPostsolve postsolve;
   ASSERT_EQ(SubstituteExactEquivalentVariables(&wrapper, &postsolve),
@@ -3603,12 +3959,12 @@ TEST(SubstituteExactEquivalentVariablesTest,
   ASSERT_TRUE(ParseLp(linear_program_str, &linear_program));
   MPModelProto model_proto;
   glop::LinearProgramToMPModelProto(linear_program, &model_proto);
-  sat::MPModelProtoWrapper wrapper(std::move(model_proto), nullptr);
+  sat::MipModelProtoWrapper wrapper(std::move(model_proto), nullptr);
   sat::AddEnforcement(5, 1, wrapper.mutable_constraints(2));
 
   VariableSubstitutionPostsolve postsolve;
   ASSERT_EQ(SubstituteExactEquivalentVariables(&wrapper, &postsolve),
-            MipPresolveStatus::kReduced);
+            MipPresolveStatus::kUnchanged);
   EXPECT_TRUE(postsolve.empty());
 
   // With allow_dual_reductions = false, single-lock inequality is skipped.
@@ -3617,11 +3973,12 @@ TEST(SubstituteExactEquivalentVariablesTest,
       "min: x + y; y - x >= 0; y <= 1; 0 <= x <= 1; 0 <= y <= 1;", &simple_lp));
   MPModelProto simple_mp;
   glop::LinearProgramToMPModelProto(simple_lp, &simple_mp);
-  sat::MPModelProtoWrapper simple_wrapper(std::move(simple_mp), nullptr);
+  sat::MipModelProtoWrapper simple_wrapper(std::move(simple_mp), nullptr);
   ASSERT_EQ(SubstituteExactEquivalentVariables(
                 &simple_wrapper, &postsolve, /*logger=*/nullptr,
-                /*inexact_tolerance=*/0.0, /*allow_dual_reductions=*/false),
-            MipPresolveStatus::kReduced);
+                /*locally_consume_tolerance_to_avoid_infeasibility=*/false,
+                /*allow_dual_reductions=*/false),
+            MipPresolveStatus::kUnchanged);
   EXPECT_TRUE(postsolve.empty());
 }
 
@@ -3649,8 +4006,8 @@ TEST(SubstituteExactEquivalentVariablesTest,
     add_eq(1, 1.0, 2, -1.0);
     add_eq(2, 1.0, 0, 1.0);
 
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
     VariableSubstitutionPostsolve postsolve;
     ASSERT_EQ(SubstituteExactEquivalentVariables(&wrapper, &postsolve),
               MipPresolveStatus::kReduced);
@@ -3695,8 +4052,8 @@ TEST(SubstituteExactEquivalentVariablesTest,
     // Unrelated class {v2, v3} -> substituted.
     add_row({2, 3}, {1.0, -1.0}, 0.0, 0.0);
 
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
     VariableSubstitutionPostsolve postsolve;
     ASSERT_EQ(SubstituteExactEquivalentVariables(&wrapper, &postsolve),
               MipPresolveStatus::kReduced);
@@ -3730,15 +4087,241 @@ TEST(SubstituteExactEquivalentVariablesTest,
     hint->add_vars(0);
     hint->add_values(1.0);
 
-    sat::MPModelProtoWrapper wrapper =
-        sat::MPModelProtoWrapper::FromMipModelProto(std::move(proto));
+    sat::MipModelProtoWrapper wrapper =
+        sat::MipModelProtoWrapper::FromMipModelProto(std::move(proto));
     VariableSubstitutionPostsolve postsolve;
     ASSERT_EQ(SubstituteExactEquivalentVariables(
                   &wrapper, &postsolve, /*logger=*/nullptr,
-                  /*inexact_tolerance=*/1e-9, /*allow_dual_reductions=*/true),
-              MipPresolveStatus::kReduced);
+                  /*locally_consume_tolerance_to_avoid_infeasibility=*/true,
+                  /*allow_dual_reductions=*/true),
+              MipPresolveStatus::kUnchanged);
     EXPECT_TRUE(postsolve.empty());
   }
+}
+
+TEST(ExactPresolveTest, ReportsReducedWhenOnlyDuplicateColumnsMerge) {
+  // Two continuous duplicate columns `x` and `y` in two non-redundant rows so
+  // no earlier pass in `ExactPresolve()` makes progress; only
+  // `MergeExactDuplicateColumns()` reduces the model.
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+        variables {
+          lower_bound: 0.0
+          upper_bound: 1.0
+          objective_coefficient: 1.0
+        }
+        variables {
+          lower_bound: 0.0
+          upper_bound: 1.0
+          objective_coefficient: 1.0
+        }
+        variables {
+          lower_bound: 0.0
+          upper_bound: 1.0
+          objective_coefficient: 1.0
+          is_integer: true
+        }
+        constraints {
+          vars: [ 0, 1, 2 ]
+          coeffs: [ 1.0, 1.0, 2.0 ]
+          lower_bound: 2.0
+        }
+        constraints {
+          vars: [ 0, 1, 2 ]
+          coeffs: [ 1.0, 1.0, -2.0 ]
+          upper_bound: 0.0
+        }
+      )pb"));
+  MipPostsolveChain chain;
+  sat::SatParameters params;
+  params.set_mip_tight_precision(0.0);
+  EXPECT_EQ(
+      ExactPresolve(params, &wrapper, &chain, /*max_objective_error=*/0.0),
+      MipPresolveStatus::kReduced);
+  EXPECT_EQ(chain.num_steps(), 1);
+  EXPECT_EQ(wrapper.variables(0).upper_bound(), 2.0);
+  // Running again makes no further progress.
+  EXPECT_EQ(
+      ExactPresolve(params, &wrapper, &chain, /*max_objective_error=*/0.0),
+      MipPresolveStatus::kUnchanged);
+}
+
+TEST(ExactPresolveTest, RemovesNearZeroTermsWithinToleranceBeforeSingletons) {
+  // Row 0 (`x + 1e-7 * y >= 2`, `tolerance = 1e-6`) drops `1e-7 * y` first,
+  // turning into a singleton row on `x` that `PresolveSingletons()` folds into
+  // `x`'s lower bound. Row 1 (`3 <= x + z + 1e-7 * y <= 8`, `tolerance = 1e-6`)
+  // drops `1e-7 * y`, relaxes both bounds outward, and spends exact tolerance.
+  // Row 2 (`tolerance = 0`) keeps `1e-7 * y` intact, and Row 3 (`tolerance =
+  // 0`) keeps its tiny `-1e-17` bound intact. Tiny variable bound `1e-17` and
+  // tiny objective coefficient `1e-7` are also preserved.
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+        variables {
+          lower_bound: 0.0
+          upper_bound: 10.0
+          objective_coefficient: 1.0
+          name: "x"
+        }
+        variables {
+          lower_bound: -1.0
+          upper_bound: 1.0
+          objective_coefficient: 1e-7
+          name: "y"
+        }
+        variables {
+          lower_bound: 1e-17
+          upper_bound: 10.0
+          objective_coefficient: 1.0
+          name: "z"
+        }
+        constraints {
+          vars: [ 0, 1 ]
+          coeffs: [ 1.0, 1e-7 ]
+          lower_bound: 2.0
+          tolerance: 1e-6
+        }
+        constraints {
+          vars: [ 0, 2, 1 ]
+          coeffs: [ 1.0, 1.0, 1e-7 ]
+          lower_bound: 3.0
+          upper_bound: 8.0
+          tolerance: 1e-6
+        }
+        constraints {
+          vars: [ 0, 2, 1 ]
+          coeffs: [ 1.0, -1.0, 1e-7 ]
+          upper_bound: 4.0
+          tolerance: 0.0
+        }
+        constraints {
+          vars: [ 1, 2 ]
+          coeffs: [ 1.0, 1.0 ]
+          lower_bound: -1e-17
+          upper_bound: 5.0
+          tolerance: 0.0
+        }
+      )pb"));
+
+  sat::SatParameters params;
+  params.set_mip_tight_precision(0.0);
+  params.set_mip_presolve_restrict_bounds(false);
+  MipPostsolveChain chain;
+  ASSERT_EQ(ExactPresolve(params, &wrapper, &chain,
+                          /*max_objective_error=*/0.0),
+            MipPresolveStatus::kReduced);
+  EXPECT_TRUE(chain.empty());
+
+  // Row 0 became a singleton row and tightened `x >= 2 - 1e-7` (rounded down).
+  const double expected_x_lb =
+      TightSum().Add(2.0).AddProd(-1e-7, 1.0).TightLowerBound();
+  EXPECT_EQ(wrapper.variables(0).lower_bound(), expected_x_lb);
+  EXPECT_EQ(wrapper.variables(1).objective_coefficient(), 1e-7);
+  EXPECT_EQ(wrapper.variables(2).lower_bound(), 1e-17);
+
+  ASSERT_EQ(wrapper.num_constraints(), 3);
+  const sat::EnforcedLinearConstraintProto& ct0 = wrapper.constraints(0);
+  EXPECT_THAT(ct0.vars(), ElementsAre(0, 2));
+  EXPECT_THAT(ct0.coeffs(), ElementsAre(1.0, 1.0));
+  EXPECT_EQ(ct0.lower_bound(),
+            TightSum().Add(3.0).AddProd(-1e-7, 1.0).TightLowerBound());
+  EXPECT_EQ(ct0.upper_bound(),
+            TightSum().Add(8.0).AddProd(-1e-7, -1.0).TightUpperBound());
+  EXPECT_GE(ct0.tolerance(), 0.0);
+  EXPECT_LE(ct0.tolerance(), 8e-7);
+  EXPECT_TRUE(TightSum()
+                  .Add(ct0.lower_bound())
+                  .Add(-ct0.tolerance())
+                  .AddProd(1e-7, -1.0)
+                  .Add(-3.0)
+                  .Add(1e-6) >= 0.0);
+  EXPECT_TRUE(TightSum()
+                  .Add(ct0.upper_bound())
+                  .Add(ct0.tolerance())
+                  .AddProd(1e-7, 1.0)
+                  .Add(-8.0)
+                  .Add(-1e-6) <= 0.0);
+
+  // Zero-tolerance rows keep their near-zero term and tiny bound intact.
+  EXPECT_THAT(wrapper.constraints(1).vars(), ElementsAre(0, 2, 1));
+  EXPECT_EQ(wrapper.constraints(1).tolerance(), 0.0);
+  EXPECT_EQ(wrapper.constraints(2).lower_bound(), -1e-17);
+  EXPECT_EQ(wrapper.constraints(2).tolerance(), 0.0);
+}
+
+TEST(ExactPresolveTest, RemovesNearZeroTermsWhenKeepingAllFeasibleSolutions) {
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(ParseTextProtoOrDie(R"pb(
+        variables { lower_bound: 0.0 upper_bound: 10.0 }
+        variables { lower_bound: -1.0 upper_bound: 1.0 }
+        constraints {
+          vars: [ 0, 1 ]
+          coeffs: [ 1.0, 1e-7 ]
+          lower_bound: 1.0
+          upper_bound: 3.0
+          tolerance: 1e-6
+        }
+        constraints {
+          vars: [ 0, 1 ]
+          coeffs: [ 1.0, 1e-7 ]
+          upper_bound: 4.0
+          tolerance: 0.0
+        }
+      )pb"));
+
+  sat::SatParameters params;
+  params.set_mip_tight_precision(0.0);
+  params.set_keep_all_feasible_solutions_in_presolve(true);
+  MipPostsolveChain chain;
+  ASSERT_EQ(ExactPresolve(params, &wrapper, &chain,
+                          /*max_objective_error=*/0.0),
+            MipPresolveStatus::kReduced);
+  EXPECT_TRUE(chain.empty());
+  ASSERT_EQ(wrapper.num_constraints(), 2);
+
+  const sat::EnforcedLinearConstraintProto& ct0 = wrapper.constraints(0);
+  EXPECT_THAT(ct0.vars(), ElementsAre(0));
+  EXPECT_GE(ct0.tolerance(), 0.0);
+  EXPECT_LE(ct0.tolerance(), 8e-7);
+  EXPECT_TRUE(TightSum()
+                  .Add(ct0.lower_bound())
+                  .Add(-ct0.tolerance())
+                  .AddProd(1e-7, -1.0)
+                  .Add(-1.0)
+                  .Add(1e-6) >= 0.0);
+  EXPECT_TRUE(TightSum()
+                  .Add(ct0.upper_bound())
+                  .Add(ct0.tolerance())
+                  .AddProd(1e-7, 1.0)
+                  .Add(-3.0)
+                  .Add(-1e-6) <= 0.0);
+
+  EXPECT_THAT(wrapper.constraints(1).vars(), ElementsAre(0, 1));
+  EXPECT_EQ(wrapper.constraints(1).tolerance(), 0.0);
+}
+
+TEST(ExactPresolveTest, HandlesCrossingVariableBoundsWithNearZeroTerms) {
+  // `RemoveNearZeroConstraintTerms()` runs before
+  // `PresolveTrivialConstraints()` and must skip crossing variable bounds
+  // without crashing so `PresolveTrivialConstraints()` reports infeasibility
+  // cleanly.
+  const sat::MipModelProto proto = ParseTextProtoOrDie(R"pb(
+    variables { lower_bound: 0.0 upper_bound: 10.0 }
+    variables { lower_bound: 1.000000001 upper_bound: 1.0 }
+    constraints {
+      vars: [ 0, 1 ]
+      coeffs: [ 1.0, 1e-7 ]
+      lower_bound: 1.0
+      upper_bound: 5.0
+      tolerance: 1e-6
+    }
+  )pb");
+  sat::MipModelProtoWrapper wrapper =
+      sat::MipModelProtoWrapper::FromMipModelProto(proto);
+  sat::SatParameters params;
+  MipPostsolveChain chain;
+  EXPECT_EQ(ExactPresolve(params, &wrapper, &chain,
+                          /*max_objective_error=*/0.0),
+            MipPresolveStatus::kInfeasible);
 }
 
 }  // namespace

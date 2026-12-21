@@ -2099,9 +2099,13 @@ FeasibilityStatus CpModelPresolver::ExpandObjective() {
   ScopedTimeLogger logger(__FUNCTION__, logger_, time_limit_);
 
   // The objective is already loaded in the context, but we re-canonicalize
-  // it with the latest information.
-  if (context_->CanonicalizeObjective().unsat()) {
-    return kUnsat;
+  // it with the latest information. CanonicalizeObjective() can itself fix a
+  // variable or add a constraint when the objective domain is fixed, so loop
+  // until both constraints and objective are canonical.
+  while (true) {
+    if (context_->CanonicalizeObjective().unsat()) return kUnsat;
+    if (!context_->NeedsCanonicalization()) break;
+    if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
   }
 
   const int num_variables = context_->NumVariables();
@@ -2141,15 +2145,8 @@ FeasibilityStatus CpModelPresolver::ExpandObjective() {
 
       // Deal with exactly one.
       // An exactly one is always tight on the upper bound of one term.
-      //
-      // NOTE(user): This code assume there is no fixed variable in the exactly
-      // one. We thus make sure the constraint is re-presolved if for some
-      // reason we didn't reach the fixed point before calling this code.
-      if (ct.constraint_case() == ConstraintProto::kExactlyOne) {
-        if (constraint_presolver_->PresolveOneConstraint(c).unsat()) {
-          return kUnsat;
-        }
-      }
+      // The canonicalization loop above guarantees there are no fixed
+      // variables in canonical exactly_one constraints.
       if (ct.constraint_case() == ConstraintProto::kExactlyOne) {
         const int num_terms = ct.exactly_one().literals().size();
         timer.Advance(0, num_terms);
@@ -2603,17 +2600,16 @@ FeasibilityStatus CpModelPresolver::MergeNoOverlap2DConstraints() {
   return kOk;
 }
 
-FeasibilityStatus CpModelPresolver::DetectEncodedComplexDomains(
-    PresolveContext* context) {
+FeasibilityStatus CpModelPresolver::DetectEncodedComplexDomains() {
   ScopedTimeLogger logger(__FUNCTION__, logger_, time_limit_);
   if (time_limit_->LimitReached()) return kOk;
   if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
 
   std::vector<VariableEncodingLocalModel> local_models =
-      CreateVariableEncodingLocalModels(context);
+      CreateVariableEncodingLocalModels(context_);
   for (VariableEncodingLocalModel& local_model : local_models) {
     if (time_limit_->LimitReached()) return kOk;
-    if (DetectAllEncodedComplexDomain(context, local_model).unsat()) {
+    if (DetectAllEncodedComplexDomain(context_, local_model).unsat()) {
       return kUnsat;
     }
   }
@@ -3128,10 +3124,17 @@ FeasibilityStatus CpModelPresolver::ProcessSetPPCSubset(
   if (subset_ct.constraint_case() == ConstraintProto::kExactlyOne &&
       superset_ct.constraint_case() == ConstraintProto::kLinear) {
     tmp_set->clear();
+    // Earlier inclusions in ProcessSetPPC() may have fixed literals of
+    // `subset_ct` without recanonicalizing `subset_ct` or `superset_ct`. Skip
+    // stale subsets so every matched term in `superset_ct` still has domain
+    // [0, 1] and was counted by LinearOverflowChecker (preventing repeated
+    // `coeff -= best` shifts on fixed-to-0 terms from overflowing).
+    for (const int lit : subset_ct.exactly_one().literals()) {
+      if (context_->IsFixed(lit)) return kOk;
+      tmp_set->insert(lit);
+    }
     int64_t min_sum = kint64max;
     int64_t max_sum = kint64min;
-    tmp_set->insert(subset_ct.exactly_one().literals().begin(),
-                    subset_ct.exactly_one().literals().end());
 
     // Compute the min/max on the subset of the sum that correspond the exo.
     int num_matches = 0;
@@ -3246,6 +3249,17 @@ FeasibilityStatus CpModelPresolver::ProcessSetPPCSubset(
       if (SafeAddDomains(ReadDomainFromProto(new_ct), Domain(-best),
                          &new_rhs) &&
           !context_->PossibleIntegerOverflow(new_ct.vars(), new_ct.coeffs())) {
+        // Keep the shifted linear RHS inside [-kint64max / 2, kint64max / 2]
+        // (matching CanonicalizeLinear()), which cannot cut solutions since
+        // PossibleIntegerOverflow() above guarantees min/max activity lies in
+        // this range.
+        new_rhs =
+            new_rhs.IntersectionWith(Domain(-kint64max / 2, kint64max / 2));
+        if (new_rhs.IsEmpty()) {
+          *stop_processing_superset = true;
+          return constraint_presolver_->MarkConstraintAsFalse(
+              superset_c, "setppc: removed infeasible linear constraint");
+        }
         FillDomainInProto(new_rhs, &new_ct);
         context_->ModifyConstraint(
             superset_c, [&](ConstraintProto* mutable_ct) {
@@ -8485,6 +8499,7 @@ CpModelPresolver::CpModelPresolver(PresolveContext* context,
       constraint_presolver_(std::make_unique<CpConstraintPresolver>(context)),
       logger_(context->logger()),
       time_limit_(context->time_limit()) {
+  CHECK_NE(postsolve_mapping_, nullptr);
   CHECK_NE(time_limit_, nullptr);
 }
 
@@ -9189,7 +9204,7 @@ CpSolverStatus CpModelPresolver::Presolve() {
 
     if (!time_limit_->LimitReached() &&
         context_->params().detect_encoded_complex_domain()) {
-      if (DetectEncodedComplexDomains(context_).unsat()) {
+      if (DetectEncodedComplexDomains().unsat()) {
         return InfeasibleStatus();
       }
     }

@@ -35,8 +35,9 @@
 #include "ortools/sat/cp_model_checker.h"
 #include "ortools/sat/lp_utils.h"
 #include "ortools/sat/mip_model.pb.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/sat_parameters.pb.h"
+#include "ortools/util/fp_utils.h"
 #include "ortools/util/full_precision_inequalities.h"
 #include "ortools/util/logging.h"
 
@@ -49,7 +50,7 @@ using ::testing::ElementsAre;
 
 MPModelProto ClampForTest(const SatParameters& params, MPModelProto mp_model) {
   SolverLogger logger;
-  MPModelProtoWrapper wrapper(mp_model);
+  MipModelProtoWrapper wrapper(mp_model);
   CHECK(ClampVariableBounds(params, &wrapper, &logger));
   for (int v = 0; v < mp_model.variable_size(); ++v) {
     MPVariableProto* var = mp_model.mutable_variable(v);
@@ -166,7 +167,7 @@ class ComponentPipeline {
  private:
   const SatParameters params_;
   const MPModelProto original_model_;
-  const MPModelProtoWrapper wrapper_;
+  const MipModelProtoWrapper wrapper_;
   std::vector<MipVariableState> states_;
   ResidualContinuousComponents components_;
   std::vector<bool> is_converted_;
@@ -687,7 +688,9 @@ TEST(DetectAndConvertTotallyUnimodularComponentTest,
 
   // Slightly rounded external coefficient (`0.3333333 * y`): the row bound is
   // relaxed by the coefficient rounding error before outward rounding (`s` ->
-  // `s - 1 = 1048575`, before the shift of `x1` and `x2`).
+  // `s - 1`, before the shift of `x1` and `x2`), and `s = 2^22 = 4194304` is
+  // needed so the rounding/unrounding error plus postsolve clamping of `x1`
+  // and `x2` back to their lower bounds stays within `mip_wanted_precision`.
   {
     glop::LinearProgram ext_lp;
     CHECK(
@@ -701,19 +704,22 @@ TEST(DetectAndConvertTotallyUnimodularComponentTest,
     MPModelProto ext_model;
     LinearProgramToMPModelProto(ext_lp, &ext_model);
     ComponentPipeline ext_pipeline(params, ext_model);
-    EXPECT_THAT(ext_pipeline.RunTum(), ElementsAre(s, s, 1.0));
+    const double s22 = std::ldexp(1.0, 22);
+    EXPECT_THAT(ext_pipeline.RunTum(), ElementsAre(s22, s22, 1.0));
     CpModelProto ext_cp;
     ASSERT_TRUE(ext_pipeline.ConvertToCpModel(&ext_cp));
     const int64_t offset = static_cast<int64_t>(ext_pipeline.states()[0].shift +
                                                 ext_pipeline.states()[1].shift);
-    EXPECT_EQ(offset, 148470 + 434334);
+    EXPECT_EQ(offset, 593882 + 1737337);
     EXPECT_THAT(ext_cp.constraints(0).linear().domain(),
-                ElementsAre(1048575 - offset, 1048576 - offset));
+                ElementsAre(4194303 - offset, 4194304 - offset));
   }
 
   // Even when `s * mip_tight_precision > 0.5`, outward mode (`snap_within_tol
   // = false`) rounds variable bounds strictly outward rather than snapping
   // inward, keeping `x = (0.6666666, 0.6666666, 0.6666666, 0.5)` feasible.
+  // Accounting for postsolve clamping of `x1, x2, x3` back up to `0.6666666`
+  // in `x1 + x2 + x3 <= 2` requires `s = 2^21 = 2097152`.
   {
     glop::LinearProgram outward_lp;
     CHECK(
@@ -732,12 +738,14 @@ TEST(DetectAndConvertTotallyUnimodularComponentTest,
     SatParameters outward_params = params;
     outward_params.set_mip_tight_precision(5e-7);
     ComponentPipeline outward_pipeline(outward_params, outward_model);
-    EXPECT_THAT(outward_pipeline.RunTum(), ElementsAre(s, s, s, s, 1.0));
+    const double s21 = std::ldexp(1.0, 21);
+    EXPECT_THAT(outward_pipeline.RunTum(),
+                ElementsAre(s21, s21, s21, s21, 1.0));
     CpModelProto outward_cp;
     ASSERT_TRUE(outward_pipeline.ConvertToCpModel(&outward_cp));
     EXPECT_TRUE(SolutionIsFeasible(
         outward_cp,
-        outward_pipeline.Shifted({699050, 699050, 699050, 434335, 0})));
+        outward_pipeline.Shifted({1398101, 1398101, 1398101, 868669, 0})));
   }
 
   // Greedy `< 1` tightening budget on a chain of 4 equality rows at `s = 2^20`:
@@ -1089,7 +1097,7 @@ TEST(DetectAndConvertTotallyUnimodularComponentTest,
 void TightenResidualTumBoundsOnProto(const SatParameters& params,
                                      MPModelProto* mp_model,
                                      SolverLogger* logger) {
-  MPModelProtoWrapper wrapper(*mp_model, logger);
+  MipModelProtoWrapper wrapper(*mp_model, logger);
   TightenResidualTotallyUnimodularVariableBounds(params, &wrapper, logger);
   for (int var = 0; var < mp_model->variable_size(); ++var) {
     const MipVariableProto& wrapper_var = wrapper.variables(var);
@@ -1100,31 +1108,53 @@ void TightenResidualTumBoundsOnProto(const SatParameters& params,
 }
 
 TEST(TightenResidualTotallyUnimodularVariableBoundsTest,
-     DoesNotDropBoundsWhenImprovingDirectionUnbounded) {
-  // Here x2 is minimized (c_2 = 1 > 0) and has lower_bound = -inf, while x1 has
-  // c_1 = 0 and bounds [0, 100] with x1 + x2 = 0. With mip_max_bound = 500,
-  // x1's upper bound 100 exceeds 0.1 * mip_max_bound (50), so x1 stays in the
-  // component. The unique optimum is (x1, x2) = (100, -100), so x1's upper
-  // bound 100 must not be dropped, and x2's lower bound must be tightened to
-  // -100 (not 0).
-  const std::string text_lp =
-      "min: x2;"
-      "-inf <= x2 <= 0;"
-      "0 <= x1 <= 100;"
-      "x1 + x2 = 0;";
-  glop::LinearProgram lp;
-  CHECK(ParseLp(text_lp, &lp));
-  MPModelProto mp_model;
-  LinearProgramToMPModelProto(lp, &mp_model);
+     SkipsTighteningWhenImprovingDirectionUnbounded) {
+  // When a variable is unbounded in its improving direction, the component LP
+  // may have an improving recession ray, so vertex-box tightening must not run.
+  {
+    const std::string text_lp =
+        "min: x2;"
+        "-inf <= x2 <= 0;"
+        "0 <= x1 <= 100;"
+        "x1 + x2 = 0;";
+    glop::LinearProgram lp;
+    CHECK(ParseLp(text_lp, &lp));
+    MPModelProto mp_model;
+    LinearProgramToMPModelProto(lp, &mp_model);
 
-  SolverLogger logger;
-  SatParameters params;
-  params.set_mip_max_bound(500.0);
-  TightenResidualTumBoundsOnProto(params, &mp_model, &logger);
-  EXPECT_DOUBLE_EQ(mp_model.variable(0).lower_bound(), -100.0);
-  EXPECT_DOUBLE_EQ(mp_model.variable(0).upper_bound(), 0.0);
-  EXPECT_DOUBLE_EQ(mp_model.variable(1).lower_bound(), 0.0);
-  EXPECT_DOUBLE_EQ(mp_model.variable(1).upper_bound(), 100.0);
+    SolverLogger logger;
+    SatParameters params;
+    params.set_mip_max_bound(500.0);
+    TightenResidualTumBoundsOnProto(params, &mp_model, &logger);
+    EXPECT_EQ(mp_model.variable(0).lower_bound(),
+              -std::numeric_limits<double>::infinity());
+    EXPECT_DOUBLE_EQ(mp_model.variable(0).upper_bound(), 0.0);
+    EXPECT_DOUBLE_EQ(mp_model.variable(1).lower_bound(), 0.0);
+    EXPECT_DOUBLE_EQ(mp_model.variable(1).upper_bound(), 100.0);
+  }
+  // Unbounded improving ray: (x1, x2) = (1 + t, t) with t -> +inf keeps
+  // x1 - x2 = 1 satisfied while driving -x1 - x2 -> -inf. Clamping to the
+  // vertex box [0, 1] would turn this unbounded model into a bounded one.
+  {
+    const std::string text_lp =
+        "min: -x1 - x2;"
+        "0 <= x1 <= inf;"
+        "0 <= x2 <= inf;"
+        "x1 - x2 = 1;";
+    glop::LinearProgram lp;
+    CHECK(ParseLp(text_lp, &lp));
+    MPModelProto mp_model;
+    LinearProgramToMPModelProto(lp, &mp_model);
+
+    SolverLogger logger;
+    TightenResidualTumBoundsOnProto(SatParameters(), &mp_model, &logger);
+    EXPECT_DOUBLE_EQ(mp_model.variable(0).lower_bound(), 0.0);
+    EXPECT_EQ(mp_model.variable(0).upper_bound(),
+              std::numeric_limits<double>::infinity());
+    EXPECT_DOUBLE_EQ(mp_model.variable(1).lower_bound(), 0.0);
+    EXPECT_EQ(mp_model.variable(1).upper_bound(),
+              std::numeric_limits<double>::infinity());
+  }
 }
 
 TEST(TightenResidualTotallyUnimodularVariableBoundsTest,
@@ -1419,7 +1449,7 @@ TEST(DetectAndConvertTotallyUnimodularComponentTest,
   }
 
   SolverLogger logger;
-  MPModelProtoWrapper wrapper(std::move(mp_model), &logger);
+  MipModelProtoWrapper wrapper(std::move(mp_model), &logger);
   std::vector<MipVariableState> states = InitialVariableStates(wrapper);
   DetectImpliedIntegers(params, wrapper, absl::MakeSpan(states), &logger);
   for (int b = 2; b < 6; ++b) {
@@ -1453,6 +1483,164 @@ TEST(DetectAndConvertTotallyUnimodularComponentTest,
   EXPECT_GE(tum_stats.objective_error_bound, 2.0 * 5e-8);
   ASSERT_EQ(cp_model.constraints_size(), 1);
   EXPECT_THAT(cp_model.constraints(0).linear().domain(), ElementsAre(2, 2));
+}
+
+TEST(DetectAndConvertTotallyUnimodularComponentTest,
+     AccountsForPostsolveVariableClampingInRowError) {
+  // Modeled on `neos-1122047`: `x0 <= 10685.8291` and `x0 - x1 >= 12.9363`
+  // (plus an irrational bound on `x2` to prevent exact rational scaling). At
+  // `s = 2^20`, `x0`'s outward upper-bound error (`6.09e-7`) and the row's
+  // outward rounding error (`6.76e-7`) each stay below `1e-6`, but clamping
+  // `x0` back to `10685.8291` at postsolve violates `x0 - x1 >= 12.9363` by
+  // `1.285e-6 > 1e-6`. TUM must double `s` to `2^21` so the combined
+  // post-clamping violation stays within `mip_wanted_precision`.
+  const MPModelProto mp_model = ParseTestProto(R"pb(
+    variable { lower_bound: 10670.0 upper_bound: 10685.8291 is_integer: false }
+    variable { lower_bound: 10672.0 upper_bound: 10685.0 is_integer: false }
+    variable {
+      lower_bound: 0.0
+      upper_bound: 1.4142135623730951
+      is_integer: false
+    }
+    constraint {
+      lower_bound: 12.9363
+      upper_bound: inf
+      var_index: [ 0, 1 ]
+      coefficient: [ 1.0, -1.0 ]
+    }
+    constraint {
+      lower_bound: 10670.0
+      upper_bound: inf
+      var_index: [ 1, 2 ]
+      coefficient: [ 1.0, -1.0 ]
+    }
+  )pb");
+
+  SatParameters params;
+  params.set_mip_wanted_precision(1e-6);
+  params.set_mip_proper_relaxation(true);
+
+  ComponentPipeline pipeline(params, mp_model);
+  const double s21 = std::ldexp(1.0, 21);
+  EXPECT_THAT(pipeline.RunTum(), ElementsAre(s21, s21, s21));
+
+  CpModelProto cp_model;
+  ConstraintScaler scaler;
+  ASSERT_TRUE(pipeline.ConvertToCpModel(&cp_model, &scaler));
+  EXPECT_LE(scaler.max_total_unscaling_error, 1e-6);
+
+  // At the worst-case CP-SAT point (`x0` at its outward-rounded upper bound,
+  // `x1` as large as the scaled constraint allows), clamping `x0` to
+  // `10685.8291` still keeps the violation within both `1e-6` and
+  // `scaler.max_total_unscaling_error`.
+  const double x0_ub_scaled =
+      pipeline.states()[0].ub + pipeline.states()[0].shift;
+  const int64_t ct_lb = cp_model.constraints(0).linear().domain(0);
+  const double x1_scaled = x0_ub_scaled - static_cast<double>(ct_lb) -
+                           pipeline.states()[0].shift +
+                           pipeline.states()[1].shift;
+  const double x0_clamped =
+      std::min(x0_ub_scaled / s21, mp_model.variable(0).upper_bound());
+  const double x1_clamped =
+      std::min(x1_scaled / s21, mp_model.variable(1).upper_bound());
+  const double violation = 12.9363 - (x0_clamped - x1_clamped);
+  EXPECT_LE(violation, 1e-6);
+  EXPECT_LE(violation, scaler.max_total_unscaling_error);
+}
+
+TEST(DetectAndConvertTotallyUnimodularComponentTest,
+     AccountsForPostsolveClampingOnRedundantInwardSnappedRow) {
+  // When `snap_within_tol` snaps `x0 in [1 - 5e-9, 1 - 2e-9]` onto `[1, 1]`
+  // under `mip_tight_precision = 1e-8`, `1e4 * x0 + 1e4 * x1 >= 1e4` looks
+  // redundant over the CP-SAT integer box (`x0 = 1, x1 >= 0`), yet clamping
+  // `x0` back to `1 - 2e-9` violates it by `2e-5 > 1e-6`. TUM must account
+  // for `var_clamp_lb_err` even when `min_activity >= ct_lb` clears `ct_lb`,
+  // rejecting `s = 1` and choosing an outward-rounded scaling within `1e-6`.
+  const MPModelProto mp_model = ParseTestProto(R"pb(
+    variable {
+      lower_bound: 0.999999995
+      upper_bound: 0.999999998
+      is_integer: false
+    }
+    variable { lower_bound: 0.0 upper_bound: 1.0 is_integer: false }
+    constraint {
+      lower_bound: 1e4
+      upper_bound: inf
+      var_index: [ 0, 1 ]
+      coefficient: [ 1e4, 1e4 ]
+    }
+    constraint {
+      lower_bound: 0.0
+      upper_bound: 2.0
+      var_index: [ 0, 1 ]
+      coefficient: [ 1.0, 1.0 ]
+    }
+  )pb");
+
+  SatParameters params;
+  params.set_mip_wanted_precision(1e-6);
+  params.set_mip_tight_precision(1e-8);
+  params.set_mip_proper_relaxation(true);
+
+  ComponentPipeline pipeline(params, mp_model);
+  const std::vector<double> scalings = pipeline.RunTum();
+  EXPECT_GT(scalings[0], 1.0);
+
+  CpModelProto cp_model;
+  ConstraintScaler scaler;
+  ASSERT_TRUE(pipeline.ConvertToCpModel(&cp_model, &scaler));
+  EXPECT_LE(scaler.max_total_unscaling_error, 1e-6);
+
+  // At the worst-case CP-SAT feasible point (`x0` at its outward-rounded upper
+  // bound, `x1` as small as constraint 0 allows), clamping `x0` back to
+  // `1 - 2e-9` keeps the violation within both `1e-6` and
+  // `scaler.max_total_unscaling_error`.
+  const int64_t y0_ub = static_cast<int64_t>(pipeline.states()[0].ub);
+  const int64_t y1_lb = static_cast<int64_t>(pipeline.states()[1].lb);
+  const int64_t ct_lb = cp_model.constraints(0).linear().domain(0);
+  const int64_t y1 = std::max(y1_lb, ct_lb - y0_ub);
+  ASSERT_TRUE(SolutionIsFeasible(cp_model, {y0_ub, y1}));
+  const double x0 = (static_cast<double>(y0_ub) + pipeline.states()[0].shift) /
+                    pipeline.states()[0].scaling;
+  const double x1 = (static_cast<double>(y1) + pipeline.states()[1].shift) /
+                    pipeline.states()[1].scaling;
+  const double x0_clamped = std::clamp(x0, mp_model.variable(0).lower_bound(),
+                                       mp_model.variable(0).upper_bound());
+  const double x1_clamped = std::clamp(x1, mp_model.variable(1).lower_bound(),
+                                       mp_model.variable(1).upper_bound());
+  const double viol = std::max(0.0, TightSum()
+                                        .Add(1e4)
+                                        .AddProd(-1e4, x0_clamped)
+                                        .AddProd(-1e4, x1_clamped)
+                                        .TightUpperBound());
+  EXPECT_LE(viol, 1e-6);
+  EXPECT_LE(viol, scaler.max_total_unscaling_error);
+
+  // Also verify `ComputeBoundedRowTotalUnscalingError` applies `extra_lb_error`
+  // and `extra_ub_error` even when `activity_bounds` yields `0.0` or the CP-SAT
+  // bound is unbounded (`kint64min` / `kint64max`).
+  ExactActivityBounds exact_activity;
+  exact_activity.AddTerm(1.0, 1.0, 0, 1);
+  TightScalingErrorHelper helper;
+  const double coeffs[1] = {1.0};
+  const int64_t lbs[1] = {0};
+  const int64_t ubs[1] = {1};
+  helper.LoadUnscaledConstraint(coeffs, coeffs, coeffs, lbs, ubs);
+  helper.LoadScalingFactor(1.0);
+  EXPECT_EQ(ComputeBoundedRowTotalUnscalingError(
+                /*scaling_factor=*/1.0, /*gcd=*/1,
+                /*final_lb=*/kint64min, /*final_ub=*/kint64max,
+                /*orig_lb_upper=*/0.0, /*orig_ub_lower=*/1.0, exact_activity,
+                &helper, /*max_unrounding_error=*/nullptr,
+                /*extra_lb_error=*/2e-4, /*extra_ub_error=*/1e-4),
+            2e-4);
+  EXPECT_EQ(ComputeBoundedRowTotalUnscalingError(
+                /*scaling_factor=*/1.0, /*gcd=*/1,
+                /*final_lb=*/0, /*final_ub=*/1,
+                /*orig_lb_upper=*/0.0, /*orig_ub_lower=*/1.0, exact_activity,
+                &helper, /*max_unrounding_error=*/nullptr,
+                /*extra_lb_error=*/1e-4, /*extra_ub_error=*/3e-4),
+            3e-4);
 }
 
 }  // namespace
