@@ -2736,15 +2736,18 @@ void CpModelProtoWithMapping::ArraySetElementConstraint(
     const fz::Constraint& fz_ct) {
   DCHECK_GE(fz_ct.arguments.size(), 3);
   const int index = LookupVar(fz_ct.arguments[0]);
-  const Domain index_domain = ReadDomainFromProto(proto.variables(index));
+  const int64_t array_size = fz_ct.arguments[1].domains.size();
+  const Domain full_index_domain = ReadDomainFromProto(proto.variables(index));
+  const Domain index_domain =
+      full_index_domain.IntersectionWith({1, array_size});
   const std::shared_ptr<SetVariable> target_var =
       LookupSetVar(fz_ct.arguments[2]);
   const absl::flat_hash_set<int64_t> target_values(
       target_var->sorted_values.begin(), target_var->sorted_values.end());
   absl::flat_hash_map<int64_t, std::vector<int64_t>> value_to_supports;
-  const int64_t min_index = index_domain.Min();
+  std::vector<int64_t> valid_indices;
   for (const int64_t value : index_domain.Values()) {
-    const int64_t offset = value - min_index;
+    const int64_t offset = value - 1;
     bool index_is_valid = true;
     const fz::Domain& set_domain = fz_ct.arguments[1].domains[offset];
     if (set_domain.is_interval) {
@@ -2772,6 +2775,16 @@ void CpModelProtoWithMapping::ArraySetElementConstraint(
         value_to_supports[v].push_back(value);
       }
     }
+    valid_indices.push_back(value);
+  }
+
+  if (valid_indices.empty()) {
+    proto.add_constraints()->mutable_bool_or();
+    return;
+  }
+  const Domain valid_domain = Domain::FromValues(valid_indices);
+  if (valid_domain != full_index_domain) {
+    AddLinearConstraint({}, valid_domain, {{index, 1}});
   }
 
   for (int i = 0; i < target_var->sorted_values.size(); ++i) {
@@ -2781,7 +2794,7 @@ void CpModelProtoWithMapping::ArraySetElementConstraint(
     if (it == value_to_supports.end()) {
       proto.add_constraints()->mutable_bool_and()->add_literals(
           NegatedRef(target_literal));
-    } else if (it->second.size() == index_domain.Size()) {
+    } else if (it->second.size() == valid_indices.size()) {
       proto.add_constraints()->mutable_bool_and()->add_literals(target_literal);
     } else {
       const Domain true_indices = Domain::FromValues(it->second);
@@ -2796,8 +2809,13 @@ void CpModelProtoWithMapping::ArrayVarSetElementConstraint(
     const fz::Constraint& fz_ct) {
   DCHECK_GE(fz_ct.arguments.size(), 3);
   const int index = LookupVar(fz_ct.arguments[0]);
-  const Domain index_domain = ReadDomainFromProto(proto.variables(index));
-  const int64_t min_index = index_domain.Min();
+  const int64_t array_size = fz_ct.arguments[1].Size();
+  const Domain index_domain = ReadDomainFromProto(proto.variables(index))
+                                  .IntersectionWith({1, array_size});
+  if (index_domain.IsEmpty()) {
+    proto.add_constraints()->mutable_bool_or();
+    return;
+  }
 
   const std::shared_ptr<SetVariable> target_var =
       LookupSetVar(fz_ct.arguments[2]);
@@ -2814,7 +2832,7 @@ void CpModelProtoWithMapping::ArrayVarSetElementConstraint(
     exactly_one->add_literals(index_literal);
 
     std::shared_ptr<SetVariable> set_var =
-        LookupSetVarAt(fz_ct.arguments[1], value - min_index);
+        LookupSetVarAt(fz_ct.arguments[1], value - 1);
     absl::btree_map<int64_t, int> set_values_to_literals;
     for (int i = 0; i < set_var->sorted_values.size(); ++i) {
       set_values_to_literals[set_var->sorted_values[i]] =
