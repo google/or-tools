@@ -1750,6 +1750,164 @@ TEST(LinearProgrammingConstraintTest, DynamicVsFixedRootCutRounds) {
   EXPECT_EQ(count_rounds(/*min_rounds=*/1, /*max_rounds=*/10), 2);
 }
 
+TEST(LinearProgrammingConstraintTest,
+     PreprocessCutStopsWhenUpdateConstraintLbInvertsRow) {
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_add_lp_constraints_lazily(false);
+  params->set_linearization_level(10);
+  params->set_cut_level(1);
+  params->set_add_cg_cuts(true);
+  params->set_add_mir_cuts(false);
+  params->set_add_zero_half_cuts(false);
+  params->set_add_flow_path_cuts(false);
+  params->set_add_objective_cut(false);
+
+  const IntegerVariable z = model.Add(NewIntegerVariable(0, 2));
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 1));
+  const IntegerVariable y = model.Add(NewIntegerVariable(3, 4));
+  const IntegerVariable a = model.Add(NewIntegerVariable(0, 1));
+  const IntegerVariable c = model.Add(NewIntegerVariable(0, 1));
+
+  LinearProgrammingConstraint* lp =
+      new LinearProgrammingConstraint(&model, {z, x, y, a, c});
+  model.TakeOwnership(lp);
+
+  // Unique LP optimum is (z, x, y, a, c) = (1, 0, 3, 2/3, 16/17), with row 0
+  // tight at ub = 4. Variable `a` has a higher CG score than `c`, so its row
+  // 2 * row0 - row1 runs first: 2*(1 - x) + 2*(y - 3) + 3*(1 - a) + 2*slack_0
+  // == 3. PreprocessCut() fixes x >= 1 and y <= 3 via reachability and then
+  // calls UpdateConstraintLb(0, 4), raising row 0's lower bound to 5 > 4 via
+  // derived bounds. If AddCGCuts() fails to stop immediately, row 2's cut
+  // row2 - 8 * row0 reads row 0 with lb = 5 > ub = 4 (yielding 17*c +
+  // 8*slack_0 == 8) and tightens c <= 0.
+  {
+    LinearConstraintBuilder ct(IntegerValue(3), IntegerValue(4));
+    ct.AddTerm(z, IntegerValue(1));
+    ct.AddTerm(x, IntegerValue(2));
+    ct.AddTerm(y, IntegerValue(1));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  {
+    LinearConstraintBuilder ct(IntegerValue(4), IntegerValue(4));
+    ct.AddTerm(z, IntegerValue(2));
+    ct.AddTerm(x, IntegerValue(6));
+    ct.AddTerm(a, IntegerValue(3));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  {
+    LinearConstraintBuilder ct(IntegerValue(24), IntegerValue(24));
+    ct.AddTerm(z, IntegerValue(8));
+    ct.AddTerm(x, IntegerValue(16));
+    ct.AddTerm(c, IntegerValue(17));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  const IntegerVariable obj = model.Add(NewIntegerVariable(-100, 100));
+  lp->SetObjectiveCoefficient(z, IntegerValue(-1));
+  lp->SetObjectiveCoefficient(x, IntegerValue(10));
+  lp->SetObjectiveCoefficient(a, IntegerValue(1));
+  lp->SetObjectiveCoefficient(c, IntegerValue(1));
+  lp->SetMainObjectiveVariable(obj);
+
+  int num_cut_generator_calls = 0;
+  CutGenerator generator;
+  generator.vars = {z, x, y, a, c};
+  generator.generate_cuts = [&](LinearConstraintManager*) {
+    ++num_cut_generator_calls;
+    return true;
+  };
+  lp->AddCutGenerator(std::move(generator));
+  lp->RegisterWith(&model);
+
+  EXPECT_FALSE(model.GetOrCreate<SatSolver>()->Propagate());
+  EXPECT_EQ(num_cut_generator_calls, 0);
+  const auto* integer_trail = model.Get<IntegerTrail>();
+  EXPECT_EQ(integer_trail->LevelZeroUpperBound(c), IntegerValue(1));
+  const LinearConstraint& row0 =
+      lp->constraint_manager()
+          .AllConstraints()[lp->constraint_manager().LpConstraints()[0]]
+          .constraint;
+  EXPECT_EQ(row0.lb, IntegerValue(5));
+  EXPECT_EQ(row0.ub, IntegerValue(4));
+}
+
+TEST(LinearProgrammingConstraintTest,
+     PreprocessCutStopsWhenUpdateConstraintUbInvertsRow) {
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_add_lp_constraints_lazily(false);
+  params->set_linearization_level(10);
+  params->set_cut_level(1);
+  params->set_add_cg_cuts(true);
+  params->set_add_mir_cuts(false);
+  params->set_add_zero_half_cuts(false);
+  params->set_add_flow_path_cuts(false);
+  params->set_add_objective_cut(false);
+
+  const IntegerVariable z = model.Add(NewIntegerVariable(0, 2));
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 1));
+  const IntegerVariable y = model.Add(NewIntegerVariable(0, 1));
+  const IntegerVariable a = model.Add(NewIntegerVariable(0, 1));
+  const IntegerVariable c = model.Add(NewIntegerVariable(0, 1));
+
+  LinearProgrammingConstraint* lp =
+      new LinearProgrammingConstraint(&model, {z, x, y, a, c});
+  model.TakeOwnership(lp);
+
+  // Mirror of the test above under complementation of every variable. The LP
+  // optimum is (z, x, y, a, c) = (1, 1, 1, 1/3, 1/17) with row 0 tight at
+  // lb = 4. The CG row -2 * row0 + row1 fixes x <= 0 and y >= 1 and calls
+  // UpdateConstraintUb(0, 4), dropping row 0's upper bound to 3 < 4.
+  {
+    LinearConstraintBuilder ct(IntegerValue(4), IntegerValue(5));
+    ct.AddTerm(z, IntegerValue(1));
+    ct.AddTerm(x, IntegerValue(2));
+    ct.AddTerm(y, IntegerValue(1));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  {
+    LinearConstraintBuilder ct(IntegerValue(9), IntegerValue(9));
+    ct.AddTerm(z, IntegerValue(2));
+    ct.AddTerm(x, IntegerValue(6));
+    ct.AddTerm(a, IntegerValue(3));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  {
+    LinearConstraintBuilder ct(IntegerValue(25), IntegerValue(25));
+    ct.AddTerm(z, IntegerValue(8));
+    ct.AddTerm(x, IntegerValue(16));
+    ct.AddTerm(c, IntegerValue(17));
+    lp->AddLinearConstraint(ct.Build());
+  }
+  const IntegerVariable obj = model.Add(NewIntegerVariable(-100, 100));
+  lp->SetObjectiveCoefficient(z, IntegerValue(1));
+  lp->SetObjectiveCoefficient(x, IntegerValue(-10));
+  lp->SetObjectiveCoefficient(a, IntegerValue(-1));
+  lp->SetObjectiveCoefficient(c, IntegerValue(-1));
+  lp->SetMainObjectiveVariable(obj);
+
+  int num_cut_generator_calls = 0;
+  CutGenerator generator;
+  generator.vars = {z, x, y, a, c};
+  generator.generate_cuts = [&](LinearConstraintManager*) {
+    ++num_cut_generator_calls;
+    return true;
+  };
+  lp->AddCutGenerator(std::move(generator));
+  lp->RegisterWith(&model);
+
+  EXPECT_FALSE(model.GetOrCreate<SatSolver>()->Propagate());
+  EXPECT_EQ(num_cut_generator_calls, 0);
+  const auto* integer_trail = model.Get<IntegerTrail>();
+  EXPECT_EQ(integer_trail->LevelZeroLowerBound(c), IntegerValue(0));
+  const LinearConstraint& row0 =
+      lp->constraint_manager()
+          .AllConstraints()[lp->constraint_manager().LpConstraints()[0]]
+          .constraint;
+  EXPECT_EQ(row0.lb, IntegerValue(4));
+  EXPECT_EQ(row0.ub, IntegerValue(3));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

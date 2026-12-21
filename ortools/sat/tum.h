@@ -23,7 +23,7 @@
 #include "absl/types/span.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/lp_utils.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/util/logging.h"
 
@@ -121,10 +121,10 @@ void LogTumStats(const TumStats& stats, SolverLogger* logger);
 // `mip_tight_precision`-feasible one.
 //
 // Note that if some constraints in `mp_model` are enforced by external integer
-// variables (e.g., via MPModelProtoWrapper), it is valid to pass the underlying
-// MPModelProto directly (treating enforced constraints as always active, rather
-// than skipping them): for any fixed integer assignment of the external
-// variables, inactive enforced constraints simply remove rows from the
+// variables (e.g., via MipModelProtoWrapper), it is valid to pass the
+// underlying MPModelProto directly (treating enforced constraints as always
+// active, rather than skipping them): for any fixed integer assignment of the
+// external variables, inactive enforced constraints simply remove rows from the
 // component LP, which preserves total unimodularity (or 2-modularity), vertex
 // integrality, and the worst-case vertex bounds computed when tightening.
 //
@@ -143,7 +143,7 @@ void LogTumStats(const TumStats& stats, SolverLogger* logger);
 // have their domain in `cp_model`.
 bool DetectAndConvertTotallyUnimodularComponent(
     const SatParameters& params, const ResidualContinuousComponent& compo,
-    const MPModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
+    const MipModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
     ConstraintScaler* scaler, CpModelProto* cp_model, TumStats* stats);
 
 // Uses the same TUM detection on the whole model, before it is split into
@@ -152,7 +152,7 @@ bool DetectAndConvertTotallyUnimodularComponent(
 // value of the external integer variables (Hoffman-Kruskal). Integer variables
 // with a large domain are considered too (e.g. big-M scheduling formulations).
 void TightenResidualTotallyUnimodularVariableBounds(
-    const SatParameters& params, MPModelProtoWrapper* mp_model,
+    const SatParameters& params, MipModelProtoWrapper* mp_model,
     SolverLogger* logger);
 
 }  // namespace sat

@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 
 #include <cmath>
 #include <limits>
@@ -61,10 +61,10 @@ MipModelProto ModelWithContractFields() {
   )pb");
 }
 
-TEST(MPModelProtoWrapperTest, FromMipModelProtoWrapsAsIs) {
+TEST(MipModelProtoWrapperTest, FromMipModelProtoWrapsAsIs) {
   const MipModelProto model = ModelWithContractFields();
-  const MPModelProtoWrapper wrapper =
-      MPModelProtoWrapper::FromMipModelProto(model);
+  const MipModelProtoWrapper wrapper =
+      MipModelProtoWrapper::FromMipModelProto(model);
   EXPECT_THAT(wrapper.proto(), EqualsProto(model));
   EXPECT_TRUE(wrapper.has_non_constant_objective());
   EXPECT_TRUE(wrapper.is_original_model_maximize());
@@ -78,9 +78,9 @@ TEST(MPModelProtoWrapperTest, FromMipModelProtoWrapsAsIs) {
   EXPECT_THAT(wrapper.constraints(1).enforcement_vars(), ElementsAre(0));
 }
 
-TEST(MPModelProtoWrapperTest, FromMipModelProtoWithConstantObjective) {
-  const MPModelProtoWrapper wrapper =
-      MPModelProtoWrapper::FromMipModelProto(ParseTestProto(R"pb(
+TEST(MipModelProtoWrapperTest, FromMipModelProtoWithConstantObjective) {
+  const MipModelProtoWrapper wrapper =
+      MipModelProtoWrapper::FromMipModelProto(ParseTestProto(R"pb(
         variables { lower_bound: 0 upper_bound: 1 }
         objective_offset: 2
       )pb"));
@@ -89,7 +89,7 @@ TEST(MPModelProtoWrapperTest, FromMipModelProtoWithConstantObjective) {
   EXPECT_EQ(wrapper.num_constraints(), 0);
 }
 
-TEST(MPModelProtoWrapperTest, ConstructionFromMPModelProtoHasDefaultFields) {
+TEST(MipModelProtoWrapperTest, ConstructionFromMPModelProtoHasDefaultFields) {
   const MPModelProto mp_model = ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 1 is_integer: true }
     variable { lower_bound: 0 upper_bound: 1 }
@@ -99,16 +99,16 @@ TEST(MPModelProtoWrapperTest, ConstructionFromMPModelProtoHasDefaultFields) {
       upper_bound: 1
     }
   )pb");
-  const MPModelProtoWrapper wrapper(mp_model);
+  const MipModelProtoWrapper wrapper(mp_model);
   EXPECT_EQ(wrapper.objective_max_rounding_error(), 0.0);
   EXPECT_EQ(wrapper.variables(1).maximum_distance_to_integer(), 0.5);
   ASSERT_EQ(wrapper.num_constraints(), 1);
   EXPECT_EQ(wrapper.constraints(0).tolerance(), 0.0);
 }
 
-TEST(MPModelProtoWrapperTest, SettersWriteTheProto) {
-  MPModelProtoWrapper wrapper =
-      MPModelProtoWrapper::FromMipModelProto(ModelWithContractFields());
+TEST(MipModelProtoWrapperTest, SettersWriteTheProto) {
+  MipModelProtoWrapper wrapper =
+      MipModelProtoWrapper::FromMipModelProto(ModelWithContractFields());
   wrapper.mutable_constraints(1)->set_tolerance(0.5);
   wrapper.set_objective_offset(5.0);
   wrapper.set_objective_max_rounding_error(0.25);
@@ -117,23 +117,23 @@ TEST(MPModelProtoWrapperTest, SettersWriteTheProto) {
   EXPECT_EQ(wrapper.proto().objective_max_rounding_error(), 0.25);
 }
 
-TEST(MPModelProtoWrapperTest, CopyAndMoveRebuildTheConstraintViews) {
-  MPModelProtoWrapper wrapper =
-      MPModelProtoWrapper::FromMipModelProto(ModelWithContractFields());
+TEST(MipModelProtoWrapperTest, CopyAndMoveRebuildTheConstraintViews) {
+  MipModelProtoWrapper wrapper =
+      MipModelProtoWrapper::FromMipModelProto(ModelWithContractFields());
 
-  MPModelProtoWrapper copy(wrapper);
+  MipModelProtoWrapper copy(wrapper);
   copy.mutable_constraints(0)->set_tolerance(0.5);
   EXPECT_EQ(copy.proto().constraints(0).tolerance(), 0.5);
   EXPECT_EQ(wrapper.constraints(0).tolerance(), 1e-6);
 
-  MPModelProtoWrapper assigned =
-      MPModelProtoWrapper::FromMipModelProto(MipModelProto());
+  MipModelProtoWrapper assigned =
+      MipModelProtoWrapper::FromMipModelProto(MipModelProto());
   assigned = copy;
   assigned.mutable_constraints(0)->set_tolerance(0.25);
   EXPECT_EQ(assigned.proto().constraints(0).tolerance(), 0.25);
   EXPECT_EQ(copy.constraints(0).tolerance(), 0.5);
 
-  MPModelProtoWrapper moved(std::move(copy));
+  MipModelProtoWrapper moved(std::move(copy));
   moved.mutable_constraints(0)->set_tolerance(0.125);
   EXPECT_EQ(moved.proto().constraints(0).tolerance(), 0.125);
 
@@ -144,7 +144,7 @@ TEST(MPModelProtoWrapperTest, CopyAndMoveRebuildTheConstraintViews) {
   EXPECT_EQ(assigned.num_constraints(), 2);
 }
 
-TEST(MPModelProtoWrapperTest,
+TEST(MipModelProtoWrapperTest,
      RelaxAndSetToleranceBudgetApplyUniformlyToAllConstraints) {
   const MPModelProto mp_model = ParseTestProto(R"pb(
     variable { lower_bound: 0 upper_bound: 1 is_integer: true }
@@ -188,7 +188,7 @@ TEST(MPModelProtoWrapperTest,
       }
     }
   )pb");
-  MPModelProtoWrapper wrapper(mp_model);
+  MipModelProtoWrapper wrapper(mp_model);
   wrapper.RelaxAllConstraintBounds(/*tight_precision=*/0.25);
   wrapper.SetAllConstraintToleranceBudget(/*tolerance=*/0.5);
   // All values are exact powers of two, so the split is exact. Both methods
@@ -272,7 +272,7 @@ TEST(MPModelProtoWrapperTest,
 // `bound -/+ tight`, the tolerance is `ExactSumLb(wanted, -tight)`, F_in
 // contains the original constraint, and F_out stays within the original
 // constraint relaxed by `wanted`.
-TEST(MPModelProtoWrapperTest,
+TEST(MipModelProtoWrapperTest,
      RelaxAndToleranceBudgetRoundInwardAndPreserveContract) {
   constexpr double kDoubleMax = std::numeric_limits<double>::max();
   for (const double bound :
@@ -291,7 +291,7 @@ TEST(MPModelProtoWrapperTest,
       ct->add_coefficient(1.0);
       ct->set_lower_bound(bound);
       ct->set_upper_bound(bound);
-      MPModelProtoWrapper wrapper(std::move(model), /*logger=*/nullptr);
+      MipModelProtoWrapper wrapper(std::move(model), /*logger=*/nullptr);
       const double expected_tol = ExactSumLb(wanted, -tight);
       wrapper.RelaxAllConstraintBounds(tight);
       wrapper.SetAllConstraintToleranceBudget(expected_tol);
@@ -337,7 +337,7 @@ TEST(MPModelProtoWrapperTest,
   }
 }
 
-TEST(MPModelProtoWrapperTest,
+TEST(MipModelProtoWrapperTest,
      RelaxAllConstraintBoundsExtremeDoubleMaxStaysFinite) {
   constexpr double kDoubleMax = std::numeric_limits<double>::max();
   MPModelProto model;
@@ -348,7 +348,7 @@ TEST(MPModelProtoWrapperTest,
   ct->set_lower_bound(-kDoubleMax);
   ct->set_upper_bound(kDoubleMax);
 
-  MPModelProtoWrapper wrapper(std::move(model), /*logger=*/nullptr);
+  MipModelProtoWrapper wrapper(std::move(model), /*logger=*/nullptr);
   wrapper.RelaxAllConstraintBounds(/*tight_precision=*/1e308);
   wrapper.SetAllConstraintToleranceBudget(ExactSumLb(1.5e308, -1e308));
   ASSERT_EQ(wrapper.num_constraints(), 1);
@@ -358,9 +358,9 @@ TEST(MPModelProtoWrapperTest,
   EXPECT_EQ(relaxed.tolerance(), ExactSumLb(1.5e308, -1e308));
 }
 
-TEST(MPModelProtoWrapperTest, RemoveConstraintsAndClearObjectiveOffset) {
-  MPModelProtoWrapper wrapper =
-      MPModelProtoWrapper::FromMipModelProto(ParseTestProto(R"pb(
+TEST(MipModelProtoWrapperTest, RemoveConstraintsAndClearObjectiveOffset) {
+  MipModelProtoWrapper wrapper =
+      MipModelProtoWrapper::FromMipModelProto(ParseTestProto(R"pb(
         variables { lower_bound: 0 upper_bound: 10 }
         constraints {
           vars: [ 0 ]
@@ -403,11 +403,11 @@ TEST(MPModelProtoWrapperTest, RemoveConstraintsAndClearObjectiveOffset) {
   EXPECT_EQ(wrapper.exact_objective_offset(), 0.0);
 }
 
-TEST(MPModelProtoWrapperTest, ExactObjectiveOffsetPreservesSubUlpTerms) {
+TEST(MipModelProtoWrapperTest, ExactObjectiveOffsetPreservesSubUlpTerms) {
   MPModelProto mp_model;
   mp_model.set_maximize(true);
   mp_model.set_objective_offset(1e12);
-  MPModelProtoWrapper wrapper(std::move(mp_model));
+  MipModelProtoWrapper wrapper(std::move(mp_model));
   EXPECT_EQ(wrapper.objective_offset(), -1e12);
   EXPECT_EQ(wrapper.exact_objective_offset(), -1e12);
 
@@ -417,7 +417,7 @@ TEST(MPModelProtoWrapperTest, ExactObjectiveOffsetPreservesSubUlpTerms) {
   EXPECT_EQ(wrapper.objective_offset(), -1e12);
 
   // Copy preserves the exact TightSum; cancelling -1e12 recovers exact 1e-20.
-  MPModelProtoWrapper copy = wrapper;
+  MipModelProtoWrapper copy = wrapper;
   TightSum recovered = copy.exact_objective_offset();
   recovered.Add(1e12);
   EXPECT_EQ(recovered, 1e-20);

@@ -39,8 +39,8 @@
 #include "ortools/sat/cp_model_test_utils.h"
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/lp_utils.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/model.h"
-#include "ortools/sat/mp_model_wrapper.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/subsolver.h"
 #include "ortools/sat/synchronization.h"
@@ -695,7 +695,7 @@ TEST(ConvertMPModelProtoToCpModelProtoTest, SimpleLinearExampleWithMaximize) {
   SolverLogger logger;
   const std::vector<double> zero_errors(mp_model.variable_size(), 0.0);
   ConvertMPModelProtoToCpModelProto(
-      SatParameters(), MPModelProtoWrapper(std::move(mp_model)),
+      SatParameters(), MipModelProtoWrapper(std::move(mp_model)),
       /*num_clamped=*/0, zero_errors, zero_errors, &cp_model, &logger);
   Model model;
   model.Add(NewSatParameters("cp_model_presolve:false"));

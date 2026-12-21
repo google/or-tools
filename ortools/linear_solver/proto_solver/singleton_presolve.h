@@ -19,13 +19,13 @@
 #include "absl/base/nullability.h"
 #include "absl/types/span.h"
 #include "ortools/linear_solver/proto_solver/mip_presolve_status.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/util/logging.h"
 
 namespace operations_research {
 
 // --------------------------------------------------------
-// PresolveSingletons (work on the MPModelProtoWrapper)
+// PresolveSingletons (work on the MipModelProtoWrapper)
 // --------------------------------------------------------
 
 // Postsolve data returned by PresolveSingletons() for singleton columns
@@ -99,24 +99,28 @@ class SingletonColumnsPostsolve {
 // dominated/free/one-sided singleton columns, and substitutes singleton
 // columns out of rows within row tolerances and the `max_objective_error`
 // budget on `model->objective_max_rounding_error()` (skipping costed columns
-// whose row has >= 3 live terms and would not be deleted, to avoid bloating the
-// objective). Substitutions are recorded in the required `postsolve`
-// (overwritten), which callers must replay.
+// whose row has >= 3 live terms unless the row is deleted or a ranged row
+// becomes one-sided, to avoid bloating the objective). Substitutions are
+// recorded in the required `postsolve` (overwritten), which callers must
+// replay.
 //
-// When `locally_consume_tolerance_to_avoid_infeasibility` is true, if an
-// unenforced constraint would locally prove infeasibility (inverted bounds
+// Follows the `(F_in, F_out)` contract documented on `sat::MipModelProto`
+// (`ortools/sat/mip_model.proto`). When
+// `locally_consume_tolerance_to_avoid_infeasibility` is true, if an unenforced
+// constraint would locally prove `F_in` empty (inverted bounds
 // `row_lb > row_ub`, or a singleton row infeasible on its variable's domain),
-// the row's inner bounds are expanded outward by the minimum `double`-
-// representable amount needed to restore local feasibility within the
-// constraint's own `tolerance()`, subtracting the consumed amount from
-// `tolerance()` so the outer feasible region never grows (returning
-// `kInfeasible` if no such repair exists within `tolerance()`).
+// performs a best-effort repair by expanding the row's inner bounds outward by
+// the minimum `double`-representable amount needed to restore local feasibility
+// within the constraint's own `tolerance()`, subtracting the consumed amount
+// from `tolerance()` so `F_out` never grows (returning `kInfeasible` if no such
+// repair exists; shrinking `F_out \ F_in` or returning `kInfeasible` when
+// `F_in` is empty is always sound).
 //
 // See `SatParameters::mip_allow_rational_postsolve` for the semantics of
 // `allow_rational_postsolve` (exact callers requiring a guaranteed IEEE-754
 // double `Postsolve()` within tolerances must pass `false`).
 MipPresolveStatus PresolveSingletons(
-    sat::MPModelProtoWrapper* model, SolverLogger* logger,
+    sat::MipModelProtoWrapper* model, SolverLogger* logger,
     SingletonColumnsPostsolve* absl_nonnull postsolve,
     double max_objective_error,
     bool locally_consume_tolerance_to_avoid_infeasibility = false,

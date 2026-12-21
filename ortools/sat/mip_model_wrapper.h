@@ -11,8 +11,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef ORTOOLS_SAT_MP_MODEL_WRAPPER_H_
-#define ORTOOLS_SAT_MP_MODEL_WRAPPER_H_
+#ifndef ORTOOLS_SAT_MIP_MODEL_WRAPPER_H_
+#define ORTOOLS_SAT_MIP_MODEL_WRAPPER_H_
 
 #include <cmath>
 #include <cstdint>
@@ -67,7 +67,7 @@ inline void ClearConstraintToAlwaysTrue(EnforcedLinearConstraintProto* ct) {
 // The objective is always a minimization: the "original" objective is
 // (inner_objective + objective_offset()) * objective_scaling(), see
 // MipModelProto.
-class MPModelProtoWrapper {
+class MipModelProtoWrapper {
  public:
   // Converts `mp_model` to a MipModelProto: the maximization objective (if
   // any) is negated, the general constraints become enforced linear
@@ -77,16 +77,16 @@ class MPModelProtoWrapper {
   // this is not the case.
   //
   // The construction should be
-  //   MPModelProtoWrapper wrapper(std::move(mp_model), logger);
+  //   MipModelProtoWrapper wrapper(std::move(mp_model), logger);
   // in the usual case where we don't need the original MPModelProto anymore,
   // so that the memory of its constraints can be reused.
-  explicit MPModelProtoWrapper(MPModelProto mp_model,
-                               SolverLogger* logger = nullptr);
+  explicit MipModelProtoWrapper(MPModelProto mp_model,
+                                SolverLogger* logger = nullptr);
 
   // Wraps `model` as is. It must be a valid MipModelProto. Note that this is
   // not a constructor, since a constructor taking a MipModelProto would make
   // the construction from the result of ParseTestProto() ambiguous.
-  static MPModelProtoWrapper FromMipModelProto(MipModelProto model);
+  static MipModelProtoWrapper FromMipModelProto(MipModelProto model);
 
   // Returns false (and logs the reason) if `mp_model` contains general
   // constraints that cannot be wrapped.
@@ -243,7 +243,7 @@ class MPModelProtoWrapper {
   }
 
  private:
-  MPModelProtoWrapper() = default;
+  MipModelProtoWrapper() = default;
 
   MipModelProto model_;
   TightSum exact_objective_offset_;
@@ -252,4 +252,4 @@ class MPModelProtoWrapper {
 }  // namespace sat
 }  // namespace operations_research
 
-#endif  // ORTOOLS_SAT_MP_MODEL_WRAPPER_H_
+#endif  // ORTOOLS_SAT_MIP_MODEL_WRAPPER_H_

@@ -252,19 +252,36 @@ std::optional<AffineExpr> DetectMakespanFromPrecedenceGraph(
 
 // Parses CP-SAT constraints and returns a flat, grouped structure of all
 // variables acting as an upper bound to intervals.
+//
+// In addition to unconditional intervals, this scans single-enforced intervals
+// in `eligible_optional_intervals` (mandatory multi-alternative tasks without
+// an unconditional interval whose alternatives all share the same `start`
+// expression) belonging to `interval_to_machine`, and merges
+// `extra_upper_bounds` (conditional bounds `lit_alt => alt.end <= M` recovered
+// from 3-term linear constraints on variable-duration tasks). Callers such as
+// `DetectMakespanFromPrecedenceGraph` still require every alternative of a
+// task without an unconditional interval to be bounded before marking the task
+// bounded.
 std::vector<VariableBoundsGroup> ExtractUpperBounds(
     const CpModelProto& model_proto,
     const BestBinaryRelationBounds& vars_precedences,
-    const absl::flat_hash_map<int, int>& interval_to_machine) {
+    const absl::flat_hash_map<int, int>& interval_to_machine,
+    const absl::flat_hash_set<int>& eligible_optional_intervals,
+    absl::Span<const IntervalAffine> extra_upper_bounds) {
   CompactVectorVector<IntegerVariable, int> intervals_by_end_var;
   {
     CompactVectorVectorBuilder<IntegerVariable, int> builder;
     builder.ReserveNumItems(interval_to_machine.size() * 2);
     for (int i = 0; i < model_proto.constraints().size(); ++i) {
-      if (!model_proto.constraints(i).has_interval()) continue;
-      if (!model_proto.constraints(i).enforcement_literal().empty()) continue;
+      const ConstraintProto& ct = model_proto.constraints(i);
+      if (!ct.has_interval()) continue;
+      if (!ct.enforcement_literal().empty() &&
+          (!eligible_optional_intervals.contains(i) ||
+           !interval_to_machine.contains(i))) {
+        continue;
+      }
 
-      const auto& interval = model_proto.constraints(i).interval();
+      const auto& interval = ct.interval();
       if (interval.end().vars().size() == 1 && interval.end().coeffs(0) != 0) {
         const IntegerVariable end_var(2 * interval.end().vars(0));
         if (interval.end().coeffs(0) > 0)
@@ -276,6 +293,25 @@ std::vector<VariableBoundsGroup> ExtractUpperBounds(
     intervals_by_end_var.ResetFromBuilder(builder,
                                           model_proto.variables().size());
   }
+
+  const auto is_safe_bound = [&](int var, int64_t coeff, int64_t offset) {
+    if (coeff < -kint64max / 2 || coeff > kint64max / 2 ||
+        offset < -kint64max / 2 || offset > kint64max / 2) {
+      return false;
+    }
+    const auto& var_proto = model_proto.variables(var);
+    if (!var_proto.domain().empty()) {
+      const int64_t d_min = var_proto.domain(0);
+      const int64_t d_max = var_proto.domain(var_proto.domain_size() - 1);
+      const int64_t p1 = CapProd(coeff, d_min);
+      const int64_t p2 = CapProd(coeff, d_max);
+      if (CapAdd(std::abs(offset), std::max(CapAbs(p1), CapAbs(p2))) >
+          kint64max / 2) {
+        return false;
+      }
+    }
+    return true;
+  };
 
   std::vector<IntervalAffine> raw_bounds;
   for (const auto& [expr, offset] :
@@ -315,28 +351,12 @@ std::vector<VariableBoundsGroup> ExtractUpperBounds(
 
         int64_t bound_coeff = 0;
         if (MulIntoOverflow(other_proto_coeff, -factor, &bound_coeff)) continue;
-        if (bound_coeff < -kint64max / 2 || bound_coeff > kint64max / 2) {
-          continue;
-        }
 
         int64_t bound_offset = 0;
         if (MulIntoOverflow(offset.value(), factor, &bound_offset)) continue;
         if (AddIntoOverflow(interval.end().offset(), &bound_offset)) continue;
-        if (bound_offset < -kint64max / 2 || bound_offset > kint64max / 2) {
+        if (!is_safe_bound(other_proto_var, bound_coeff, bound_offset)) {
           continue;
-        }
-
-        const auto& other_var_proto = model_proto.variables(other_proto_var);
-        if (!other_var_proto.domain().empty()) {
-          const int64_t d_min = other_var_proto.domain(0);
-          const int64_t d_max =
-              other_var_proto.domain(other_var_proto.domain_size() - 1);
-          const int64_t p1 = CapProd(bound_coeff, d_min);
-          const int64_t p2 = CapProd(bound_coeff, d_max);
-          if (CapAdd(std::abs(bound_offset), std::max(CapAbs(p1), CapAbs(p2))) >
-              kint64max / 2) {
-            continue;
-          }
         }
 
         raw_bounds.push_back(IntervalAffine{interval_idx,
@@ -347,6 +367,13 @@ std::vector<VariableBoundsGroup> ExtractUpperBounds(
     }
   }
 
+  for (const IntervalAffine& bound : extra_upper_bounds) {
+    if (interval_to_machine.contains(bound.interval_index) &&
+        is_safe_bound(bound.affine.var, bound.affine.coeff,
+                      bound.affine.offset)) {
+      raw_bounds.push_back(bound);
+    }
+  }
   gtl::STLSortAndRemoveDuplicates(&raw_bounds);
 
   // Group all intervals bounded by a specific variable
@@ -357,14 +384,15 @@ std::vector<VariableBoundsGroup> ExtractUpperBounds(
       groups.push_back({bound.affine.var, bound.affine.coeff, kint64min, {}});
     }
 
-    // Only push unique interval indices into the contiguous group block
+    // Only push unique interval indices into the contiguous group block.
+    // `raw_bounds` is sorted by ascending `affine.offset`, so the first entry
+    // per interval holds its tightest upper-bound offset.
     if (groups.back().bounded_intervals.empty() ||
         groups.back().bounded_intervals.back() != bound.interval_index) {
       groups.back().bounded_intervals.push_back(bound.interval_index);
+      groups.back().max_offset =
+          std::max(groups.back().max_offset, bound.affine.offset);
     }
-
-    groups.back().max_offset =
-        std::max(groups.back().max_offset, bound.affine.offset);
   }
 
   return groups;
@@ -385,8 +413,9 @@ absl::flat_hash_map<int, int> BuildTasksAndIntervalMapping(
     const CpModelProto& model_proto,
     const std::vector<std::vector<int>>& task_to_intervals,
     const absl::flat_hash_map<int, int>& interval_to_machine,
-    const absl::flat_hash_set<int>& barrier_intervals, int64_t problem_start,
-    SchedulingProblem* problem) {
+    const absl::flat_hash_set<int>& barrier_intervals,
+    const absl::flat_hash_map<int, AffineExpr>& first_alt_to_duration_expr,
+    int64_t problem_start, SchedulingProblem* problem) {
   absl::flat_hash_map<int, int> interval_to_task_index;
 
   absl::flat_hash_map<int, std::vector<int>> start_var_to_intervals;
@@ -408,6 +437,10 @@ absl::flat_hash_map<int, int> BuildTasksAndIntervalMapping(
     const int task_idx = problem->tasks.size();
     auto& task = problem->tasks.emplace_back();
     task.main_interval = alts[0];
+    if (const auto it = first_alt_to_duration_expr.find(alts[0]);
+        it != first_alt_to_duration_expr.end()) {
+      task.duration_expr = it->second;
+    }
     for (int interval_idx : alts) {
       if (model_proto.constraints(interval_idx).enforcement_literal().empty()) {
         task.main_interval = interval_idx;
@@ -504,47 +537,72 @@ void ExtractDirectTaskPrecedences(
 
   SparseBitset<int> visited(model_proto.constraints_size());
   std::vector<int> stack;
+  std::vector<int> reach_count(problem->tasks.size(), 0);
+  std::vector<int> last_seen_alt(problem->tasks.size(), -1);
+  std::vector<int> reached_tasks;
 
-  for (int task_idx = 0; task_idx < problem->tasks.size(); ++task_idx) {
+  auto run_dfs = [&](int task_idx, absl::Span<const int> seeds,
+                     auto&& on_reach_task) {
     visited.ResetAllToFalse();
     stack.clear();
-
-    const auto& task = problem->tasks[task_idx];
-
-    // Seed DFS from ALL intervals properly mapped to the task
-    for (int interval_idx : task.alternative_intervals) {
+    for (const int interval_idx : seeds) {
       stack.push_back(interval_idx);
       visited.Set(interval_idx);
     }
-    for (const int interval_idx : task.unconditional_intervals) {
-      stack.push_back(interval_idx);
-      visited.Set(interval_idx);
-    }
-
     while (!stack.empty()) {
       const int curr = stack.back();
       stack.pop_back();
-
-      for (int next : interval_adj[curr]) {
+      for (const int next : interval_adj[curr]) {
         if (visited[next]) continue;
         visited.Set(next);
-
-        auto it = interval_to_task_index.find(next);
+        const auto it = interval_to_task_index.find(next);
         if (it != interval_to_task_index.end()) {
-          int target_task_idx = it->second;
-
-          if (target_task_idx != task_idx) {
-            problem->tasks[target_task_idx]
-                .tasks_that_must_complete_before_this.push_back(task_idx);
-          }
+          if (it->second != task_idx) on_reach_task(it->second);
           continue;  // Stop DFS gracefully at task boundaries
         }
-
-        // Unmapped node: Safely traverse it! Since we protected against
-        // cannibalization, the graph is trustworthy and won't cross-contaminate
-        // bounds.
+        // Unmapped node: safely traverse routing/dummy intervals.
         stack.push_back(next);
       }
+    }
+  };
+
+  for (int task_idx = 0; task_idx < problem->tasks.size(); ++task_idx) {
+    const auto& task = problem->tasks[task_idx];
+    if (!task.unconditional_intervals.empty()) {
+      // Seed unconditional intervals only; mixing alternatives into the same
+      // union-DFS would let a single shorter alternative emit a false task
+      // precedence.
+      run_dfs(task_idx, task.unconditional_intervals, [&](int target_task_idx) {
+        problem->tasks[target_task_idx]
+            .tasks_that_must_complete_before_this.push_back(task_idx);
+      });
+    }
+    if (!task.alternative_intervals.empty()) {
+      // Require every alternative of `task` to precede `target_task_idx`
+      // (deduplicating per alternative in case the target task has multiple
+      // intervals), so a weaker bound like `s + d_min <= next_start` on a
+      // shorter alternative cannot emit a false precedence.
+      const int num_alts = static_cast<int>(task.alternative_intervals.size());
+      for (int alt_idx = 0; alt_idx < num_alts; ++alt_idx) {
+        const int alt = task.alternative_intervals[alt_idx];
+        run_dfs(
+            task_idx, absl::MakeConstSpan(&alt, 1), [&](int target_task_idx) {
+              if (last_seen_alt[target_task_idx] == alt_idx) return;
+              last_seen_alt[target_task_idx] = alt_idx;
+              if (reach_count[target_task_idx] == 0) {
+                reached_tasks.push_back(target_task_idx);
+              }
+              if (++reach_count[target_task_idx] == num_alts) {
+                problem->tasks[target_task_idx]
+                    .tasks_that_must_complete_before_this.push_back(task_idx);
+              }
+            });
+      }
+      for (const int t : reached_tasks) {
+        reach_count[t] = 0;
+        last_seen_alt[t] = -1;
+      }
+      reached_tasks.clear();
     }
   }
 
@@ -620,11 +678,344 @@ std::vector<SchedulingResource> ScanSchedulingResources(
 }
 
 namespace {
+// Finds an affine expression `scale * v + offset` (with `scale != 0`) such that
+// `lits[j] => scale * v + offset == durs[j]` for every `j`.
+//
+// Motivation: presolve may canonicalize a variable-duration domain (e.g.
+// `{10, 6}` -> `v ∈ {0, 2}`, `size = -2 * v + 10`) or shrink a 2-value duration
+// to a Boolean indicator (turning `lit => v == val` into a `bool_and`).
+//
+// `lit_to_var_eq` / `var_lit_eq` store indexed implications `lit => v == val`
+// from enforced 1-variable equalities (with `val ∈ [-kint64max / 2,
+// kint64max / 2]`) and `bool_and` constraints (including their
+// contrapositives). `vj - val0`, `durs[j] - durs[0]`, and `scale = dd / dv`
+// cannot overflow `int64_t` under `ValidateCpModel()`'s `kint64max / 2` domain
+// bounds; `MulIntoOverflow()` / `SubIntoOverflow()` / `AddIntoOverflow()` still
+// guard `scale * v_j + offset` because an unrelated candidate variable `v`
+// (e.g. `v ∈ {10^12, 10^12 + 1}` against `dur ∈ {0, 10^12}`) is not coupled to
+// `durs` by any validated linear constraint and can overflow `int64_t` during
+// candidate rejection.
+//
+// Assumes `lits.size() == durs.size() >= 2` and `d_min < d_max`.
+std::optional<AffineExpr> MatchAffineDurationExpr(
+    int start_var, absl::Span<const int> lits, absl::Span<const int64_t> durs,
+    int64_t d_min, int64_t d_max,
+    const absl::flat_hash_map<int, std::vector<std::pair<int, int64_t>>>&
+        lit_to_var_eq,
+    const absl::flat_hash_map<int, absl::flat_hash_map<int, int64_t>>&
+        var_lit_eq,
+    const absl::flat_hash_map<std::pair<int, int>, std::vector<int>>&
+        pair_to_linear3) {
+  // Prefer a matching candidate that actually appears alongside `start_var` in
+  // a 3-term linear constraint, falling back to the first deterministic match.
+  std::optional<AffineExpr> first_match;
+  const auto has_linear3 = [&](int v) {
+    int a = start_var;
+    int b = v;
+    if (a > b) std::swap(a, b);
+    return pair_to_linear3.contains({a, b});
+  };
+  const auto record_or_return =
+      [&](const AffineExpr& expr) -> std::optional<AffineExpr> {
+    if (has_linear3(expr.var)) return expr;
+    if (!first_match.has_value()) first_match = expr;
+    return std::nullopt;
+  };
+
+  if (const auto it = lit_to_var_eq.find(lits[0]); it != lit_to_var_eq.end()) {
+    for (const auto& [v, val0] : it->second) {
+      const auto& vmap = var_lit_eq.at(v);
+      bool found_scale = false;
+      int64_t scale = 0;
+      int64_t offset = 0;
+      bool all_match = true;
+      for (int j = 1; j < lits.size(); ++j) {
+        const auto vit = vmap.find(lits[j]);
+        if (vit == vmap.end()) {
+          all_match = false;
+          break;
+        }
+        const int64_t vj = vit->second;
+        if (!found_scale) {
+          if (vj == val0) {
+            if (durs[j] != durs[0]) {
+              all_match = false;
+              break;
+            }
+            continue;
+          }
+          const int64_t dv = vj - val0;
+          const int64_t dd = durs[j] - durs[0];
+          if (dd % dv != 0) {
+            all_match = false;
+            break;
+          }
+          scale = dd / dv;
+          int64_t scaled_val0 = 0;
+          if (scale == 0 || MulIntoOverflow(scale, val0, &scaled_val0) ||
+              SubIntoOverflow(durs[0], scaled_val0, &offset) ||
+              offset < -kint64max / 2 || offset > kint64max / 2) {
+            all_match = false;
+            break;
+          }
+          found_scale = true;
+        } else {
+          int64_t pred = 0;
+          if (MulIntoOverflow(scale, vj, &pred) ||
+              AddIntoOverflow(offset, &pred) || pred != durs[j]) {
+            all_match = false;
+            break;
+          }
+        }
+      }
+      if (all_match && found_scale) {
+        if (const auto expr = record_or_return(
+                AffineExpr{.var = v, .coeff = scale, .offset = offset})) {
+          return expr;
+        }
+      }
+    }
+  }
+
+  // Fallback when all alternatives take at most two distinct durations and
+  // exactly one alternative takes `d_min` or `d_max` (SAT presolve may have
+  // substituted the duration directly with that literal). Evaluated in
+  // deterministic order without iterating a hash map.
+  int count_min = 0;
+  int count_max = 0;
+  int idx_min = -1;
+  int idx_max = -1;
+  bool only_two_durs = true;
+  for (int j = 0; j < lits.size(); ++j) {
+    if (durs[j] == d_min) {
+      ++count_min;
+      idx_min = j;
+    } else if (durs[j] == d_max) {
+      ++count_max;
+      idx_max = j;
+    } else {
+      only_two_durs = false;
+      break;
+    }
+  }
+  if (only_two_durs) {
+    const auto make_single_expr = [&](int idx, int64_t d_single,
+                                      int64_t d_other) {
+      const int lit = lits[idx];
+      return RefIsPositive(lit) ? AffineExpr{.var = PositiveRef(lit),
+                                             .coeff = d_single - d_other,
+                                             .offset = d_other}
+                                : AffineExpr{.var = PositiveRef(lit),
+                                             .coeff = d_other - d_single,
+                                             .offset = d_single};
+    };
+    if (count_min == 1) {
+      if (const auto expr =
+              record_or_return(make_single_expr(idx_min, d_min, d_max))) {
+        return expr;
+      }
+    }
+    if (count_max == 1) {
+      if (const auto expr =
+              record_or_return(make_single_expr(idx_max, d_max, d_min))) {
+        return expr;
+      }
+    }
+  }
+  return first_match;
+}
+
+// Recovers precedences and makespan-candidate upper bounds for tasks whose
+// alternatives have varying fixed durations and whose unconditional main
+// interval was deleted by presolve (e.g. FJSSP without redundant cumulative
+// constraints).
+//
+// When presolve removes a main interval `[s, s + size]`, it eliminates the end
+// variable and rewrites `end <= target` into a 3-term linear constraint:
+//   (s_var + s_off) + (scale * dur_var + dur_off) <= target_v + c
+//   <=>  s_var + scale * dur_var - target_v <= c - dur_off - s_off.
+// (Or its negated form `-s_var - scale * dur_var + target_v >= -(...)`.)
+// Example: `s0 + (-2 * v + 10) <= s1` is stored as `s0 - 2 * v - s1 <= -10`,
+// giving `rhs = -10 + 10 + 0 = 0`, i.e. `lit_alt => alt.end <= s1`.
+//
+// For each qualifying task group `alts` (all single-enforced, sharing the same
+// `start = s_var + s_off`, with fixed non-negative durations and `d_min <
+// d_max`), this helper:
+//   1. Calls `MatchAffineDurationExpr()` to find `dur_expr = scale * v + off`
+//      and records it in `first_alt_to_duration_expr[alts[0]]` so
+//      `SchedulingLocalSearchSolver` can repair `v` when reassigning machines.
+//   2. Scans `linear3_cts` containing both `s_var` and `v` for inequalities of
+//      the form above, yielding `lit_alt => alt.end <= target_v + rhs` for all
+//      `alt ∈ alts`.
+//   3. Appends `IntervalAffine{alt, target_v + rhs}` to `extra_upper_bounds`
+//      (for makespan detection) and `(alt, succ_iv)` to `interval_precedences`
+//      for every successor representative `succ_iv` with `start = target_v +
+//      succ_off` and `rhs <= succ_off` (deduplicated per `(target_v, group,
+//      succ_off)` so a k-alt -> k-alt edge emits O(k) instead of O(k^2) pairs).
+void RecoverVariableDurationAlternativeBounds(
+    const CpModelProto& model_proto, absl::Span<const int> all_intervals,
+    absl::Span<const std::vector<int>> task_to_intervals,
+    const absl::flat_hash_set<int>& eligible_optional_intervals,
+    absl::Span<const int> linear3_cts,
+    const absl::flat_hash_map<int, std::vector<std::pair<int, int64_t>>>&
+        lit_to_var_eq,
+    const absl::flat_hash_map<int, absl::flat_hash_map<int, int64_t>>&
+        var_lit_eq,
+    std::vector<std::pair<int, int>>* interval_precedences,
+    std::vector<IntervalAffine>* extra_upper_bounds,
+    absl::flat_hash_map<int, AffineExpr>* first_alt_to_duration_expr) {
+  if (linear3_cts.empty() || eligible_optional_intervals.empty()) return;
+
+  // Index 3-term linear constraints by every unordered pair of their variables.
+  absl::flat_hash_map<std::pair<int, int>, std::vector<int>> pair_to_linear3;
+  for (const int c : linear3_cts) {
+    const auto& lin = model_proto.constraints(c).linear();
+    for (int i = 0; i < 3; ++i) {
+      for (int j = i + 1; j < 3; ++j) {
+        int a = lin.vars(i);
+        int b = lin.vars(j);
+        if (a > b) std::swap(a, b);
+        pair_to_linear3[{a, b}].push_back(c);
+      }
+    }
+  }
+
+  // Pick one representative successor interval per `(start_var, task_group,
+  // start_offset)` so `ExtractDirectTaskPrecedences` reaches each successor
+  // task once without emitting redundant O(k^2) alternative-to-alternative
+  // edges.
+  absl::flat_hash_map<int, int> iv_to_group;
+  for (int g = 0; g < task_to_intervals.size(); ++g) {
+    for (const int iv : task_to_intervals[g]) iv_to_group[iv] = g;
+  }
+  absl::flat_hash_map<int, std::vector<std::pair<int, int64_t>>>
+      start_var_to_reps;
+  absl::flat_hash_set<std::tuple<int, int, int64_t>> seen_reps;
+  for (const int iv : all_intervals) {
+    const auto& s = model_proto.constraints(iv).interval().start();
+    if (s.vars_size() != 1 || s.coeffs(0) != 1) continue;
+    const auto git = iv_to_group.find(iv);
+    // Unmapped intervals get distinct negative keys so none are collapsed.
+    const int key_group = git != iv_to_group.end() ? git->second : -1 - iv;
+    if (seen_reps.insert({s.vars(0), key_group, s.offset()}).second) {
+      start_var_to_reps[s.vars(0)].push_back({iv, s.offset()});
+    }
+  }
+
+  for (const std::vector<int>& alts : task_to_intervals) {
+    if (alts.size() < 2 || !eligible_optional_intervals.contains(alts[0])) {
+      continue;
+    }
+    const auto& first_s = model_proto.constraints(alts[0]).interval().start();
+    if (first_s.vars_size() != 1 || first_s.coeffs(0) != 1) continue;
+    const int s_var = first_s.vars(0);
+    const int64_t s_off = first_s.offset();
+
+    bool has_uncond = false;
+    bool all_fixed_same_start = true;
+    std::vector<int> lits;
+    std::vector<int64_t> durs;
+    lits.reserve(alts.size());
+    durs.reserve(alts.size());
+    for (const int alt : alts) {
+      const auto& ct = model_proto.constraints(alt);
+      if (ct.enforcement_literal().empty()) {
+        has_uncond = true;
+        break;
+      }
+      if (ct.enforcement_literal().size() != 1 ||
+          !IsSameExpr(ct.interval().start(), first_s) ||
+          !ct.interval().size().vars().empty() ||
+          ct.interval().size().offset() < 0) {
+        all_fixed_same_start = false;
+        break;
+      }
+      lits.push_back(ct.enforcement_literal(0));
+      durs.push_back(ct.interval().size().offset());
+    }
+    if (has_uncond || !all_fixed_same_start) continue;
+
+    const auto [min_it, max_it] = absl::c_minmax_element(durs);
+    if (*min_it == *max_it) continue;  // Fixed duration: handled by linear2.
+
+    const std::optional<AffineExpr> dur_expr =
+        MatchAffineDurationExpr(s_var, lits, durs, *min_it, *max_it,
+                                lit_to_var_eq, var_lit_eq, pair_to_linear3);
+    if (!dur_expr.has_value()) continue;
+    (*first_alt_to_duration_expr)[alts[0]] = *dur_expr;
+
+    int a = s_var;
+    int b = dur_expr->var;
+    if (a > b) std::swap(a, b);
+    const auto pit = pair_to_linear3.find({a, b});
+    if (pit == pair_to_linear3.end()) continue;
+
+    for (const int lc_idx : pit->second) {
+      const auto& lin = model_proto.constraints(lc_idx).linear();
+      int64_t start_coeff = 0;
+      int64_t dur_coeff = 0;
+      int64_t target_coeff = 0;
+      int target_v = -1;
+      for (int k = 0; k < 3; ++k) {
+        if (lin.vars(k) == s_var) {
+          start_coeff = lin.coeffs(k);
+        } else if (lin.vars(k) == dur_expr->var) {
+          dur_coeff = lin.coeffs(k);
+        } else {
+          target_v = lin.vars(k);
+          target_coeff = lin.coeffs(k);
+        }
+      }
+      if (target_v < 0) continue;
+
+      int64_t rhs = 0;
+      bool matched = false;
+      if (start_coeff == 1 && dur_coeff == dur_expr->coeff &&
+          target_coeff == -1 && lin.domain(1) >= -kMaxIntegerValue.value() &&
+          lin.domain(1) <= kMaxIntegerValue.value()) {
+        rhs = lin.domain(1);
+        matched = true;
+      } else if (start_coeff == -1 && dur_coeff == -dur_expr->coeff &&
+                 target_coeff == 1 &&
+                 lin.domain(0) >= -kMaxIntegerValue.value() &&
+                 lin.domain(0) <= kMaxIntegerValue.value()) {
+        rhs = -lin.domain(0);
+        matched = true;
+      }
+      if (!matched || AddIntoOverflow(dur_expr->offset, &rhs) ||
+          AddIntoOverflow(s_off, &rhs) || rhs < -kint64max / 2 ||
+          rhs > kint64max / 2) {
+        continue;
+      }
+
+      for (const int alt : alts) {
+        extra_upper_bounds->push_back(
+            IntervalAffine{alt, {.var = target_v, .coeff = 1, .offset = rhs}});
+      }
+      if (const auto rit = start_var_to_reps.find(target_v);
+          rit != start_var_to_reps.end()) {
+        for (const auto& [succ_iv, succ_off] : rit->second) {
+          if (rhs <= succ_off) {
+            for (const int alt : alts) {
+              if (alt != succ_iv) {
+                interval_precedences->push_back({alt, succ_iv});
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 SchedulingProblem BuildSchedulingProblem(
     const std::vector<std::vector<int>>& machine_to_intervals,
     const std::vector<std::vector<int>>& task_to_intervals,
     const std::vector<std::pair<int, int>>& interval_precedences,
     const BestBinaryRelationBounds& vars_precedences,
+    const absl::flat_hash_set<int>& eligible_optional_intervals,
+    absl::Span<const IntervalAffine> extra_upper_bounds,
+    const absl::flat_hash_map<int, AffineExpr>& first_alt_to_duration_expr,
     const CpModelProto& model_proto) {
   const int64_t problem_start = 0;
   SchedulingProblem problem;
@@ -649,15 +1040,16 @@ SchedulingProblem BuildSchedulingProblem(
 
   // --- 2. Extract Upper Bounds ---
   std::vector<VariableBoundsGroup> extracted_bounds =
-      ExtractUpperBounds(model_proto, vars_precedences, interval_to_machine);
+      ExtractUpperBounds(model_proto, vars_precedences, interval_to_machine,
+                         eligible_optional_intervals, extra_upper_bounds);
 
   VLOG(2) << "Detected " << extracted_bounds.size() << " grouped upper bounds.";
 
   // --- 3. Build Tasks and Interval Mapping ---
   absl::flat_hash_map<int, int> interval_to_task_index =
-      BuildTasksAndIntervalMapping(model_proto, task_to_intervals,
-                                   interval_to_machine, barrier_indices,
-                                   problem_start, &problem);
+      BuildTasksAndIntervalMapping(
+          model_proto, task_to_intervals, interval_to_machine, barrier_indices,
+          first_alt_to_duration_expr, problem_start, &problem);
 
   // --- 4. Extract Direct Task Precedences ---
   ExtractDirectTaskPrecedences(model_proto, interval_precedences,
@@ -928,10 +1320,42 @@ SchedulingRelaxation DetectSchedulingProblems(const CpModelProto& model_proto) {
   BestBinaryRelationBounds precedences;
 
   std::vector<std::vector<int>> exact_ones_groups;
+  std::vector<int> linear3_cts;
+  absl::flat_hash_map<int, std::vector<std::pair<int, int64_t>>> lit_to_var_eq;
+  absl::flat_hash_map<int, absl::flat_hash_map<int, int64_t>> var_lit_eq;
+  const auto add_lit_eq = [&](int lit, int v, int64_t val) {
+    lit_to_var_eq[lit].push_back({v, val});
+    var_lit_eq[v][lit] = val;
+  };
 
   for (int c = 0; c < model_proto.constraints_size(); ++c) {
     const ConstraintProto& ct = model_proto.constraints(c);
-    if (!ct.enforcement_literal().empty()) continue;
+    if (!ct.enforcement_literal().empty()) {
+      // Index implications `lit => v == val` from enforced 1-variable
+      // equalities and `bool_and` constraints (plus their contrapositives,
+      // since CP-SAT canonicalizes binary implications by variable index
+      // order). Used below to recover affine duration variables.
+      if (ct.enforcement_literal().size() == 1) {
+        const int lit = ct.enforcement_literal(0);
+        if (ct.has_bool_and()) {
+          for (const int rhs : ct.bool_and().literals()) {
+            add_lit_eq(lit, PositiveRef(rhs), RefIsPositive(rhs) ? 1 : 0);
+            add_lit_eq(NegatedRef(rhs), PositiveRef(lit),
+                       RefIsPositive(lit) ? 0 : 1);
+          }
+        } else if (ct.has_linear() && ct.linear().vars_size() == 1 &&
+                   ct.linear().domain_size() == 2 &&
+                   ct.linear().domain(0) == ct.linear().domain(1)) {
+          const int64_t coeff = ct.linear().coeffs(0);
+          const int64_t val = ct.linear().domain(0);
+          if ((coeff == 1 || coeff == -1) && val >= -kint64max / 2 &&
+              val <= kint64max / 2) {
+            add_lit_eq(lit, ct.linear().vars(0), val * coeff);
+          }
+        }
+      }
+      continue;
+    }
     if (ct.has_no_overlap() && !ct.no_overlap().intervals().empty()) {
       std::vector<int>& intervals = machine_to_intervals.emplace_back();
       for (int interval_idx : ct.no_overlap().intervals()) {
@@ -951,6 +1375,9 @@ SchedulingRelaxation DetectSchedulingProblems(const CpModelProto& model_proto) {
           kMaxIntegerValue, IntegerValue(lin.domain(lin.domain().size() - 1)));
 
       precedences.Add(expr2, lb, ub);
+    } else if (ct.has_linear() && ct.linear().vars().size() == 3 &&
+               ct.linear().domain().size() == 2) {
+      linear3_cts.push_back(c);
     }
 
     if (ct.has_exactly_one()) {
@@ -978,6 +1405,7 @@ SchedulingRelaxation DetectSchedulingProblems(const CpModelProto& model_proto) {
   }
 
   std::vector<std::vector<int>> task_to_intervals;
+  std::vector<bool> task_is_mandatory;
   absl::flat_hash_set<int> interval_in_task;
 
   for (const auto& group : exact_ones_groups) {
@@ -989,11 +1417,22 @@ SchedulingRelaxation DetectSchedulingProblems(const CpModelProto& model_proto) {
       }
     }
     if (alts.size() > 1) {
-      bool already_used = false;
+      // `SchedulingProblem::Task` stores a single `start_time_expr` (from
+      // `alts[0]`) for all alternatives, so only group intervals that share the
+      // exact same start expression.
+      const auto& first_start =
+          model_proto.constraints(alts[0]).interval().start();
+      bool can_group = true;
       for (const int a : alts) {
-        if (interval_in_task.contains(a)) already_used = true;
+        if (interval_in_task.contains(a) ||
+            !IsSameExpr(model_proto.constraints(a).interval().start(),
+                        first_start)) {
+          can_group = false;
+          break;
+        }
       }
-      if (!already_used) {
+      if (can_group) {
+        task_is_mandatory.push_back(alts.size() == group.size());
         task_to_intervals.push_back(alts);
         for (const int a : alts) interval_in_task.insert(a);
       }
@@ -1010,7 +1449,9 @@ SchedulingRelaxation DetectSchedulingProblems(const CpModelProto& model_proto) {
       if (auto it = start_var_to_intervals.find(base_start_var);
           it != start_var_to_intervals.end()) {
         for (const int i : it->second) {
-          if (!interval_in_task.contains(i)) {
+          if (!interval_in_task.contains(i) &&
+              IsSameExpr(model_proto.constraints(i).interval().start(),
+                         first_interval.start())) {
             alts.push_back(i);
             interval_in_task.insert(i);
           }
@@ -1027,7 +1468,10 @@ SchedulingRelaxation DetectSchedulingProblems(const CpModelProto& model_proto) {
     if (it != literal_to_interval.end()) {
       int other_idx = it->second;
       if (!interval_in_task.contains(interval_idx) &&
-          !interval_in_task.contains(other_idx)) {
+          !interval_in_task.contains(other_idx) &&
+          IsSameExpr(model_proto.constraints(interval_idx).interval().start(),
+                     model_proto.constraints(other_idx).interval().start())) {
+        task_is_mandatory.push_back(true);
         task_to_intervals.push_back({interval_idx, other_idx});
         interval_in_task.insert(interval_idx);
         interval_in_task.insert(other_idx);
@@ -1039,13 +1483,93 @@ SchedulingRelaxation DetectSchedulingProblems(const CpModelProto& model_proto) {
   // with a single machine choice.
   for (int interval_idx : interval_indices) {
     if (!interval_in_task.contains(interval_idx)) {
+      task_is_mandatory.push_back(
+          model_proto.constraints(interval_idx).enforcement_literal().empty());
       task_to_intervals.push_back({interval_idx});
       interval_in_task.insert(interval_idx);
     }
   }
+  DCHECK_EQ(task_to_intervals.size(), task_is_mandatory.size());
 
-  const std::vector<std::pair<int, int>> interval_precedences =
+  // Collect single-enforced intervals belonging to mandatory multi-alternative
+  // tasks without an unconditional main interval, whose alternatives all share
+  // the exact same `start` expression. Restricting inclusion to these tasks:
+  //   1. preserves relaxation soundness (optional or partial-exactly_one tasks
+  //      can be absent, and targets with differing start expressions cannot be
+  //      preceded via a single alternative), and
+  //   2. skips tasks that already retain an unconditional main interval.
+  // When every alternative has fixed size `d_i` with `end == start + d_i`,
+  // pass only the single maximum-duration representative to
+  // `DetectIntervalPrecedences()` (avoiding O(k^2) edges per precedence) and
+  // fan out its outgoing edges to the task's remaining alternatives afterward.
+  absl::flat_hash_set<int> eligible_optional_intervals;
+  absl::flat_hash_map<int, int> rep_to_task_group;
+  for (int g = 0; g < task_to_intervals.size(); ++g) {
+    if (!task_is_mandatory[g]) continue;
+    const std::vector<int>& alts = task_to_intervals[g];
+    if (alts.size() < 2) continue;
+    const auto& first_start =
+        model_proto.constraints(alts[0]).interval().start();
+    bool eligible = true;
+    bool all_fixed_shifted_end = true;
+    int max_dur_rep = -1;
+    int64_t max_dur = -1;
+    for (const int alt : alts) {
+      const ConstraintProto& ct = model_proto.constraints(alt);
+      if (ct.enforcement_literal().size() != 1 ||
+          !IsSameExpr(ct.interval().start(), first_start)) {
+        eligible = false;
+        break;
+      }
+      if (all_fixed_shifted_end) {
+        const auto& size = ct.interval().size();
+        const auto& end = ct.interval().end();
+        int64_t expected_end_off = 0;
+        if (!size.vars().empty() || size.offset() < 0 ||
+            AddIntoOverflow(first_start.offset(), &expected_end_off) ||
+            AddIntoOverflow(size.offset(), &expected_end_off) ||
+            !absl::c_equal(end.vars(), first_start.vars()) ||
+            !absl::c_equal(end.coeffs(), first_start.coeffs()) ||
+            end.offset() != expected_end_off) {
+          all_fixed_shifted_end = false;
+        } else if (size.offset() > max_dur) {
+          max_dur = size.offset();
+          max_dur_rep = alt;
+        }
+      }
+    }
+    if (!eligible) continue;
+    for (const int alt : alts) eligible_optional_intervals.insert(alt);
+    if (all_fixed_shifted_end) {
+      all_intervals.push_back(max_dur_rep);
+      rep_to_task_group[max_dur_rep] = g;
+    } else {
+      for (const int alt : alts) all_intervals.push_back(alt);
+    }
+  }
+  gtl::STLSortAndRemoveDuplicates(&all_intervals);
+
+  std::vector<std::pair<int, int>> interval_precedences =
       DetectIntervalPrecedences(model_proto, precedences, all_intervals);
+  const int base_num_precedences =
+      static_cast<int>(interval_precedences.size());
+  for (int i = 0; i < base_num_precedences; ++i) {
+    const auto [src, dst] = interval_precedences[i];
+    const auto it = rep_to_task_group.find(src);
+    if (it == rep_to_task_group.end()) continue;
+    for (const int alt : task_to_intervals[it->second]) {
+      if (alt != src && alt != dst) {
+        interval_precedences.push_back({alt, dst});
+      }
+    }
+  }
+
+  std::vector<IntervalAffine> extra_upper_bounds;
+  absl::flat_hash_map<int, AffineExpr> first_alt_to_duration_expr;
+  RecoverVariableDurationAlternativeBounds(
+      model_proto, all_intervals, task_to_intervals,
+      eligible_optional_intervals, linear3_cts, lit_to_var_eq, var_lit_eq,
+      &interval_precedences, &extra_upper_bounds, &first_alt_to_duration_expr);
 
   VLOG(2) << "Detected " << interval_precedences.size()
           << " interval precedences.";
@@ -1122,7 +1646,8 @@ SchedulingRelaxation DetectSchedulingProblems(const CpModelProto& model_proto) {
     const PerComponentData& data = per_component_data[i];
     relaxation.problems.emplace_back(BuildSchedulingProblem(
         data.machine_to_intervals, data.task_to_intervals, data.precedences,
-        precedences, model_proto));
+        precedences, eligible_optional_intervals, extra_upper_bounds,
+        first_alt_to_duration_expr, model_proto));
     const SchedulingProblem& problem = relaxation.problems.back();
 
     int num_machines = 0;

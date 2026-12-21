@@ -327,16 +327,15 @@ class Bitset64 {
   // Resizes the Bitset64 to the given number of bits. New bits are sets to `0`.
   void resize(int size) { Resize(IndexType(size)); }
   void Resize(IndexType size) {
-    buckets_.resize(GetNumBuckets(size));
-    const bool shrunk = size < size_;
-    size_ = size;
-    if (shrunk) ClearTrailingBits();
+    if (size == size_) return;
+    ResizeSlow(size);
   }
 
   // Resizes the bitset to `size` bits and clears all the bits.
   void ClearAndResize(IndexType size) {
-    size_ = size;
-    buckets_.resize(GetNumBuckets(size));
+    if (size != size_) {
+      ResizeBucketsSlow(size);
+    }
     ClearAll();
   }
 
@@ -492,6 +491,21 @@ class Bitset64 {
     }
   }
 
+  // Splitting ResizeSlow() and ResizeBucketsSlow() out as
+  // ABSL_ATTRIBUTE_NOINLINE helpers which allows inlining Resize() and
+  // ClearAndResize(), offering a fast path when the size does not change.
+  ABSL_ATTRIBUTE_NOINLINE void ResizeSlow(IndexType size) {
+    buckets_.resize(GetNumBuckets(size));
+    const bool shrunk = size < size_;
+    size_ = size;
+    if (shrunk) ClearTrailingBits();
+  }
+
+  ABSL_ATTRIBUTE_NOINLINE void ResizeBucketsSlow(IndexType size) {
+    size_ = size;
+    buckets_.resize(GetNumBuckets(size));
+  }
+
   void ClearTrailingBits() {
     if (const uint32_t bit_pos = BitPos64(Value(size_)); bit_pos != 0) {
       buckets_.back() &= OneBit64(bit_pos) - 1;
@@ -588,16 +602,19 @@ class SparseBitset {
   IntegerType size() const { return bitset_.size(); }
   void ResetAllToFalse() { ClearAndResize(size()); }
   void ClearAndResize(IntegerType size) {
+    if (to_clear_.empty()) {
+      bitset_.Resize(size);
+      return;
+    }
     // As of 19/03/2014, experiments show that this is a reasonable threshold.
     const int kSparseThreshold = 300;
     if (to_clear_.size() * kSparseThreshold < size) {
       for (const IntegerType i : to_clear_) bitset_.ClearBucket(i);
-      to_clear_.clear();
       bitset_.Resize(size);
     } else {
       bitset_.ClearAndResize(size);
-      to_clear_.clear();
     }
+    to_clear_.clear();
   }
   void Resize(IntegerType size) {
     if (size < bitset_.size()) {

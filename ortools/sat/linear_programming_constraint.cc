@@ -2484,24 +2484,33 @@ bool LinearProgrammingConstraint::PreprocessCut(IntegerVariable first_slack,
           const glop::RowIndex row = tmp_slack_rows_[slack_index];
           const LinearConstraintManager::ConstraintIndex ct_index =
               constraint_manager_.LpConstraints()[row.value()];
+          // UpdateConstraintUb() and UpdateConstraintLb() recompute derived
+          // bounds from current level-zero variable bounds, which can invert
+          // the row when it is already root-infeasible.
           if (term.expr_coeffs[0] == 1) {
             // slack = ct + offset <= bound_diff;
             const IntegerValue new_ub = term.bound_diff - term.expr_offset;
             if (constraint_manager_.UpdateConstraintUb(row, new_ub)) {
-              integer_lp_[row].ub =
-                  constraint_manager_.AllConstraints()[ct_index].constraint.ub;
-              integer_lp_[row].ub_is_trivial =
-                  constraint_manager_.AllConstraints()[ct_index].ub_is_trivial;
+              const auto& info = constraint_manager_.AllConstraints()[ct_index];
+              if (info.constraint.lb > info.constraint.ub) {
+                problem_proven_infeasible_by_cuts_ = true;
+                return false;
+              }
+              integer_lp_[row].ub = info.constraint.ub;
+              integer_lp_[row].ub_is_trivial = info.ub_is_trivial;
             }
           } else {
             // slack = offset - ct <= bound_diff;
             CHECK_EQ(term.expr_coeffs[0], -1);
             const IntegerValue new_lb = term.expr_offset - term.bound_diff;
             if (constraint_manager_.UpdateConstraintLb(row, new_lb)) {
-              integer_lp_[row].lb =
-                  constraint_manager_.AllConstraints()[ct_index].constraint.lb;
-              integer_lp_[row].lb_is_trivial =
-                  constraint_manager_.AllConstraints()[ct_index].lb_is_trivial;
+              const auto& info = constraint_manager_.AllConstraints()[ct_index];
+              if (info.constraint.lb > info.constraint.ub) {
+                problem_proven_infeasible_by_cuts_ = true;
+                return false;
+              }
+              integer_lp_[row].lb = info.constraint.lb;
+              integer_lp_[row].lb_is_trivial = info.lb_is_trivial;
             }
           }
         }
@@ -2533,6 +2542,8 @@ bool LinearProgrammingConstraint::AddCutFromConstraints(
     absl::string_view name,
     absl::Span<const std::pair<RowIndex, IntegerValue>> integer_multipliers,
     TopNCuts* cut_pool) {
+  DCHECK(!problem_proven_infeasible_by_cuts_);
+
   // This is initialized to a valid linear constraint (by taking linear
   // combination of the LP rows) and will be transformed into a cut if
   // possible.
@@ -2611,6 +2622,7 @@ bool LinearProgrammingConstraint::AddCutFromConstraints(
     CutTerm entry;
     entry.coeff = coeff > 0 ? coeff : -coeff;
     entry.lp_value = 0.0;
+    DCHECK_GT(integer_lp_[row].ub, integer_lp_[row].lb);
     entry.bound_diff = integer_lp_[row].ub - integer_lp_[row].lb;
     entry.expr_vars[0] =
         first_slack + 2 * IntegerVariable(tmp_slack_rows_.size());
@@ -3124,6 +3136,7 @@ void LinearProgrammingConstraint::AddCGCuts() {
         }
         generated = try_current_multipliers();
       }
+      if (problem_proven_infeasible_by_cuts_) return;
       if (generated) ++num_generated;
     }
 
@@ -3349,6 +3362,7 @@ void LinearProgrammingConstraint::AddMirCuts() {
         (multiplier < 0 && !integer_lp_[base_row].lb_is_trivial)) {
       dtime_num_entries += integer_lp_[base_row].num_terms;
       if (AddCutFromConstraints("MIR_1", integer_multipliers)) continue;
+      if (problem_proven_infeasible_by_cuts_) return;
     }
 
     // Cleanup.
@@ -3512,6 +3526,7 @@ void LinearProgrammingConstraint::AddMirCuts() {
                                 integer_multipliers)) {
         break;
       }
+      if (problem_proven_infeasible_by_cuts_) return;
 
       // Minor optim: the computation below is only needed if we do one more
       // iteration.
@@ -3574,6 +3589,7 @@ void LinearProgrammingConstraint::AddZeroHalfCuts() {
     // instead of just using our best MIR heuristic (which might still be better
     // though).
     AddCutFromConstraints("ZERO_HALF", multipliers);
+    if (problem_proven_infeasible_by_cuts_) return;
   }
 }
 
@@ -3624,6 +3640,7 @@ void LinearProgrammingConstraint::AddFlowPathCuts() {
     if (AddCutFromConstraints("FLOW_PATH", multipliers)) {
       if (++num_added >= kMaxAddedCutsPerRound) break;
     }
+    if (problem_proven_infeasible_by_cuts_) return;
   }
 }
 
@@ -3828,9 +3845,17 @@ bool LinearProgrammingConstraint::Propagate() {
         problem_proven_infeasible_by_cuts_ = false;
         if (parameters_.add_objective_cut()) AddObjectiveCut();
         if (parameters_.add_mir_cuts()) AddMirCuts();
-        if (parameters_.add_flow_path_cuts()) AddFlowPathCuts();
-        if (parameters_.add_cg_cuts()) AddCGCuts();
-        if (parameters_.add_zero_half_cuts()) AddZeroHalfCuts();
+        if (!problem_proven_infeasible_by_cuts_ &&
+            parameters_.add_flow_path_cuts()) {
+          AddFlowPathCuts();
+        }
+        if (!problem_proven_infeasible_by_cuts_ && parameters_.add_cg_cuts()) {
+          AddCGCuts();
+        }
+        if (!problem_proven_infeasible_by_cuts_ &&
+            parameters_.add_zero_half_cuts()) {
+          AddZeroHalfCuts();
+        }
         if (problem_proven_infeasible_by_cuts_) {
           return integer_trail_->ReportConflict({});
         }

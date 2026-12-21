@@ -1617,6 +1617,275 @@ TEST(SchedulingResourceWindowsNeighborhoodGeneratorTest,
   }
 }
 
+TEST(RoutingLnsGeneratorsTest,
+     GetRoutingPathBooleanVariablesSplitsGiantTourWithHighDepotIndices) {
+  // Giant-tour kCircuit over customers {0, 1, 2, 3} and depot boundary nodes
+  // {4, 5}, with active tour 4->0->1->5->2->3->4 and fixed wrap-around arcs
+  // 1->5 (var 2) and 3->4 (var 5).
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 1, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 1, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      circuit {
+        tails: [ 4, 0, 1, 5, 2, 3, 4, 5 ]
+        heads: [ 0, 1, 5, 2, 3, 4, 1, 3 ]
+        literals: [ 0, 1, 2, 3, 4, 5, 6, 7 ]
+      }
+    }
+  )pb");
+  const CpSolverResponse initial_solution = ParseTestProto(R"pb(
+    solution: [ 1, 1, 1, 1, 1, 1, 0, 0 ]
+  )pb");
+
+  Model model;
+  SharedBoundsManager shared_bounds_manager(proto);
+  SatParameters params;
+  ModelSharedTimeLimit time_limit(&model);
+  auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit, &shared_bounds_manager);
+
+  const std::vector<std::vector<int>> paths =
+      helper.GetRoutingPathBooleanVariables(initial_solution);
+  // Even though min_node is customer 0 and the split nodes {1, 3, 4, 5} are
+  // greater than 0, the giant tour is split into two separate paths:
+  // {0, 1} (for 4->0->1) and {3, 4} (for 5->2->3), omitting fixed arcs {2, 5}.
+  ASSERT_EQ(paths.size(), 2);
+  EXPECT_THAT(paths,
+              ::testing::UnorderedElementsAre(::testing::ElementsAre(0, 1),
+                                              ::testing::ElementsAre(3, 4)));
+}
+
+TEST(RoutingLnsGeneratorsTest,
+     GetRoutingPathBooleanVariablesDoesNotSplitSingleFixedArcCircuit) {
+  // Single circuit 0->1->2->0 where only arc 2->0 (var 2) is fixed true:
+  // yields only one segment, so it must stay a single 3-arc circuit path.
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 1, 1 ] }
+    constraints {
+      circuit {
+        tails: [ 0, 1, 2 ]
+        heads: [ 1, 2, 0 ]
+        literals: [ 0, 1, 2 ]
+      }
+    }
+  )pb");
+  const CpSolverResponse initial_solution = ParseTestProto(R"pb(
+    solution: [ 1, 1, 1 ]
+  )pb");
+
+  Model model;
+  SharedBoundsManager shared_bounds_manager(proto);
+  SatParameters params;
+  ModelSharedTimeLimit time_limit(&model);
+  auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit, &shared_bounds_manager);
+
+  const std::vector<std::vector<int>> paths =
+      helper.GetRoutingPathBooleanVariables(initial_solution);
+  ASSERT_EQ(paths.size(), 1);
+  EXPECT_THAT(paths[0], ::testing::ElementsAre(0, 1, 2));
+}
+
+TEST(RoutingLnsGeneratorsTest, ShawAndCrossRouteStringGenerateNeighborhoods) {
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 100 ] }  # 12: dim[1]
+    variables { domain: [ 0, 100 ] }  # 13: dim[2]
+    variables { domain: [ 0, 100 ] }  # 14: dim[3]
+    variables { domain: [ 0, 100 ] }  # 15: dim[4]
+    constraints {
+      routes {
+        tails: [ 0, 1, 2, 0, 3, 4, 0, 2, 1, 0, 4, 3 ]
+        heads: [ 1, 2, 0, 3, 4, 0, 2, 1, 0, 4, 3, 0 ]
+        literals: [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 ]
+        dimensions {
+          exprs {}
+          exprs {
+            vars: [ 12 ]
+            coeffs: [ 1 ]
+          }
+          exprs {
+            vars: [ 13 ]
+            coeffs: [ 1 ]
+          }
+          exprs {
+            vars: [ 14 ]
+            coeffs: [ 1 ]
+          }
+          exprs {
+            vars: [ 15 ]
+            coeffs: [ 1 ]
+          }
+        }
+      }
+    }
+    objective {
+      vars: [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 ]
+      coeffs: [ 10, 5, 10, 12, 6, 12, 8, 5, 8, 9, 6, 9 ]
+    }
+  )pb");
+  // Route 1: 0 -> 1 -> 2 -> 0 (lits 0, 1, 2), dim values 10, 20
+  // Route 2: 0 -> 3 -> 4 -> 0 (lits 3, 4, 5), dim values 80, 90
+  const CpSolverResponse initial_solution = ParseTestProto(R"pb(
+    solution: [ 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 10, 20, 80, 90 ]
+  )pb");
+
+  Model model;
+  SharedBoundsManager shared_bounds_manager(proto);
+  SatParameters params;
+  ModelSharedTimeLimit time_limit(&model);
+  auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+  shared_response_manager->InitializeObjective(proto);
+
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit, &shared_bounds_manager);
+
+  random_engine_t random;
+  NeighborhoodGenerator::SolveData data;
+  data.difficulty = 0.5;
+
+  RoutingShawRelatednessNeighborhoodGenerator shaw_gen(&helper, "shaw");
+  const Neighborhood shaw_nh =
+      shaw_gen.Generate(initial_solution, data, random);
+  EXPECT_TRUE(shaw_nh.is_generated);
+  EXPECT_TRUE(shaw_nh.is_reduced);
+  // Inactive reconnection arcs (vars 6..11) must remain unfixed (domain [0, 1])
+  // so that the LNS subproblem can reconnect the relaxed customers.
+  for (int v = 6; v < 12; ++v) {
+    ASSERT_EQ(shaw_nh.delta.variables(v).domain_size(), 2);
+    EXPECT_EQ(shaw_nh.delta.variables(v).domain(0), 0);
+    EXPECT_EQ(shaw_nh.delta.variables(v).domain(1), 1);
+  }
+
+  RoutingCrossRouteStringNeighborhoodGenerator string_gen(&helper, "string");
+  const Neighborhood string_nh =
+      string_gen.Generate(initial_solution, data, random);
+  EXPECT_TRUE(string_nh.is_generated);
+  EXPECT_TRUE(string_nh.is_reduced);
+}
+
+TEST(RoutingLnsGeneratorsTest, CrossRouteStringSplitsSingleLongCircuit) {
+  // Single 8-node circuit 0->1->2->3->4->5->6->7->0; verifies the two-halves
+  // virtual split relaxes arcs from both halves and keeps remaining arcs fixed.
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      circuit {
+        tails: [ 0, 1, 2, 3, 4, 5, 6, 7 ]
+        heads: [ 1, 2, 3, 4, 5, 6, 7, 0 ]
+        literals: [ 0, 1, 2, 3, 4, 5, 6, 7 ]
+      }
+    }
+  )pb");
+  const CpSolverResponse initial_solution = ParseTestProto(R"pb(
+    solution: [ 1, 1, 1, 1, 1, 1, 1, 1 ]
+  )pb");
+
+  Model model;
+  SharedBoundsManager shared_bounds_manager(proto);
+  SatParameters params;
+  ModelSharedTimeLimit time_limit(&model);
+  auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit, &shared_bounds_manager);
+
+  random_engine_t random;
+  NeighborhoodGenerator::SolveData data;
+  data.difficulty = 0.5;
+
+  RoutingCrossRouteStringNeighborhoodGenerator string_gen(&helper, "string");
+  const Neighborhood nh = string_gen.Generate(initial_solution, data, random);
+  EXPECT_TRUE(nh.is_generated);
+  EXPECT_TRUE(nh.is_reduced);
+
+  int first_half_relaxed = 0;
+  int second_half_relaxed = 0;
+  for (int v = 0; v < 8; ++v) {
+    const auto& dom = nh.delta.variables(v).domain();
+    if (dom.size() == 2 && dom[0] == 0 && dom[1] == 1) {
+      if (v < 4) {
+        ++first_half_relaxed;
+      } else {
+        ++second_half_relaxed;
+      }
+    }
+  }
+  EXPECT_GE(first_half_relaxed, 2);
+  EXPECT_GE(second_half_relaxed, 2);
+}
+
+TEST(RoutingLnsGeneratorsTest, ShawHandlesNegativeAndSparseCircuitNodeIds) {
+  // Valid kCircuit with negative and sparse int32_t node IDs (e.g., when
+  // presolve is disabled or the circuit is enforced).
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      circuit {
+        tails: [ -1000000000, -5, 0, 1000000000, 2000000000 ]
+        heads: [ -5, 0, 1000000000, 2000000000, -1000000000 ]
+        literals: [ 0, 1, 2, 3, 4 ]
+      }
+    }
+    objective {
+      vars: [ 0, 1, 2, 3, 4 ]
+      coeffs: [ 5, 3, 7, 2, 4 ]
+    }
+  )pb");
+  const CpSolverResponse initial_solution = ParseTestProto(R"pb(
+    solution: [ 1, 1, 1, 1, 1 ]
+  )pb");
+
+  Model model;
+  SharedBoundsManager shared_bounds_manager(proto);
+  SatParameters params;
+  ModelSharedTimeLimit time_limit(&model);
+  auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+  shared_response_manager->InitializeObjective(proto);
+
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit, &shared_bounds_manager);
+
+  random_engine_t random;
+  NeighborhoodGenerator::SolveData data;
+  data.difficulty = 0.4;
+
+  RoutingShawRelatednessNeighborhoodGenerator shaw_gen(&helper, "shaw");
+  const Neighborhood nh = shaw_gen.Generate(initial_solution, data, random);
+  EXPECT_TRUE(nh.is_generated);
+  EXPECT_TRUE(nh.is_reduced);
+}
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

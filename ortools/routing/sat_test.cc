@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "absl/flags/declare.h"
@@ -2449,5 +2450,35 @@ TEST_P(CPSATDisjunctionTest, SolveForcedInactiveNodes) {
 
 INSTANTIATE_TEST_SUITE_P(CPSATSearchTest, CPSATDisjunctionTest,
                          ::testing::Bool());
+
+TEST(CPSATSearchTest, SolveHomogeneousWithUnreachableMandatoryNode) {
+  RoutingSearchParameters parameters = DefaultRoutingSearchParameters();
+  parameters.set_use_cp(BOOL_FALSE);
+  parameters.set_use_cp_sat(BOOL_TRUE);
+  // Isolated last node, and interior node with no outgoing or no incoming arcs.
+  constexpr std::pair<int, int> kCases[] = {{2, 2}, {1, -1}, {-1, 1}};
+  for (const auto [forbid_from, forbid_to] : kCases) {
+    SCOPED_TRACE(DUMP_VARS(forbid_from, forbid_to));
+    IndexManager manager(/*num_nodes=*/3, /*num_vehicles=*/1, NodeIndex(0));
+    Model model(manager);
+    model.SetArcCostEvaluatorOfAllVehicles(model.RegisterTransitCallback(
+        [&manager, forbid_from, forbid_to](int64_t from_index,
+                                           int64_t to_index) -> int64_t {
+          const int from = manager.IndexToNode(from_index).value();
+          const int to = manager.IndexToNode(to_index).value();
+          if (from == to) return 0;
+          if (from == forbid_from || to == forbid_to) return kint64max;
+          return 10;
+        }));
+    model.CloseModelWithParameters(parameters);
+
+    SearchStats stats;
+    Assignment sat_solution(model.solver());
+    EXPECT_FALSE(SolveModelWithSat(&model, &stats, parameters,
+                                   /*initial_solution=*/nullptr,
+                                   &sat_solution));
+    EXPECT_EQ(stats.num_cp_sat_calls_in_routing, 0);
+  }
+}
 }  // namespace
 }  // namespace operations_research::routing

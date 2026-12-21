@@ -427,6 +427,131 @@ TEST(BinaryImplicationGraphTest, DetectEquivalencePropagateThings) {
   EXPECT_TRUE(graph->DetectEquivalences());
 }
 
+TEST(BinaryImplicationGraphTest, LargeAtMostOneDetectEquivalencesIsLinear) {
+  // Construct a large AMO {l_0, ..., l_{k-1}} paired with implications
+  // l_i => l_{i+1} (for 0 <= i < k - 1). A single DFS traversal visits every
+  // literal l_0 -> l_1 -> ... -> l_{k-1} while all earlier literals remain on
+  // the DFS path. With the linear prefix/suffix encoding, SccGraph handles this
+  // in O(k) time and memory instead of O(k^2) re-expansions, and detects that
+  // l_0 .. l_{k-2} must all be false while l_{k-1} remains unassigned.
+  constexpr int kNumVars = 10'000;
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_at_most_one_max_expansion_size(2);
+  Trail* const trail = model.GetOrCreate<Trail>();
+  BinaryImplicationGraph* const graph =
+      model.GetOrCreate<BinaryImplicationGraph>();
+  trail->Resize(kNumVars);
+  graph->Resize(kNumVars);
+
+  std::vector<Literal> amo;
+  amo.reserve(kNumVars);
+  for (int i = 0; i < kNumVars; ++i) {
+    amo.push_back(Literal(BooleanVariable(i), true));
+  }
+  ASSERT_TRUE(graph->AddAtMostOne(amo));
+  for (int i = 0; i + 1 < kNumVars; ++i) {
+    graph->AddImplication(amo[i], amo[i + 1]);
+  }
+
+  ASSERT_TRUE(graph->DetectEquivalences());
+  const auto& assignment = trail->Assignment();
+  for (int i = 0; i + 1 < kNumVars; ++i) {
+    EXPECT_TRUE(assignment.LiteralIsFalse(amo[i])) << "i=" << i;
+  }
+  EXPECT_FALSE(assignment.LiteralIsAssigned(amo[kNumVars - 1]));
+}
+
+TEST(BinaryImplicationGraphTest,
+     DetectEquivalencesWithAtMostOnesMatchesExplicitExpansion) {
+  absl::BitGen random;
+  constexpr int kNumTrials = 50;
+  constexpr int kNumVars = 20;
+  for (int trial = 0; trial < kNumTrials; ++trial) {
+    Model model_amo;
+    model_amo.GetOrCreate<SatParameters>()->set_at_most_one_max_expansion_size(
+        2);
+    Trail* const trail_amo = model_amo.GetOrCreate<Trail>();
+    BinaryImplicationGraph* const graph_amo =
+        model_amo.GetOrCreate<BinaryImplicationGraph>();
+    trail_amo->Resize(kNumVars);
+    graph_amo->Resize(kNumVars);
+
+    Model model_exp;
+    Trail* const trail_exp = model_exp.GetOrCreate<Trail>();
+    BinaryImplicationGraph* const graph_exp =
+        model_exp.GetOrCreate<BinaryImplicationGraph>();
+    trail_exp->Resize(kNumVars);
+    graph_exp->Resize(kNumVars);
+
+    const int num_implications = absl::Uniform<int>(random, 10, 40);
+    for (int i = 0; i < num_implications; ++i) {
+      const Literal a(BooleanVariable(absl::Uniform<int>(random, 0, kNumVars)),
+                      absl::Bernoulli(random, 0.5));
+      const Literal b(BooleanVariable(absl::Uniform<int>(random, 0, kNumVars)),
+                      absl::Bernoulli(random, 0.5));
+      if (a.Variable() == b.Variable()) continue;
+      graph_amo->AddImplication(a, b);
+      graph_exp->AddImplication(a, b);
+    }
+
+    const int num_amos = absl::Uniform<int>(random, 2, 8);
+    bool add_ok_amo = true;
+    bool add_ok_exp = true;
+    for (int c = 0; c < num_amos && add_ok_amo && add_ok_exp; ++c) {
+      const int amo_size = absl::Uniform<int>(random, 3, 9);
+      std::vector<Literal> amo;
+      absl::flat_hash_set<int> used_vars;
+      while (amo.size() < amo_size) {
+        const int v = absl::Uniform<int>(random, 0, kNumVars);
+        if (!used_vars.insert(v).second) continue;
+        amo.push_back(
+            Literal(BooleanVariable(v), absl::Bernoulli(random, 0.5)));
+      }
+      add_ok_amo = graph_amo->AddAtMostOne(amo);
+      for (int i = 0; i < amo.size(); ++i) {
+        for (int j = i + 1; j < amo.size(); ++j) {
+          graph_exp->AddImplication(amo[i], amo[j].Negated());
+        }
+      }
+      add_ok_exp = graph_exp->Propagate(trail_exp);
+    }
+    if (!add_ok_amo || !add_ok_exp) {
+      EXPECT_EQ(add_ok_amo, add_ok_exp);
+      continue;
+    }
+
+    const bool sat_amo = graph_amo->DetectEquivalences();
+    const bool sat_exp = graph_exp->DetectEquivalences();
+    ASSERT_EQ(sat_amo, sat_exp);
+    if (!sat_amo) continue;
+
+    // For every pair of literals unfixed in both graphs, equivalence classes
+    // must match exactly.
+    const auto& assign_amo = trail_amo->Assignment();
+    const auto& assign_exp = trail_exp->Assignment();
+    for (int i = 0; i < 2 * kNumVars; ++i) {
+      const Literal a{LiteralIndex(i)};
+      if (assign_amo.LiteralIsAssigned(a) || assign_exp.LiteralIsAssigned(a)) {
+        if (assign_amo.LiteralIsAssigned(a) &&
+            assign_exp.LiteralIsAssigned(a)) {
+          EXPECT_EQ(assign_amo.LiteralIsTrue(a), assign_exp.LiteralIsTrue(a));
+        }
+        continue;
+      }
+      for (int j = i + 1; j < 2 * kNumVars; ++j) {
+        const Literal b{LiteralIndex(j)};
+        if (assign_amo.LiteralIsAssigned(b) ||
+            assign_exp.LiteralIsAssigned(b)) {
+          continue;
+        }
+        EXPECT_EQ(
+            graph_amo->RepresentativeOf(a) == graph_amo->RepresentativeOf(b),
+            graph_exp->RepresentativeOf(a) == graph_exp->RepresentativeOf(b));
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

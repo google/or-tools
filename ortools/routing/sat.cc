@@ -401,7 +401,8 @@ std::optional<ArcVarMap> PopulateHomogeneousModelFromRoutingModel(
   AddDisjunctionConstraints(model, is_unperformed, /*node_offset=*/0, cp_model);
 
   // Create "arc" variables and set their cost.
-  bool has_depot_arc = false;
+  std::vector<bool> has_outgoing_arc(num_nodes);
+  std::vector<bool> has_incoming_arc(num_nodes);
   for (int tail = 0; tail < num_nodes; ++tail) {
     const int tail_index = model.IsStart(tail) ? depot : tail;
     std::unique_ptr<IntVarIterator> iter(
@@ -420,9 +421,8 @@ std::optional<ArcVarMap> PopulateHomogeneousModelFromRoutingModel(
       if (cost == kint64max) continue;
       const Arc arc = {tail_index, head_index};
       if (arc_vars.contains(arc)) continue;
-      if (tail_index == depot || head_index == depot) {
-        has_depot_arc = true;
-      }
+      has_outgoing_arc[tail_index] = true;
+      has_incoming_arc[head_index] = true;
       const int index = AddVariable(cp_model, 0, 1);
       gtl::InsertOrDie(&arc_vars, arc, index);
       cp_model->mutable_objective()->add_vars(index);
@@ -438,7 +438,10 @@ std::optional<ArcVarMap> PopulateHomogeneousModelFromRoutingModel(
     bool has_mandatory_node = false;
     for (int node = 0; node < num_nodes; ++node) {
       if (model.IsStart(node) || model.IsEnd(node)) continue;
-      if (!arc_vars.contains({node, node})) {
+      if (is_unperformed[node] < 0) {
+        if (!has_outgoing_arc[node] || !has_incoming_arc[node]) {
+          return std::nullopt;
+        }
         has_mandatory_node = true;
       }
       if (int* const var = gtl::FindOrNull(arc_vars, {depot, node});
@@ -520,7 +523,7 @@ std::optional<ArcVarMap> PopulateHomogeneousModelFromRoutingModel(
   // Create Routes constraint, ensuring circuits from and to the depot.
   // This one is a bit tricky, because we need to remap the depot to zero.
   // TODO(user): Make Routes constraints support optional nodes.
-  if (has_depot_arc) {
+  if (has_outgoing_arc[depot] || has_incoming_arc[depot]) {
     RoutesConstraintProto* routes_ct =
         cp_model->add_constraints()->mutable_routes();
     for (const auto [arc, arc_index] : arc_vars) {

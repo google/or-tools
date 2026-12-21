@@ -39,8 +39,8 @@
 #include "ortools/sat/cp_model_solver.h"
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/lp_utils.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/model.h"
-#include "ortools/sat/mp_model_wrapper.h"
 #include "ortools/sat/presolve/cp_constraint_presolve.h"
 #include "ortools/sat/presolve/cp_model_canonical_checker.h"
 #include "ortools/sat/presolve/presolve_context.h"
@@ -388,7 +388,7 @@ TEST(PresolveCpModelTest, BasicLinearConstraintPresolve) {
   LinearProgramToMPModelProto(lp, &mp_model);
   CpModelProto initial_model;
   SolverLogger logger;
-  MPModelProtoWrapper wrapper(std::move(mp_model));
+  MipModelProtoWrapper wrapper(std::move(mp_model));
   CHECK(ClampVariableBounds(SatParameters(), &wrapper, &logger));
   const std::vector<double> zero_errors(wrapper.num_variables(), 0.0);
   ConvertMPModelProtoToCpModelProto(SatParameters(), wrapper,
@@ -4087,6 +4087,158 @@ TEST(PresolveCpModelTest, ExpandObjectiveWithLimitedPresolve) {
   params.set_log_search_progress(true);
   EXPECT_EQ(SolveWithParameters(initial_model, params).status(),
             CpSolverStatus::OPTIMAL);
+}
+
+TEST(PresolveCpModelTest, ExpandObjectiveMidScanExactlyOneFalseInfeasible) {
+  // Feasible solution: a=0, b=1, c=0, d=1, x=1, y=0, w=0 (objective = 1).
+  // Regression test: ExpandObjective() must not mutate variable domains
+  // mid-scan while constructing index_graph, otherwise earlier and later linear
+  // constraints would mix stale and updated bounds and close a bogus SCC cycle.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables {
+      name: "a"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "b"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "c"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "d"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "x"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "y"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "w"
+      domain: [ 0, 1 ]
+    }
+    constraints {
+      linear {
+        vars: [ 0, 4, 5 ]
+        coeffs: [ 1, 1, 1 ]
+        domain: [ 1, 1 ]
+      }
+    }
+    constraints { exactly_one { literals: [ 0, 1 ] } }
+    constraints { exactly_one { literals: [ 1, 2 ] } }
+    constraints { exactly_one { literals: [ 0, 2, 3 ] } }
+    constraints {
+      linear {
+        vars: [ 0, 4, 6 ]
+        coeffs: [ 1, 1, 1 ]
+        domain: [ 1, 1 ]
+      }
+    }
+    constraints { bool_or { literals: [ 0, 4 ] } }
+    objective { vars: 4 coeffs: 1 }
+  )pb");
+
+  SatParameters params;
+  params.set_max_presolve_iterations(0);
+  const CpSolverResponse response = SolveWithParameters(initial_model, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 1.0);
+}
+
+TEST(PresolveCpModelTest,
+     ExpandObjectiveMidScanExactlyOneNonRepresentativeCrash) {
+  // Regression test: ExpandObjective() must not store affine relations mid-scan
+  // on size-2 exactly_one constraints without re-canonicalizing later linear
+  // constraints, which would pass a non-representative variable into
+  // SubstituteVariableInObjective().
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables {
+      name: "x0"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "x1"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "x2"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "x3"
+      domain: [ 0, 2 ]
+    }
+    constraints { exactly_one { literals: [ 0, 1 ] } }
+    constraints {
+      linear {
+        vars: [ 1, 2, 3 ]
+        coeffs: [ 1, 1, -1 ]
+        domain: [ 0, 0 ]
+      }
+    }
+    constraints { bool_or { literals: [ 0, 2 ] } }
+    objective { vars: 3 coeffs: 1 }
+  )pb");
+
+  SatParameters params;
+  params.set_max_presolve_iterations(0);
+  const CpSolverResponse response = SolveWithParameters(initial_model, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 0.0);
+}
+
+TEST(PresolveCpModelTest, ExpandObjectiveRecanonicalizesAfterObjectiveFixing) {
+  // CanonicalizeConstraintsLazily() fixes u = 0, then CanonicalizeObjective()
+  // collapses objective x + 2*u in [1, 2] to singleton x in [1, 1] and fixes
+  // x = 1. ExpandObjective() must re-canonicalize the exactly_one constraints
+  // before building index_graph, otherwise the newly fixed variable produces a
+  // bogus SCC cycle and false INFEASIBLE (feasible solution: x=1, y=0, w=1,
+  // u=0, objective = 1).
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables {
+      name: "x"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "y"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "w"
+      domain: [ 0, 1 ]
+    }
+    variables {
+      name: "u"
+      domain: [ 0, 1 ]
+    }
+    constraints { exactly_one { literals: [ -4 ] } }
+    constraints { exactly_one { literals: [ 0, 1 ] } }
+    constraints { exactly_one { literals: [ -1, 2 ] } }
+    constraints {
+      linear {
+        vars: [ 1, 2 ]
+        coeffs: [ 1, 1 ]
+        domain: [ 1, 1 ]
+      }
+    }
+    objective {
+      vars: [ 0, 3 ]
+      coeffs: [ 1, 2 ]
+      domain: [ 1, 2 ]
+    }
+  )pb");
+
+  SatParameters params;
+  params.set_max_presolve_iterations(0);
+  const CpSolverResponse response = SolveWithParameters(initial_model, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 1.0);
 }
 
 TEST(PresolveCpModelTest, CircuitConstraint) {
@@ -12073,6 +12225,205 @@ TEST(PresolveCpModelTest, ObjectiveDivideByGcdDoesNotOverflowScalingFactor) {
   EXPECT_EQ(response.objective_value(), 0.0);
 }
 
+TEST(PresolveCpModelTest, SetPPCSubsetClampsShiftedRhs) {
+  // Shifting a one-sided canonical linear RHS whose lower bound is
+  // -kint64max / 2 by -best (best = 1) must clamp the new RHS back into
+  // [-kint64max / 2, kint64max / 2] so kPresolvedModel validation succeeds.
+  {
+    CpModelProto working_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints { exactly_one { literals: [ 0, 1, 2 ] } }
+      constraints {
+        linear {
+          vars: [ 0, 1, 2, 3 ]
+          coeffs: [ 1, 1, 1, 2 ]
+          domain: [ -4611686018427387903, 2 ]
+        }
+      }
+    )pb");
+    ASSERT_EQ(
+        ValidateCpModel(working_model, CpModelValidationMode::kPresolvedModel),
+        "");
+
+    Model model;
+    CpModelProto mapping_model;
+    std::vector<int> postsolve_mapping;
+    PresolveContext context(&model, &working_model, &mapping_model);
+    ASSERT_EQ(context.InitializeNewDomains(), kOk);
+    CpModelPresolver presolver(&context, &postsolve_mapping);
+    ASSERT_EQ(presolver.ProcessSetPPC(), kOk);
+    EXPECT_EQ(
+        ValidateCpModel(working_model, CpModelValidationMode::kPresolvedModel),
+        "");
+    EXPECT_THAT(working_model.constraints(1).linear(),
+                testing::EqualsProto(R"pb(
+                  vars: [ 3 ]
+                  coeffs: [ 2 ]
+                  domain: [ -4611686018427387903, 1 ]
+                )pb"));
+  }
+
+  // Symmetric upper-bound case: shifting +kint64max / 2 by -best (best = -1)
+  // must clamp back to +kint64max / 2.
+  {
+    CpModelProto working_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 2 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints { exactly_one { literals: [ 1, 2, 3 ] } }
+      constraints {
+        linear {
+          vars: [ 0, 1, 2, 3 ]
+          coeffs: [ 2, -1, -1, -1 ]
+          domain: [ 0, 4611686018427387903 ]
+        }
+      }
+    )pb");
+    ASSERT_EQ(
+        ValidateCpModel(working_model, CpModelValidationMode::kPresolvedModel),
+        "");
+
+    Model model;
+    CpModelProto mapping_model;
+    std::vector<int> postsolve_mapping;
+    PresolveContext context(&model, &working_model, &mapping_model);
+    ASSERT_EQ(context.InitializeNewDomains(), kOk);
+    CpModelPresolver presolver(&context, &postsolve_mapping);
+    ASSERT_EQ(presolver.ProcessSetPPC(), kOk);
+    EXPECT_EQ(
+        ValidateCpModel(working_model, CpModelValidationMode::kPresolvedModel),
+        "");
+    EXPECT_THAT(working_model.constraints(1).linear(),
+                testing::EqualsProto(R"pb(
+                  vars: [ 0 ]
+                  coeffs: [ 2 ]
+                  domain: [ 1, 4611686018427387903 ]
+                )pb"));
+  }
+}
+
+TEST(PresolveCpModelTest, SetPPCSubsetCoeffShiftOverflow) {
+  // Regression test: ProcessSetPPC() first fixes vars 6..20 to 0 via
+  // bool_or(0, 1, 2) in at_most_one, and then visits overlapping exactly_one
+  // subsets C1..C6 of the linear constraint. Without skipping stale subsets
+  // containing fixed literals, PossibleIntegerOverflow() treats fixed-to-0
+  // terms as contributing 0 while repeated `coeff -= best` shifts grow their
+  // coefficients past INT64_MAX (signed int64_t overflow UB).
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }         # 0: t0
+    variables { domain: [ 0, 1 ] }         # 1: t1
+    variables { domain: [ 0, 1 ] }         # 2: t2
+    variables { domain: [ 0, 1 ] }         # 3: a0 (unique to C1 -> watched)
+    variables { domain: [ 0, 1 ] }         # 4: a1
+    variables { domain: [ 0, 1 ] }         # 5: a2
+    variables { domain: [ 0, 1 ] }         # 6: u2 (unique to C2)
+    variables { domain: [ 0, 1 ] }         # 7: u3 (unique to C3)
+    variables { domain: [ 0, 1 ] }         # 8: u4 (unique to C4)
+    variables { domain: [ 0, 1 ] }         # 9: u5 (unique to C5)
+    variables { domain: [ 0, 1 ] }         # 10: u6 (unique to C6)
+    variables { domain: [ 0, 1 ] }         # 11: x0
+    variables { domain: [ 0, 1 ] }         # 12: x1
+    variables { domain: [ 0, 1 ] }         # 13: w0
+    variables { domain: [ 0, 1 ] }         # 14: w1
+    variables { domain: [ 0, 1 ] }         # 15: p0
+    variables { domain: [ 0, 1 ] }         # 16: p1
+    variables { domain: [ 0, 1 ] }         # 17: v0
+    variables { domain: [ 0, 1 ] }         # 18: y0
+    variables { domain: [ 0, 1 ] }         # 19: y1
+    variables { domain: [ 0, 1 ] }         # 20: z0
+    variables { domain: [ 0, 1 ] }         # 21: q (unfixed in C2..C6)
+    variables { domain: [ 0, 1 ] }         # 22: e0 (enforcement of linear)
+    variables { domain: [ -1000, 1000 ] }  # 23: r (slack)
+    constraints { bool_or { literals: [ 0, 1, 2 ] } }
+    constraints {
+      at_most_one {
+        literals: [
+          0,
+          1,
+          2,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20
+        ]
+      }
+    }
+    constraints {
+      exactly_one { literals: [ 3, 4, 5, 11, 12, 13, 14, 15, 16, 17 ] }
+    }
+    constraints { exactly_one { literals: [ 6, 11, 12, 18, 19, 20, 21 ] } }
+    constraints { exactly_one { literals: [ 7, 13, 14, 18, 19, 20, 21 ] } }
+    constraints { exactly_one { literals: [ 8, 15, 16, 18, 19, 20, 21 ] } }
+    constraints { exactly_one { literals: [ 9, 17, 18, 19, 21 ] } }
+    constraints { exactly_one { literals: [ 10, 17, 20, 21 ] } }
+    constraints {
+      linear {
+        vars: [ 0, 23 ]
+        coeffs: [ 1, 1 ]
+        domain: [ -1000, 1000 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 22 ]
+      linear {
+        vars: [
+          3,  4,  5,  6,  7,  8,  9,  10, 11, 12,
+          13, 14, 15, 16, 17, 18, 19, 20, 21, 23
+        ]
+        coeffs: [
+          1500000000000000000,
+          1500000000000000000,
+          1500000000000000000,
+          102,
+          103,
+          104,
+          105,
+          106,
+          -1,
+          -1,
+          -2,
+          -2,
+          -3,
+          -3,
+          -4,
+          1,
+          1,
+          2,
+          10,
+          1
+        ]
+        domain: [ -500, 1500000000000000500 ]
+      }
+    }
+  )pb");
+
+  SatParameters params;
+  params.set_keep_all_feasible_solutions_in_presolve(true);
+  params.set_cp_model_probing_level(0);
+  params.set_cp_model_use_sat_presolve(false);
+  params.set_symmetry_level(0);
+  params.set_merge_at_most_one_work_limit(0.0);
+  params.set_max_presolve_iterations(1);
+  const CpModelProto presolved_model = PresolveForTest(initial_model, params);
+  EXPECT_EQ(
+      ValidateCpModel(presolved_model, CpModelValidationMode::kPresolvedModel),
+      "");
+}
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

@@ -218,6 +218,14 @@ class CompactVectorVector {
     sizes_[key]--;
   }
 
+  // Removes the last inner vector. Must not be called when empty.
+  void RemoveLast() {
+    DCHECK(!empty());
+    buffer_.erase(buffer_.begin() + starts_.back(), buffer_.end());
+    starts_.pop_back();
+    sizes_.pop_back();
+  }
+
   // Replace the values at the given key.
   // This will crash if there are more values than before.
   void ReplaceValuesBySmallerSet(K key, absl::Span<const V> values) {

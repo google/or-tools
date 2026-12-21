@@ -850,6 +850,7 @@ int ZeroLossCoefficientAdjuster::Adjust(
   bool has_adjustable_neg = false;
   IntegerValue sum_active_neg_prod(0);
   for (const CutTerm& entry : cut->terms) {
+    DCHECK_GE(entry.bound_diff, 0);
     if (entry.coeff >= 0) continue;
     const IntegerValue remainder = PositiveRemainder(entry.coeff, divisor);
     if (remainder == 0) continue;

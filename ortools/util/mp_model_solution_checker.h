@@ -20,7 +20,7 @@
 #include "absl/status/statusor.h"
 #include "absl/types/span.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/util/logging.h"
 
 namespace operations_research {
@@ -35,8 +35,8 @@ struct CheckerOptions {
 };
 
 // Returns whether the given solution is feasible for the given
-// MPModelProtoWrapper. This is an exact checker, it is slower than using double
-// arithmetic, so you might need something else if you have millions of
+// MipModelProtoWrapper. This is an exact checker, it is slower than using
+// double arithmetic, so you might need something else if you have millions of
 // solutions to check.
 //
 // options.variable_tolerance is an absolute tolerance used to determine whether
@@ -56,13 +56,13 @@ struct CheckerOptions {
 //
 // In case of violation of the preconditions, the function returns an error
 // status.
-absl::StatusOr<bool> SolutionIsFeasible(const sat::MPModelProtoWrapper& model,
+absl::StatusOr<bool> SolutionIsFeasible(const sat::MipModelProtoWrapper& model,
                                         absl::Span<const double> solution,
                                         const CheckerOptions& options);
 
 // Gives a tight interval containing the objective value of the given solution.
 absl::StatusOr<std::pair<double, double>> GetTightObjectiveBounds(
-    const sat::MPModelProtoWrapper& model, absl::Span<const double> solution);
+    const sat::MipModelProtoWrapper& model, absl::Span<const double> solution);
 
 }  // namespace operations_research
 

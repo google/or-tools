@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <optional>
 #include <queue>
 #include <stack>
@@ -1849,111 +1850,148 @@ void BinaryImplicationGraph::RemoveFixedImplications(Literal lit) {
   DeleteUnusedLratImplications();
 }
 
+namespace {
+
+// Filters auxiliary AMO chain nodes (>= num_literals) out of emitted SCC
+// components while preserving reverse topological order of literal components.
+// Takes a zero-copy fast path when no auxiliary nodes exist.
+struct FilteredSccOutput {
+  const int32_t num_literals;
+  const bool has_aux_nodes;
+  CompactVectorVector<int32_t, int32_t>* const scc;
+  std::vector<int32_t> tmp;
+
+  void emplace_back(int32_t const* begin, int32_t const* end) {
+    if (!has_aux_nodes) {
+      scc->emplace_back(begin, end);
+      return;
+    }
+    tmp.clear();
+    for (const int32_t* it = begin; it != end; ++it) {
+      if (*it < num_literals) tmp.push_back(*it);
+    }
+    if (!tmp.empty()) {
+      scc->emplace_back(tmp.data(), tmp.data() + tmp.size());
+    }
+  }
+};
+
+// Directed implication graph adapter for Tarjan's SCC algorithm in
+// BinaryImplicationGraph::DetectEquivalences().
+//
+// Nodes are indexed as:
+//   - Literal nodes: [0, num_literals_), corresponding to LiteralIndex values.
+//   - Auxiliary AMO chain nodes: [num_literals_, num_nodes()).
+//
+// At-most-one (AMO) encoding (Sinz's sequential counter, CP 2005):
+// Each AMO {l_0, ..., l_{k-1}} (k >= 2) implicitly encodes the k*(k - 1)
+// implications l_i -> not(l_j) for all i != j. Expanding AMOs directly during
+// DFS can be quadratic in both time and memory when many literals of a large
+// AMO lie on the same DFS path. Instead, we construct the binary implication
+// graph of Sinz's sequential counter encoding ("Towards an Optimal CNF Encoding
+// of Boolean Cardinality Constraints", CP 2005), which introduces k - 1
+// auxiliary Boolean variables r_0, ..., r_{k-2} (r_i representing "at least one
+// of l_0, ..., l_i is true") and thus 2*(k - 1) auxiliary literal nodes with
+// out-degree <= 2:
+//   - Prefix nodes p_i (= not(r_i)), i in [0, k - 2]:
+//     p_i -> not(l_i), and p_i -> p_{i-1} (for i > 0).
+//   - Suffix nodes s_i (= r_{i-1}), i in [1, k - 1]:
+//     s_i -> not(l_i), and s_i -> s_{i+1} (for i + 1 < k).
+//   - Literal edges: l_i -> p_{i-1} (for i > 0) and l_i -> s_{i+1}
+//     (for i + 1 < k).
+//
+// Example for k = 3 ({l_0, l_1, l_2}):
+//   p_0 -> not(l_0),        p_1 -> {not(l_1), p_0}
+//   s_1 -> {not(l_1), s_2}, s_2 -> not(l_2)
+//   l_0 -> s_1,  l_1 -> {p_0, s_2},  l_2 -> p_1
+//
+// Correctness:
+// - Reachability between literal nodes is identical to the explicit pairwise
+//   implication graph: from l_i, the prefix chain reaches {not(l_j) : j < i}
+//   and the suffix chain reaches {not(l_j) : j > i}, never reaching not(l_i)
+//   directly without exiting to some not(l_j) (j != i) first.
+// - Consequently, restricting each SCC of the augmented graph to literal nodes
+//   yields the exact literal SCCs in reverse topological order.
+// - Failed-literal detection on auxiliary edges (p_i/s_i -> not(l_i) when l_i
+//   is on the current DFS path) is sound because l_i cannot reach p_i or s_i
+//   without traversing a valid implication path l_i ~> l_j -> not(l_i) (j !=
+//   i).
+//
+// Complexity:
+// - When `at_most_one_buffer` is empty: zero auxiliary nodes and zero extra
+//   memory or preprocessing work.
+// - Otherwise: O(|V| + |E| + sum |AMO|) total nodes, edges, time, and memory.
 class SccGraph {
  public:
   using SccFinder =
-      StronglyConnectedComponentsFinder<int32_t, SccGraph,
-                                        CompactVectorVector<int32_t, int32_t>>;
+      StronglyConnectedComponentsFinder<int32_t, SccGraph, FilteredSccOutput>;
 
   explicit SccGraph(
       SccFinder* finder,
-      util_intops::StrongVector<LiteralIndex, LiteralsOrOffsets>*
+      const util_intops::StrongVector<LiteralIndex, LiteralsOrOffsets>&
           implications_and_offsets,
-      std::vector<Literal>* at_most_one_buffer,
+      absl::Span<const Literal> at_most_one_buffer,
       util_intops::StrongVector<LiteralIndex, LiteralIndex>* parents,
       std::vector<Literal>* to_fix, std::vector<Literal>* parent_of_to_fix)
       : finder_(*finder),
-        implications_and_offsets_(*implications_and_offsets),
-        at_most_one_buffer_(*at_most_one_buffer),
+        implications_and_offsets_(implications_and_offsets),
+        num_literals_(static_cast<int32_t>(implications_and_offsets.size())),
         parents_(parents),
         to_fix_(*to_fix),
         parent_of_to_fix_(parent_of_to_fix) {
     if (parents_ != nullptr) {
-      parents_->resize(implications_and_offsets->size());
-      for (int i = 0; i < implications_and_offsets->size(); ++i) {
+      parents_->resize(implications_and_offsets.size());
+      for (int i = 0; i < implications_and_offsets.size(); ++i) {
         parents_->push_back(LiteralIndex(i));
       }
     }
+    if (!at_most_one_buffer.empty()) {
+      BuildAtMostOneChains(at_most_one_buffer);
+    }
   }
+
+  int32_t num_nodes() const {
+    return num_literals_ + static_cast<int32_t>(aux_nodes_.size());
+  }
+  bool has_aux_nodes() const { return !aux_nodes_.empty(); }
 
   const std::vector<int32_t>& operator[](int32_t node) const {
     tmp_.clear();
-    for (const Literal l :
-         implications_and_offsets_[LiteralIndex(node)].literals()) {
-      if (parents_ != nullptr &&
-          finder_.NodeIsNotYetExplored(l.Index().value())) {
-        (*parents_)[l.Index()] = LiteralIndex(node);
-      }
-      tmp_.push_back(l.Index().value());
-      if (finder_.NodeIsInCurrentDfsPath(l.NegatedIndex().value())) {
-        to_fix_.push_back(l);
-        // Note that if 'l' is already explored its parent chain might not
-        // contain a node in the same SCC as not(l). But the parent chain of
-        // 'node' does. Storing it in parent_of_to_fix_ enables recovering a
-        // full implication chain from not(l) to l, for the LRAT proof that l
-        // can be fixed.
-        if (parent_of_to_fix_ != nullptr) {
-          parent_of_to_fix_->push_back(Literal(LiteralIndex(node)));
+    if (node < num_literals_) {
+      for (const Literal l :
+           implications_and_offsets_[LiteralIndex(node)].literals()) {
+        if (parents_ != nullptr &&
+            finder_.NodeIsNotYetExplored(l.Index().value())) {
+          (*parents_)[l.Index()] = LiteralIndex(node);
+        }
+        tmp_.push_back(l.Index().value());
+        if (finder_.NodeIsInCurrentDfsPath(l.NegatedIndex().value())) {
+          to_fix_.push_back(l);
+          // Note that if 'l' is already explored its parent chain might not
+          // contain a node in the same SCC as not(l). But the parent chain of
+          // 'node' does. Storing it in parent_of_to_fix_ enables recovering a
+          // full implication chain from not(l) to l, for the LRAT proof that l
+          // can be fixed.
+          if (parent_of_to_fix_ != nullptr) {
+            parent_of_to_fix_->push_back(Literal(LiteralIndex(node)));
+          }
         }
       }
-    }
-    for (const int start :
-         implications_and_offsets_[LiteralIndex(node)].offsets()) {
-      if (start >= at_most_one_already_explored_.size()) {
-        at_most_one_already_explored_.resize(start + 1, false);
-        previous_node_to_explore_at_most_one_.resize(start + 1);
-      }
-
-      // In the presence of at_most_ones_ constraints, expanding them
-      // implicitly to implications in the SCC computation can result in a
-      // quadratic complexity rather than a linear one in terms of the input
-      // data structure size. So this test here is critical on problems with
-      // large at_most ones like the "ivu06-big.mps.gz" where without it, the
-      // full FindStronglyConnectedComponents() takes more than an hour instead
-      // of less than a second!
-      if (at_most_one_already_explored_[start]) {
-        // We never expand a node twice.
-        const int first_node = previous_node_to_explore_at_most_one_[start];
-        DCHECK_NE(node, first_node);
-
-        if (finder_.NodeIsInCurrentDfsPath(first_node)) {
-          // If the first node is not settled, then we do explore the
-          // at_most_one constraint again. In "Mixed-Integer-Programming:
-          // Analyzing 12 years of progress", Tobias Achterberg and Roland
-          // Wunderling explain that an at most one needs to be looped over at
-          // most twice. I am not sure exactly how that works, so for now we
-          // are not fully linear, but on actual instances, we only rarely
-          // run into this case.
-          //
-          // Note that we change the previous node to explore at most one
-          // since the current node will be settled before the old ones.
-          //
-          // TODO(user): avoid looping more than twice on the same at most one
-          // constraints? Note that the second time we loop we have x => y =>
-          // not(x), so we can already detect that x must be false which we
-          // detect below.
-          previous_node_to_explore_at_most_one_[start] = node;
-        } else {
-          // The first node is already settled and so are all its children. Only
-          // not(first_node) might still need exploring.
-          tmp_.push_back(
-              Literal(LiteralIndex(first_node)).NegatedIndex().value());
-          continue;
+      if (!lit_to_aux_.empty()) {
+        for (const AuxIndex aux_index : lit_to_aux_[LiteralIndex(node)]) {
+          tmp_.push_back(num_literals_ + aux_index.value());
         }
-      } else {
-        at_most_one_already_explored_[start] = true;
-        previous_node_to_explore_at_most_one_[start] = node;
       }
-
-      const absl::Span<const Literal> amo =
-          absl::MakeSpan(&at_most_one_buffer_[start + 1],
-                         at_most_one_buffer_[start].Index().value());
-      for (const Literal l : amo) {
-        if (l.Index() == node) continue;
-        tmp_.push_back(l.NegatedIndex().value());
-        if (finder_.NodeIsInCurrentDfsPath(l.Index().value())) {
-          to_fix_.push_back(l.Negated());
-        }
+    } else {
+      const AuxNode& aux = aux_nodes_[AuxIndex(node - num_literals_)];
+      tmp_.push_back(aux.target.Index().value());
+      if (finder_.NodeIsInCurrentDfsPath(aux.target.NegatedIndex().value())) {
+        CHECK(parent_of_to_fix_ == nullptr)
+            << "LRAT proofs are not supported with at_most_one constraints.";
+        to_fix_.push_back(aux.target);
+      }
+      if (aux.next != kNoAuxIndex) {
+        tmp_.push_back(num_literals_ + aux.next.value());
       }
     }
     work_done_ += tmp_.size();
@@ -1964,10 +2002,78 @@ class SccGraph {
   mutable int64_t work_done_ = 0;
 
  private:
+  DEFINE_STRONG_INDEX_TYPE(AuxIndex);
+  static constexpr AuxIndex kNoAuxIndex = AuxIndex(-1);
+
+  struct AuxNode {
+    Literal target;
+    AuxIndex next;
+  };
+
+  void BuildAtMostOneChains(absl::Span<const Literal> amo_buffer) {
+    const int buffer_size = static_cast<int>(amo_buffer.size());
+    int64_t total_aux_nodes = 0;
+
+    // Each AMO of size k >= 2 creates 2*(k - 1) auxiliary nodes and 2*(k - 1)
+    // literal->aux edges (1 for each endpoint, 2 for interior literals).
+    for (int pos = 0; pos < buffer_size;) {
+      const int amo_size = amo_buffer[pos].Index().value();
+      pos += amo_size + 1;
+      if (amo_size >= 2) {
+        total_aux_nodes += int64_t{2} * (amo_size - 1);
+      }
+    }
+    if (total_aux_nodes == 0) return;
+
+    // Reserve int32_t::max() for StronglyConnectedComponentsFinder's
+    // kSettledIndex sentinel. Since lit_to_aux_builder holds total_aux_nodes
+    // edges, this also guarantees CompactVectorVector offsets cannot overflow.
+    CHECK_LT(static_cast<int64_t>(num_literals_) + total_aux_nodes,
+             std::numeric_limits<int32_t>::max());
+
+    aux_nodes_.reserve(total_aux_nodes);
+    CompactVectorVectorBuilder<LiteralIndex, AuxIndex> lit_to_aux_builder;
+    lit_to_aux_builder.ReserveNumItems(total_aux_nodes);
+    for (int pos = 0; pos < buffer_size;) {
+      const int amo_size = amo_buffer[pos].Index().value();
+      const absl::Span<const Literal> amo =
+          amo_buffer.subspan(pos + 1, amo_size);
+      pos += amo_size + 1;
+      if (amo_size < 2) continue;
+
+      const AuxIndex prefix_base(aux_nodes_.size());
+      for (int i = 0; i < amo_size - 1; ++i) {
+        aux_nodes_.push_back(
+            {amo[i].Negated(),
+             i > 0 ? prefix_base + AuxIndex(i - 1) : kNoAuxIndex});
+      }
+      const AuxIndex suffix_base(aux_nodes_.size());
+      for (int i = 1; i < amo_size; ++i) {
+        // Suffix node s_i sits at suffix_base + (i - 1); s_{i+1} sits at
+        // suffix_base + i.
+        aux_nodes_.push_back({amo[i].Negated(), i + 1 < amo_size
+                                                    ? suffix_base + AuxIndex(i)
+                                                    : kNoAuxIndex});
+      }
+      for (int i = 0; i < amo_size; ++i) {
+        const LiteralIndex literal_index = amo[i].Index();
+        DCHECK_LT(literal_index.value(), num_literals_);
+        if (i > 0) {
+          lit_to_aux_builder.Add(literal_index, prefix_base + AuxIndex(i - 1));
+        }
+        if (i + 1 < amo_size) {
+          lit_to_aux_builder.Add(literal_index, suffix_base + AuxIndex(i));
+        }
+      }
+    }
+    lit_to_aux_.ResetFromBuilder(std::move(lit_to_aux_builder), num_literals_);
+    work_done_ += buffer_size;
+  }
+
   const SccFinder& finder_;
   const util_intops::StrongVector<LiteralIndex, LiteralsOrOffsets>&
       implications_and_offsets_;
-  const std::vector<Literal>& at_most_one_buffer_;
+  const int32_t num_literals_;
   // The spanning forest built during the SCC computation. The parent of a tree
   // root is the node itself.
   util_intops::StrongVector<LiteralIndex, LiteralIndex>* parents_;
@@ -1975,12 +2081,15 @@ class SccGraph {
   std::vector<Literal>& to_fix_;
   std::vector<Literal>* parent_of_to_fix_;
 
-  mutable std::vector<int32_t> tmp_;
+  // Prefix/suffix chain representation of all at-most-one constraints
+  // (literal->aux adjacency + AuxNode array). Empty when there are no AMOs.
+  util_intops::StrongVector<AuxIndex, AuxNode> aux_nodes_;
+  CompactVectorVector<LiteralIndex, AuxIndex> lit_to_aux_;
 
-  // Used to get a non-quadratic complexity in the presence of at most ones.
-  mutable std::vector<bool> at_most_one_already_explored_;
-  mutable std::vector<int> previous_node_to_explore_at_most_one_;
+  mutable std::vector<int32_t> tmp_;
 };
+
+}  // namespace
 
 // Helper class to add LRAT inferred clauses proving that the implications added
 // in DetectEquivalences() are correct.
@@ -2262,10 +2371,13 @@ bool BinaryImplicationGraph::DetectEquivalences(bool log_info) {
   uint64_t graph_work_done = 0;
   {
     SccGraph::SccFinder finder;
-    SccGraph graph(&finder, &implications_and_amos_, &at_most_one_buffer_,
+    SccGraph graph(&finder, implications_and_amos_, at_most_one_buffer_,
                    lrat_helper_ != nullptr ? &parents : nullptr, &to_fix,
                    lrat_helper_ != nullptr ? &parent_of_to_fix : nullptr);
-    finder.FindStronglyConnectedComponents(size, graph, &scc);
+    FilteredSccOutput filtered_scc{
+        /*num_literals=*/size, /*has_aux_nodes=*/graph.has_aux_nodes(), &scc};
+    finder.FindStronglyConnectedComponents(graph.num_nodes(), graph,
+                                           &filtered_scc);
     graph_work_done = graph.work_done_;
   }
 

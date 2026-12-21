@@ -16,6 +16,7 @@
 #include <stddef.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -27,6 +28,7 @@
 #include "absl/container/btree_map.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/hash/hash.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/status/status.h"
@@ -37,7 +39,6 @@
 #include "ortools/algorithms/binary_search.h"
 #include "ortools/algorithms/find_graph_symmetries.h"
 #include "ortools/algorithms/sparse_permutation.h"
-#include "ortools/base/hash.h"
 #include "ortools/base/log_severity.h"
 #include "ortools/base/types.h"
 #include "ortools/graph/graph.h"
@@ -53,6 +54,7 @@
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_status.h"
 #include "ortools/sat/symmetry_util.h"
+#include "ortools/sat/util.h"
 #include "ortools/util/affine_relation.h"
 #include "ortools/util/deterministic_time.h"
 #include "ortools/util/logging.h"
@@ -64,15 +66,6 @@ namespace operations_research {
 namespace sat {
 
 namespace {
-struct VectorHash {
-  std::size_t operator()(absl::Span<const int64_t> values) const {
-    size_t hash = 0;
-    for (const int64_t value : values) {
-      hash = util_hash::Hash(value, hash);
-    }
-    return hash;
-  }
-};
 
 struct NodeExprCompare {
   bool operator()(const LinearExpressionProto& a,
@@ -92,32 +85,44 @@ struct NodeExprCompare {
 class IdGenerator {
  public:
   IdGenerator() = default;
+  // Non-copyable and non-movable because ColorHash and ColorEq point into
+  // `colors_`.
+  IdGenerator(const IdGenerator&) = delete;
+  IdGenerator& operator=(const IdGenerator&) = delete;
 
-  // If the color was never seen before, then generate a new id, otherwise
-  // return the previously generated id.
-  int GetId(const std::vector<int64_t>& color) {
-    // Do not use try_emplace. It breaks with gcc13 on or-tools.
-    return id_map_.insert({color, id_map_.size()}).first->second;
+  // If the color formed by concatenating `color_prefix` and `color_tail` was
+  // never seen before, then generate a new id, otherwise return the previously
+  // generated id.
+  int GetId(absl::Span<const int64_t> color_prefix,
+            absl::Span<const int64_t> color_tail = {}) {
+    const int id = colors_.Add(color_prefix);
+    colors_.AppendAllToLastVector(color_tail);
+    const auto [it, inserted] = color_ids_.insert(id);
+    if (!inserted) {
+      colors_.RemoveLast();
+    }
+    return *it;
   }
 
-  int NextFreeId() const { return id_map_.size(); }
+  int NextFreeId() const { return colors_.size(); }
 
  private:
-  absl::flat_hash_map<std::vector<int64_t>, int, VectorHash> id_map_;
-};
+  struct ColorHash {
+    size_t operator()(int row) const { return absl::HashOf((*colors)[row]); }
 
-// Appends values in `repeated_field` to `vector`.
-//
-// We use a template as proto int64_t != C++ int64_t in open source.
-template <typename FieldInt64Type>
-void Append(
-    const google::protobuf::RepeatedField<FieldInt64Type>& repeated_field,
-    std::vector<int64_t>* vector) {
-  CHECK(vector != nullptr);
-  for (const FieldInt64Type value : repeated_field) {
-    vector->push_back(value);
-  }
-}
+    const CompactVectorVector<int, int64_t>* colors;
+  };
+
+  struct ColorEq {
+    bool operator()(int a, int b) const { return (*colors)[a] == (*colors)[b]; }
+
+    const CompactVectorVector<int, int64_t>* colors;
+  };
+
+  CompactVectorVector<int, int64_t> colors_;
+  absl::flat_hash_set<int, ColorHash, ColorEq> color_ids_{
+      /*bucket_count=*/0, ColorHash{&colors_}, ColorEq{&colors_}};
+};
 
 bool IsIntervalFixedSize(const IntervalConstraintProto& interval) {
   if (!interval.size().vars().empty()) {
@@ -197,9 +202,10 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
     builder.AddNode(node);
     return node;
   };
-  auto new_node = [&new_node_from_id,
-                   &color_id_generator](const std::vector<int64_t>& color) {
-    return new_node_from_id(color_id_generator.GetId(color));
+  auto new_node = [&new_node_from_id, &color_id_generator](
+                      absl::Span<const int64_t> color_prefix,
+                      absl::Span<const int64_t> color_tail = {}) {
+    return new_node_from_id(color_id_generator.GetId(color_prefix, color_tail));
   };
   // For two variables to be in the same equivalence class, they need to have
   // the same objective coefficient, and the same possible bounds.
@@ -215,11 +221,9 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
 
   // Create one node for each variable. Note that the code relies on the fact
   // that the index of a VARIABLE_NODE type is the same as the variable index.
-  std::vector<int64_t> tmp_color;
   for (int v = 0; v < num_variables; ++v) {
-    tmp_color = {VARIABLE_NODE, objective_by_var[v]};
-    Append(problem.variables(v).domain(), &tmp_color);
-    CHECK_EQ(v, new_node(tmp_color));
+    CHECK_EQ(v, new_node({VARIABLE_NODE, objective_by_var[v]},
+                         problem.variables(v).domain()));
   }
 
   const int color_id_for_coeff_one =
@@ -231,8 +235,8 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
   // with a given coefficient.
   absl::flat_hash_map<std::pair<int64_t, int64_t>, int> coefficient_nodes;
   auto get_coefficient_node =
-      [&new_node_from_id, &tmp_color, &coefficient_nodes, &color_id_generator,
-       &all_arcs, color_id_for_coeff_minus_one](int var, int64_t coeff) {
+      [&new_node_from_id, &coefficient_nodes, &color_id_generator, &all_arcs,
+       color_id_for_coeff_minus_one](int var, int64_t coeff) {
         const int var_node = var;
         DCHECK_GE(var, 0);
 
@@ -251,8 +255,7 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
         if (coeff == -1) {
           color_id = color_id_for_coeff_minus_one;
         } else {
-          tmp_color = {VAR_COEFFICIENT_NODE, coeff};
-          color_id = color_id_generator.GetId(tmp_color);
+          color_id = color_id_generator.GetId({VAR_COEFFICIENT_NODE, coeff});
         }
         const int secondary_node = new_node_from_id(color_id);
         all_arcs.emplace_back(var_node, secondary_node);
@@ -309,10 +312,8 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
 
   auto make_linear_expr_node = [&new_node, &all_arcs, &get_coefficient_node](
                                    const LinearExpressionProto& expr,
-                                   const std::vector<int64_t>& color) {
-    std::vector<int64_t> local_color = color;
-    local_color.push_back(expr.offset());
-    const int local_node = new_node(local_color);
+                                   absl::Span<const int64_t> color) {
+    const int local_node = new_node(color, {expr.offset()});
 
     for (int i = 0; i < expr.vars().size(); ++i) {
       all_arcs.emplace_back(get_coefficient_node(expr.vars(i), expr.coeffs(i)),
@@ -326,9 +327,8 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
       [&make_linear_expr_node, &expr_nodes](const LinearExpressionProto& expr) {
         const auto [it, inserted] = expr_nodes.insert({expr, 0});
         if (inserted) {
-          const std::vector<int64_t> local_color = {VAR_LIN_EXPR_NODE,
-                                                    expr.offset()};
-          it->second = make_linear_expr_node(expr, local_color);
+          it->second =
+              make_linear_expr_node(expr, {VAR_LIN_EXPR_NODE, expr.offset()});
         }
         return it->second;
       };
@@ -354,13 +354,13 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
       }
       const ConstraintProto& constraint = problem.constraints(constraint_index);
       const int constraint_node = initial_equivalence_classes->size();
-      std::vector<int64_t> color = {CONSTRAINT_NODE,
-                                    constraint.constraint_case()};
+      const std::array<int64_t, 2> color = {CONSTRAINT_NODE,
+                                            constraint.constraint_case()};
 
       auto add_unordered_linear_argument_node =
           [&make_linear_expr_node, &all_arcs, &shared_linear_expr_node,
            constraint_node](const LinearArgumentProto& linear_argument,
-                            const std::vector<int64_t>& color) {
+                            absl::Span<const int64_t> color) {
             const int target_node =
                 make_linear_expr_node(linear_argument.target(), color);
             CHECK_EQ(constraint_node, target_node);
@@ -374,7 +374,7 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
       auto add_ordered_linear_argument2_node =
           [&make_linear_expr_node, &all_arcs, &shared_linear_expr_node,
            constraint_node](const LinearArgumentProto& linear_argument2,
-                            const std::vector<int64_t>& color) {
+                            absl::Span<const int64_t> color) {
             const int target_node =
                 make_linear_expr_node(linear_argument2.target(), color);
             CHECK_EQ(constraint_node, target_node);
@@ -420,8 +420,8 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
           int positive_node, negative_node;
           if (only_positive_coefficients) {
             // We use no extra node in this case. Just a single constraint node.
-            Append(constraint.linear().domain(), &color);
-            CHECK_EQ(constraint_node, new_node(color));
+            CHECK_EQ(constraint_node,
+                     new_node(color, constraint.linear().domain()));
             positive_node = constraint_node;
             negative_node = constraint_node;  // not used.
           } else {
@@ -429,18 +429,12 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
             CHECK_EQ(constraint_node, new_node(color));
             const Domain domain = ReadDomainFromProto(constraint.linear());
 
-            color = {DOMAIN_NODE};
-            for (const int64_t value : domain.FlattenedIntervals()) {
-              color.push_back(value);
-            }
-            positive_node = new_node(color);
+            positive_node =
+                new_node({DOMAIN_NODE}, domain.FlattenedIntervals());
             all_arcs.emplace_back(positive_node, constraint_node);
 
-            color = {DOMAIN_NODE};
-            for (const int64_t value : domain.Negation().FlattenedIntervals()) {
-              color.push_back(value);
-            }
-            negative_node = new_node(color);
+            negative_node =
+                new_node({DOMAIN_NODE}, domain.Negation().FlattenedIntervals());
             all_arcs.emplace_back(negative_node, constraint_node);
           }
 
@@ -538,26 +532,22 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
           add_ordered_linear_argument2_node(constraint.int_mod(), color);
           break;
         case ConstraintProto::kInterval: {
+          static_assert(color.size() == 2);
           static constexpr int kFixedIntervalColor = 0;
           static constexpr int kNonFixedIntervalColor = 1;
           if (IsIntervalFixedSize(constraint.interval())) {
-            std::vector<int64_t> local_color = color;
-            local_color.push_back(kFixedIntervalColor);
-            local_color.push_back(constraint.interval().size().offset());
-            const int full_node = make_linear_expr_node(
-                constraint.interval().start(), local_color);
+            const int full_node =
+                make_linear_expr_node(constraint.interval().start(),
+                                      {color[0], color[1], kFixedIntervalColor,
+                                       constraint.interval().size().offset()});
             CHECK_EQ(full_node, constraint_node);
           } else {
             // We create 3 constraint nodes (for start, size and end) including
             // the offset. We connect these to their terms like for a linear
             // constraint.
-            std::vector<int64_t> local_color = color;
-            local_color.push_back(kNonFixedIntervalColor);
-
-            local_color.push_back(0);
             const int start_node = make_linear_expr_node(
-                constraint.interval().start(), local_color);
-            local_color.pop_back();
+                constraint.interval().start(),
+                {color[0], color[1], kNonFixedIntervalColor, 0});
             CHECK_EQ(start_node, constraint_node);
 
             // We can use a shared node for one of the three. Let's use the size
@@ -565,10 +555,9 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
             const int size_node =
                 shared_linear_expr_node(constraint.interval().size());
 
-            local_color.push_back(1);
-            const int end_node =
-                make_linear_expr_node(constraint.interval().end(), local_color);
-            local_color.pop_back();
+            const int end_node = make_linear_expr_node(
+                constraint.interval().end(),
+                {color[0], color[1], kNonFixedIntervalColor, 1});
 
             // Make sure that if one node is mapped to another one, its other
             // two components are the same.
@@ -595,17 +584,13 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
           // used. We currently enforce this at validation, otherwise we need
           // two passes here and in a bunch of other places.
           CHECK_EQ(constraint_node, new_node(color));
-          std::vector<int64_t> local_color = color;
-          local_color.push_back(0);
           const int size = constraint.no_overlap_2d().x_intervals().size();
-          const int node_x = new_node(local_color);
-          const int node_y = new_node(local_color);
-          local_color.pop_back();
+          const int node_x = new_node(color, {0});
+          const int node_y = new_node(color, {0});
           all_arcs.emplace_back(constraint_node, node_x);
           all_arcs.emplace_back(constraint_node, node_y);
-          local_color.push_back(1);
           for (int i = 0; i < size; ++i) {
-            const int box_node = new_node(local_color);
+            const int box_node = new_node(color, {1});
             all_arcs.emplace_back(box_node, constraint_node);
             const int x = constraint.no_overlap_2d().x_intervals(i);
             const int y = constraint.no_overlap_2d().y_intervals(i);
@@ -625,14 +610,14 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
           // used. We currently enforce this at validation, otherwise we need
           // two passes here and in a bunch of other places.
           const CumulativeConstraintProto& ct = constraint.cumulative();
-          std::vector<int64_t> capacity_color = color;
+          std::vector<int64_t> capacity_color(color.begin(), color.end());
           capacity_color.push_back(0);
           CHECK_EQ(constraint_node, new_node(capacity_color));
           all_arcs.emplace_back(
               constraint_node,
               make_linear_expr_node(ct.capacity(), capacity_color));
 
-          std::vector<int64_t> task_color = color;
+          std::vector<int64_t> task_color(color.begin(), color.end());
           task_color.push_back(1);
           for (int i = 0; i < ct.intervals().size(); ++i) {
             const int task_node =
@@ -647,22 +632,18 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
         case ConstraintProto::kReservoir: {
           const ReservoirConstraintProto& ct = constraint.reservoir();
 
-          std::vector<int64_t> local_color = color;
-          local_color.push_back(ct.min_level());
-          local_color.push_back(ct.max_level());
-          CHECK_EQ(constraint_node, new_node(local_color));
+          CHECK_EQ(constraint_node,
+                   new_node(color, {ct.min_level(), ct.max_level()}));
 
           // Each event is a tuple, modeled as an event node with three
           // subnodes:
           // - time (VAR_LIN_EXPR_NODE) -> event_node.
           // - level (VAR_LIN_EXPR_NODE) <- event_node.
           // - active (VAR_COEFFICIENT_NODE) -> event_node.
-          std::vector<int64_t> event_color = color;
-          event_color.push_back(0);
-
+          constexpr int kEvent = 0;
           const int num_events = ct.time_exprs_size();
           for (int i = 0; i < num_events; ++i) {
-            const int event_node = new_node(event_color);
+            const int event_node = new_node(color, {kEvent});
             all_arcs.emplace_back(event_node, constraint_node);
             all_arcs.emplace_back(shared_linear_expr_node(ct.time_exprs(i)),
                                   event_node);
@@ -686,13 +667,12 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
           if (!constraint.enforcement_literal().empty()) {
             CHECK_EQ(constraint_node, new_node(color));
           }
-          std::vector<int64_t> arc_color = color;
-          arc_color.push_back(1);
+          constexpr int kArc = 1;
           for (int i = 0; i < num_arcs; ++i) {
             const int literal = constraint.circuit().literals(i);
             const int tail = constraint.circuit().tails(i);
             const int head = constraint.circuit().heads(i);
-            const int arc_node = new_node(arc_color);
+            const int arc_node = new_node(color, {kArc});
             if (!circuit_node_to_symmetry_node.contains(head)) {
               circuit_node_to_symmetry_node[head] = new_node(color);
             }
@@ -725,27 +705,24 @@ std::unique_ptr<Graph> GenerateGraphForSymmetryDetection(
           if (!constraint.enforcement_literal().empty()) {
             CHECK_EQ(constraint_node, new_node(color));
           }
-          std::vector<int64_t> arc_color = color;
-          arc_color.push_back(1);
-          std::vector<int64_t> node_color = color;
-          node_color.push_back(2);
-          std::vector<int64_t> depot_color = color;
-          depot_color.push_back(3);
+          constexpr int kArc = 1;
+          constexpr int kNode = 2;
+          constexpr int kDepot = 3;
           for (int i = 0; i < num_arcs; ++i) {
             const int literal = constraint.routes().literals(i);
             const int tail = constraint.routes().tails(i);
             const int head = constraint.routes().heads(i);
-            const int arc_node = new_node(arc_color);
+            const int arc_node = new_node(color, {kArc});
             auto [head_it, head_inserted] =
                 routes_node_to_symmetry_node.insert({head, 0});
             if (head_inserted) {
-              head_it->second = new_node(head == 0 ? depot_color : node_color);
+              head_it->second = new_node(color, {head == 0 ? kDepot : kNode});
             }
             const int head_node = head_it->second;
             auto [tail_it, tail_inserted] =
                 routes_node_to_symmetry_node.insert({tail, 0});
             if (tail_inserted) {
-              tail_it->second = new_node(tail == 0 ? depot_color : node_color);
+              tail_it->second = new_node(color, {tail == 0 ? kDepot : kNode});
             }
             const int tail_node = tail_it->second;
             // Connect constraint_node (which holds the enforcement literals)

@@ -79,70 +79,39 @@ class CpModelPresolver {
   //    to scale a floating point objective with enough precision.
   CpSolverStatus Presolve();
 
-  // Visible for testing.
-  FeasibilityStatus DetectDuplicateColumns();
-  FeasibilityStatus DetectDuplicateConstraints();
+  // Individual presolve passes exposed for independent testing. Callers are
+  // responsible for initializing `context_` (e.g., `InitializeNewDomains()` and
+  // `ReadObjectiveFromProto()`) and satisfying any pass preconditions.
 
-  // Detects variables that must take different values.
-  FeasibilityStatus DetectDifferentVariables();
-
- private:
-  // A simple helper that logs the rules applied so far and returns INFEASIBLE.
-  CpSolverStatus InfeasibleStatus();
-
-  // If there is a large proportion of fixed variables, remap the whole proto
-  // before we start the presolve.
-  FeasibilityStatus MaybeRemoveFixedVariables();
-
-  struct FixPointState {
-    // Active constraints waiting to be presolved in FIFO order, with
-    // `in_queue[c]` tracking whether constraint `c` is currently in `queue`.
-    std::vector<bool> in_queue;
-    std::deque<int> queue;
-    // This is used for constraint having unique variables in them (i.e. not
-    // appearing anywhere else) to not call the presolve more than once for this
-    // reason.
-    absl::flat_hash_set<std::pair<int, int>> var_constraint_pair_already_called;
-    int num_loops = 0;
-    int num_dual_strengthening = 0;
-    // We do at most 2 tests per PresolveToFixPoint() call since this can be
-    // slow.
-    int num_dominance_tests = 0;
-    // Limit on number of operations.
-    int64_t max_num_operations = std::numeric_limits<int64_t>::max();
-  };
-
-  // =========================================================================
-  // Fixpoint loop passes
-  // =========================================================================
-
-  // Runs the inner loop of the presolver.
-  FeasibilityStatus PresolveToFixPoint();
-
-  void InitializeFixPointQueue(FixPointState* state);
-
-  FeasibilityStatus DrainConstraintQueue(FixPointState* state);
-
-  FeasibilityStatus ProcessSmallDegreeVariables(FixPointState* state);
-
-  FeasibilityStatus ProcessEncodingOnlyVariables(FixPointState* state);
-
-  FeasibilityStatus RunDualBoundStrengthening(FixPointState* state);
-
-  FeasibilityStatus RunVarDomination(FixPointState* state);
-
-  FeasibilityStatus PostFixPointConstraintSweep();
-
-  FeasibilityStatus ProcessChangedVariables(std::vector<bool>* in_queue,
-                                            std::deque<int>* queue);
-
-  // =========================================================================
-  // Top-level presolve passes
-  // =========================================================================
-
+  // --- Pre-loop / setup ---
   // Presolves all variable domains, affine relations, objective, and
   // assumptions once.
   FeasibilityStatus PresolveInitialVariableDomains();
+
+  // --- Special-mode passes ---
+  // Runs a simplified presolve code for pure SAT problems.
+  FeasibilityStatus PresolvePureSatProblem();
+
+  // --- Fixpoint loop and inner passes ---
+  FeasibilityStatus ProcessVariablesOnlyUsedInEncoding();
+  FeasibilityStatus PostFixPointConstraintSweep();
+  FeasibilityStatus PresolveToFixPoint();
+
+  // --- Outer-loop passes ---
+  FeasibilityStatus CanonicalizeConstraintsLazily();
+
+  // Sometimes an upper bound on the objective can reduce the domains of many
+  // variables. This "propagates" the objective like a normal linear constraint.
+  FeasibilityStatus PropagateObjective();
+
+  // Runs the expansion and fix constraints that became non-canonical.
+  FeasibilityStatus ExpandCpModelAndCanonicalizeConstraints();
+
+  // This detects and converts constraints of the form:
+  // "X = sum Boolean * value", with "sum Boolean <= 1".
+  //
+  // Note that it is not super fast, so it shouldn't be called too often.
+  FeasibilityStatus ExtractEncodingFromLinear();
 
   // Extracts value encodings from linear constraints, expands the model if not
   // yet expanded, and cleans up affine relations / small-degree marks.
@@ -152,56 +121,30 @@ class CpModelPresolver {
   // keep_symmetry_in_presolve is set) or exploits them directly.
   FeasibilityStatus SymmetryPresolve();
 
+  // Runs SAT specific presolve code.
+  FeasibilityStatus PresolvePureSatPart();
+
   // Extracts redundant at_most_one constraints from all linear constraints.
   FeasibilityStatus ExtractAtMostOneFromAllLinears();
+
+  // Runs the probing.
+  FeasibilityStatus Probe();
+
+  // Extracts cliques from bool_and and small at_most_one constraints and
+  // transforms them into maximal cliques.
+  FeasibilityStatus TransformIntoMaxCliques();
 
   // Detects AMO-linear overlap and large vertical linear overlaps
   // (min_saved_nz = 1000).
   FeasibilityStatus FindBigLinearOverlapInitial();
 
-  // Detects almost-identical linear constraints, AMO-linear overlap, and
-  // vertical/horizontal linear overlaps.
-  FeasibilityStatus FindBigLinearOverlapFull();
+  // Precomputes info about at most one, and uses it to presolve linear
+  // constraints. It can be interesting to know for a given linear constraint
+  // that a subset of its variables are in at most one relation.
+  FeasibilityStatus ProcessAtMostOneAndLinear();
 
-  // Filters symmetry orbits on unused or fixed variables.
-  FeasibilityStatus FilterSymmetryOrbits();
-
-  // Finalizes search strategy, objective, mapping model, and hints, then
-  // removes unused variables, merges duplicate constants, and compacts empty
-  // constraints.
-  FeasibilityStatus FinalizeAndCompactVariables();
-
-  // Syncs domains, initializes the mapping model, removes unused/removed
-  // variables, remaps remaining variables (and LRAT proof handler if present),
-  // and compacts empty constraints.
-  FeasibilityStatus RemoveUnusedVariablesAndCompact();
-
-  // Finalizes a model when presolve is disabled (runs expansion, moves mapping
-  // constraints back to the working model, and writes hints/objective/domains).
-  FeasibilityStatus FinalizeNoPresolveModel();
-
-  // =========================================================================
-  // Individual presolve rules and helpers
-  // =========================================================================
-
-  // Runs the probing.
-  FeasibilityStatus Probe();
-
-  // Runs the expansion and fix constraints that became non-canonical.
-  FeasibilityStatus ExpandCpModelAndCanonicalizeConstraints();
-
-  FeasibilityStatus CanonicalizeConstraintsLazily();
-
-  // This detects and converts constraints of the form:
-  // "X = sum Boolean * value", with "sum Boolean <= 1".
-  //
-  // Note that it is not super fast, so it shouldn't be called too often.
-  FeasibilityStatus ExtractEncodingFromLinear();
-  FeasibilityStatus ProcessEncodingFromLinear(
-      int linear_encoding_ct_index,
-      const ConstraintProto& at_most_or_exactly_one, int64_t* num_unique_terms,
-      int64_t* num_multiple_terms);
-
+  FeasibilityStatus DetectDuplicateColumns();
+  FeasibilityStatus DetectDuplicateConstraints();
   FeasibilityStatus DetectComplementaryLinMaxConstraints();
   FeasibilityStatus DetectDuplicateConstraintsWithDifferentEnforcements(
       const CpModelMapping* mapping = nullptr,
@@ -211,15 +154,6 @@ class CpModelPresolver {
   // A bit like DetectDuplicateConstraintsWithDifferentEnforcements() but
   // for linear constraints with different rhs.
   FeasibilityStatus DetectUnenforcedEnforcedLinearPair();
-
-  // If var only appears in
-  // literal => var \in domain
-  // var + linear_terms \in other_domain which is trivial if var is relaxed.
-  //
-  // then we can remove var, and transform the constraint to
-  // literal => linear_terms \in tighter_domain.
-  FeasibilityStatus MaybeRemoveLinkingVariable(int var, int c_linear1,
-                                               int c_linear);
 
   // Detects if a linear constraint is "included" in another one, and does
   // related presolve.
@@ -241,6 +175,24 @@ class CpModelPresolver {
   // K * max(w_j) <= W.
   FeasibilityStatus DetectLinearRedundantUnderKnapsack();
 
+  // Detects variables that must take different values.
+  FeasibilityStatus DetectDifferentVariables();
+
+  // SetPPC is short for set packing, partitioning and covering constraints.
+  // These are sum of booleans <=, = and >= 1 respectively.
+  // We detect inclusion of these constraints which allows a few
+  // simplifications.
+  FeasibilityStatus ProcessSetPPC();
+
+  // Checks if there are any clauses that can be transformed to an at-most-one
+  // constraint.
+  FeasibilityStatus TransformClausesToExactlyOne();
+
+  // Use all the detected precedences to detect if a part of a no_overlap
+  // constraint can only be executed after the rest and thus the no_overlap
+  // constraint can be split into smaller no_overlap constraints.
+  FeasibilityStatus SplitNoOverlapAndCumulativeConstraints();
+
   // Detects encodings of the form:
   //   b1 => x \in Domain1
   //  ~b1 => x \in Domain1.Complement()
@@ -250,7 +202,7 @@ class CpModelPresolver {
   //  ~b3 => x \in Domain3.Complement()
   //   ...
   //   bool_or(b1, b2, ..., bn, y, z, ...)
-
+  //
   // Where the bi do not appear in any other constraints. When we find this
   // pattern, we create a new boolean variable `l` and replace all the
   // constraints above by three new constraints:
@@ -264,60 +216,31 @@ class CpModelPresolver {
   // It does the same when bool_or is replaced by an at_most_one or exactly_one
   // but we need to add an extra constraint that
   //  x \notin (Domain_a U Domain_b) for all a != b.
-  FeasibilityStatus DetectEncodedComplexDomains(PresolveContext* context);
+  FeasibilityStatus DetectEncodedComplexDomains();
 
-  // Precomputes info about at most one, and uses it to presolve linear
-  // constraints. It can be interesting to know for a given linear constraint
-  // that a subset of its variables are in at most one relation.
-  FeasibilityStatus ProcessAtMostOneAndLinear();
-  FeasibilityStatus ProcessOneLinearWithAmo(int ct_index,
-                                            ActivityBoundHelper* helper);
+  // Detects almost-identical linear constraints, AMO-linear overlap, and
+  // vertical/horizontal linear overlaps.
+  FeasibilityStatus FindBigLinearOverlapFull();
 
-  // SetPPC is short for set packing, partitioning and covering constraints.
-  // These are sum of booleans <=, = and >= 1 respectively.
-  // We detect inclusion of these constraints which allows a few
-  // simplifications.
-  FeasibilityStatus ProcessSetPPC();
-
-  // Detect if one constraint has a subset of enforcement of another.
-  FeasibilityStatus DetectIncludedEnforcement();
-
-  // Removes dominated constraints or fixes some variables for given pair of
-  // setppc constraints included in each other.
-  FeasibilityStatus ProcessSetPPCSubset(int subset_c, int superset_c,
-                                        absl::flat_hash_set<int>* tmp_set,
-                                        bool* remove_subset,
-                                        bool* remove_superset,
-                                        bool* stop_processing_superset);
-
-  // Runs SAT specific presolve code.
-  FeasibilityStatus PresolvePureSatPart();
-
-  // Runs a simplified presolve code for pure SAT problems.
-  FeasibilityStatus PresolvePureSatProblem();
-
-  // Extracts AtMostOne constraint from Linear constraint.
-  void ExtractAtMostOneFromLinear(int c);
-
-  // Extracts cliques from bool_and and small at_most_one constraints and
-  // transforms them into maximal cliques.
-  FeasibilityStatus TransformIntoMaxCliques();
-
-  // Checks if there are any clauses that can be transformed to an at-most-one
-  // constraint.
-  FeasibilityStatus TransformClausesToExactlyOne();
-
-  // Use all the detected precedences to detect if a part of a no_overlap
-  // constraint can only be executed after the rest and thus the no_overlap
-  // constraint can be split into smaller no_overlap constraints.
-  FeasibilityStatus SplitNoOverlapAndCumulativeConstraints();
+  // Heuristic to merge clauses that differ in only one literal.
+  // The idea is to regroup a bunch of clauses into a single bool_and.
+  // This serves a bunch of purposes:
+  // - Smaller model.
+  // - Stronger dual reasoning since less locks.
+  // - If the negation of the rhs of the bool_and are in at most one, we will
+  //   have a stronger LP relaxation.
+  //
+  // TODO(user): If the merge procedure is successful we might want to develop
+  // a custom propagator for such bool_and. It should in theory be more
+  // efficient than the two watcher literal scheme for clauses. Investigate!
+  FeasibilityStatus MergeClauses();
 
   // Converts bool_or and at_most_one of size 2 to bool_and.
   FeasibilityStatus ConvertToBoolAnd();
 
-  // Sometimes an upper bound on the objective can reduce the domains of many
-  // variables. This "propagates" the objective like a normal linear constraint.
-  FeasibilityStatus PropagateObjective();
+  // --- Post-loop finalization ---
+  FeasibilityStatus MergeNoOverlapConstraints();
+  FeasibilityStatus MergeNoOverlap2DConstraints();
 
   // Try to reformulate the objective in terms of "base" variables. This is
   // mainly useful for a core-based approach where having more terms in the
@@ -338,7 +261,89 @@ class CpModelPresolver {
   // merge this with what ExpandObjective() is doing.
   FeasibilityStatus ShiftObjectiveWithExactlyOnes();
 
-  FeasibilityStatus ProcessVariablesOnlyUsedInEncoding();
+  // Moves all remaining unused non-representative affine variables to
+  // `mapping_model_` and clears `kAffineRelationConstraint` markers.
+  FeasibilityStatus FinalizeAffineRelations();
+  // Filters symmetry orbits on unused or fixed variables.
+  FeasibilityStatus FilterSymmetryOrbits();
+
+ private:
+  // A simple helper that logs the rules applied so far and returns INFEASIBLE.
+  CpSolverStatus InfeasibleStatus();
+
+  // If there is a large proportion of fixed variables, remap the whole proto
+  // before we start the presolve.
+  FeasibilityStatus MaybeRemoveFixedVariables();
+  // Syncs domains, initializes the mapping model, removes unused/removed
+  // variables, remaps remaining variables (and LRAT proof handler if present),
+  // and compacts empty constraints.
+  FeasibilityStatus RemoveUnusedVariablesAndCompact();
+  // Finalizes a model when presolve is disabled (runs expansion, moves mapping
+  // constraints back to the working model, and writes hints/objective/domains).
+  FeasibilityStatus FinalizeNoPresolveModel();
+  // Finalizes search strategy, objective, mapping model, and hints, then
+  // removes unused variables, merges duplicate constants, and compacts empty
+  // constraints.
+  FeasibilityStatus FinalizeAndCompactVariables();
+
+  struct FixPointState {
+    // Active constraints waiting to be presolved in FIFO order, with
+    // `in_queue[c]` tracking whether constraint `c` is currently in `queue`.
+    std::vector<bool> in_queue;
+    std::deque<int> queue;
+    // This is used for constraint having unique variables in them (i.e. not
+    // appearing anywhere else) to not call the presolve more than once for this
+    // reason.
+    absl::flat_hash_set<std::pair<int, int>> var_constraint_pair_already_called;
+    int num_loops = 0;
+    int num_dual_strengthening = 0;
+    // We do at most 2 tests per PresolveToFixPoint() call since this can be
+    // slow.
+    int num_dominance_tests = 0;
+    // Limit on number of operations.
+    int64_t max_num_operations = std::numeric_limits<int64_t>::max();
+  };
+
+  void InitializeFixPointQueue(FixPointState* state);
+  FeasibilityStatus DrainConstraintQueue(FixPointState* state);
+  FeasibilityStatus ProcessSmallDegreeVariables(FixPointState* state);
+  FeasibilityStatus ProcessEncodingOnlyVariables(FixPointState* state);
+  FeasibilityStatus RunDualBoundStrengthening(FixPointState* state);
+  FeasibilityStatus RunVarDomination(FixPointState* state);
+
+  FeasibilityStatus ProcessChangedVariables(std::vector<bool>* in_queue,
+                                            std::deque<int>* queue);
+
+  FeasibilityStatus ProcessEncodingFromLinear(
+      int linear_encoding_ct_index,
+      const ConstraintProto& at_most_or_exactly_one, int64_t* num_unique_terms,
+      int64_t* num_multiple_terms);
+
+  // If var only appears in
+  // literal => var \in domain
+  // var + linear_terms \in other_domain which is trivial if var is relaxed.
+  //
+  // then we can remove var, and transform the constraint to
+  // literal => linear_terms \in tighter_domain.
+  FeasibilityStatus MaybeRemoveLinkingVariable(int var, int c_linear1,
+                                               int c_linear);
+
+  FeasibilityStatus ProcessOneLinearWithAmo(int ct_index,
+                                            ActivityBoundHelper* helper);
+
+  // Detect if one constraint has a subset of enforcement of another.
+  FeasibilityStatus DetectIncludedEnforcement();
+
+  // Removes dominated constraints or fixes some variables for given pair of
+  // setppc constraints included in each other.
+  FeasibilityStatus ProcessSetPPCSubset(int subset_c, int superset_c,
+                                        absl::flat_hash_set<int>* tmp_set,
+                                        bool* remove_subset,
+                                        bool* remove_superset,
+                                        bool* stop_processing_superset);
+
+  // Extracts AtMostOne constraint from Linear constraint.
+  void ExtractAtMostOneFromLinear(int c);
 
   FeasibilityStatus LookAtVariableWithDegreeTwo(int var);
 
@@ -357,8 +362,6 @@ class CpModelPresolver {
   ModificationStatus MergeCliqueConstraintsHelper(
       std::vector<std::vector<Literal>>& cliques, std::string_view entry_name,
       ScopedTimeLogger& logger);
-  FeasibilityStatus MergeNoOverlapConstraints();
-  FeasibilityStatus MergeNoOverlap2DConstraints();
 
   // Assumes that all [constraint_index, multiple] in block are linear
   // constraints that contain multiple * common_part and performs the
@@ -388,23 +391,6 @@ class CpModelPresolver {
   // threshold to catch big rectangles before other rules alter them.
   FeasibilityStatus FindBigVerticalLinearOverlap(ActivityBoundHelper* helper,
                                                  int64_t min_saved_nz = 30);
-
-  // Heuristic to merge clauses that differ in only one literal.
-  // The idea is to regroup a bunch of clauses into a single bool_and.
-  // This serves a bunch of purposes:
-  // - Smaller model.
-  // - Stronger dual reasoning since less locks.
-  // - If the negation of the rhs of the bool_and are in at most one, we will
-  //   have a stronger LP relaxation.
-  //
-  // TODO(user): If the merge procedure is successful we might want to develop
-  // a custom propagator for such bool_and. It should in theory be more
-  // efficient than the two watcher literal scheme for clauses. Investigate!
-  FeasibilityStatus MergeClauses();
-
-  // Moves all remaining unused non-representative affine variables to
-  // `mapping_model_` and clears `kAffineRelationConstraint` markers.
-  FeasibilityStatus FinalizeAffineRelations();
 
   void MaybePermuteVariablesRandomly(std::vector<int>& mapping);
   CpSolverStatus LogAndValidatePresolvedModel();

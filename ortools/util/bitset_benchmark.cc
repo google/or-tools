@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <random>
 #include <vector>
 
@@ -312,6 +313,46 @@ void BM_SparseBitSetClear(benchmark::State& state) {
                           v.size() / 8);
 }
 
+// Benchmarks SparseBitset::ResetAllToFalse() across empty, sparse, and dense
+// regimes (range(0) = bitset size, range(1) = number of bits set before each
+// reset).
+void BM_SparseBitset_ResetAllToFalse(benchmark::State& state) {
+  const int size = state.range(0);
+  const int num_set = state.range(1);
+  CHECK_LE(num_set, size);
+  if (num_set == 0) {
+    SparseBitset<> bitset(size);
+    for (auto _ : state) {
+      bitset.ResetAllToFalse();
+      benchmark::ClobberMemory();
+    }
+    state.SetItemsProcessed(state.iterations());
+    return;
+  }
+  constexpr int kBatchSize = 256;
+  std::vector<int> positions;
+  positions.reserve(num_set);
+  const int step = std::max(1, size / num_set);
+  for (int i = 0; i < num_set; ++i) {
+    positions.push_back((i * step) % size);
+  }
+  auto bitsets = std::make_unique<std::array<SparseBitset<>, kBatchSize>>();
+  for (auto& bitset : *bitsets) {
+    bitset.ClearAndResize(size);
+  }
+  while (state.KeepRunningBatch(kBatchSize)) {
+    state.PauseTiming();
+    for (auto& bitset : *bitsets) {
+      for (const int pos : positions) bitset.Set(pos);
+    }
+    state.ResumeTiming();
+    for (auto& bitset : *bitsets) {
+      bitset.ResetAllToFalse();
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
 /* Run with:
 blaze run -c opt ortools/util:bitset_benchmark --
 --benchmarks=all
@@ -320,6 +361,16 @@ BENCHMARK(BM_BitQueue64DenseSet)->Arg(100)->Arg(1000)->Arg(10000);
 BENCHMARK(BM_BitQueue64DenseSetAndDeque)->Arg(100)->Arg(1000)->Arg(10000);
 BENCHMARK(BM_BitQueue64SparseSetAndDeque)->Arg(100)->Arg(1000)->Arg(10000);
 BENCHMARK(BM_SparseBitSetClear)->Arg(100)->Arg(200)->Arg(300)->Arg(400);
+BENCHMARK(BM_SparseBitset_ResetAllToFalse)
+    ->ArgPair(1000, 0)
+    ->ArgPair(1000, 2)
+    ->ArgPair(1000, 10)
+    ->ArgPair(10000, 0)
+    ->ArgPair(10000, 4)
+    ->ArgPair(10000, 40)
+    ->ArgPair(100000, 0)
+    ->ArgPair(100000, 10)
+    ->ArgPair(100000, 400);
 BENCHMARK(BM_VectorBoolAssign)->Arg(10)->Arg(100)->Arg(1000)->Arg(10000);
 BENCHMARK(BM_Bitset64Assign)->Arg(10)->Arg(100)->Arg(1000)->Arg(10000);
 BENCHMARK(BM_VectorBoolChange);

@@ -1182,7 +1182,8 @@ SatSolver::Status SharedTreeWorker::Search(
       objective_ != nullptr && objective_->objective_var != kNoIntegerVariable;
   while (!time_limit_->LimitReached()) {
     if (LeafIsClosed() ||
-        heuristics_->restart_policies[heuristics_->policy_index]()) {
+        heuristics_->restart_policies[heuristics_->policy_index]() ||
+        helper_->ShouldRestartDueToTrailSize()) {
       heuristics_->policy_index = restart_policy_->NumRestarts() %
                                   heuristics_->decision_policies.size();
       sat_solver_->Backtrack(0);

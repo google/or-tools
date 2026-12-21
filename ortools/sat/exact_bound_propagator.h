@@ -21,7 +21,7 @@
 #include "absl/base/nullability.h"
 #include "absl/types/span.h"
 #include "ortools/linear_solver/proto_solver/mip_presolve_status.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/util/time_limit.h"
 
 namespace operations_research::sat {
@@ -50,7 +50,7 @@ struct BoundPropagatorParameters {
 
 class BoundPropagatorImpl;
 
-// Incremental exact bound propagator for `MPModelProtoWrapper`.
+// Incremental exact bound propagator for `MipModelProtoWrapper`.
 //
 // Maintains constraint activity bounds, lazy exact `TightSum` activities,
 // transpose adjacency, and dual-reasoning watchers across multiple
@@ -61,7 +61,7 @@ class BoundPropagatorImpl;
 // `var_lbs`/`var_ubs` must not be mutated externally while it is alive.
 class BoundPropagator {
  public:
-  BoundPropagator(const MPModelProtoWrapper& mp_model,
+  BoundPropagator(const MipModelProtoWrapper& mp_model,
                   const BoundPropagatorParameters& parameters,
                   absl::Span<double> var_lbs, absl::Span<double> var_ubs);
   ~BoundPropagator();
@@ -71,16 +71,18 @@ class BoundPropagator {
 
   // Propagates variable bounds in `var_lbs`/`var_ubs` using the model
   // constraints and the valid proven objective bounds
-  // `obj_lb <= obj <= obj_ub` (use -inf/+inf if unknown). Updates `status()`
-  // to `kInfeasible` if a primal contradiction (bound crossing, violated empty
-  // constraint, or crossed objective bounds) is detected, or
-  // `kInfeasibleOrUnbounded` if dual reasoning detects an unblocked improving
-  // ray.
+  // `obj_lb <= obj <= obj_ub` (use -inf/+inf if unknown).
   //
   // May be called multiple times with progressively tighter `(obj_lb, obj_ub)`.
-  // Once `status()` is no longer `kReduced`, subsequent calls return
-  // immediately. If `time_limit->LimitReached()` becomes true, stops early and
-  // leaves any remaining queued constraints intact for subsequent calls.
+  // Once `status()` is closed (`kInfeasible` or `kInfeasibleOrUnbounded`),
+  // subsequent calls return immediately without changing `status()`. Otherwise,
+  // sets `status()` to `kInfeasible` if a primal contradiction (bound crossing,
+  // violated empty constraint, or crossed objective bounds) is detected,
+  // `kInfeasibleOrUnbounded` if dual reasoning detects an unblocked improving
+  // ray, `kReduced` if this call tightened at least one variable bound, or
+  // `kUnchanged` if this call left all variable bounds unchanged. If
+  // `time_limit->LimitReached()` becomes true, stops early and leaves any
+  // remaining queued constraints intact for subsequent calls.
   void Propagate(double obj_lb, double obj_ub,
                  TimeLimit* absl_nonnull time_limit);
 
@@ -88,8 +90,11 @@ class BoundPropagator {
   // tightened during the most recent `Propagate()` call.
   absl::Span<const int> tightened_variables() const;
 
-  // Returns the sticky propagation status (`kReduced` until a `Propagate()`
-  // call detects `kInfeasible` or `kInfeasibleOrUnbounded`).
+  // Returns the propagation status (`kUnchanged` initially). Closed statuses
+  // (`kInfeasible` and `kInfeasibleOrUnbounded`) are sticky across subsequent
+  // `Propagate()` calls; otherwise, returns `kReduced` if the most recent
+  // `Propagate()` call tightened at least one variable bound and `kUnchanged`
+  // otherwise.
   MipPresolveStatus status() const;
 
   // Returns the tightest objective lower/upper bounds applied across all
@@ -117,9 +122,12 @@ class BoundPropagator {
 // - `parameters.max_iterations` is > 0.
 //
 // Returns:
-// - `MipPresolveStatus::kReduced` if propagation completed (or stopped early
-//   because `time_limit->LimitReached()` became true or `max_iterations` was
-//   reached), leaving valid deduced bounds in `var_lbs` and `var_ubs`.
+// - `MipPresolveStatus::kUnchanged` if propagation completed (or stopped
+//   early because `time_limit->LimitReached()` became true or `max_iterations`
+//   was reached) without tightening any bound in `var_lbs` or `var_ubs`.
+// - `MipPresolveStatus::kReduced` if at least one bound in `var_lbs` or
+//   `var_ubs` was tightened and no contradiction or unblocked improving ray
+//   was detected, leaving valid deduced bounds in `var_lbs` and `var_ubs`.
 // - `MipPresolveStatus::kInfeasible` if a primal contradiction (bound crossing
 //   or violated empty constraint) was detected; `var_lbs` and `var_ubs` are
 //   left in an unspecified state.
@@ -136,7 +144,7 @@ class BoundPropagator {
 // user-imposed objective cutoff/range constraints that exclude better feasible
 // solutions here; those must remain explicit constraints in `mp_model`.
 MipPresolveStatus PropagateExactBounds(
-    const MPModelProtoWrapper& mp_model,
+    const MipModelProtoWrapper& mp_model,
     const BoundPropagatorParameters& parameters, absl::Span<double> var_lbs,
     absl::Span<double> var_ubs, double obj_lb, double obj_ub,
     TimeLimit* absl_nonnull time_limit);

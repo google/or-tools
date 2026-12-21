@@ -15,13 +15,6 @@ if(NOT BUILD_SAMPLES)
   return()
 endif()
 
-if(BUILD_PYTHON_SAMPLES)
-  file(GLOB PYTHON_SRCS "*.py")
-  foreach(SAMPLE IN LISTS PYTHON_SRCS)
-    add_python_sample(FILE_NAME ${SAMPLE})
-  endforeach()
-endif()
-
 if(BUILD_DOTNET_SAMPLES)
   file(GLOB DOTNET_SRCS "*.cs")
   foreach(SAMPLE IN LISTS DOTNET_SRCS)

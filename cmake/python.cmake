@@ -555,27 +555,7 @@ function(_ortools_collect_absl_shared_libs out_var)
 endfunction()
 
 # Pybind11 wrap all libraries
-foreach(SUBPROJECT IN ITEMS
- util
- init
- algorithms
- graph
- linear_solver
- ${PDLP_DIR}
- constraint_solver
- routing
- sat
- scheduling
- set_cover)
-  add_subdirectory(ortools/${SUBPROJECT}/python)
-endforeach()
-
-if(BUILD_MATH_OPT)
-  add_subdirectory(ortools/math_opt/core/python)
-  add_subdirectory(ortools/math_opt/elemental/python)
-  add_subdirectory(ortools/math_opt/io/python)
-  add_subdirectory(ortools/math_opt/python)
-endif()
+include(generated/python)
 
 #######################
 ## Python Packaging  ##
@@ -589,7 +569,7 @@ file(GENERATE
   OUTPUT ${PYTHON_PROJECT_DIR}/__init__.py
   INPUT ${PROJECT_BINARY_DIR}/python/__init__.py.in)
 
-# Register proto and legacy subdirectory package directories for `__init__.py`.
+# Register proto and third-party package directories for `__init__.py`.
 foreach(_proto_file IN LISTS ORTOOLS_PYTHON_PROTOS)
   get_filename_component(_proto_dir "${_proto_file}" DIRECTORY)
   _ortools_register_python_dir("${_proto_dir}")
@@ -597,95 +577,6 @@ endforeach()
 if(TARGET status_py_extension_stub)
   _ortools_register_python_dir("pybind11_abseil")
 endif()
-foreach(_subproject IN ITEMS
-    init
-    algorithms
-    graph
-    linear_solver
-    ${PDLP_DIR}
-    constraint_solver
-    routing
-    sat
-    scheduling
-    set_cover
-    util)
-  _ortools_register_python_dir("${PYTHON_PROJECT}/${_subproject}/python")
-endforeach()
-if(BUILD_MATH_OPT)
-  _ortools_register_python_dir("${PYTHON_PROJECT}/math_opt/core/python")
-  _ortools_register_python_dir("${PYTHON_PROJECT}/math_opt/elemental/python")
-  _ortools_register_python_dir("${PYTHON_PROJECT}/math_opt/io/python")
-  _ortools_register_python_dir("${PYTHON_PROJECT}/math_opt/python")
-endif()
-
-ortools_python_copy(
-  DESTINATION linear_solver/python
-  FILES
-    ortools/linear_solver/python/model_builder.py
-    ortools/linear_solver/python/model_builder_numbers.py)
-if(BUILD_MATH_OPT)
-  configure_file(
-    ortools/math_opt/elemental/python/enums.py.in
-    ${PYTHON_PROJECT_DIR}/math_opt/elemental/python/enums.py
-    COPYONLY)
-  set_property(GLOBAL APPEND PROPERTY ORTOOLS_PYTHON_STAGED_FILES
-    "${PYTHON_PROJECT_DIR}/math_opt/elemental/python/enums.py")
-  ortools_python_copy(
-    DESTINATION math_opt/python
-    FILES
-      ortools/math_opt/python/bounded_expressions.py
-      ortools/math_opt/python/callback.py
-      ortools/math_opt/python/compute_infeasible_subsystem_result.py
-      ortools/math_opt/python/errors.py
-      ortools/math_opt/python/expressions.py
-      ortools/math_opt/python/from_model.py
-      ortools/math_opt/python/indicator_constraints.py
-      ortools/math_opt/python/init_arguments.py
-      ortools/math_opt/python/linear_constraints.py
-      ortools/math_opt/python/mathopt.py
-      ortools/math_opt/python/message_callback.py
-      ortools/math_opt/python/model.py
-      ortools/math_opt/python/model_parameters.py
-      ortools/math_opt/python/normalized_inequality.py
-      ortools/math_opt/python/normalize.py
-      ortools/math_opt/python/objectives.py
-      ortools/math_opt/python/parameters.py
-      ortools/math_opt/python/quadratic_constraints.py
-      ortools/math_opt/python/result.py
-      ortools/math_opt/python/solution.py
-      ortools/math_opt/python/solve.py
-      ortools/math_opt/python/solver_resources.py
-      ortools/math_opt/python/sparse_containers.py
-      ortools/math_opt/python/statistics.py
-      ortools/math_opt/python/variables.py)
-  ortools_python_copy(
-    DESTINATION math_opt/python/elemental
-    FILES
-      ortools/math_opt/python/elemental/elemental.py)
-  ortools_python_copy(
-    DESTINATION math_opt/python/ipc
-    FILES
-      ortools/math_opt/python/ipc/proto_converter.py
-      ortools/math_opt/python/ipc/remote_http_solve.py)
-  ortools_python_copy(
-    DESTINATION math_opt/python/testing
-    FILES
-      ortools/math_opt/python/testing/compare_proto.py
-      ortools/math_opt/python/testing/proto_matcher.py)
-endif()
-ortools_python_copy(
-  DESTINATION sat/python
-  FILES
-    ortools/sat/python/cp_model.py)
-ortools_python_copy(
-  DESTINATION sat/colab
-  FILES
-    ortools/sat/colab/visualization.py)
-ortools_python_copy(
-  DESTINATION util/python
-  FILES
-    ortools/util/python/solve_interrupter.py
-    ortools/util/python/status_streaming.py)
 
 get_property(_init_dirs GLOBAL PROPERTY ORTOOLS_PYTHON_INIT_DIRS)
 list(SORT _init_dirs)
@@ -757,36 +648,7 @@ if(TARGET status_py_extension_stub)
   list(APPEND _pybind11_abseil_libs status_py_extension_stub)
 endif()
 
-# TODO(b/581295568): Remove the hardcoded legacy list once `add_subdirectory()`
-# is replaced by `include(generated/python)` (which registers extensions via
-# `ortools_python_extension()`). Until then `ORTOOLS_PYTHON_EXTENSIONS` is empty.
 set(_ortools_pybind11_libs)
-foreach(_py_ext IN ITEMS
-    init_pybind11
-    knapsack_solver_pybind11
-    linear_sum_assignment_pybind11
-    max_flow_pybind11
-    min_cost_flow_pybind11
-    dag_shortest_path_pybind11
-    constraint_solver_pybind11
-    routing_pybind11
-    pywraplp_pybind11
-    model_builder_helper_pybind11
-    math_opt_core_pybind11
-    math_opt_elemental_pybind11
-    math_opt_io_pybind11
-    pdlp_pybind11
-    cp_model_helper_pybind11
-    rcpsp_pybind11
-    set_cover_pybind11
-    piecewise_linear_function_pybind11
-    sorted_interval_list_pybind11
-    solve_interrupter_pybind11
-    solve_interrupter_testing_pybind11)
-  if(TARGET ${_py_ext})
-    list(APPEND _ortools_pybind11_libs ${_py_ext})
-  endif()
-endforeach()
 get_property(_registered_exts GLOBAL PROPERTY ORTOOLS_PYTHON_EXTENSIONS)
 foreach(_entry IN LISTS _registered_exts)
   string(REPLACE "|" ";" _parts "${_entry}")
@@ -937,6 +799,11 @@ add_custom_command(
   COMMAND_EXPAND_LISTS)
 
 set(_pybind11_copy_cmds)
+if(TARGET status_py_extension_stub)
+  list(APPEND _pybind11_copy_cmds
+    COMMAND ${CMAKE_COMMAND} -E copy
+      $<TARGET_FILE:status_py_extension_stub> ${PYTHON_PROJECT}/../pybind11_abseil)
+endif()
 foreach(_entry IN LISTS _registered_exts)
   string(REPLACE "|" ";" _parts "${_entry}")
   list(GET _parts 0 _ext_target)
@@ -945,62 +812,9 @@ foreach(_entry IN LISTS _registered_exts)
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${_ext_target}> ${_ext_dest})
 endforeach()
 
-# TODO(b/581295568): Remove the legacy hardcoded copy commands below once
-# extensions switch to `ortools_python_extension()` (currently
-# `_pybind11_copy_cmds` is empty, so nothing is copied twice).
 add_custom_command(
   OUTPUT python/pybind11_timestamp
   COMMAND ${CMAKE_COMMAND} -E remove -f pybind11_timestamp
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:init_pybind11> ${PYTHON_PROJECT}/init/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:knapsack_solver_pybind11> ${PYTHON_PROJECT}/algorithms/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:linear_sum_assignment_pybind11> ${PYTHON_PROJECT}/graph/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:max_flow_pybind11> ${PYTHON_PROJECT}/graph/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:min_cost_flow_pybind11> ${PYTHON_PROJECT}/graph/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:dag_shortest_path_pybind11> ${PYTHON_PROJECT}/graph/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:constraint_solver_pybind11> ${PYTHON_PROJECT}/constraint_solver/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:pywraplp_pybind11> ${PYTHON_PROJECT}/linear_solver/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:model_builder_helper_pybind11> ${PYTHON_PROJECT}/linear_solver/python
-  COMMAND ${CMAKE_COMMAND} -E
-   $<IF:$<BOOL:${BUILD_MATH_OPT}>,copy,true>
-   $<TARGET_FILE:math_opt_core_pybind11> ${PYTHON_PROJECT}/math_opt/core/python
-  COMMAND ${CMAKE_COMMAND} -E
-   $<IF:$<BOOL:${BUILD_MATH_OPT}>,copy,true>
-   $<TARGET_FILE:math_opt_elemental_pybind11> ${PYTHON_PROJECT}/math_opt/elemental/python
-  COMMAND ${CMAKE_COMMAND} -E
-   $<IF:$<BOOL:${BUILD_MATH_OPT}>,copy,true>
-   $<TARGET_FILE:math_opt_io_pybind11> ${PYTHON_PROJECT}/math_opt/io/python
-  COMMAND ${CMAKE_COMMAND} -E
-   $<IF:$<BOOL:${BUILD_MATH_OPT}>,copy,true>
-   $<TARGET_FILE:status_py_extension_stub> ${PYTHON_PROJECT}/../pybind11_abseil
-  COMMAND ${CMAKE_COMMAND} -E
-   $<IF:$<TARGET_EXISTS:pdlp_pybind11>,copy,true>
-   $<$<TARGET_EXISTS:pdlp_pybind11>:$<TARGET_FILE:pdlp_pybind11>> ${PYTHON_PROJECT}/pdlp/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:routing_pybind11> ${PYTHON_PROJECT}/routing/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:cp_model_helper_pybind11> ${PYTHON_PROJECT}/sat/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:rcpsp_pybind11> ${PYTHON_PROJECT}/scheduling/python
-   COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:set_cover_pybind11> ${PYTHON_PROJECT}/set_cover/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:piecewise_linear_function_pybind11> ${PYTHON_PROJECT}/util/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:sorted_interval_list_pybind11> ${PYTHON_PROJECT}/util/python
-  COMMAND ${CMAKE_COMMAND} -E copy
-   $<TARGET_FILE:solve_interrupter_pybind11> ${PYTHON_PROJECT}/util/python
-  COMMAND ${CMAKE_COMMAND} -E
-  $<IF:$<BOOL:${BUILD_PYTHON_TESTING}>,copy,true>
-   $<$<TARGET_EXISTS:solve_interrupter_testing_pybind11>:$<TARGET_FILE:solve_interrupter_testing_pybind11>> ${PYTHON_PROJECT}/util/python
   ${_pybind11_copy_cmds}
   COMMAND ${CMAKE_COMMAND} -E touch ${PROJECT_BINARY_DIR}/python/pybind11_timestamp
   MAIN_DEPENDENCY
@@ -1034,32 +848,11 @@ foreach(_mod IN LISTS _registered_stubs)
     COMMAND ${stubgen_EXECUTABLE} -p ${_mod} --output .)
 endforeach()
 
-# TODO(b/581295568): Remove the legacy hardcoded OR-Tools `stubgen` commands
-# below once extensions switch to `ortools_python_extension()` (currently
-# `_stubgen_cmds` is empty, so nothing runs twice; keep `pybind11_abseil.*`).
 add_custom_command(
   OUTPUT python/stub_timestamp
   COMMAND ${CMAKE_COMMAND} -E remove -f stub_timestamp
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.init.python.init --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.algorithms.python.knapsack_solver --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.graph.python.dag_shortest_path --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.graph.python.linear_sum_assignment --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.graph.python.max_flow --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.graph.python.min_cost_flow --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.constraint_solver.python.constraint_solver --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.linear_solver.python.pywraplp --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.linear_solver.python.model_builder_helper --output .
   COMMAND ${stubgen_EXECUTABLE} -p pybind11_abseil.status --output .
   COMMAND ${stubgen_EXECUTABLE} -p pybind11_abseil.absl_casters --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.math_opt.core.python.solver --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.pdlp.python.pdlp --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.routing.python.routing --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.sat.python.cp_model_helper --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.scheduling.python.rcpsp --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.set_cover.python.set_cover --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.util.python.piecewise_linear_function --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.util.python.sorted_interval_list --output .
-  COMMAND ${stubgen_EXECUTABLE} -p ortools.util.python.pybind_solve_interrupter --output .
   ${_stubgen_cmds}
   COMMAND ${CMAKE_COMMAND} -E touch ${PROJECT_BINARY_DIR}/python/stub_timestamp
   MAIN_DEPENDENCY
@@ -1214,6 +1007,7 @@ endif()
 #  FILE_NAME: the Python filename
 #  COMPONENT_NAME: name of the ortools/ subdir where the test is located
 #  note: automatically determined if located in ortools/<component>/samples/
+#  [DISABLED]: register the CTest entry as DISABLED
 # e.g.:
 # add_python_example(
 #   FILE_NAME
@@ -1222,7 +1016,7 @@ endif()
 #     foo
 # )
 function(add_python_example)
-  set(options "")
+  set(options "DISABLED")
   set(oneValueArgs FILE_NAME COMPONENT_NAME)
   set(multiValueArgs "")
   cmake_parse_arguments(EXAMPLE
@@ -1251,6 +1045,10 @@ if(NOT EXAMPLE_FILE_NAME)
       NAME python_${COMPONENT_NAME}_${EXAMPLE_NAME}
       COMMAND ${VENV_Python3_EXECUTABLE} ${EXAMPLE_FILE_NAME}
       WORKING_DIRECTORY ${VENV_DIR})
+    if(EXAMPLE_DISABLED)
+      set_tests_properties(python_${COMPONENT_NAME}_${EXAMPLE_NAME}
+        PROPERTIES DISABLED TRUE)
+    endif()
   endif()
   message(STATUS "Configuring example ${EXAMPLE_FILE_NAME} ...DONE")
 endfunction()

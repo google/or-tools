@@ -29,7 +29,7 @@
 #include "absl/log/check.h"
 #include "absl/types/span.h"
 #include "ortools/linear_solver/proto_solver/mip_presolve_status.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/deterministic_time.h"
 #include "ortools/util/full_precision_inequalities.h"
@@ -210,16 +210,20 @@ inline void AddProdToEnclosure(std::pair<double, double>& enclosure,
 
 class BoundPropagatorImpl {
  public:
-  BoundPropagatorImpl(const MPModelProtoWrapper& mp_model,
+  BoundPropagatorImpl(const MipModelProtoWrapper& mp_model,
                       const BoundPropagatorParameters& parameters,
                       absl::Span<double> var_lbs, absl::Span<double> var_ubs);
 
   // Propagates the bounds of the variables using the constraints of the model.
-  // Sets `status_` to `kInfeasible` if a primal contradiction is detected or
+  // Once `status_` is closed (`kInfeasible` or `kInfeasibleOrUnbounded`),
+  // subsequent calls return immediately without changing `status_`. Otherwise,
+  // sets `status_` to `kInfeasible` if a primal contradiction is detected,
   // `kInfeasibleOrUnbounded` if dual reasoning detects an unblocked improving
-  // ray. `obj_lb` and `obj_ub` are valid proven bounds on the optimal
-  // objective. If Propagate is called multiple times, the new bounds are
-  // considered only if they are tighter.
+  // ray, `kReduced` if this call tightened at least one variable bound, or
+  // `kUnchanged` if this call left all variable bounds unchanged. `obj_lb` and
+  // `obj_ub` are valid proven bounds on the optimal objective. If Propagate is
+  // called multiple times, the new bounds are considered only if they are
+  // tighter.
   void Propagate(double obj_lb, double obj_ub,
                  TimeLimit* absl_nonnull time_limit);
 
@@ -450,9 +454,10 @@ class BoundPropagatorImpl {
   // Row-major initial dual pass: finds a blocking constraint for each variable
   // without building the transpose when every variable is blocked. If any
   // variable can tighten or may witness an unblocked improving ray, falls back
-  // to sequential tightening from the first unblocked variable. Stops early and
-  // returns `kReduced` if `time_limit_` is reached.
-  MipPresolveStatus RunInitialDualPass();
+  // to sequential tightening from the first unblocked variable. Updates
+  // `status_` directly and stops early if `status_` becomes closed or
+  // `time_limit_` is reached.
+  void RunInitialDualPass();
 
   // Initializes the blocking constraint state for variable `v` on `side` during
   // RunInitialDualPass(). Returns true if `v` still needs a blocking
@@ -467,18 +472,19 @@ class BoundPropagatorImpl {
   bool TryFindInitialBlockingConstraint(int c, int v, double coeff);
 
   // Tries to tighten both bounds of `v` via dual reasoning, preferring the
-  // bound that moves the domain toward 0 first.
+  // bound that moves the domain toward 0 first. Updates `status_` directly.
   template <Side side>
-  MipPresolveStatus TryDualTightenIfNeeded(int v, bool skip_blocked);
-  MipPresolveStatus TryDualTightenBothSides(int v, bool skip_blocked);
+  void TryDualTightenIfNeeded(int v, bool skip_blocked);
+  void TryDualTightenBothSides(int v, bool skip_blocked);
 
   // Tries to tighten var_bound<side>(v) via dual reasoning using a single
   // watched blocking constraint per variable. Stops as soon as any blocking
-  // constraint is found (watching it); returns `kInfeasibleOrUnbounded` if `v`
-  // has an unblocked improving ray; otherwise tightens to the exact tightest
-  // valid dual bound and watches the binding constraint.
+  // constraint is found (watching it); sets `status_` to
+  // `kInfeasibleOrUnbounded` if `v` has an unblocked improving ray; otherwise
+  // tightens to the exact tightest valid dual bound (updating `status_` via
+  // `UpdateVarBound()`) and watches the binding constraint.
   template <Side side>
-  MipPresolveStatus TryDualTighten(int v);
+  void TryDualTighten(int v);
 
   // Shared term-level bound primitive for `bound - tol - sum(w != v, max_w)`
   // (kLower) and `bound + tol - sum(w != v, min_w)` (kUpper). If `bound` is
@@ -512,11 +518,12 @@ class BoundPropagatorImpl {
   template <Side var_side>
   bool PropagatePrimalTerm(int c, int v, double coeff);
 
-  // Runs primal and dual propagation for one queued `(c, side)` entry.
+  // Runs primal and dual propagation for one queued `(c, side)` entry, updating
+  // `status_` directly.
   template <Side side>
-  MipPresolveStatus PropagateConstraintSide(int c);
+  void PropagateConstraintSide(int c);
 
-  const MPModelProtoWrapper& mp_model_;
+  const MipModelProtoWrapper& mp_model_;
   const BoundPropagatorParameters parameters_;
 
   std::optional<sat::CompactVectorVector<int, std::pair<int, double>>>
@@ -549,7 +556,10 @@ class BoundPropagatorImpl {
   TimeLimit* time_limit_ = nullptr;
 
   bool initial_dual_pass_done_ = false;
-  MipPresolveStatus status_ = MipPresolveStatus::kReduced;
+  // Closed statuses (`kInfeasible` / `kInfeasibleOrUnbounded`) are sticky.
+  // Otherwise, each `Propagate()` call resets `status_` to `kUnchanged` and
+  // `UpdateVarBound()` sets it to `kReduced` whenever a bound is tightened.
+  MipPresolveStatus status_ = MipPresolveStatus::kUnchanged;
 
   // Per-side (Side::kLower / Side::kUpper) activity, queue, and dual state.
   std::array<SideData, 2> side_data_;
@@ -572,7 +582,7 @@ class BoundPropagatorImpl {
 };
 
 BoundPropagatorImpl::BoundPropagatorImpl(
-    const MPModelProtoWrapper& mp_model,
+    const MipModelProtoWrapper& mp_model,
     const BoundPropagatorParameters& parameters,
     const absl::Span<double> var_lbs, const absl::Span<double> var_ubs)
     : mp_model_(mp_model),
@@ -833,7 +843,8 @@ void BoundPropagatorImpl::MaybeInitializeActivity(const int c) {
 
   side_activity.cst_activity_index[c] =
       static_cast<int>(side_activity.exact_activities.size());
-  TightSum& activity = side_activity.exact_activities.emplace_back();
+  TightSum& activity = side_activity.exact_activities.emplace_back(
+      c == obj_cst_idx_ ? mp_model_.exact_objective_offset() : TightSum());
   const EnforcedLinearConstraintProto& ct = constraint(c);
   for (int i = 0; i < ct.vars_size(); ++i) {
     const double coeff = ct.coeffs(i);
@@ -841,9 +852,6 @@ void BoundPropagatorImpl::MaybeInitializeActivity(const int c) {
     if (std::isfinite(bound) && coeff != 0.0 && bound != 0.0) {
       activity.AddProd(coeff, bound);
     }
-  }
-  if (c == obj_cst_idx_) {
-    activity.Add(mp_model_.exact_objective_offset());
   }
   side_activity.cst_activity_bound_enclosure[c] = activity.TightBounds();
 }
@@ -929,6 +937,8 @@ void BoundPropagatorImpl::UpdateVarBound(const int v, const double bound) {
     }
   }
   var_bound<side>(v) = bound;
+  DCHECK(!StatusIsClosed(status_));
+  status_ = MipPresolveStatus::kReduced;
   if (!var_is_tightened_[v]) {
     var_is_tightened_[v] = true;
     tightened_vars_.push_back(v);
@@ -977,46 +987,37 @@ inline bool BoundPropagatorImpl::TryFindInitialBlockingConstraint(
 }
 
 template <Side side>
-inline MipPresolveStatus BoundPropagatorImpl::TryDualTightenIfNeeded(
+inline void BoundPropagatorImpl::TryDualTightenIfNeeded(
     const int v, const bool skip_blocked) {
   if (!skip_blocked || var_blocking_cst<side>(v) != kNoConstraint) {
-    return TryDualTighten<side>(v);
+    TryDualTighten<side>(v);
   }
-  return MipPresolveStatus::kReduced;
 }
 
-MipPresolveStatus BoundPropagatorImpl::TryDualTightenBothSides(
-    const int v, const bool skip_blocked) {
+void BoundPropagatorImpl::TryDualTightenBothSides(const int v,
+                                                  const bool skip_blocked) {
   // Prefer moving the bound that brings the domain toward 0 first (UB when LB
   // is closer to 0 than UB, LB otherwise).
   if (-var_bound<Side::kLower>(v) <= var_bound<Side::kUpper>(v)) {
-    if (const MipPresolveStatus status =
-            TryDualTightenIfNeeded<Side::kUpper>(v, skip_blocked);
-        status != MipPresolveStatus::kReduced) {
-      return status;
-    }
-    return TryDualTightenIfNeeded<Side::kLower>(v, skip_blocked);
+    TryDualTightenIfNeeded<Side::kUpper>(v, skip_blocked);
+    if (StatusIsClosed(status_)) return;
+    TryDualTightenIfNeeded<Side::kLower>(v, skip_blocked);
+    return;
   }
-  if (const MipPresolveStatus status =
-          TryDualTightenIfNeeded<Side::kLower>(v, skip_blocked);
-      status != MipPresolveStatus::kReduced) {
-    return status;
-  }
-  return TryDualTightenIfNeeded<Side::kUpper>(v, skip_blocked);
+  TryDualTightenIfNeeded<Side::kLower>(v, skip_blocked);
+  if (StatusIsClosed(status_)) return;
+  TryDualTightenIfNeeded<Side::kUpper>(v, skip_blocked);
 }
 
-MipPresolveStatus BoundPropagatorImpl::RunInitialDualPass() {
+void BoundPropagatorImpl::RunInitialDualPass() {
   const int num_variables = mp_model_.num_variables();
   if (vars_to_constraint_coeffs_.has_value()) {
     for (int v = 0; v < num_variables; ++v) {
-      if (time_limit_->LimitReached()) return MipPresolveStatus::kReduced;
-      if (const MipPresolveStatus status =
-              TryDualTightenBothSides(v, /*skip_blocked=*/false);
-          status != MipPresolveStatus::kReduced) {
-        return status;
-      }
+      if (time_limit_->LimitReached()) return;
+      TryDualTightenBothSides(v, /*skip_blocked=*/false);
+      if (StatusIsClosed(status_)) return;
     }
-    return MipPresolveStatus::kReduced;
+    return;
   }
 
   int num_unblocked = 0;
@@ -1024,11 +1025,11 @@ MipPresolveStatus BoundPropagatorImpl::RunInitialDualPass() {
     if (InitDualSearchState<Side::kLower>(v)) ++num_unblocked;
     if (InitDualSearchState<Side::kUpper>(v)) ++num_unblocked;
   }
-  if (num_unblocked == 0) return MipPresolveStatus::kReduced;
+  if (num_unblocked == 0) return;
 
   const int num_constraints = mp_model_.num_constraints();
   for (int c = 0; c < num_constraints && num_unblocked > 0; ++c) {
-    if (time_limit_->LimitReached()) return MipPresolveStatus::kReduced;
+    if (time_limit_->LimitReached()) return;
 
     const EnforcedLinearConstraintProto& ct = mp_model_.constraints(c);
     DeterministicTimer<{.scale = 1.0e-8, .offset = 1.0e-8}> timer(
@@ -1048,7 +1049,7 @@ MipPresolveStatus BoundPropagatorImpl::RunInitialDualPass() {
     }
   }
 
-  if (num_unblocked == 0) return MipPresolveStatus::kReduced;
+  if (num_unblocked == 0) return;
 
   // At least one variable can tighten via dual reasoning (or may witness an
   // unblocked improving ray), so the transpose will be needed anyway. Run
@@ -1064,18 +1065,14 @@ MipPresolveStatus BoundPropagatorImpl::RunInitialDualPass() {
     ++first_unblocked;
   }
   for (int v = first_unblocked; v < num_variables; ++v) {
-    if (time_limit_->LimitReached()) return MipPresolveStatus::kReduced;
-    if (const MipPresolveStatus status =
-            TryDualTightenBothSides(v, /*skip_blocked=*/true);
-        status != MipPresolveStatus::kReduced) {
-      return status;
-    }
+    if (time_limit_->LimitReached()) return;
+    TryDualTightenBothSides(v, /*skip_blocked=*/true);
+    if (StatusIsClosed(status_)) return;
   }
-  return MipPresolveStatus::kReduced;
 }
 
 template <Side side>
-MipPresolveStatus BoundPropagatorImpl::TryDualTighten(const int v) {
+void BoundPropagatorImpl::TryDualTighten(const int v) {
   int& blocking_cst = var_blocking_cst<side>(v);
   int& blocking_cst_cursor_index = var_blocking_cst_cursor_index<side>(v);
   const double current_bound = var_bound<side>(v);
@@ -1086,7 +1083,7 @@ MipPresolveStatus BoundPropagatorImpl::TryDualTighten(const int v) {
       ClampDualBound<side>(v, var_tightest_dual_bound<side>(v));
   if (!IsTighterThan<side>(limit_bound, progress_threshold)) {
     blocking_cst = kNoConstraint;
-    return MipPresolveStatus::kReduced;
+    return;
   }
 
   MaybeInitializeVarsToConstraintCoeffs();
@@ -1115,7 +1112,7 @@ MipPresolveStatus BoundPropagatorImpl::TryDualTighten(const int v) {
               progress_threshold)) {
         blocking_cst = c;
         blocking_cst_cursor_index = idx;
-        return MipPresolveStatus::kReduced;
+        return;
       }
       // Fast pessimistic dominance check: if even the pessimistic bound on the
       // exact barrier is at least as tight as `most_constrained_bound`, this
@@ -1129,7 +1126,7 @@ MipPresolveStatus BoundPropagatorImpl::TryDualTighten(const int v) {
         if (!IsTighterThan<side>(exact_bound, progress_threshold)) {
           blocking_cst = c;
           blocking_cst_cursor_index = idx;
-          return MipPresolveStatus::kReduced;
+          return;
         }
         if (IsTighterThan<side>(most_constrained_bound, exact_bound)) {
           most_constrained_bound = exact_bound;
@@ -1138,14 +1135,15 @@ MipPresolveStatus BoundPropagatorImpl::TryDualTighten(const int v) {
         }
       }
       if (time_limit_check.LimitReached()) {
-        return MipPresolveStatus::kReduced;
+        return;
       }
       if (++idx == num_adj) idx = 0;
     }
   }
   if (most_constrained_bound == kSideInf<kOp<side>>) {
     DCHECK_NE(mp_model_.variables(v).objective_coefficient(), 0.0);
-    return MipPresolveStatus::kInfeasibleOrUnbounded;
+    status_ = MipPresolveStatus::kInfeasibleOrUnbounded;
+    return;
   }
   blocking_cst = most_constraining_cst;
   blocking_cst_cursor_index = most_constraining_cst_cursor_index;
@@ -1170,7 +1168,6 @@ MipPresolveStatus BoundPropagatorImpl::TryDualTighten(const int v) {
     }
   }
   UpdateVarBound<side>(v, most_constrained_bound);
-  return MipPresolveStatus::kReduced;
 }
 
 template <Side side, BoundKind kind>
@@ -1312,7 +1309,7 @@ inline bool BoundPropagatorImpl::PropagatePrimalTerm(const int c, const int v,
 }
 
 template <Side side>
-MipPresolveStatus BoundPropagatorImpl::PropagateConstraintSide(const int c) {
+void BoundPropagatorImpl::PropagateConstraintSide(const int c) {
   const EnforcedLinearConstraintProto& ct = constraint(c);
   const int num_terms = ct.vars_size();
 
@@ -1332,32 +1329,36 @@ MipPresolveStatus BoundPropagatorImpl::PropagateConstraintSide(const int c) {
       const bool feasible = coeff > 0.0
                                 ? PropagatePrimalTerm<kOp<side>>(c, v, coeff)
                                 : PropagatePrimalTerm<side>(c, v, coeff);
-      if (!feasible) return MipPresolveStatus::kInfeasible;
+      if (!feasible) {
+        status_ = MipPresolveStatus::kInfeasible;
+        return;
+      }
     }
     if (only_zero_terms) {
       TightSum offset;
-      if (c == obj_cst_idx_) {
-        offset.Add(mp_model_.exact_objective_offset());
-      }
+      if (c == obj_cst_idx_) offset = mp_model_.exact_objective_offset();
       const double bound = ConstraintBound<kOp<side>>(ct);
       if (parameters_.constraint_tolerance == 0.0) {
         if (side == Side::kUpper ? offset < bound : offset > bound) {
-          return MipPresolveStatus::kInfeasible;
+          status_ = MipPresolveStatus::kInfeasible;
+          return;
         }
       } else if (side == Side::kUpper) {
         offset.Add(parameters_.constraint_tolerance);
         if (offset < bound) {
-          return MipPresolveStatus::kInfeasible;
+          status_ = MipPresolveStatus::kInfeasible;
+          return;
         }
       } else {
         offset.Add(-parameters_.constraint_tolerance);
         if (offset > bound) {
-          return MipPresolveStatus::kInfeasible;
+          status_ = MipPresolveStatus::kInfeasible;
+          return;
         }
       }
     }
   }
-  if (!parameters_.enable_dual_reasoning) return MipPresolveStatus::kReduced;
+  if (!parameters_.enable_dual_reasoning) return;
 
   // Skip dual reasoning if this constraint's activity on `side` has not changed
   // since RunInitialDualPass() (or the previous dual check), if the constraint
@@ -1377,32 +1378,27 @@ MipPresolveStatus BoundPropagatorImpl::PropagateConstraintSide(const int c) {
 
       if (coeff > 0.0) {
         if (var_blocking_cst<kOp<side>>(v) == c) {
-          if (const MipPresolveStatus status = TryDualTighten<kOp<side>>(v);
-              status != MipPresolveStatus::kReduced) {
-            return status;
-          }
+          TryDualTighten<kOp<side>>(v);
+          if (StatusIsClosed(status_)) return;
         }
       } else {
         if (var_blocking_cst<side>(v) == c) {
-          if (const MipPresolveStatus status = TryDualTighten<side>(v);
-              status != MipPresolveStatus::kReduced) {
-            return status;
-          }
+          TryDualTighten<side>(v);
+          if (StatusIsClosed(status_)) return;
         }
       }
-      if (time_limit_check.LimitReached()) return MipPresolveStatus::kReduced;
+      if (time_limit_check.LimitReached()) return;
     }
   }
-  return MipPresolveStatus::kReduced;
 }
 
 void BoundPropagatorImpl::Propagate(const double obj_lb, const double obj_ub,
                                     TimeLimit* const absl_nonnull time_limit) {
   for (const int v : tightened_vars_) var_is_tightened_[v] = false;
   tightened_vars_.clear();
-  if (status_ != MipPresolveStatus::kReduced || time_limit->LimitReached()) {
-    return;
-  }
+  if (StatusIsClosed(status_)) return;
+  status_ = MipPresolveStatus::kUnchanged;
+  if (time_limit->LimitReached()) return;
   CHECK_LE(obj_lb, obj_ub);
   CHECK_NE(obj_lb, kInf);
   CHECK_NE(obj_ub, -kInf);
@@ -1422,12 +1418,8 @@ void BoundPropagatorImpl::Propagate(const double obj_lb, const double obj_ub,
   // to completion across incremental `Propagate()` calls; subsequent dual
   // updates are triggered incrementally via `cst_activity_changed`.
   if (parameters_.enable_dual_reasoning && !initial_dual_pass_done_) {
-    const MipPresolveStatus dual_status = RunInitialDualPass();
-    if (dual_status != MipPresolveStatus::kReduced) {
-      status_ = dual_status;
-      return;
-    }
-    if (time_limit_->LimitReached()) return;
+    RunInitialDualPass();
+    if (StatusIsClosed(status_) || time_limit_->LimitReached()) return;
     initial_dual_pass_done_ = true;
   }
 
@@ -1442,14 +1434,12 @@ void BoundPropagatorImpl::Propagate(const double obj_lb, const double obj_ub,
     if (time_limit_->LimitReached()) return;
 
     const auto [c, side] = queued_constraints_.front();
-    const MipPresolveStatus status =
-        side == Side::kLower ? PropagateConstraintSide<Side::kLower>(c)
-                             : PropagateConstraintSide<Side::kUpper>(c);
-    if (status != MipPresolveStatus::kReduced) {
-      status_ = status;
-      return;
+    if (side == Side::kLower) {
+      PropagateConstraintSide<Side::kLower>(c);
+    } else {
+      PropagateConstraintSide<Side::kUpper>(c);
     }
-    if (time_limit_->LimitReached()) return;
+    if (StatusIsClosed(status_) || time_limit_->LimitReached()) return;
 
     // Pop the constraint from the queue.
     queued_constraints_.pop_front();
@@ -1465,7 +1455,7 @@ void BoundPropagatorImpl::Propagate(const double obj_lb, const double obj_ub,
   }
 }
 
-BoundPropagator::BoundPropagator(const MPModelProtoWrapper& mp_model,
+BoundPropagator::BoundPropagator(const MipModelProtoWrapper& mp_model,
                                  const BoundPropagatorParameters& parameters,
                                  const absl::Span<double> var_lbs,
                                  const absl::Span<double> var_ubs)
@@ -1494,12 +1484,12 @@ double BoundPropagator::applied_obj_ub() const {
 }
 
 MipPresolveStatus PropagateExactBounds(
-    const MPModelProtoWrapper& mp_model,
+    const MipModelProtoWrapper& mp_model,
     const BoundPropagatorParameters& parameters,
     const absl::Span<double> var_lbs, const absl::Span<double> var_ubs,
     const double obj_lb, const double obj_ub,
     TimeLimit* const absl_nonnull time_limit) {
-  if (time_limit->LimitReached()) return MipPresolveStatus::kReduced;
+  if (time_limit->LimitReached()) return MipPresolveStatus::kUnchanged;
   BoundPropagatorImpl propagator(mp_model, parameters, var_lbs, var_ubs);
   propagator.Propagate(obj_lb, obj_ub, time_limit);
   return propagator.status();

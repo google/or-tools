@@ -31,7 +31,7 @@
 #include "ortools/linear_solver/proto_solver/mip_presolve_status.h"
 #include "ortools/lp_data/lp_types.h"
 #include "ortools/sat/mip_model.pb.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/util/full_precision_inequalities.h"
 #include "ortools/util/logging.h"
 
@@ -247,7 +247,7 @@ bool IsColBoundUnclamped(const double a, const double col_bound,
 
 // Fixes variable `col`'s bounds to `[value, value]` and clears its
 // `objective_coefficient` to `0.0`.
-void FixAndZeroCostVar(sat::MPModelProtoWrapper* model, const int col,
+void FixAndZeroCostVar(sat::MipModelProtoWrapper* model, const int col,
                        const double value) {
   sat::MipVariableProto* vm = model->mutable_variables(col);
   vm->set_lower_bound(value);
@@ -257,7 +257,7 @@ void FixAndZeroCostVar(sat::MPModelProtoWrapper* model, const int col,
 
 // Updates constraint `row`'s bounds to `(new_lb, new_ub)`, clearing infinite
 // bounds to proto defaults.
-void UpdateRowBounds(sat::MPModelProtoWrapper* model, const int row,
+void UpdateRowBounds(sat::MipModelProtoWrapper* model, const int row,
                      const double new_lb, const double new_ub) {
   sat::EnforcedLinearConstraintProto* cm = model->mutable_constraints(row);
   if (std::isfinite(new_lb)) {
@@ -273,7 +273,7 @@ void UpdateRowBounds(sat::MPModelProtoWrapper* model, const int row,
 }
 
 // Updates constraint `row`'s tolerance budget, clearing it to default on `0.0`.
-void SetRowTolerance(sat::MPModelProtoWrapper* model, const int row,
+void SetRowTolerance(sat::MipModelProtoWrapper* model, const int row,
                      const double new_tolerance) {
   DCHECK(std::isfinite(new_tolerance));
   DCHECK_GE(new_tolerance, 0.0);
@@ -289,7 +289,7 @@ void SetRowTolerance(sat::MPModelProtoWrapper* model, const int row,
 // within `ct.tolerance()`, deducting the exact shift in `TightSum` arithmetic.
 // Returns false without modifying `row` if the required expansion exceeds
 // `ct.tolerance()` or cannot be represented in finite doubles.
-bool ExpandRowBoundsWithinTolerance(sat::MPModelProtoWrapper* model,
+bool ExpandRowBoundsWithinTolerance(sat::MipModelProtoWrapper* model,
                                     const int row, const double needed_lo,
                                     const double needed_hi) {
   const sat::EnforcedLinearConstraintProto& ct = model->constraints(row);
@@ -349,7 +349,7 @@ TightSum ExactSingletonViolation(const double coeff, const double x,
 // row_ub` on `x in [eff_lb, eff_ub]` (integer-rounded if `is_integer`) by
 // consuming the minimum amount of `ct.tolerance()` needed to restore local
 // feasibility. Returns true if the row was repaired in `model`.
-bool TryRepairSingletonRow(sat::MPModelProtoWrapper* model, const int row,
+bool TryRepairSingletonRow(sat::MipModelProtoWrapper* model, const int row,
                            const double coeff, const double eff_lb,
                            const double eff_ub, const bool is_integer) {
   DCHECK_NE(coeff, 0.0);
@@ -448,7 +448,7 @@ bool IsSingletonRowInfeasible(const double coeff, const double var_lb,
 // Writes bounds `(lb, ub)` to variable `col`, counting each bound that changes
 // in `stats->num_tightened_bounds`. Returns true if either bound changed.
 bool WriteRoundedVarBounds(const int col, const double lb, const double ub,
-                           sat::MPModelProtoWrapper* model,
+                           sat::MipModelProtoWrapper* model,
                            SingletonPresolveStats* stats) {
   const sat::MipVariableProto& var_proto = model->variables(col);
   const bool lb_changed = lb != var_proto.lower_bound();
@@ -535,7 +535,7 @@ struct IndexQueue {
 // coefficient magnitude of the row.
 class SingletonPresolver {
  public:
-  SingletonPresolver(sat::MPModelProtoWrapper* model,
+  SingletonPresolver(sat::MipModelProtoWrapper* model,
                      SingletonColumnsPostsolve* postsolve,
                      double max_objective_error,
                      bool locally_consume_tolerance_to_avoid_infeasibility,
@@ -560,8 +560,9 @@ class SingletonPresolver {
         row_integrality_(num_rows_),
         saved_row_id_(num_rows_, -1) {}
 
-  // Runs the pass to a fixed point and compacts `model`. On a non-`kReduced`
-  // status, `model` is left in an unspecified state.
+  // Runs the pass to a fixed point and compacts `model`. On a closed status
+  // (`kInfeasible` or `kInfeasibleOrUnbounded`), `model` is left in an
+  // unspecified state.
   MipPresolveStatus Run();
 
   const SingletonPresolveStats& stats() const { return stats_; }
@@ -682,7 +683,7 @@ class SingletonPresolver {
     }
   }
 
-  sat::MPModelProtoWrapper* const model_;
+  sat::MipModelProtoWrapper* const model_;
   SingletonColumnsPostsolve* const postsolve_;
   const double max_objective_error_;
   const bool locally_consume_tolerance_to_avoid_infeasibility_;
@@ -1333,13 +1334,14 @@ bool SingletonPresolver::TrySubstituteCol(const int col) {
   // exact projection: Postsolve() restores `col` within `[col_lb, col_ub]`
   // with the row tight within its tolerance, and the transferred cost is exact
   // up to the same charged error.
+  const bool improving_bound_unclamped =
+      cost != 0.0 &&
+      IsColBoundUnclamped(a, improving_up ? col_ub : col_lb, target_upper,
+                          target_rhs, target_upper ? rest_min : rest_max);
   double term_col_lb = col_lb;
   double term_col_ub = col_ub;
   if (cost != 0.0 && row_lb != row_ub) {
-    if (!IsColBoundUnclamped(a, improving_up ? col_ub : col_lb, target_upper,
-                             target_rhs, target_upper ? rest_min : rest_max)) {
-      return false;
-    }
+    if (!improving_bound_unclamped) return false;
     (improving_up ? term_col_ub : term_col_lb) =
         improving_up ? kInfinity : -kInfinity;
   }
@@ -1428,21 +1430,27 @@ bool SingletonPresolver::TrySubstituteCol(const int col) {
   // When the exact root `r = (target_rhs - rest) / a` always lies in
   // `[col_lb, col_ub]` for every assignment within variable bounds, `col` is
   // implied free (so the relaxed row is redundant and will be removed by
-  // MaybeRemoveTrivialRow()), and Postsolve() never clamps `col` away from `r`
-  // (so the residual is at most `2 * margin`, or `0` for integer columns,
-  // instead of `tolerance + margin`).
+  // MaybeRemoveTrivialRow()).
+  const bool non_improving_bound_unclamped =
+      cost != 0.0 &&
+      IsColBoundUnclamped(a, improving_up ? col_lb : col_ub, !target_upper,
+                          target_rhs, !target_upper ? rest_min : rest_max);
   const bool root_in_col_domain =
-      IsColBoundUnclamped(a, col_lb, /*need_ge=*/a < 0.0, target_rhs,
-                          a > 0.0 ? rest_max : rest_min) &&
-      IsColBoundUnclamped(a, col_ub, /*need_ge=*/a > 0.0, target_rhs,
-                          a > 0.0 ? rest_min : rest_max);
+      improving_bound_unclamped && non_improving_bound_unclamped;
+  // Allow substituting a costed singleton out of a strictly ranged row when
+  // doing so eliminates one of its two finite bounds (turning it into a
+  // one-sided inequality).
+  const bool ranged_row_became_one_sided =
+      std::isfinite(row_lb) && std::isfinite(row_ub) && row_lb < row_ub &&
+      (new_lb == -kInfinity || new_ub == kInfinity);
   // Skip substituting a costed singleton column when its row is kept with >= 2
-  // remaining terms: unlike free or implied-free columns (which delete the row)
-  // or 2-term rows (which fold into a variable bound), this does not delete the
-  // constraint while splashing the column's cost onto all remaining variables
-  // and bloating CP-SAT's objective.
+  // remaining terms (unless a ranged row becomes one-sided): unlike free or
+  // implied-free columns (which delete the row) or 2-term rows (which fold into
+  // a variable bound), this does not simplify the constraint while splashing
+  // the column's cost onto all remaining variables and bloating CP-SAT's
+  // objective.
   if (cost != 0.0 && !row_deleted && !root_in_col_domain &&
-      row_live_[row] >= 3) {
+      !ranged_row_became_one_sided && row_live_[row] >= 3) {
     return false;
   }
   const int num_terms = constraint.vars().size();
@@ -1458,10 +1466,18 @@ bool SingletonPresolver::TrySubstituteCol(const int col) {
     // solution, so the relaxed row holds with zero violation and the exact root
     // `r = (target_rhs - rest) / a` always lies in `[col_lb, col_ub]` (with
     // `margin == 0.0`), giving zero postsolve residual error.
+    //
+    // Otherwise, when `improving_bound_unclamped` holds, Postsolve() can only
+    // clamp `col` at its non-improving bound, which strictly moves `col` in the
+    // improving direction (`orig_obj(postsolve(y)) <= presolved_obj(y)` up to
+    // the `2 * margin` double-rounding error). So no `tolerance` clamping
+    // charge is needed; we only charge `tolerance` when clamping on the
+    // improving bound is possible (which can only happen on equality rows).
     if (tolerance > 0.0 && !(is_int && tolerance < abs_a)) {
       const double abs_mult_ub = ExactQuotientUb(std::abs(cost), abs_a);
       if (!std::isfinite(abs_mult_ub)) return false;
-      const double residual_part = root_in_col_domain ? margin : tolerance;
+      const double residual_part =
+          improving_bound_unclamped ? margin : tolerance;
       if (residual_part > 0.0 || margin > 0.0) {
         TightSum obj_err;
         obj_err.Add(new_obj_err)
@@ -1664,7 +1680,12 @@ MipPresolveStatus SingletonPresolver::Run() {
   DCHECK_LE(row_queue_.items.size(), num_rows_);
   DCHECK_LE(col_queue_.items.size(), int64_t{num_vars_} + num_rows_);
   Finalize();
-  return MipPresolveStatus::kReduced;
+  return (stats_.num_tightened_bounds > 0 || stats_.num_removed_rows > 0 ||
+          stats_.num_eliminated_cols > 0 ||
+          stats_.num_tightened_equalities > 0 ||
+          stats_.num_feasibility_repairs > 0)
+             ? MipPresolveStatus::kReduced
+             : MipPresolveStatus::kUnchanged;
 }
 
 }  // namespace
@@ -1792,7 +1813,7 @@ void SingletonColumnsPostsolve::Postsolve(absl::Span<double> solution) const {
 }
 
 MipPresolveStatus PresolveSingletons(
-    sat::MPModelProtoWrapper* model, SolverLogger* logger,
+    sat::MipModelProtoWrapper* model, SolverLogger* logger,
     SingletonColumnsPostsolve* absl_nonnull postsolve,
     const double max_objective_error,
     const bool locally_consume_tolerance_to_avoid_infeasibility,
@@ -1805,13 +1826,10 @@ MipPresolveStatus PresolveSingletons(
                                locally_consume_tolerance_to_avoid_infeasibility,
                                allow_rational_postsolve);
   const MipPresolveStatus status = presolver.Run();
-  if (status != MipPresolveStatus::kReduced) return status;
+  if (StatusIsClosed(status)) return status;
 
   const SingletonPresolveStats& stats = presolver.stats();
-  if (logger != nullptr &&
-      (stats.num_tightened_bounds > 0 || stats.num_removed_rows > 0 ||
-       stats.num_eliminated_cols > 0 || stats.num_tightened_equalities > 0 ||
-       stats.num_feasibility_repairs > 0)) {
+  if (logger != nullptr && status == MipPresolveStatus::kReduced) {
     SOLVER_LOG(
         logger, "[SingletonPresolve] Tightened ",
         FormatCounter(stats.num_tightened_bounds), " bounds, eliminated ",
@@ -1826,7 +1844,7 @@ MipPresolveStatus PresolveSingletons(
             : "",
         ".");
   }
-  return MipPresolveStatus::kReduced;
+  return status;
 }
 
 }  // namespace operations_research

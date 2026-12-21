@@ -16,9 +16,11 @@
 
 namespace operations_research {
 
-// Result of an in-place MIP presolve pass on `sat::MPModelProtoWrapper`.
+// Result of an in-place MIP presolve pass on `sat::MipModelProtoWrapper`.
 enum class MipPresolveStatus {
-  // Model was reduced in-place (possibly with no changes).
+  // Model was left unchanged (no presolve reductions were performed).
+  kUnchanged,
+  // Model was reduced in-place.
   kReduced,
   // The inner feasible region of `model` was proven empty; `model` is left in
   // an unspecified state.
@@ -27,6 +29,31 @@ enum class MipPresolveStatus {
   // `model` is left in an unspecified state.
   kInfeasibleOrUnbounded,
 };
+
+// Returns whether `status` indicates the model was proven infeasible or
+// unbounded.
+constexpr bool StatusIsClosed(const MipPresolveStatus status) {
+  return status == MipPresolveStatus::kInfeasible ||
+         status == MipPresolveStatus::kInfeasibleOrUnbounded;
+}
+
+// Returns the "most restrictive" status of two MipPresolveStatus values. In
+// other terms, the resulting status of two presolves.
+constexpr MipPresolveStatus ChainStatus(const MipPresolveStatus a,
+                                        const MipPresolveStatus b) {
+  if (a == MipPresolveStatus::kInfeasible ||
+      b == MipPresolveStatus::kInfeasible) {
+    return MipPresolveStatus::kInfeasible;
+  }
+  if (a == MipPresolveStatus::kInfeasibleOrUnbounded ||
+      b == MipPresolveStatus::kInfeasibleOrUnbounded) {
+    return MipPresolveStatus::kInfeasibleOrUnbounded;
+  }
+  if (a == MipPresolveStatus::kReduced || b == MipPresolveStatus::kReduced) {
+    return MipPresolveStatus::kReduced;
+  }
+  return MipPresolveStatus::kUnchanged;
+}
 
 }  // namespace operations_research
 

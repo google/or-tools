@@ -31,6 +31,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/log/check.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/str_format.h"
 #include "absl/types/span.h"
 #include "ortools/base/strong_vector.h"
 #include "ortools/sat/sat_literal.h"
@@ -285,6 +286,34 @@ inline std::ostream& operator<<(std::ostream& os,
   os << "]";
   return os;
 }
+
+// This is used to hold a solver decision: either a pure Boolean literal or an
+// IntegerLiteral. At most one of the two options should be set.
+struct BooleanOrIntegerLiteral {
+  BooleanOrIntegerLiteral() = default;
+  explicit BooleanOrIntegerLiteral(LiteralIndex index)
+      : boolean_literal_index(index) {}
+  explicit BooleanOrIntegerLiteral(IntegerLiteral i_lit)
+      : integer_literal(i_lit) {}
+
+  bool HasValue() const {
+    return boolean_literal_index != kNoLiteralIndex ||
+           integer_literal.var != kNoIntegerVariable;
+  }
+
+  LiteralIndex boolean_literal_index = kNoLiteralIndex;
+  IntegerLiteral integer_literal = IntegerLiteral();
+
+  template <typename Sink>
+  friend void AbslStringify(Sink& sink, const BooleanOrIntegerLiteral& lit) {
+    if (lit.boolean_literal_index != kNoLiteralIndex) {
+      absl::Format(&sink, "%v",
+                   Literal(lit.boolean_literal_index).DebugString());
+    } else {
+      absl::Format(&sink, "%v", lit.integer_literal.DebugString());
+    }
+  }
+};
 
 // Represents [coeff * variable + constant] or just a [constant].
 //

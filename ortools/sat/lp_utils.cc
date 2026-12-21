@@ -41,7 +41,7 @@
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/mip_model.pb.h"
-#include "ortools/sat/mp_model_wrapper.h"
+#include "ortools/sat/mip_model_wrapper.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/util/fp_utils.h"
 #include "ortools/util/full_precision_inequalities.h"
@@ -234,11 +234,14 @@ double ComputeBoundedRowTotalUnscalingError(
     double scaling_factor, int64_t gcd, int64_t final_lb, int64_t final_ub,
     double orig_lb_upper, double orig_ub_lower,
     const ExactActivityBounds& activity_bounds,
-    TightScalingErrorHelper* tight_error_helper, double* max_unrounding_error) {
+    TightScalingErrorHelper* tight_error_helper, double* max_unrounding_error,
+    double extra_lb_error, double extra_ub_error) {
   DCHECK_GT(scaling_factor, 0.0);
   DCHECK(std::isfinite(scaling_factor));
   DCHECK_GT(gcd, 0);
   DCHECK_LE(final_lb, final_ub);
+  DCHECK_GE(extra_lb_error, 0.0);
+  DCHECK_GE(extra_ub_error, 0.0);
 
   double row_lb_total = activity_bounds.MaxLowerViolation(orig_lb_upper);
   if (final_lb > kint64min) {
@@ -261,6 +264,7 @@ double ComputeBoundedRowTotalUnscalingError(
       row_lb_total = std::min(row_lb_total, knapsack_lb_viol);
     }
   }
+  row_lb_total = ExactSumUb(row_lb_total, extra_lb_error);
 
   double row_ub_total = activity_bounds.MaxUpperViolation(orig_ub_lower);
   if (final_ub < kint64max) {
@@ -282,6 +286,7 @@ double ComputeBoundedRowTotalUnscalingError(
       row_ub_total = std::min(row_ub_total, knapsack_ub_viol);
     }
   }
+  row_ub_total = ExactSumUb(row_ub_total, extra_ub_error);
 
   return std::max(row_lb_total, row_ub_total);
 }
@@ -304,7 +309,7 @@ ScopedVarToLocalCol::~ScopedVarToLocalCol() {
 }
 
 std::vector<MipVariableState> InitialVariableStates(
-    const MPModelProtoWrapper& mp_model) {
+    const MipModelProtoWrapper& mp_model) {
   const int num_variables = mp_model.num_variables();
   std::vector<MipVariableState> states(num_variables);
   for (int var = 0; var < num_variables; ++var) {
@@ -400,6 +405,12 @@ struct ComponentVariableScaling {
   // Bounds on `(discretized_x - x)` before additional precision scaling.
   double err_lb = 0.0;
   double err_ub = 0.0;
+  // Additional worst-case postsolve clamping perturbation (in scaled units)
+  // when a non-dyadic continuous bound is rounded outward and clamped back to
+  // `[orig_lb, orig_ub]`: `clamp_up_err` bounds `orig_lb - d_min`, and
+  // `clamp_down_err` bounds `d_max - orig_ub`.
+  double clamp_up_err = 0.0;
+  double clamp_down_err = 0.0;
   // Largest power of two keeping the variable domain within the valid CP-SAT
   // domain.
   double max_var_scaling = 1.0;
@@ -422,10 +433,12 @@ struct ComponentVariableScaling {
   double target_scaling = 1.0;
 
   std::pair<double, double> TermDiscErrors(double coeff) const {
+    const double down_err = std::max(0.0, -err_lb) + clamp_down_err;
+    const double up_err = std::max(0.0, err_ub) + clamp_up_err;
     if (coeff > 0.0) {
-      return {std::max(0.0, -coeff * err_lb), std::max(0.0, coeff * err_ub)};
+      return {coeff * down_err, coeff * up_err};
     }
-    return {std::max(0.0, -coeff * err_ub), std::max(0.0, coeff * err_lb)};
+    return {(-coeff) * up_err, (-coeff) * down_err};
   }
 };
 
@@ -553,7 +566,7 @@ struct ComponentPrecisionAnalysis {
 // is stripped on each constraint so its denominator does not penalize other
 // variables sharing that constraint.
 ComponentPrecisionAnalysis AnalyzeComponentForPrecisionScaling(
-    const SatParameters& params, const MPModelProtoWrapper& mp_model,
+    const SatParameters& params, const MipModelProtoWrapper& mp_model,
     const ResidualContinuousComponent& compo,
     absl::Span<const MipVariableState> states, double max_target_bound,
     bool keep_constraints) {
@@ -624,8 +637,9 @@ ComponentPrecisionAnalysis AnalyzeComponentForPrecisionScaling(
     // TODO(user): Maybe change max_scaling_needed to the exponent of
     // it. Indeed, a part of the reasoning assumes that we necessarily choose a
     // power of 2 at the end.
-    for (const auto [bound, err] : {std::make_pair(state.lb, -v.err_lb),
-                                    std::make_pair(state.ub, v.err_ub)}) {
+    for (const auto [bound, err, is_lb] :
+         {std::tuple<double, double, bool>{state.lb, -v.err_lb, true},
+          std::tuple<double, double, bool>{state.ub, v.err_ub, false}}) {
       if (err <= 0.0) continue;
       const double snap_tol = params.mip_proper_relaxation() ? 0.0 : bound_tol;
       if (std::abs(bound - std::round(bound)) <= snap_tol) continue;
@@ -645,10 +659,19 @@ ComponentPrecisionAnalysis AnalyzeComponentForPrecisionScaling(
         v.max_weighted_disc_err =
             std::max(v.max_weighted_disc_err, exact_scaling * wanted_precision);
       } else {
-        // Case (b).
+        // Case (b): the bound is not dyadic at `precision_scaling`, so it will
+        // be rounded outward and clamped at postsolve (contributing up to `err`
+        // scaled units of clamping perturbation to rows containing this var).
         v.max_scaling_needed =
             std::max(v.max_scaling_needed, precision_scaling);
         v.max_weighted_disc_err = std::max(v.max_weighted_disc_err, err);
+        if (params.mip_proper_relaxation()) {
+          if (is_lb) {
+            v.clamp_up_err = err;
+          } else {
+            v.clamp_down_err = err;
+          }
+        }
       }
     }
   }
@@ -1086,7 +1109,7 @@ std::pair<double, double> DiscretizedDomainBounds(
 // `compo.continuous_vars`, see
 // ScaleComponentContinuousVariablesForGivenPrecision().
 std::vector<double> ComputePrecisionScalings(
-    const SatParameters& params, const MPModelProtoWrapper& mp_model,
+    const SatParameters& params, const MipModelProtoWrapper& mp_model,
     const ResidualContinuousComponent& compo,
     absl::Span<const MipVariableState> states,
     PrecisionHeadroomMode headroom_mode) {
@@ -1217,7 +1240,7 @@ std::vector<double> ComputePrecisionScalings(
 }  // namespace
 
 void LogPrecisionScalingStats(const SatParameters& params,
-                              const MPModelProtoWrapper& mp_model,
+                              const MipModelProtoWrapper& mp_model,
                               absl::Span<const MipVariableState> states,
                               const PrecisionScalingStats& stats,
                               SolverLogger* logger) {
@@ -1244,7 +1267,7 @@ void LogPrecisionScalingStats(const SatParameters& params,
 
 void ScaleComponentContinuousVariablesForGivenPrecision(
     const SatParameters& params, const ResidualContinuousComponent& compo,
-    const MPModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
+    const MipModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
     PrecisionScalingStats* stats, PrecisionHeadroomMode headroom_mode) {
   const std::vector<double> chosen_scaling =
       ComputePrecisionScalings(params, mp_model, compo, states, headroom_mode);
@@ -1425,52 +1448,91 @@ bool MakeIntegerVariableBoundsInteger(const SatParameters& params,
 
 }  // namespace
 
-bool MakeBoundsOfIntegerVariablesInteger(const SatParameters& params,
-                                         MPModelProtoWrapper* mp_model,
+bool MakeBoundsOfIntegerVariablesInteger(double outer_tolerance,
+                                         MipModelProtoWrapper* mp_model,
                                          SolverLogger* logger) {
+  CHECK(std::isfinite(outer_tolerance) && outer_tolerance >= 0.0);
   const int num_variables = mp_model->num_variables();
-  int64_t num_changes = 0;
+  int64_t num_snapped_bounds = 0;
+  int64_t num_extended_domains = 0;
+  int64_t num_repaired_domains = 0;
+  double max_extension = 0.0;
   for (int i = 0; i < num_variables; ++i) {
     auto* mp_var = mp_model->mutable_variables(i);
     if (!mp_var->is_integer()) continue;
-    double lb = mp_var->lower_bound();
-    double ub = mp_var->upper_bound();
-    if (!MakeIntegerVariableBoundsInteger(params, /*scaling=*/1.0,
-                                          /*error_lb=*/0.0, /*error_ub=*/0.0,
-                                          &lb, &ub, &num_changes)) {
+    const double old_lb = mp_var->lower_bound();
+    const double old_ub = mp_var->upper_bound();
+    // `+ 0.0` canonicalizes -0.0 to +0.0.
+    const double new_lb = std::ceil(old_lb - outer_tolerance) + 0.0;
+    const double new_ub = std::floor(old_ub + outer_tolerance) + 0.0;
+    if (new_lb > new_ub) {
       SOLVER_LOG(logger, "Empty domain for integer variable #", i, ": [",
-                 mp_var->lower_bound(), ",", mp_var->upper_bound(), "]");
+                 old_lb, ",", old_ub, "]");
       return false;
     }
-    mp_var->set_lower_bound(lb);
-    mp_var->set_upper_bound(ub);
+    bool extended = false;
+    if (new_lb > old_lb) {
+      ++num_snapped_bounds;
+    } else if (new_lb < old_lb) {
+      extended = true;
+      max_extension = std::max(max_extension, old_lb - new_lb);
+    }
+    if (new_ub < old_ub) {
+      ++num_snapped_bounds;
+    } else if (new_ub > old_ub) {
+      extended = true;
+      max_extension = std::max(max_extension, new_ub - old_ub);
+    }
+    if (extended) {
+      ++num_extended_domains;
+      if (std::ceil(old_lb) > std::floor(old_ub)) {
+        ++num_repaired_domains;
+      }
+    }
+    mp_var->set_lower_bound(new_lb);
+    mp_var->set_upper_bound(new_ub);
   }
-  if (num_changes > 0) {
-    SOLVER_LOG(logger, "[IntegerBound] Snapped ", num_changes,
-               " bound of an integer variable to an exact integer.");
+  if (num_snapped_bounds > 0) {
+    SOLVER_LOG(logger, "[IntegerBound] Snapped ",
+               FormatCounter(num_snapped_bounds),
+               " integer variable bounds inward.");
+  }
+  if (num_extended_domains > 0) {
+    SOLVER_LOG(logger, "[IntegerBound] Extended ",
+               FormatCounter(num_extended_domains),
+               " integer variable domains (repaired: ",
+               FormatCounter(num_repaired_domains),
+               ", max_extension: ", max_extension, ").");
   }
   return true;
 }
 
 void DisplayVariableStatistics(absl::Span<const MipVariableState> states,
                                SolverLogger* logger) {
+  if (logger == nullptr || !logger->LoggingIsEnabled()) return;
   const double kInfinity = std::numeric_limits<double>::infinity();
   double min_lb = +kInfinity;
   double max_ub = -kInfinity;
-  int num_integers = 0;
+  int64_t num_integers = 0;
+  int64_t num_booleans = 0;
   for (const MipVariableState& state : states) {
-    if (state.is_integer) ++num_integers;
+    if (state.is_integer) {
+      ++num_integers;
+      if (state.lb == 0.0 && state.ub == 1.0) ++num_booleans;
+    }
     min_lb = std::min(min_lb, state.lb);
     max_ub = std::max(max_ub, state.ub);
   }
-  const int num_variables = states.size();
-  SOLVER_LOG(logger, "All variables in [", min_lb, ",", max_ub,
-             "], num_integers: ", num_integers, "/", num_variables,
-             (num_integers == num_variables ? " [IP] " : " [MIP] "));
+  const int64_t num_variables = states.size();
+  SOLVER_LOG(logger, "[VarStats] All variables in [", min_lb, ",", max_ub,
+             "], num_integers: ", FormatCounter(num_integers), "/",
+             FormatCounter(num_variables),
+             " (bools:", FormatCounter(num_booleans), ")",
+             (num_integers == num_variables ? " [IP]" : " [MIP]"));
 }
 
 void ChangeLargeBoundsToInfinity(double max_magnitude,
-                                 MPModelProtoWrapper* mp_model,
+                                 MipModelProtoWrapper* mp_model,
                                  SolverLogger* logger) {
   const int num_variables = mp_model->num_variables();
   int64_t num_variable_bounds_pushed_to_infinity = 0;
@@ -1532,8 +1594,8 @@ void SpendConstraintTolerance(const double amount,
   ct->set_tolerance(remaining);
 }
 
-void RemoveNearZeroTerms(const SatParameters& params,
-                         MPModelProtoWrapper* mp_model, SolverLogger* logger) {
+void SnapNearZeroBounds(const SatParameters& params,
+                        MipModelProtoWrapper* mp_model, SolverLogger* logger) {
   // Having really low bounds or rhs can be problematic. We set them to zero.
   int num_dropped = 0;
   double max_dropped = 0.0;
@@ -1566,102 +1628,187 @@ void RemoveNearZeroTerms(const SatParameters& params,
       ct->set_upper_bound(0.0);
     }
   }
-  if (num_dropped > 0) {
+  if (logger != nullptr && num_dropped > 0) {
     SOLVER_LOG(logger, "Set to zero ", num_dropped,
                " variable or constraint bounds with largest magnitude ",
                max_dropped);
   }
+}
 
-  // Compute for each variable its current maximum magnitude. Note that we will
-  // only scale variable with a coefficient >= 1, so it is safe to use this
-  // bound.
+bool RemoveNearZeroConstraintTerms(MipModelProtoWrapper* mp_model,
+                                   SolverLogger* logger) {
+  CHECK(mp_model != nullptr);
+  const int num_constraints = mp_model->num_constraints();
+  bool has_positive_tol = false;
+  for (int c = 0; c < num_constraints; ++c) {
+    if (mp_model->constraints(c).tolerance() > 0.0) {
+      has_positive_tol = true;
+      break;
+    }
+  }
+  if (!has_positive_tol) return false;
+
+  // Compute for each variable its current maximum magnitude. Leave the model
+  // unchanged if any variable has crossing bounds (`lb > ub`), letting
+  // downstream infeasibility and tolerance checks handle it.
+  const int num_variables = mp_model->num_variables();
   std::vector<double> max_bounds(num_variables);
   for (int i = 0; i < num_variables; ++i) {
-    double value = std::abs(mp_model->variables(i).lower_bound());
-    value = std::max(value, std::abs(mp_model->variables(i).upper_bound()));
-    max_bounds[i] = value;
+    const double lb = mp_model->variables(i).lower_bound();
+    const double ub = mp_model->variables(i).upper_bound();
+    if (lb > ub) return false;
+    max_bounds[i] = std::max(std::abs(lb), std::abs(ub));
   }
 
-  // Note that when a variable is fixed to zero, the code here remove all its
-  // coefficients. But we do not count them here.
+  // Note that when a variable is fixed to zero, the code here removes all its
+  // coefficients. We do not count them in `largest_removed`.
   double largest_removed = 0.0;
 
   // We want the maximum absolute error while setting coefficients to zero to
-  // not exceed our mip wanted precision. So for a binary variable we might set
-  // to zero coefficient around 1e-7. But for large domain, we need lower coeff
-  // than that, around 1e-12 with the default params.mip_max_bound(). This also
-  // depends on the size of the constraint.
+  // stay within each constraint's remaining tolerance budget. So for a binary
+  // variable we might set to zero coefficient around 1e-7. But for large
+  // domain, we need lower coeff than that, around 1e-12 with the default
+  // params.mip_max_bound(). This also depends on the size of the constraint.
   //
   // The constraint bounds are shifted outward by the exact range of the removed
   // terms, so that the removal is a relaxation that never cuts a feasible
   // point. Since this range has a width of up to twice the threshold for each
-  // term, we use half the precision to keep the error within our budget.
+  // term, we use half the constraint's tolerance to keep the error within its
+  // remaining budget, and subtract the exact bound-shift plus range cost from
+  // `ct->tolerance()`.
   int64_t num_removed = 0;
   for (int c = 0; c < num_constraints; ++c) {
     EnforcedLinearConstraintProto* ct = mp_model->mutable_constraints(c);
-    int new_size = 0;
+    const double ct_tol = ct->tolerance();
     const int size = ct->vars().size();
-    if (size == 0) continue;
-    const double threshold =
-        params.mip_wanted_precision() / (2.0 * static_cast<double>(size));
+    DCHECK_EQ(size, ct->coeffs().size());
+    if (size == 0 || ct_tol == 0.0) continue;
+    const double threshold = ct_tol / (2.0 * static_cast<double>(size));
+    bool any_removed = false;
+    bool has_nonzero_removed = false;
+    double row_largest_removed = 0.0;
     TightSum removed_min;
     TightSum removed_max;
     for (int i = 0; i < size; ++i) {
       const int var = ct->vars(i);
       const double coeff = ct->coeffs(i);
       if (std::abs(coeff) * max_bounds[var] < threshold) {
-        if (max_bounds[var] != 0) {
-          largest_removed = std::max(largest_removed, std::abs(coeff));
-          // Same clamping as for max_bounds.
+        any_removed = true;
+        if (coeff != 0.0 && max_bounds[var] != 0.0) {
+          has_nonzero_removed = true;
+          row_largest_removed = std::max(row_largest_removed, std::abs(coeff));
           const double lb = mp_model->variables(var).lower_bound();
           const double ub = mp_model->variables(var).upper_bound();
+          DCHECK_LE(lb, ub);
           removed_min.AddProd(coeff, coeff > 0.0 ? lb : ub);
           removed_max.AddProd(coeff, coeff > 0.0 ? ub : lb);
         }
-        continue;
       }
+    }
+    if (!any_removed) continue;
+
+    const double old_lb = ct->lower_bound();
+    const double old_ub = ct->upper_bound();
+    double new_lb = old_lb;
+    double new_ub = old_ub;
+    double new_tol = ct_tol;
+    if (has_nonzero_removed) {
+      if (std::isfinite(old_lb)) {
+        new_lb = TightSum()
+                     .Add(old_lb)
+                     .AddProd(removed_max, /*negate=*/true)
+                     .TightLowerBound();
+        if (!std::isfinite(new_lb)) continue;
+        // Outer soundness requires `new_lb - new_tol + R_min >= old_lb - tol`,
+        // i.e., `new_tol <= tol + new_lb - old_lb + R_min`.
+        const double lb_rem = TightSum()
+                                  .Add(ct_tol)
+                                  .Add(new_lb)
+                                  .Add(-old_lb)
+                                  .Add(removed_min)
+                                  .TightLowerBound();
+        if (lb_rem < 0.0) continue;
+        DCHECK_LE(lb_rem, ct_tol);
+        new_tol = std::min(new_tol, lb_rem);
+      }
+      if (std::isfinite(old_ub)) {
+        new_ub = TightSum()
+                     .Add(old_ub)
+                     .AddProd(removed_min, /*negate=*/true)
+                     .TightUpperBound();
+        if (!std::isfinite(new_ub)) continue;
+        // Outer soundness requires `new_ub + new_tol + R_max <= old_ub + tol`,
+        // i.e., `new_tol <= tol + old_ub - new_ub - R_max`.
+        const double ub_rem = TightSum()
+                                  .Add(ct_tol)
+                                  .Add(old_ub)
+                                  .Add(-new_ub)
+                                  .AddProd(removed_max, /*negate=*/true)
+                                  .TightLowerBound();
+        if (ub_rem < 0.0) continue;
+        DCHECK_LE(ub_rem, ct_tol);
+        new_tol = std::min(new_tol, ub_rem);
+      }
+    }
+
+    int new_size = 0;
+    for (int i = 0; i < size; ++i) {
+      const int var = ct->vars(i);
+      const double coeff = ct->coeffs(i);
+      if (std::abs(coeff) * max_bounds[var] < threshold) continue;
       ct->set_vars(new_size, var);
       ct->set_coeffs(new_size, coeff);
       ++new_size;
     }
-    if (new_size == size) continue;
+    DCHECK_LT(new_size, size);
     num_removed += size - new_size;
+    largest_removed = std::max(largest_removed, row_largest_removed);
     ResizeConstraintTerms(new_size, ct);
-    if (std::isfinite(ct->lower_bound())) {
-      ct->set_lower_bound(TightSum()
-                              .Add(ct->lower_bound())
-                              .AddProd(removed_max, /*negate=*/true)
-                              .TightLowerBound());
-    }
-    if (std::isfinite(ct->upper_bound())) {
-      ct->set_upper_bound(TightSum()
-                              .Add(ct->upper_bound())
-                              .AddProd(removed_min, /*negate=*/true)
-                              .TightUpperBound());
+    if (has_nonzero_removed) {
+      ct->set_lower_bound(new_lb);
+      ct->set_upper_bound(new_ub);
+      ct->set_tolerance(new_tol);
     }
   }
 
-  // We also do the same for the objective coefficient.
-  if (num_variables > 0) {
-    const double threshold =
-        params.mip_wanted_precision() / static_cast<double>(num_variables);
-    for (int var = 0; var < num_variables; ++var) {
-      const double coeff = mp_model->variables(var).objective_coefficient();
-      if (coeff == 0.0) continue;
-      if (std::abs(coeff) * max_bounds[var] < threshold) {
-        ++num_removed;
-        if (max_bounds[var] != 0) {
-          largest_removed = std::max(largest_removed, std::abs(coeff));
-        }
-        mp_model->mutable_variables(var)->clear_objective_coefficient();
-      }
-    }
-  }
-
-  if (num_removed > 0) {
+  if (logger != nullptr && num_removed > 0) {
     SOLVER_LOG(logger, "Removed ", num_removed,
-               " near zero terms with largest magnitude of ", largest_removed,
-               ".");
+               " near zero constraint terms with largest magnitude of ",
+               largest_removed, ".");
+  }
+  return num_removed > 0;
+}
+
+void RemoveNearZeroObjectiveTerms(const SatParameters& params,
+                                  MipModelProtoWrapper* mp_model,
+                                  SolverLogger* logger) {
+  CHECK(mp_model != nullptr);
+  const int num_variables = mp_model->num_variables();
+  if (num_variables == 0 || params.mip_wanted_precision() <= 0.0) return;
+
+  int64_t num_removed = 0;
+  double largest_removed = 0.0;
+  const double threshold =
+      params.mip_wanted_precision() / static_cast<double>(num_variables);
+  for (int var = 0; var < num_variables; ++var) {
+    const MipVariableProto& var_proto = mp_model->variables(var);
+    const double coeff = var_proto.objective_coefficient();
+    if (coeff == 0.0) continue;
+    const double max_bound = std::max(std::abs(var_proto.lower_bound()),
+                                      std::abs(var_proto.upper_bound()));
+    if (std::abs(coeff) * max_bound < threshold) {
+      ++num_removed;
+      if (max_bound != 0.0) {
+        largest_removed = std::max(largest_removed, std::abs(coeff));
+      }
+      mp_model->mutable_variables(var)->clear_objective_coefficient();
+    }
+  }
+
+  if (logger != nullptr && num_removed > 0) {
+    SOLVER_LOG(logger, "Removed ", num_removed,
+               " near zero objective terms with largest magnitude of ",
+               largest_removed, ".");
   }
 }
 
@@ -1982,7 +2129,7 @@ double MaxImpliedIntegerMultiplier(const SatParameters& params, double lb,
 }  // namespace
 
 std::vector<std::pair<int, ConstraintScalingOptions>> DetectImpliedIntegers(
-    const SatParameters& params, const MPModelProtoWrapper& mp_model,
+    const SatParameters& params, const MipModelProtoWrapper& mp_model,
     absl::Span<MipVariableState> states, SolverLogger* logger) {
   const int num_variables = mp_model.num_variables();
   CHECK_EQ(states.size(), num_variables);
@@ -2389,7 +2536,7 @@ struct OneVarRowErrors {
 // invariant under scaling `var` by `var_scaling` and integer shifting, these
 // bounds apply directly when converting the constraints after finalization.
 OneVarRowErrors ComputeOneVarRowErrors(
-    const MPModelProtoWrapper& mp_model,
+    const MipModelProtoWrapper& mp_model,
     absl::Span<const int> constraint_indices, absl::Span<const LinearRow> rows,
     absl::Span<const double> row_lb_upper,
     absl::Span<const double> row_ub_lower,
@@ -2614,7 +2761,7 @@ OneVarRowErrors ComputeOneVarRowErrors(
 
 OneVariableComponentStatus DetectAndConvertOneVariableComponent(
     const SatParameters& params, const ResidualContinuousComponent& component,
-    const MPModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
+    const MipModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
     ConstraintScaler* scaler, CpModelProto* cp_model,
     OneVariableComponentStats* stats, SolverLogger* logger) {
   CHECK_EQ(component.continuous_vars.size(), 1);
@@ -3302,33 +3449,46 @@ absl::Status ConstraintScaler::ScaleAndAddConstraint(
   // otherwise a side that is relaxed so much that it becomes trivial would not
   // be accounted for.
   const double kInfinity = std::numeric_limits<double>::infinity();
+  double row_budget_used = 0.0;
   if (std::isfinite(ct_lower_bound)) {
     const double relaxed_lb =
         ExactSumLb(ct_lower_bound, -options.lb_bound_tolerance);
     const double disc_error_lb = tmp_discretization_lb.TightLowerBound();
-    max_discretization_error =
-        std::max(max_discretization_error,
-                 std::min(-disc_error_lb, relaxed_lb - min_activity));
+    const double lb_disc_err =
+        std::min(-disc_error_lb, relaxed_lb - min_activity);
+    max_discretization_error = std::max(max_discretization_error, lb_disc_err);
     ct_lower_bound = use_proper_relaxation
                          ? tmp_discretization_lb.Add(ct_lower_bound)
                                .Add(-options.lb_bound_tolerance)
                                .TightLowerBound()
                          : relaxed_lb;
-    if (min_activity >= ct_lower_bound) ct_lower_bound = -kInfinity;
+    if (min_activity >= ct_lower_bound) {
+      ct_lower_bound = -kInfinity;
+    } else {
+      row_budget_used =
+          std::max(row_budget_used,
+                   std::max(0.0, lb_disc_err) + options.lb_bound_tolerance);
+    }
   }
   if (std::isfinite(ct_upper_bound)) {
     const double relaxed_ub =
         ExactSumUb(ct_upper_bound, options.ub_bound_tolerance);
     const double disc_error_ub = tmp_discretization_ub.TightUpperBound();
-    max_discretization_error =
-        std::max(max_discretization_error,
-                 std::min(disc_error_ub, max_activity - relaxed_ub));
+    const double ub_disc_err =
+        std::min(disc_error_ub, max_activity - relaxed_ub);
+    max_discretization_error = std::max(max_discretization_error, ub_disc_err);
     ct_upper_bound = use_proper_relaxation
                          ? tmp_discretization_ub.Add(ct_upper_bound)
                                .Add(options.ub_bound_tolerance)
                                .TightUpperBound()
                          : relaxed_ub;
-    if (max_activity <= ct_upper_bound) ct_upper_bound = kInfinity;
+    if (max_activity <= ct_upper_bound) {
+      ct_upper_bound = kInfinity;
+    } else {
+      row_budget_used =
+          std::max(row_budget_used,
+                   std::max(0.0, ub_disc_err) + options.ub_bound_tolerance);
+    }
   }
   auto* mutable_linear = constraint->mutable_linear();
   if (ct_lower_bound == -kInfinity && ct_upper_bound == kInfinity) {
@@ -3344,14 +3504,27 @@ absl::Status ConstraintScaler::ScaleAndAddConstraint(
 
   // Finds the best scaling within given parameters.
   //
+  // Under `use_proper_relaxation`, the total unscaling error of an active side
+  // combines its discretization/bound relaxation, forward rounding relaxation,
+  // and backward unrounding error (`~ row_budget_used + 2 * coeff_err`). Target
+  // half of the remaining precision budget for coefficient rounding so the
+  // combined error stays within `wanted_precision` whenever integer headroom
+  // allows.
+  //
   // TODO(user): add an option to use the tighter error bounds of the
   // TightScalingErrorHelper to scale the coefficients less while staying under
   // the requested precision.
+  double scaling_wanted_precision = wanted_precision;
+  if (use_proper_relaxation && wanted_precision > 0.0 &&
+      row_budget_used < wanted_precision) {
+    scaling_wanted_precision = std::max(
+        0.01 * wanted_precision, 0.5 * (wanted_precision - row_budget_used));
+  }
   double relative_coeff_error;
   double scaled_sum_error;
   const double scaling_factor = FindBestScalingAndComputeErrors(
-      bounded_expr, scaling_target, wanted_precision, &relative_coeff_error,
-      &scaled_sum_error);
+      bounded_expr, scaling_target, scaling_wanted_precision,
+      &relative_coeff_error, &scaled_sum_error);
   if (scaling_factor == 0.0) {
     return absl::InvalidArgumentError(
         absl::StrCat("[Scaling] Scaling factor of zero while scaling constraint"
@@ -3518,7 +3691,7 @@ int ClampBounds(double max_bound, double* lb, double* ub) {
 }  // namespace
 
 bool ClampVariableBounds(const SatParameters& params,
-                         MPModelProtoWrapper* mp_model, SolverLogger* logger,
+                         MipModelProtoWrapper* mp_model, SolverLogger* logger,
                          int* num_clamped) {
   // To make sure we cannot have integer overflow, we use this bound for any
   // unbounded variable.
@@ -3582,7 +3755,7 @@ bool ClampVariableBounds(const SatParameters& params,
 }
 
 void ExtractEnforcementLiterals(const SatParameters& params,
-                                MPModelProtoWrapper* mp_model,
+                                MipModelProtoWrapper* mp_model,
                                 SolverLogger* logger) {
   const double precision = params.mip_tight_precision();
 
@@ -3924,7 +4097,7 @@ bool ConvertVariableToCpVariable(const SatParameters& params, int var_index,
 
 VariableConversionStatus FinalizeAndConvertVariables(
     const SatParameters& params, absl::Span<const int> vars,
-    const MPModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
+    const MipModelProtoWrapper& mp_model, absl::Span<MipVariableState> states,
     CpModelProto* cp_model, int64_t* num_int_bound_changes,
     ShiftStats* shift_stats, int* num_small_domains, SolverLogger* logger) {
   const double max_var_bound = MaxCpSatVariableBound();
@@ -3973,7 +4146,7 @@ VariableConversionStatus FinalizeAndConvertVariables(
 }
 
 double ComputeMaxVariableUnscalingError(
-    const MPModelProtoWrapper& mp_model,
+    const MipModelProtoWrapper& mp_model,
     absl::Span<const MipVariableState> states, const CpModelProto& cp_model) {
   const int num_variables = mp_model.num_variables();
   DCHECK_EQ(states.size(), num_variables);
@@ -4086,7 +4259,7 @@ void DisplayConstraintScalingStats(const SatParameters& params,
 }
 
 bool PopulateCpModelFloatingPointObjective(
-    const MPModelProtoWrapper& mp_model,
+    const MipModelProtoWrapper& mp_model,
     absl::Span<const MipVariableState> states, CpModelProto* cp_model) {
   // Since cp_model supports a floating point objective, we use that. This will
   // allow us to scale the objective a bit later so we can potentially do more
@@ -4167,7 +4340,7 @@ bool PopulateCpModelFloatingPointObjective(
 }
 
 bool ConvertMPModelProtoToCpModelProto(
-    const SatParameters& params, const MPModelProtoWrapper& mp_model,
+    const SatParameters& params, const MipModelProtoWrapper& mp_model,
     int num_clamped, absl::Span<const double> integer_error_lb,
     absl::Span<const double> integer_error_ub, CpModelProto* cp_model,
     SolverLogger* logger) {
@@ -4678,7 +4851,7 @@ double ComputeTrueObjectiveLowerBound(
 }
 
 std::vector<ResidualContinuousComponent> PartitionResidualComponents(
-    const MPModelProtoWrapper& mp_model,
+    const MipModelProtoWrapper& mp_model,
     absl::Span<const int> residual_var_indices,
     absl::Span<const int> to_dense_index,
     std::vector<int>* pure_integer_constraints) {
@@ -4724,7 +4897,7 @@ std::vector<ResidualContinuousComponent> PartitionResidualComponents(
 }
 
 ResidualContinuousComponents SplitIntoResidualContinuousComponents(
-    const MPModelProtoWrapper& mp_model,
+    const MipModelProtoWrapper& mp_model,
     absl::Span<const MipVariableState> states) {
   ResidualContinuousComponents result;
   const int num_vars = mp_model.num_variables();

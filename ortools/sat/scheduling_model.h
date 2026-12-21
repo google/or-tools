@@ -483,6 +483,10 @@ struct SchedulingProblem {
     std::vector<int> alternative_intervals;
     std::vector<int> unconditional_intervals;
     AffineExpr start_time_expr;
+    // Optional affine expression `coeff * var + offset` encoding a task's
+    // variable duration across alternatives when the main interval was removed
+    // in presolve (i.e. `lit_j => coeff * var + offset == dur_j`).
+    std::optional<AffineExpr> duration_expr;
     std::vector<int> presence_literals;
 
     template <typename Sink>

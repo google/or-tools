@@ -632,6 +632,11 @@ if(BUILD_CXX_EXAMPLES)
       SCRIPT ${PROJECT_SOURCE_DIR}/examples/cpp/variable_intervals_sat_test.bintest
       ENVIRONMENT "BINTEST_variable_intervals_sat=$<TARGET_FILE:cxx_example_variable_intervals_sat>"
     )
+
+    ortools_cxx_test(
+      NAME cxx_contrib_example_issue4269
+      SOURCES ${PROJECT_SOURCE_DIR}/examples/contrib/issue4269.cc
+    )
   endif()
 endif()
 
@@ -930,6 +935,38 @@ if(BUILD_PYTHON_EXAMPLES AND NOT WIN32)
     add_python_binary(
       NAME py_service_example_solve_math_opt_model_via_http
       FILE ${PROJECT_SOURCE_DIR}/examples/service/solve_math_opt_model_via_http.py
+    )
+  endif()
+
+  if(BUILD_ROUTING)
+    add_python_binary(
+      NAME py_contrib_example_bacp
+      FILE ${PROJECT_SOURCE_DIR}/examples/contrib/bacp.py
+    )
+
+    add_python_binary(
+      NAME py_contrib_example_nontransitive_dice
+      FILE ${PROJECT_SOURCE_DIR}/examples/contrib/nontransitive_dice.py
+    )
+
+    add_python_binary(
+      NAME py_contrib_example_secret_santa
+      FILE ${PROJECT_SOURCE_DIR}/examples/contrib/secret_santa.py
+    )
+
+    add_python_binary(
+      NAME py_contrib_example_steel
+      FILE ${PROJECT_SOURCE_DIR}/examples/contrib/steel.py
+    )
+
+    add_python_binary(
+      NAME py_contrib_example_steel_lns
+      FILE ${PROJECT_SOURCE_DIR}/examples/contrib/steel_lns.py
+    )
+
+    add_python_binary(
+      NAME py_contrib_example_word_square
+      FILE ${PROJECT_SOURCE_DIR}/examples/contrib/word_square.py
     )
   endif()
 
@@ -1335,6 +1372,696 @@ if(BUILD_PYTHON_EXAMPLES AND NOT WIN32)
       NAME py_example_zebra_sat_py_test
       SCRIPT ${PROJECT_SOURCE_DIR}/examples/python/zebra_sat_py_test.bintest
       ENVIRONMENT "BINTEST_zebra_sat_py3=$<TARGET_FILE:py_example_zebra_sat_py3>"
+    )
+  endif()
+endif()
+
+if(BUILD_PYTHON_EXAMPLES AND BUILD_PYTHON_TESTING)
+  if(USE_COINOR)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/3_jugs_mip.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/3_jugs_regular.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/a_round_of_golf.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/all_interval.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/alldifferent_except_0.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/alphametic.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/assignment.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(USE_COINOR)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/assignment6_mip.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/blending.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/broken_weights.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/bus_schedule.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/car.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/circuit.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/coins3.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/coins_grid.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(USE_COINOR)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/coins_grid_mip.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/coloring_ip.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/combinatorial_auction2.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/contiguity_regular.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/costas_array.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/covering_opl.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/crew.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/crossword2.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/crypta.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/crypto.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/curious_set_of_integers.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/debruijn_binary.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  add_python_example(
+    FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/diet1.py
+    COMPONENT_NAME contrib
+  )
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/diet1_b.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(USE_COINOR)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/diet1_mip.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/discrete_tomography.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/divisible_by_9_through_1.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/dudeney.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/einav_puzzle.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/einav_puzzle2.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/eq10.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/eq20.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/fill_a_pix.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/furniture_moving.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/futoshiki.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(USE_COINOR)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/game_theory_taha.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/grocery.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/hidato.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/just_forgotten.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/kakuro.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/kenken2.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/killer_sudoku.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/knapsack_cp.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(USE_COINOR)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/knapsack_mip.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/labeled_dice.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/langford.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/least_diff.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(USE_COINOR)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/least_square.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/lectures.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  add_python_example(
+    FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/magic_sequence_sat.py
+    COMPONENT_NAME contrib
+    DISABLED
+  )
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/magic_square.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/magic_square_and_cards.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(USE_COINOR)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/magic_square_mip.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/map.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/marathon2.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/max_flow_taha.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/max_flow_winston1.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/minesweeper.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/mr_smith.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/nonogram_default_search.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/nonogram_regular.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/nonogram_table.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/nonogram_table2.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/nqueens.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/nqueens2.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/nqueens3.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/nurse_rostering.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/nurses_cp.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/olympic.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/organize_day.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/p_median.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/pandigital_numbers.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  add_python_example(
+    FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/permutation_flow_shop.py
+    COMPONENT_NAME contrib
+    DISABLED
+  )
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/photo_problem.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/place_number_puzzle.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/post_office_problem2.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(USE_GLOP)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/production.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  add_python_example(
+    FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/project_scheduling_sat.py
+    COMPONENT_NAME contrib
+  )
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/pyls_api.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/quasigroup_completion.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/regular.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/regular_table.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/regular_table2.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/rogo2.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  add_python_example(
+    FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/rostering_with_travel.py
+    COMPONENT_NAME contrib
+  )
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/safe_cracking.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/scheduling_speakers.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  add_python_example(
+    FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/scheduling_with_transitions_sat.py
+    COMPONENT_NAME contrib
+  )
+
+  add_python_example(
+    FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/school_scheduling_sat.py
+    COMPONENT_NAME contrib
+  )
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/secret_santa2.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/send_more_money_any_base.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/send_most_money.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/seseman.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/seseman_b.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/set_covering.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/set_covering2.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/set_covering3.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/set_covering4.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/set_covering_deployment.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/set_covering_skiena.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/set_partition.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/sicherman_dice.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/ski_assignment.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/slitherlink.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  add_python_example(
+    FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/sports_schedule_sat.py
+    COMPONENT_NAME contrib
+  )
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/stable_marriage.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  add_python_example(
+    FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/stable_marriage_sat.py
+    COMPONENT_NAME contrib
+  )
+
+  if(USE_COINOR)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/stigler_contrib.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/strimko2.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/subset_sum.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/survo_puzzle.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/toNum.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/traffic_lights.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/vendor_scheduling.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(USE_COINOR)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/volsay.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/volsay2.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/volsay3.py
+      COMPONENT_NAME contrib
+    )
+  endif()
+
+  if(BUILD_ROUTING)
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/wedding_optimal_chart.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/who_killed_agatha.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/xkcd.py
+      COMPONENT_NAME contrib
+    )
+
+    add_python_example(
+      FILE_NAME ${PROJECT_SOURCE_DIR}/examples/contrib/young_tableaux.py
+      COMPONENT_NAME contrib
     )
   endif()
 endif()

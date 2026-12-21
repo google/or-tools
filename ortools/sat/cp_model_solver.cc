@@ -2568,8 +2568,44 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
                 helper, name_filter.LastName()),
             lns_params_routing, lns_params_stalling, helper, shared));
       }
+      if (name_filter.Keep("lns_routing_shaw")) {
+        reentrant_interleaved_subsolvers.push_back(std::make_unique<LnsSolver>(
+            std::make_unique<RoutingShawRelatednessNeighborhoodGenerator>(
+                helper, name_filter.LastName()),
+            lns_params_routing, lns_params_stalling, helper, shared));
+      }
+      if (name_filter.Keep("lns_routing_string")) {
+        reentrant_interleaved_subsolvers.push_back(std::make_unique<LnsSolver>(
+            std::make_unique<RoutingCrossRouteStringNeighborhoodGenerator>(
+                helper, name_filter.LastName()),
+            lns_params_routing, lns_params_stalling, helper, shared));
+      }
     }
-    if (num_routes > 0 || num_circuit > 1) {
+    // A single giant-tour kCircuit with >= 2 fixed-true non-self-loop boundary
+    // arcs splits into multiple vehicle paths in
+    // GetRoutingPathBooleanVariables(), enabling lns_routing_full_path.
+    bool has_splittable_circuit = false;
+    if (num_routes == 0 && num_circuit == 1) {
+      const int ct_index =
+          helper->TypeToConstraints(ConstraintProto::kCircuit)[0];
+      const CircuitConstraintProto& ct =
+          shared->model_proto.constraints(ct_index).circuit();
+      int num_fixed_true_arcs = 0;
+      for (int i = 0; i < ct.literals_size(); ++i) {
+        if (ct.tails(i) == ct.heads(i)) continue;
+        const int literal = ct.literals(i);
+        const auto& dom =
+            shared->model_proto.variables(PositiveRef(literal)).domain();
+        if (dom.size() == 2 && dom.Get(0) == dom.Get(1) &&
+            RefIsPositive(literal) == (dom.Get(0) == 1)) {
+          if (++num_fixed_true_arcs >= 2) {
+            has_splittable_circuit = true;
+            break;
+          }
+        }
+      }
+    }
+    if (num_routes > 0 || num_circuit > 1 || has_splittable_circuit) {
       if (name_filter.Keep("lns_routing_full_path")) {
         reentrant_interleaved_subsolvers.push_back(std::make_unique<LnsSolver>(
             std::make_unique<RoutingFullPathNeighborhoodGenerator>(
