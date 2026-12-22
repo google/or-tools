@@ -307,10 +307,10 @@ bool LoadProblem(const std::string& filename, absl::string_view hint_file,
              absl::EndsWith(filename, ".wcnf") ||
              absl::EndsWith(filename, ".wcnf.xz") ||
              absl::EndsWith(filename, ".wcnf.gz")) {
-    SatCnfReader reader(absl::GetFlag(FLAGS_wcnf_use_strong_slack));
-    if (!reader.Load(filename, cp_model)) {
-      LOG(FATAL) << "Cannot load file '" << filename << "'.";
-    }
+    CHECK_OK(SatCnfReader::Load(
+        filename, cp_model,
+        {.wcnf_use_strong_slack = absl::GetFlag(FLAGS_wcnf_use_strong_slack)}))
+        << "Cannot load file '" << filename << "'.";
   } else {
     CHECK_OK(ReadFileToProto(filename, cp_model));
   }

@@ -187,6 +187,51 @@ TEST(RoundRobinShavingSearchTest,
   EXPECT_TRUE(shaving.ShouldRestart(/*conflict_limit=*/0, /*dtime_limit=*/0.5));
 }
 
+TEST(RoundRobinShavingSearchTest,
+     ShouldRestartAccumulatesDtimeAcrossTimeLimitReset) {
+  CpModelBuilder builder;
+  const BoolVar a = builder.NewBoolVar();
+  const BoolVar b = builder.NewBoolVar();
+  builder.AddBoolOr({a, b});
+  const CpModelProto proto = builder.Build();
+
+  Model model;
+  model.GetOrCreate<SharedResponseManager>()->InitializeObjective(proto);
+  LoadCpModel(proto, &model);
+  SatSolver* const sat_solver = model.GetOrCreate<SatSolver>();
+  TimeLimit* const time_limit = model.GetOrCreate<TimeLimit>();
+  RoundRobinShavingSearch shaving(&model);
+
+  // Start an attempt late in chunk 1 (at elapsed dtime 2.8) and accumulate 0.2.
+  time_limit->AdvanceDeterministicTime(2.8);
+  const BooleanOrIntegerLiteral d = shaving.NextDecision();
+  ASSERT_TRUE(d.HasValue());
+  ASSERT_NE(d.boolean_literal_index, kNoLiteralIndex);
+  ASSERT_GT(sat_solver->EnqueueDecisionAndBackjumpOnConflict(
+                Literal(d.boolean_literal_index)),
+            0);
+  time_limit->AdvanceDeterministicTime(0.2);
+  EXPECT_FALSE(
+      shaving.ShouldRestart(/*conflict_limit=*/0, /*dtime_limit=*/0.5));
+
+  // Simulate FullProblemSolver resetting TimeLimit at the start of chunk 2
+  // (elapsed deterministic time jumps back from 3.0 to 0.0).
+  SatParameters chunk_params;
+  chunk_params.set_max_deterministic_time(3.0);
+  time_limit->ResetLimitFromParameters(chunk_params);
+
+  // 0.2 from chunk 1 + 0.2 in chunk 2 is still below 0.5.
+  time_limit->AdvanceDeterministicTime(0.2);
+  EXPECT_FALSE(
+      shaving.ShouldRestart(/*conflict_limit=*/0, /*dtime_limit=*/0.5));
+
+  // Another 0.15 in chunk 2 reaches 0.55 >= 0.5 and must trigger a restart.
+  time_limit->AdvanceDeterministicTime(0.15);
+  EXPECT_TRUE(shaving.ShouldRestart(/*conflict_limit=*/0, /*dtime_limit=*/0.5));
+  EXPECT_FALSE(
+      shaving.ShouldRestart(/*conflict_limit=*/0, /*dtime_limit=*/0.5));
+}
+
 TEST(RoundRobinShavingSearchTest, ShouldRestartRespectsAssumptionLevel) {
   CpModelBuilder builder;
   const BoolVar a = builder.NewBoolVar();

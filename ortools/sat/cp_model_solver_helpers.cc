@@ -1776,17 +1776,49 @@ void SolveLoadedCpModel(const CpModelProto& model_proto, Model* model) {
   SatSolver::Status status;
 
   if (parameters.use_probing_search()) {
-    ContinuousProber prober(model_proto, model);
+    // Persist the prober on Model so interleaved chunks resume from their saved
+    // variable/shaving cursors instead of restarting from index 0.
+    ContinuousProber* prober = model->Mutable<ContinuousProber>();
+    if (prober == nullptr) {
+      prober = new ContinuousProber(model_proto, model);
+      model->Register(prober);
+      model->TakeOwnership(prober);
+    }
     while (true) {
-      status = prober.Probe();
+      status = prober->Probe();
       if (status == SatSolver::INFEASIBLE) {
         shared_response_manager->NotifyThatImprovingProblemIsInfeasible(
             model->Name());
         break;
       }
-      if (status == SatSolver::FEASIBLE) {
-        solution_observer();
-      } else {
+      if (status != SatSolver::FEASIBLE) break;
+
+      const IntegerValue objective =
+          model_proto.has_objective()
+              ? model->GetOrCreate<IntegerTrail>()->LowerBound(
+                    model->GetOrCreate<ObjectiveDefinition>()->objective_var)
+              : kMaxIntegerValue;
+      solution_observer();
+      if (parameters.stop_after_first_solution()) break;
+      if (!model_proto.has_objective()) {
+        if (!parameters.enumerate_all_solutions()) break;
+        model->Add(ExcludeCurrentSolutionAndBacktrack());
+        continue;
+      }
+      // In multi-worker interleave_search mode, SharedResponseManager defers
+      // updating its synchronized objective upper bound until Synchronize().
+      // Tighten objective_var locally so the next Probe() call does not repeat
+      // the same shaving subproblem on the same variable.
+      auto* sat_solver = model->GetOrCreate<SatSolver>();
+      auto* integer_trail = model->GetOrCreate<IntegerTrail>();
+      const IntegerVariable objective_var =
+          model->GetOrCreate<ObjectiveDefinition>()->objective_var;
+      if (!sat_solver->ResetToLevelZero() ||
+          !integer_trail->Enqueue(
+              IntegerLiteral::LowerOrEqual(objective_var, objective - 1), {},
+              {})) {
+        shared_response_manager->NotifyThatImprovingProblemIsInfeasible(
+            model->Name());
         break;
       }
     }
@@ -2351,9 +2383,12 @@ SharedClasses::SharedClasses(const CpModelProto* proto, Model* global_model)
     root_lp_basis = std::make_unique<SharedRootLpBasis>();
   }
 
-  // Set up synchronization mode in parallel.
-  const bool always_synchronize =
-      !params.interleave_search() || params.num_workers() <= 1;
+  // Set up synchronization mode in parallel. When threads are not supported,
+  // SolvePresolvedModel() runs a single FullProblemSolver without a
+  // SynchronizationPoint, so shared repositories must synchronize eagerly.
+  const bool always_synchronize = !kTargetOsSupportsThreads ||
+                                  !params.interleave_search() ||
+                                  params.num_workers() <= 1;
   response->SetSynchronizationMode(always_synchronize);
   ls_hints->SetSynchronizationMode(always_synchronize);
   near_feasible->SetSynchronizationMode(always_synchronize);

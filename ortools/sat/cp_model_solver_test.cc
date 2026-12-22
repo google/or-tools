@@ -6892,6 +6892,199 @@ TEST(SolveCpModelTest, ViolationLsIntModTargetEqualsModulo) {
   EXPECT_EQ(response.status(), CpSolverStatus::UNKNOWN);
 }
 
+TEST(SolveCpModelTest,
+     InterleaveSearchProbingLbTreeAndObjectiveLbDeterministic) {
+  // Small optimization model with enough combinatorial structure to exercise
+  // multiple interleaved chunks across probing_search, lb_tree_search, and
+  // objective_lb_search without being closed in presolve.
+  CpModelProto model_proto;
+  constexpr int kNumVars = 12;
+  for (int i = 0; i < kNumVars; ++i) {
+    AddVariable(0, 5, &model_proto);
+  }
+  for (int i = 0; i < kNumVars; ++i) {
+    LinearConstraintProto* lin =
+        model_proto.add_constraints()->mutable_linear();
+    lin->add_vars(i);
+    lin->add_coeffs(1);
+    lin->add_vars((i + 1) % kNumVars);
+    lin->add_coeffs(1);
+    lin->add_vars((i + 2) % kNumVars);
+    lin->add_coeffs(1);
+    lin->add_domain(6);
+    lin->add_domain(15);
+  }
+  auto* obj = model_proto.mutable_objective();
+  for (int i = 0; i < kNumVars; ++i) {
+    obj->add_vars(i);
+    obj->add_coeffs(i + 1);
+  }
+
+  for (const std::string& subsolver :
+       {"probing", "lb_tree_search", "lb_tree_search_no_lp",
+        "objective_lb_search", "objective_lb_search_no_lp"}) {
+    auto run = [&](int num_workers) {
+      SatParameters params;
+      params.set_interleave_search(true);
+      params.set_interleave_batch_size(4);
+      params.set_num_workers(num_workers);
+      params.set_use_absl_random(false);
+      params.set_permute_variable_randomly(false);
+      params.set_random_seed(42);
+      params.set_max_deterministic_time(10.0);
+      params.set_cp_model_presolve(false);
+      params.set_use_lns(false);
+      params.add_ignore_subsolvers("ls*");
+      params.add_ignore_subsolvers("fj*");
+      params.add_ignore_subsolvers("fs*");
+      params.add_subsolvers(subsolver);
+      if (subsolver == "probing") {
+        // Pair probing with default_lp so the model is solved while probing
+        // runs interleaved chunks alongside it (and never hangs).
+        params.add_subsolvers("default_lp");
+      }
+      return SolveWithParameters(model_proto, params);
+    };
+
+    // Compare two multi-worker counts (both with always_synchronize=false and
+    // identical subsolver portfolios).
+    const CpSolverResponse r2 = run(/*num_workers=*/2);
+    const CpSolverResponse r4 = run(/*num_workers=*/4);
+    EXPECT_EQ(r2.status(), CpSolverStatus::OPTIMAL) << subsolver;
+    EXPECT_EQ(r4.status(), r2.status()) << subsolver;
+    EXPECT_EQ(r4.objective_value(), r2.objective_value()) << subsolver;
+    EXPECT_EQ(r4.best_objective_bound(), r2.best_objective_bound())
+        << subsolver;
+    EXPECT_EQ(r4.num_conflicts(), r2.num_conflicts()) << subsolver;
+    EXPECT_EQ(r4.num_branches(), r2.num_branches()) << subsolver;
+    EXPECT_EQ(r4.deterministic_time(), r2.deterministic_time()) << subsolver;
+    EXPECT_THAT(r4.solution(), ::testing::ElementsAreArray(r2.solution()))
+        << subsolver;
+    EXPECT_TRUE(SolutionIsFeasible(model_proto, r2.solution())) << subsolver;
+    if (subsolver == "lb_tree_search" || subsolver == "lb_tree_search_no_lp") {
+      // Ensure LbTreeSearch exits promptly on an optimal dive instead of
+      // spinning until the 3.0-dtime chunk expires.
+      EXPECT_LT(r4.deterministic_time(), 2.0) << subsolver;
+    }
+  }
+}
+
+TEST(SolveCpModelTest, InterleaveSearchProbingAloneTerminatesOnSmallModel) {
+  // Case 1: small satisfiable model with shaving disabled (0.0) reaches a
+  // zero-progress fixed point and pauses instead of spinning.
+  {
+    CpModelProto model_proto;
+    for (int i = 0; i < 4; ++i) {
+      AddVariable(0, 1, &model_proto);
+    }
+    auto* clause = model_proto.add_constraints()->mutable_bool_or();
+    clause->add_literals(0);
+    clause->add_literals(1);
+
+    SatParameters params;
+    params.set_interleave_search(true);
+    params.set_num_workers(2);
+    params.set_interleave_batch_size(2);
+    params.set_use_absl_random(false);
+    params.set_permute_variable_randomly(false);
+    params.set_max_deterministic_time(0.5);
+    params.set_cp_model_presolve(false);
+    params.set_shaving_deterministic_time_in_probing_search(0.0);
+    params.set_use_lns(false);
+    params.add_ignore_subsolvers("ls*");
+    params.add_ignore_subsolvers("fj*");
+    params.add_subsolvers("probing");
+
+    const CpSolverResponse response = SolveWithParameters(model_proto, params);
+    EXPECT_NE(response.status(), CpSolverStatus::INFEASIBLE);
+    EXPECT_LT(response.deterministic_time(), 0.1);
+  }
+
+  // Case 2: all-fixed model exhausts all candidate lists (IsDone) without
+  // burning fake deterministic time.
+  {
+    CpModelProto model_proto;
+    for (int i = 0; i < 4; ++i) {
+      AddVariable(1, 1, &model_proto);
+    }
+
+    SatParameters params;
+    params.set_interleave_search(true);
+    params.set_num_workers(2);
+    params.set_interleave_batch_size(2);
+    params.set_use_absl_random(false);
+    params.set_permute_variable_randomly(false);
+    params.set_max_deterministic_time(0.5);
+    params.set_cp_model_presolve(false);
+    params.set_use_lns(false);
+    params.add_ignore_subsolvers("ls*");
+    params.add_ignore_subsolvers("fj*");
+    params.add_subsolvers("probing");
+
+    const CpSolverResponse response = SolveWithParameters(model_proto, params);
+    EXPECT_NE(response.status(), CpSolverStatus::INFEASIBLE);
+    EXPECT_LT(response.deterministic_time(), 0.1);
+  }
+}
+
+TEST(SolveCpModelTest, InterleaveSearchObjectiveShavingDeterministic) {
+  CpModelProto model_proto;
+  constexpr int kNumVars = 12;
+  for (int i = 0; i < kNumVars; ++i) {
+    AddVariable(0, 4, &model_proto);
+  }
+  for (int i = 0; i < kNumVars; ++i) {
+    auto* lin = model_proto.add_constraints()->mutable_linear();
+    lin->add_vars(i);
+    lin->add_coeffs(1);
+    lin->add_vars((i + 1) % kNumVars);
+    lin->add_coeffs(1);
+    lin->add_vars((i + 3) % kNumVars);
+    lin->add_coeffs(1);
+    lin->add_domain(5);
+    lin->add_domain(12);
+  }
+  auto* obj = model_proto.mutable_objective();
+  for (int i = 0; i < kNumVars; ++i) {
+    obj->add_vars(i);
+    obj->add_coeffs(i + 1);
+  }
+
+  for (const std::string& subsolver :
+       {"objective_shaving", "objective_shaving_no_lp"}) {
+    auto run = [&]() {
+      SatParameters params;
+      params.set_interleave_search(true);
+      params.set_interleave_batch_size(4);
+      params.set_num_workers(4);
+      params.set_use_absl_random(false);
+      params.set_permute_variable_randomly(false);
+      params.set_random_seed(42);
+      params.set_max_deterministic_time(10.0);
+      params.set_cp_model_presolve(false);
+      params.set_use_lns(false);
+      params.add_ignore_subsolvers("ls*");
+      params.add_ignore_subsolvers("fj*");
+      params.add_subsolvers(subsolver);
+      return SolveWithParameters(model_proto, params);
+    };
+
+    const CpSolverResponse r1 = run();
+    const CpSolverResponse r2 = run();
+    EXPECT_EQ(r1.status(), CpSolverStatus::OPTIMAL) << subsolver;
+    EXPECT_EQ(r2.status(), r1.status()) << subsolver;
+    EXPECT_EQ(r2.objective_value(), r1.objective_value()) << subsolver;
+    EXPECT_EQ(r2.best_objective_bound(), r1.best_objective_bound())
+        << subsolver;
+    EXPECT_EQ(r2.num_conflicts(), r1.num_conflicts()) << subsolver;
+    EXPECT_EQ(r2.num_branches(), r1.num_branches()) << subsolver;
+    EXPECT_EQ(r2.deterministic_time(), r1.deterministic_time()) << subsolver;
+    EXPECT_THAT(r2.solution(), ::testing::ElementsAreArray(r1.solution()))
+        << subsolver;
+    EXPECT_TRUE(SolutionIsFeasible(model_proto, r1.solution())) << subsolver;
+  }
+}
+
 #else
 static_assert(!operations_research::kTargetOsSupportsThreads);
 #endif  // defined(ORTOOLS_TARGET_OS_SUPPORTS_THREADS)

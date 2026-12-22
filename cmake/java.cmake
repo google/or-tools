@@ -167,6 +167,9 @@ set(JAVA_RESSOURCES_PATH src/main/resources)
 #  FILE_NAME: the Java filename
 #  COMPONENT_NAME: name of the ortools/ subdir where the test is located
 #  note: automatically determined if located in ortools/<component>/java/
+#  [DISABLED]: register the CTest entry as DISABLED
+#  [TEST_SWIG_TARGETS <targets...>]: `ortools_java_swig(... TESTONLY)` targets
+#    whose generated `.java` sources and shared JNI libraries this test uses
 # e.g.:
 # add_java_test(
 #   FILE_NAME
@@ -175,9 +178,9 @@ set(JAVA_RESSOURCES_PATH src/main/resources)
 #     foo
 # )
 function(add_java_test)
-  set(options "")
+  set(options "DISABLED")
   set(oneValueArgs FILE_NAME COMPONENT_NAME)
-  set(multiValueArgs "")
+  set(multiValueArgs TEST_SWIG_TARGETS)
   cmake_parse_arguments(TEST
     "${options}"
     "${oneValueArgs}"
@@ -186,6 +189,9 @@ function(add_java_test)
   )
   if(NOT TEST_FILE_NAME)
     message(FATAL_ERROR "no FILE_NAME provided")
+  endif()
+  if(NOT BUILD_JAVA_TESTING)
+    return()
   endif()
   get_filename_component(TEST_NAME ${TEST_FILE_NAME} NAME_WE)
 
@@ -214,43 +220,380 @@ function(add_java_test)
     VERBATIM
   )
 
+  set(_extra_compile_cmds)
+  set(_extra_compile_deps)
+  set(_lib_dirs)
+  foreach(_swig_target IN LISTS TEST_TEST_SWIG_TARGETS)
+    get_target_property(_swig_src_dir "${_swig_target}" ORTOOLS_JAVA_SWIG_TEST_SRC_DIR)
+    if(NOT _swig_src_dir)
+      message(FATAL_ERROR
+        "add_java_test: TEST_SWIG_TARGETS entry '${_swig_target}' was not created by ortools_java_swig(... TESTONLY)")
+    endif()
+    list(APPEND _extra_compile_cmds
+      COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${_swig_src_dir}"
+        "${JAVA_TEST_DIR}/src/test/java")
+    list(APPEND _extra_compile_deps "${_swig_target}")
+    list(APPEND _lib_dirs "$<TARGET_FILE_DIR:${_swig_target}>")
+  endforeach()
+
   string(TOLOWER ${TEST_NAME} JAVA_TEST_PROJECT)
-  configure_file(
-    ${PROJECT_SOURCE_DIR}/ortools/java/pom-test.xml.in
-    ${JAVA_TEST_DIR}/pom.xml
-    @ONLY)
+  if(_lib_dirs)
+    if(WIN32)
+      set(_path_sep "$<SEMICOLON>")
+    else()
+      set(_path_sep ":")
+    endif()
+    list(JOIN _lib_dirs "${_path_sep}" _joined_lib_dirs)
+    set(JAVA_TEST_ARGLINE " \"-Djava.library.path=${_joined_lib_dirs}\"")
+    configure_file(
+      ${PROJECT_SOURCE_DIR}/ortools/java/pom-test.xml.in
+      ${JAVA_TEST_DIR}/generated/pom.xml.in
+      @ONLY)
+    file(GENERATE
+      OUTPUT ${JAVA_TEST_DIR}/generated/$<CONFIG>/pom.xml
+      INPUT ${JAVA_TEST_DIR}/generated/pom.xml.in)
+    add_custom_command(
+      OUTPUT ${JAVA_TEST_DIR}/pom.xml
+      COMMAND ${CMAKE_COMMAND} -E copy
+        "${JAVA_TEST_DIR}/generated/$<CONFIG>/pom.xml"
+        "${JAVA_TEST_DIR}/pom.xml"
+      DEPENDS
+        ${JAVA_TEST_DIR}/generated/$<CONFIG>/pom.xml
+      VERBATIM)
+  else()
+    set(JAVA_TEST_ARGLINE "")
+    configure_file(
+      ${PROJECT_SOURCE_DIR}/ortools/java/pom-test.xml.in
+      ${JAVA_TEST_DIR}/pom.xml
+      @ONLY)
+  endif()
 
   add_custom_command(
     OUTPUT ${JAVA_TEST_DIR}/timestamp
+    ${_extra_compile_cmds}
     COMMAND ${MAVEN_EXECUTABLE} test-compile -B
     COMMAND ${CMAKE_COMMAND} -E touch ${JAVA_TEST_DIR}/timestamp
     DEPENDS
       ${JAVA_TEST_DIR}/pom.xml
       ${JAVA_TEST_DIR}/${JAVA_TEST_PATH}/${TEST_NAME}.java
+      ${_extra_compile_deps}
       java_maven_warmup
     BYPRODUCTS
       ${JAVA_TEST_DIR}/target
     COMMENT "Compiling Java ${COMPONENT_NAME}/${TEST_NAME}.java (${JAVA_TEST_DIR}/timestamp)"
-    WORKING_DIRECTORY ${JAVA_TEST_DIR})
+    WORKING_DIRECTORY ${JAVA_TEST_DIR}
+    VERBATIM)
 
   add_custom_target(java_${COMPONENT_NAME}_${TEST_NAME} ALL
     DEPENDS
       ${JAVA_TEST_DIR}/timestamp
     WORKING_DIRECTORY ${JAVA_TEST_DIR})
 
-  if(BUILD_JAVA_TESTING)
-    add_test(
-      NAME java_${COMPONENT_NAME}_${TEST_NAME}
-      COMMAND ${MAVEN_EXECUTABLE} test
-      WORKING_DIRECTORY ${JAVA_TEST_DIR})
+  add_test(
+    NAME java_${COMPONENT_NAME}_${TEST_NAME}
+    COMMAND ${MAVEN_EXECUTABLE} test
+    WORKING_DIRECTORY ${JAVA_TEST_DIR})
+  if(WIN32 AND _lib_dirs)
+    set(_env_mods)
+    foreach(_dir IN LISTS _lib_dirs)
+      list(APPEND _env_mods "PATH=path_list_prepend:${_dir}")
+    endforeach()
+    set_tests_properties(java_${COMPONENT_NAME}_${TEST_NAME}
+      PROPERTIES ENVIRONMENT_MODIFICATION "${_env_mods}")
+  endif()
+  if(TEST_DISABLED)
+    set_tests_properties(java_${COMPONENT_NAME}_${TEST_NAME}
+      PROPERTIES DISABLED TRUE)
   endif()
   message(STATUS "Configuring test ${TEST_FILE_NAME} ...DONE")
+endfunction()
+
+###################
+##  Java Sample  ##
+###################
+# add_java_sample()
+# CMake function to generate and build java sample.
+# Parameters:
+#  FILE_NAME: the Java filename
+#  COMPONENT_NAME: name of the ortools/ subdir where the sample is located
+#  [DISABLED]: register the CTest entry as DISABLED
+# e.g.:
+# add_java_sample(
+#   FILE_NAME
+#     ${PROJECT_SOURCE_DIR}/ortools/foo/samples/java/Bar.java
+#   COMPONENT_NAME
+#     foo
+# )
+function(add_java_sample)
+  set(options "DISABLED")
+  set(oneValueArgs FILE_NAME COMPONENT_NAME)
+  set(multiValueArgs "")
+  cmake_parse_arguments(SAMPLE
+    "${options}"
+    "${oneValueArgs}"
+    "${multiValueArgs}"
+    ${ARGN}
+  )
+  if(NOT SAMPLE_FILE_NAME)
+    message(FATAL_ERROR "no FILE_NAME provided")
+  endif()
+  get_filename_component(SAMPLE_NAME ${SAMPLE_FILE_NAME} NAME_WE)
+
+  message(STATUS "Configuring sample ${SAMPLE_FILE_NAME} ...")
+
+  if(NOT SAMPLE_COMPONENT_NAME)
+    message(FATAL_ERROR "no COMPONENT_NAME provided")
+  endif()
+  set(COMPONENT_NAME ${SAMPLE_COMPONENT_NAME})
+  string(REPLACE "_" "" COMPONENT_NAME_LOWER ${COMPONENT_NAME})
+
+  set(SAMPLE_DIR ${PROJECT_BINARY_DIR}/java/${COMPONENT_NAME}/${SAMPLE_NAME})
+  message(STATUS "build path: ${SAMPLE_DIR}")
+
+  add_custom_command(
+    OUTPUT ${SAMPLE_DIR}/${JAVA_SRC_PATH}/${COMPONENT_NAME_LOWER}/samples/${SAMPLE_NAME}.java
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+      ${SAMPLE_DIR}/${JAVA_SRC_PATH}/${COMPONENT_NAME_LOWER}/samples
+    COMMAND ${CMAKE_COMMAND} -E copy
+      ${SAMPLE_FILE_NAME}
+      ${SAMPLE_DIR}/${JAVA_SRC_PATH}/${COMPONENT_NAME_LOWER}/samples/
+    MAIN_DEPENDENCY ${SAMPLE_FILE_NAME}
+    VERBATIM
+  )
+
+  string(TOLOWER ${SAMPLE_NAME} JAVA_SAMPLE_PROJECT)
+  set(JAVA_MAIN_CLASS
+    "${JAVA_PACKAGE}.${COMPONENT_NAME_LOWER}.samples.${SAMPLE_NAME}")
+  configure_file(
+    ${PROJECT_SOURCE_DIR}/ortools/java/pom-sample.xml.in
+    ${SAMPLE_DIR}/pom.xml
+    @ONLY)
+
+  add_custom_command(
+    OUTPUT ${SAMPLE_DIR}/timestamp
+    COMMAND ${MAVEN_EXECUTABLE} compile -B
+    COMMAND ${CMAKE_COMMAND} -E touch ${SAMPLE_DIR}/timestamp
+    DEPENDS
+      ${SAMPLE_DIR}/pom.xml
+      ${SAMPLE_DIR}/${JAVA_SRC_PATH}/${COMPONENT_NAME_LOWER}/samples/${SAMPLE_NAME}.java
+      java_maven_warmup
+    BYPRODUCTS
+      ${SAMPLE_DIR}/target
+    COMMENT "Compiling Java sample ${COMPONENT_NAME}/${SAMPLE_NAME}.java (${SAMPLE_DIR}/timestamp)"
+    WORKING_DIRECTORY ${SAMPLE_DIR})
+
+  add_custom_target(java_${COMPONENT_NAME}_${SAMPLE_NAME} ALL
+    DEPENDS
+      ${SAMPLE_DIR}/timestamp
+    WORKING_DIRECTORY ${SAMPLE_DIR})
+
+  if(BUILD_JAVA_TESTING)
+    add_test(
+      NAME java_${COMPONENT_NAME}_${SAMPLE_NAME}
+      COMMAND ${MAVEN_EXECUTABLE} exec:java
+      WORKING_DIRECTORY ${SAMPLE_DIR})
+    if(SAMPLE_DISABLED)
+      set_tests_properties(java_${COMPONENT_NAME}_${SAMPLE_NAME}
+        PROPERTIES DISABLED TRUE)
+    endif()
+  endif()
+  message(STATUS "Configuring sample ${SAMPLE_FILE_NAME} ...DONE")
 endfunction()
 
 #####################
 ##  JAVA WRAPPERS  ##
 #####################
 list(APPEND CMAKE_SWIG_FLAGS "-I${PROJECT_SOURCE_DIR}")
+
+# ortools_java_copy()
+# Stages pure-Java (`.java`) source files into
+# `${JAVA_PROJECT_DIR}/src/main/java/${DESTINATION}` and registers them as
+# dependencies of `java_install`.
+function(ortools_java_copy)
+  set(options "")
+  set(oneValueArgs DESTINATION)
+  set(multiValueArgs FILES)
+  cmake_parse_arguments(COPY
+    "${options}"
+    "${oneValueArgs}"
+    "${multiValueArgs}"
+    ${ARGN}
+  )
+  if(NOT COPY_DESTINATION)
+    message(FATAL_ERROR "ortools_java_copy: no DESTINATION provided")
+  endif()
+  set(_dst_dir "${JAVA_PROJECT_DIR}/src/main/java/${COPY_DESTINATION}")
+  foreach(_src IN LISTS COPY_FILES)
+    cmake_path(GET _src FILENAME _name)
+    set(_dst "${_dst_dir}/${_name}")
+    configure_file("${_src}" "${_dst}" COPYONLY)
+    set_property(GLOBAL APPEND PROPERTY ORTOOLS_JAVA_STAGED_FILES "${_dst}")
+  endforeach()
+endfunction()
+
+# ortools_java_swig()
+# Builds a Java SWIG JNI library from a `.swig` / `.i` file.
+# Production targets build an `OBJECT` library linked into `jni${JAVA_ARTIFACT}`
+# and emit `.java` sources into `${JAVA_PROJECT_DIR}/src/main/java/<package>`.
+# `TESTONLY` targets are gated on `BUILD_JAVA_TESTING`, build a standalone
+# `SHARED` library (not linked into `jni${JAVA_ARTIFACT}`), and emit `.java`
+# sources under `${PROJECT_BINARY_DIR}/java/test_src/${NAME}/<package>`.
+function(ortools_java_swig)
+  set(options "TESTONLY")
+  set(oneValueArgs NAME SOURCE PACKAGE MODULE_NAME)
+  set(multiValueArgs EXTRA_DEPS LINK_LIBRARIES)
+  cmake_parse_arguments(SWIG
+    "${options}"
+    "${oneValueArgs}"
+    "${multiValueArgs}"
+    ${ARGN}
+  )
+  if(NOT SWIG_NAME OR NOT SWIG_SOURCE OR NOT SWIG_PACKAGE)
+    message(FATAL_ERROR "ortools_java_swig: NAME, SOURCE, and PACKAGE are required")
+  endif()
+  if(SWIG_TESTONLY AND NOT BUILD_JAVA_TESTING)
+    return()
+  endif()
+
+  string(REPLACE "." "/" _pkg_path "${SWIG_PACKAGE}")
+  if(SWIG_TESTONLY)
+    set(_lib_type SHARED)
+    set(_java_out_dir "${PROJECT_BINARY_DIR}/java/test_src/${SWIG_NAME}/${_pkg_path}")
+  else()
+    set(_lib_type OBJECT)
+    set(_java_out_dir "${JAVA_PROJECT_DIR}/src/main/java/${_pkg_path}")
+  endif()
+
+  set_property(SOURCE "${SWIG_SOURCE}" PROPERTY CPLUSPLUS ON)
+  if(SWIG_MODULE_NAME)
+    set_property(SOURCE "${SWIG_SOURCE}" PROPERTY SWIG_MODULE_NAME "${SWIG_MODULE_NAME}")
+  endif()
+  set_property(SOURCE "${SWIG_SOURCE}" PROPERTY COMPILE_DEFINITIONS
+    ${OR_TOOLS_COMPILE_DEFINITIONS})
+  set_property(SOURCE "${SWIG_SOURCE}" PROPERTY COMPILE_OPTIONS
+    -package "${SWIG_PACKAGE}")
+
+  if(SWIG_EXTRA_DEPS)
+    set(SWIG_MODULE_${SWIG_NAME}_EXTRA_DEPS ${SWIG_EXTRA_DEPS})
+  endif()
+  swig_add_library(${SWIG_NAME}
+    TYPE ${_lib_type}
+    LANGUAGE java
+    OUTPUT_DIR "${_java_out_dir}"
+    SOURCES "${SWIG_SOURCE}")
+
+  target_include_directories(${SWIG_NAME} PRIVATE
+    ${JNI_INCLUDE_DIRS}
+    ${PROJECT_SOURCE_DIR}
+    ${PROJECT_BINARY_DIR})
+  set_target_properties(${SWIG_NAME} PROPERTIES
+    SWIG_USE_TARGET_INCLUDE_DIRECTORIES ON
+    POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(${SWIG_NAME} PRIVATE
+    ${PROJECT_NAMESPACE}::ortools
+    ${SWIG_LINK_LIBRARIES})
+
+  if(SWIG_TESTONLY)
+    if(APPLE)
+      set_target_properties(${SWIG_NAME} PROPERTIES INSTALL_RPATH "@loader_path")
+    elseif(UNIX)
+      set_target_properties(${SWIG_NAME} PROPERTIES INSTALL_RPATH "$ORIGIN")
+    endif()
+    set_target_properties(${SWIG_NAME} PROPERTIES
+      ORTOOLS_JAVA_SWIG_TEST_SRC_DIR "${PROJECT_BINARY_DIR}/java/test_src/${SWIG_NAME}")
+  else()
+    target_link_libraries(jni${JAVA_ARTIFACT} PRIVATE ${SWIG_NAME})
+  endif()
+endfunction()
+
+# ortools_java_swig_proto_library()
+# Keep in sync with `or_java_swig_proto_library` in `bazel/or_codegen_rules.bzl`.
+# Emits a proto descriptor set with protoc, invokes `gen_proto_java_swig` to
+# generate `<OUTPUT_BASE>.swig`, and compiles it via `ortools_java_swig()`.
+function(ortools_java_swig_proto_library)
+  set(options "DIRECTORS;PUBLIC_JAVABODY;INCLUDE_IMPORTS;TESTONLY")
+  set(oneValueArgs NAME MODULE_NAME OUTPUT_BASE PROTO TOOL PACKAGE)
+  set(multiValueArgs ROOTS ENUMS LINK_LIBRARIES)
+  cmake_parse_arguments(GEN
+    "${options}"
+    "${oneValueArgs}"
+    "${multiValueArgs}"
+    ${ARGN}
+  )
+  if(NOT GEN_NAME OR NOT GEN_OUTPUT_BASE OR NOT GEN_PROTO OR NOT GEN_TOOL
+     OR NOT GEN_PACKAGE OR NOT GEN_ROOTS)
+    message(FATAL_ERROR
+      "ortools_java_swig_proto_library: NAME, OUTPUT_BASE, PROTO, TOOL, PACKAGE, and ROOTS are required")
+  endif()
+  if(GEN_TESTONLY AND NOT BUILD_JAVA_TESTING)
+    return()
+  endif()
+
+  if(GEN_MODULE_NAME)
+    set(_module_name "${GEN_MODULE_NAME}")
+  else()
+    set(_module_name "${GEN_NAME}")
+  endif()
+
+  cmake_path(GET GEN_OUTPUT_BASE PARENT_PATH _out_dir)
+  set(_desc "${GEN_OUTPUT_BASE}-descriptor-set.proto.bin")
+  set(_swig "${GEN_OUTPUT_BASE}.swig")
+  set(_protoc_extra "")
+  if(GEN_INCLUDE_IMPORTS)
+    list(APPEND _protoc_extra "--include_imports")
+  endif()
+  add_custom_command(
+    OUTPUT "${_desc}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_out_dir}"
+    COMMAND ${PROTOC_PRG}
+      "--proto_path=${PROJECT_SOURCE_DIR}"
+      ${PROTO_DIRS}
+      "--descriptor_set_out=${_desc}"
+      ${_protoc_extra}
+      "${GEN_PROTO}"
+    DEPENDS "${PROJECT_SOURCE_DIR}/${GEN_PROTO}" ${PROTOC_PRG}
+    COMMENT "Generate proto descriptor set for ${GEN_PROTO}"
+    VERBATIM)
+
+  list(JOIN GEN_ROOTS "," _roots)
+  set(_gen_args "--module_name=${_module_name}")
+  if(GEN_DIRECTORS)
+    list(APPEND _gen_args "--directors")
+  endif()
+  if(GEN_PUBLIC_JAVABODY)
+    list(APPEND _gen_args "--public_javabody")
+  endif()
+  list(APPEND _gen_args "--roots=${_roots}")
+  if(GEN_ENUMS)
+    list(JOIN GEN_ENUMS "," _enums)
+    list(APPEND _gen_args "--enums=${_enums}")
+  endif()
+  list(APPEND _gen_args
+    "--descriptor_set=${_desc}"
+    "--output_file=${_swig}")
+
+  add_custom_command(
+    OUTPUT "${_swig}"
+    COMMAND $<TARGET_FILE:${GEN_TOOL}> ${_gen_args}
+    DEPENDS ${GEN_TOOL} "${_desc}"
+    COMMENT "Generate Java SWIG ${GEN_OUTPUT_BASE}.swig"
+    VERBATIM)
+  add_custom_target(${GEN_NAME}_gen DEPENDS "${_swig}")
+
+  set(_swig_opts)
+  if(GEN_TESTONLY)
+    list(APPEND _swig_opts TESTONLY)
+  endif()
+  ortools_java_swig(
+    NAME ${GEN_NAME}
+    SOURCE "${_swig}"
+    PACKAGE "${GEN_PACKAGE}"
+    MODULE_NAME "${_module_name}"
+    EXTRA_DEPS ${GEN_NAME}_gen
+    LINK_LIBRARIES ${GEN_LINK_LIBRARIES}
+    ${_swig_opts})
+endfunction()
 
 # Swig wrap all libraries
 foreach(SUBPROJECT IN ITEMS
@@ -295,9 +638,6 @@ set(need_windows_zlib_lib "$<AND:${is_windows},$<BOOL:${BUILD_ZLIB}>>")
 set(need_unix_bzip2_lib "$<AND:${is_not_windows},$<BOOL:${BUILD_BZip2}>>")
 set(need_windows_bzip2_lib "$<AND:${is_windows},$<BOOL:${BUILD_BZip2}>>")
 
-set(need_unix_absl_lib "$<AND:${is_not_windows},$<BOOL:${BUILD_absl}>>")
-set(need_windows_absl_lib "$<AND:${is_windows},$<BOOL:${BUILD_absl}>>")
-
 set(need_unix_re2_lib "$<AND:${is_not_windows},$<BOOL:${BUILD_re2}>>")
 set(need_windows_re2_lib "$<AND:${is_windows},$<BOOL:${BUILD_re2}>>")
 
@@ -320,6 +660,61 @@ set(is_ortools_shared "$<STREQUAL:$<TARGET_PROPERTY:ortools_core,TYPE>,SHARED_LI
 set(need_unix_ortools_lib "$<AND:${is_not_windows},${is_ortools_shared}>")
 set(need_windows_ortools_lib "$<AND:${is_windows},${is_ortools_shared}>")
 
+set(_absl_shared_libs)
+set(_absl_copy_cmd)
+if(BUILD_absl)
+  if(WIN32)
+    if(TARGET absl::abseil_dll)
+      set(_absl_shared_libs absl::abseil_dll)
+      set(_absl_copy_cmd
+        COMMAND ${CMAKE_COMMAND} -E copy
+          $<TARGET_FILE:absl::abseil_dll>
+          ${JAVA_RESSOURCES_PATH}/${JAVA_NATIVE_PROJECT}/)
+    endif()
+  else()
+    # Walk transitive link deps of `ortools` and `jniortools` so every
+    # `libabsl_*.so`/`.dylib` loaded at runtime is bundled into the native jar.
+    _ortools_collect_absl_shared_libs(_absl_shared_libs
+      ${PROJECT_NAMESPACE}::ortools
+      jni${JAVA_ARTIFACT})
+    if(_absl_shared_libs)
+      set(_absl_soname_files)
+      foreach(_t IN LISTS _absl_shared_libs)
+        list(APPEND _absl_soname_files "$<TARGET_SONAME_FILE:${_t}>")
+      endforeach()
+      set(_absl_copy_cmd
+        COMMAND ${CMAKE_COMMAND} -E copy
+          ${_absl_soname_files}
+          ${JAVA_RESSOURCES_PATH}/${JAVA_NATIVE_PROJECT}/)
+    endif()
+  endif()
+endif()
+
+set(_ortools_shared_libs)
+set(_ortools_shared_libs_files)
+foreach(_lib IN ITEMS
+    ortools_proto
+    ortools_core
+    ortools_packing
+    ortools_scheduling
+    ortools_routing
+    ortools_math_opt)
+  if(TARGET ${PROJECT_NAMESPACE}::${_lib})
+    list(APPEND _ortools_shared_libs ${PROJECT_NAMESPACE}::${_lib})
+    list(APPEND _ortools_shared_libs_files
+      $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::${_lib}>>
+      $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::${_lib}>>)
+  endif()
+endforeach()
+set(_ortools_copy_cmd)
+if(_ortools_shared_libs_files)
+  set(_ortools_copy_cmd
+    COMMAND ${CMAKE_COMMAND} -E
+      $<IF:${is_ortools_shared},copy,true>
+      ${_ortools_shared_libs_files}
+      ${JAVA_RESSOURCES_PATH}/${JAVA_NATIVE_PROJECT}/)
+endif()
+
 add_custom_command(
   OUTPUT ${JAVA_NATIVE_PROJECT_DIR}/timestamp
   COMMAND ${CMAKE_COMMAND} -E remove -f timestamp
@@ -334,95 +729,7 @@ add_custom_command(
     $<${need_unix_bzip2_lib}:$<TARGET_SONAME_FILE:BZip2::BZip2>>
     $<${need_windows_bzip2_lib}:$<TARGET_FILE:BZip2::BZip2>>
     ${JAVA_RESSOURCES_PATH}/${JAVA_NATIVE_PROJECT}/
-  COMMAND ${CMAKE_COMMAND} -E
-    $<IF:$<BOOL:${BUILD_absl}>,copy,true>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::base>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::base_cpu_detect>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::city>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::civil_time>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::clock_interface>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::cord>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::cord_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::cordz_functions>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::cordz_handle>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::cordz_info>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::crc32c>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::crc_cord_state>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::crc_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::debugging_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::decode_rust_punycode>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::demangle_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::demangle_rust>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::die_if_null>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::examine_stack>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::exponential_biased>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_commandlineflag>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_commandlineflag_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_config>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_marshalling>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_parse>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_private_handle_accessor>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_program_name>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_reflection>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_usage>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::flags_usage_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::graphcycles_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::hardening>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::hash>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::hashtablez_sampler>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::int128>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::kernel_timeout_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::leak_check>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_entry>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_flags>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_globals>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_initialize>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_check_op>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_conditions>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_fnmatch>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_format>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_globals>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_log_sink_set>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_structured_proto>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_message>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_nullguard>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_internal_proto>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_severity>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::log_sink>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::malloc_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_distributions>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_entropy_pool>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_platform>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_randen>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_randen_hwaes>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_randen_hwaes_impl>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_randen_slow>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_internal_seed_material>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_seed_gen_exception>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::random_seed_sequences>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::raw_hash_set>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::raw_logging_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::source_location>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::spinlock_wait>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::stacktrace>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::status>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::status_builder>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::statusor>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::str_format_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::strerror>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::strings>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::strings_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::symbolize>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::synchronization>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::throw_delegate>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::time>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::tracing_internal>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::time_zone>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::utf8_for_code_point>>
-    $<${need_unix_absl_lib}:$<TARGET_SONAME_FILE:absl::vlog_config_internal>>
-    $<${need_windows_absl_lib}:$<TARGET_FILE:absl::abseil_dll>>
-    ${JAVA_RESSOURCES_PATH}/${JAVA_NATIVE_PROJECT}/
+  ${_absl_copy_cmd}
 
   COMMAND ${CMAKE_COMMAND} -E
     $<IF:$<BOOL:${BUILD_re2}>,copy,true>
@@ -470,26 +777,12 @@ add_custom_command(
     ${JAVA_RESSOURCES_PATH}/${JAVA_NATIVE_PROJECT}/
 
   COMMAND ${CMAKE_COMMAND} -E
-  $<IF:$<BOOL:${BUILD_SCIP}>,copy,true>
-  $<${need_unix_scip_lib}:$<TARGET_SONAME_FILE:SCIP::libscip>>
+    $<IF:$<BOOL:${BUILD_SCIP}>,copy,true>
+    $<${need_unix_scip_lib}:$<TARGET_SONAME_FILE:SCIP::libscip>>
     $<${need_windows_scip_lib}:$<TARGET_FILE:SCIP::libscip>>
     ${JAVA_RESSOURCES_PATH}/${JAVA_NATIVE_PROJECT}/
 
-  COMMAND ${CMAKE_COMMAND} -E
-    $<IF:${is_ortools_shared},copy,true>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_proto>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_proto>>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_core>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_core>>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_math_opt>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_math_opt>>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_packing>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_packing>>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_routing>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_routing>>
-    $<${need_unix_ortools_lib}:$<TARGET_SONAME_FILE:${PROJECT_NAMESPACE}::ortools_scheduling>>
-    $<${need_windows_ortools_lib}:$<TARGET_FILE:${PROJECT_NAMESPACE}::ortools_scheduling>>
-    ${JAVA_RESSOURCES_PATH}/${JAVA_NATIVE_PROJECT}/
+  ${_ortools_copy_cmd}
 
   COMMAND ${CMAKE_COMMAND} -E copy
     $<TARGET_FILE:jni${JAVA_ARTIFACT}>
@@ -501,16 +794,13 @@ add_custom_command(
     ${JAVA_NATIVE_PROJECT_DIR}/pom.xml
     Java${PROJECT_NAME}_proto
     jni${JAVA_ARTIFACT}
-    ${PROJECT_NAMESPACE}::ortools_proto
-    ${PROJECT_NAMESPACE}::ortools_core
-    ${PROJECT_NAMESPACE}::ortools_math_opt
-    ${PROJECT_NAMESPACE}::ortools_packing
-    ${PROJECT_NAMESPACE}::ortools_routing
-    ${PROJECT_NAMESPACE}::ortools_scheduling
+    ${_absl_shared_libs}
+    ${_ortools_shared_libs}
   BYPRODUCTS
     ${JAVA_NATIVE_PROJECT_DIR}/target
   COMMENT "Generate Java native package ${JAVA_NATIVE_PROJECT} (${JAVA_NATIVE_PROJECT_DIR}/timestamp)"
-  WORKING_DIRECTORY ${JAVA_NATIVE_PROJECT_DIR})
+  WORKING_DIRECTORY ${JAVA_NATIVE_PROJECT_DIR}
+  COMMAND_EXPAND_LISTS)
 
 add_custom_target(java_native_install
   DEPENDS
@@ -563,6 +853,8 @@ foreach(JAVA_FILE IN LISTS java_files)
   list(APPEND JAVA_SRCS ${JAVA_OUT})
 endforeach()
 
+get_property(_java_staged_files GLOBAL PROPERTY ORTOOLS_JAVA_STAGED_FILES)
+
 add_custom_command(
   OUTPUT ${JAVA_PROJECT_DIR}/timestamp
   COMMAND ${MAVEN_EXECUTABLE} install -B
@@ -572,6 +864,7 @@ add_custom_command(
   DEPENDS
     ${JAVA_PROJECT_DIR}/pom.xml
     ${JAVA_SRCS}
+    ${_java_staged_files}
     Java${PROJECT_NAME}_proto
     ${JAVA_NATIVE_PROJECT_DIR}/timestamp
     java_native_install
@@ -611,6 +904,7 @@ function(_add_java_maven_warmup)
   if(BUILD_JAVA_TESTING)
     set(TEST_WARMUP_DIR ${WARMUP_DIR}/test)
     set(JAVA_TEST_PROJECT "ortools-maven-warmup-test")
+    set(JAVA_TEST_ARGLINE "")
     configure_file(
       ${PROJECT_SOURCE_DIR}/ortools/java/pom-test.xml.in
       ${TEST_WARMUP_DIR}/pom.xml
@@ -748,94 +1042,6 @@ if(BUILD_JAVA_DOC)
   endif()
 endif()
 
-###################
-##  Java Sample  ##
-###################
-# add_java_sample()
-# CMake function to generate and build java sample.
-# Parameters:
-#  FILE_NAME: the Java filename
-#  COMPONENT_NAME: name of the ortools/ subdir where the test is located
-#  note: automatically determined if located in ortools/<component>/samples/
-# e.g.:
-# add_java_sample(
-#   FILE_NAME
-#     ${PROJECT_SOURCE_DIR}/ortools/foo/sample/Bar.java
-#   COMPONENT_NAME
-#     foo
-# )
-function(add_java_sample)
-  set(options "")
-  set(oneValueArgs FILE_NAME COMPONENT_NAME)
-  set(multiValueArgs "")
-  cmake_parse_arguments(SAMPLE
-    "${options}"
-    "${oneValueArgs}"
-    "${multiValueArgs}"
-    ${ARGN}
-  )
-  if(NOT SAMPLE_FILE_NAME)
-    message(FATAL_ERROR "no FILE_NAME provided")
-  endif()
-  get_filename_component(SAMPLE_NAME ${SAMPLE_FILE_NAME} NAME_WE)
-
-  message(STATUS "Configuring sample ${SAMPLE_FILE_NAME} ...")
-
-  if(NOT SAMPLE_COMPONENT_NAME)
-    message(FATAL_ERROR "no FILE_NAME provided")
-  endif()
-  set(COMPONENT_NAME ${SAMPLE_COMPONENT_NAME})
-  string(REPLACE "_" "" COMPONENT_NAME_LOWER ${COMPONENT_NAME})
-
-  set(SAMPLE_DIR ${PROJECT_BINARY_DIR}/java/${COMPONENT_NAME}/${SAMPLE_NAME})
-  message(STATUS "build path: ${SAMPLE_DIR}")
-
-  add_custom_command(
-    OUTPUT ${SAMPLE_DIR}/${JAVA_SRC_PATH}/${COMPONENT_NAME_LOWER}/samples/${SAMPLE_NAME}.java
-    COMMAND ${CMAKE_COMMAND} -E make_directory
-      ${SAMPLE_DIR}/${JAVA_SRC_PATH}/${COMPONENT_NAME_LOWER}/samples
-    COMMAND ${CMAKE_COMMAND} -E copy
-      ${SAMPLE_FILE_NAME}
-      ${SAMPLE_DIR}/${JAVA_SRC_PATH}/${COMPONENT_NAME_LOWER}/samples/
-    MAIN_DEPENDENCY ${SAMPLE_FILE_NAME}
-    VERBATIM
-  )
-
-  string(TOLOWER ${SAMPLE_NAME} JAVA_SAMPLE_PROJECT)
-  set(JAVA_MAIN_CLASS
-    "${JAVA_PACKAGE}.${COMPONENT_NAME_LOWER}.samples.${SAMPLE_NAME}")
-  configure_file(
-    ${PROJECT_SOURCE_DIR}/ortools/java/pom-sample.xml.in
-    ${SAMPLE_DIR}/pom.xml
-    @ONLY)
-
-  add_custom_command(
-    OUTPUT ${SAMPLE_DIR}/timestamp
-    COMMAND ${MAVEN_EXECUTABLE} compile -B
-    COMMAND ${CMAKE_COMMAND} -E touch ${SAMPLE_DIR}/timestamp
-    DEPENDS
-      ${SAMPLE_DIR}/pom.xml
-      ${SAMPLE_DIR}/${JAVA_SRC_PATH}/${COMPONENT_NAME_LOWER}/samples/${SAMPLE_NAME}.java
-      java_maven_warmup
-    BYPRODUCTS
-      ${SAMPLE_DIR}/target
-    COMMENT "Compiling Java sample ${COMPONENT_NAME}/${SAMPLE_NAME}.java (${SAMPLE_DIR}/timestamp)"
-    WORKING_DIRECTORY ${SAMPLE_DIR})
-
-  add_custom_target(java_${COMPONENT_NAME}_${SAMPLE_NAME} ALL
-    DEPENDS
-      ${SAMPLE_DIR}/timestamp
-    WORKING_DIRECTORY ${SAMPLE_DIR})
-
-  if(BUILD_JAVA_TESTING)
-    add_test(
-      NAME java_${COMPONENT_NAME}_${SAMPLE_NAME}
-      COMMAND ${MAVEN_EXECUTABLE} exec:java
-      WORKING_DIRECTORY ${SAMPLE_DIR})
-  endif()
-  message(STATUS "Configuring sample ${SAMPLE_FILE_NAME} ...DONE")
-endfunction()
-
 ####################
 ##  Java Example  ##
 ####################
@@ -843,8 +1049,9 @@ endfunction()
 # CMake function to generate and build java example.
 # Parameters:
 #  FILE_NAME: the Java filename
-#  COMPONENT_NAME: name of the example/ subdir where the test is located
+#  COMPONENT_NAME: name of the example/ subdir where the example is located
 #  note: automatically determined if located in examples/<component>/
+#  [DISABLED]: register the CTest entry as DISABLED
 # e.g.:
 # add_java_example(
 #   FILE_NAME
@@ -853,7 +1060,7 @@ endfunction()
 #     foo
 # )
 function(add_java_example)
-  set(options "")
+  set(options "DISABLED")
   set(oneValueArgs FILE_NAME COMPONENT_NAME)
   set(multiValueArgs "")
   cmake_parse_arguments(EXAMPLE
@@ -862,7 +1069,7 @@ function(add_java_example)
     "${multiValueArgs}"
     ${ARGN}
   )
-if(NOT EXAMPLE_FILE_NAME)
+  if(NOT EXAMPLE_FILE_NAME)
     message(FATAL_ERROR "no FILE_NAME provided")
   endif()
   get_filename_component(EXAMPLE_NAME ${EXAMPLE_FILE_NAME} NAME_WE)
@@ -922,6 +1129,10 @@ if(NOT EXAMPLE_FILE_NAME)
       NAME java_${COMPONENT_NAME}_${EXAMPLE_NAME}
       COMMAND ${MAVEN_EXECUTABLE} exec:java
       WORKING_DIRECTORY ${JAVA_EXAMPLE_DIR})
+    if(EXAMPLE_DISABLED)
+      set_tests_properties(java_${COMPONENT_NAME}_${EXAMPLE_NAME}
+        PROPERTIES DISABLED TRUE)
+    endif()
   endif()
   message(STATUS "Configuring example ${EXAMPLE_FILE_NAME} ...DONE")
 endfunction()

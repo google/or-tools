@@ -105,26 +105,33 @@ class SingletonColumnsPostsolve {
 // replay.
 //
 // Follows the `(F_in, F_out)` contract documented on `sat::MipModelProto`
-// (`ortools/sat/mip_model.proto`). When
-// `locally_consume_tolerance_to_avoid_infeasibility` is true, if an unenforced
-// constraint would locally prove `F_in` empty (inverted bounds
-// `row_lb > row_ub`, or a singleton row infeasible on its variable's domain),
-// performs a best-effort repair by expanding the row's inner bounds outward by
-// the minimum `double`-representable amount needed to restore local feasibility
-// within the constraint's own `tolerance()`, subtracting the consumed amount
-// from `tolerance()` so `F_out` never grows (returning `kInfeasible` if no such
+// (`ortools/sat/mip_model.proto`). If an unenforced constraint would locally
+// prove `F_in` empty (inverted bounds `row_lb > row_ub`, or a singleton row
+// infeasible on its variable's domain), performs a best-effort repair by
+// expanding the row's inner bounds outward by the minimum
+// `double`-representable amount needed to restore local feasibility within the
+// constraint's own `tolerance()`, subtracting the consumed amount from
+// `tolerance()` so `F_out` never grows (returning `kInfeasible` if no such
 // repair exists; shrinking `F_out \ F_in` or returning `kInfeasible` when
 // `F_in` is empty is always sound).
 //
 // See `SatParameters::mip_allow_rational_postsolve` for the semantics of
 // `allow_rational_postsolve` (exact callers requiring a guaranteed IEEE-754
 // double `Postsolve()` within tolerances must pass `false`).
+//
+// When `preserve_singleton_row_tolerance > 0.0` (always capped per row by
+// `ct.tolerance()`), singleton-row folding avoids discarding up to that inner
+// constraint tolerance when converting a row into exact zero-tolerance variable
+// bounds: integer singleton rows relax bounds outward by at most
+// `min(preserve_singleton_row_tolerance, ct.tolerance())` before integer
+// rounding, and locally feasible continuous singleton rows are kept in place
+// whenever another row containing the variable could amplify such a residual
+// beyond that other row's `tolerance()`.
 MipPresolveStatus PresolveSingletons(
     sat::MipModelProtoWrapper* model, SolverLogger* logger,
     SingletonColumnsPostsolve* absl_nonnull postsolve,
-    double max_objective_error,
-    bool locally_consume_tolerance_to_avoid_infeasibility = false,
-    bool allow_rational_postsolve = false);
+    double max_objective_error, bool allow_rational_postsolve = false,
+    double preserve_singleton_row_tolerance = 0.0);
 
 }  // namespace operations_research
 

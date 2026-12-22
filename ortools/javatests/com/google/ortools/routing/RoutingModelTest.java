@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.google.auto.value.AutoValue;
 import com.google.ortools.Loader;
 import com.google.ortools.constraintsolver.Assignment;
 import com.google.ortools.constraintsolver.IntVar;
@@ -44,16 +43,7 @@ import org.junit.jupiter.api.Test;
 
 /** Tests the Routing java interface. */
 public final class RoutingModelTest {
-  @AutoValue
-  abstract static class Location {
-    static Location create(int latitude, int longitude) {
-      return new AutoValue_RoutingModelTest_Location(latitude, longitude);
-    }
-
-    abstract int latitude();
-
-    abstract int longitude();
-  }
+  private record Location(int latitude, int longitude) {}
 
   private ArrayList<Location> coordinates;
 
@@ -61,11 +51,11 @@ public final class RoutingModelTest {
   public void setUp() {
     Loader.loadNativeLibraries();
     coordinates = new ArrayList<>();
-    coordinates.add(Location.create(0, 0));
-    coordinates.add(Location.create(-1, 0));
-    coordinates.add(Location.create(-1, 2));
-    coordinates.add(Location.create(2, 1));
-    coordinates.add(Location.create(1, 0));
+    coordinates.add(new Location(0, 0));
+    coordinates.add(new Location(-1, 0));
+    coordinates.add(new Location(-1, 2));
+    coordinates.add(new Location(2, 1));
+    coordinates.add(new Location(1, 0));
   }
 
   public LongBinaryOperator createManhattanCostCallback(IndexManager manager) {

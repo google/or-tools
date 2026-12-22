@@ -46,6 +46,11 @@ struct BoundPropagatorParameters {
   // The maximum number of individual constraint propagations to perform per
   // `Propagate()` call. Must be positive.
   uint64_t max_iterations ABSL_REQUIRE_EXPLICIT_INIT;
+
+  // When true, primal reasoning relaxes each constraint bound by
+  // `std::max(constraint_tolerance, ct.tolerance())` instead of only
+  // `constraint_tolerance`.
+  bool use_per_constraint_tolerance = false;
 };
 
 class BoundPropagatorImpl;

@@ -161,10 +161,10 @@ class ReduceCostOverExclusiveOrConstraintPreprocessor
 // - Passes must preserve `F_in` (up to dual reductions when allowed) and never
 //   grow `F_out` (`F_out_new <= F_out_old` after postsolve).
 // - Cutting solutions in `F_out \ F_in` or returning infeasible whenever `F_in`
-//   is empty is always sound. Options named
-//   `locally_consume_tolerance_to_avoid_infeasibility` are best-effort repairs
-//   for numerical-noise conflicts when `F_in` is empty: they may narrow `F_out`
-//   (never grow it) and may still return infeasible if the local repair fails.
+//   is empty is always sound. Local tolerance-consuming repairs when `F_in` is
+//   empty are best-effort repairs for numerical-noise conflicts: they may
+//   narrow `F_out` (never grow it) and may still return infeasible if the local
+//   repair fails.
 
 // --------------------------------------------------------
 // MakeBoundsInteger (work on the MipModelProtoWrapper)
@@ -188,9 +188,12 @@ bool MakeBoundsInteger(sat::MipModelProtoWrapper* model,
 // bound computation.
 //
 // This relaxes constraint bounds (not variable bounds) by
-// params.mip_tight_precision() before propagation, so it will never cut
+// `params.mip_tight_precision()` before propagation, so it will never cut
 // solutions that were feasible up to that constraint tolerance and not
-// dominated via dual reasoning.
+// dominated via dual reasoning. When propagation proves infeasibility, performs
+// a best-effort retry using each constraint's own `tolerance()` budget
+// (`std::max(mip_tight_precision, ct.tolerance())`) to avoid false
+// infeasibility when the inner feasible region is empty due to numerical noise.
 MipPresolveStatus ExactBoundPropagate(
     const sat::SatParameters& params,
     sat::MipModelProtoWrapper* mp_model_wrapper,
@@ -233,16 +236,13 @@ MipPresolveStatus PresolveTrivialConstraints(sat::MipModelProtoWrapper* model,
 //   (capped by the input tolerances) such that its outer solution space `F_out`
 //   is contained in the intersection of the original outer spaces.
 // - When merging two unenforced duplicate constraints produces conflicting
-//   bounds (`max(lb1, lb2) > min(ub1, ub2)`):
-//   - If `locally_consume_tolerance_to_avoid_infeasibility` is false, returns
-//     `MipPresolveStatus::kInfeasible`.
-//   - If `locally_consume_tolerance_to_avoid_infeasibility` is true, performs a
-//     best-effort repair under the `(F_in, F_out)` contract: checks whether the
-//     outer intervals `[lb_i - tol_i, ub_i + tol_i]` intersect; returns
-//     `MipPresolveStatus::kInfeasible` if they do not, otherwise repairs the
-//     conflict by merging into an equality `[m, m]` in their intersection using
-//     the minimum tolerance consumption (leaving them unmerged if the outer
-//     intersection is non-empty in R but contains no representable `double`).
+//   bounds (`max(lb1, lb2) > min(ub1, ub2)`), performs a best-effort repair
+//   under the `(F_in, F_out)` contract: checks whether the outer intervals
+//   `[lb_i - tol_i, ub_i + tol_i]` intersect; returns
+//   `MipPresolveStatus::kInfeasible` if they do not, otherwise repairs the
+//   conflict by merging into an equality `[m, m]` in their intersection using
+//   the minimum tolerance consumption (leaving them unmerged if the outer
+//   intersection is non-empty in R but contains no representable `double`).
 // - Conflicting enforced duplicates are always left unmerged.
 // - Two opposite one-sided constraints whose merged bounds are strictly ranged
 //   (`lb < ub`) are left unmerged, because forming a two-sided constraint here
@@ -251,9 +251,8 @@ MipPresolveStatus PresolveTrivialConstraints(sat::MipModelProtoWrapper* model,
 //
 // If no infeasibility is detected, returns `MipPresolveStatus::kReduced` if any
 // rows were merged and `MipPresolveStatus::kUnchanged` otherwise.
-MipPresolveStatus MergeExactDuplicateRows(
-    sat::MipModelProtoWrapper* model, SolverLogger* logger = nullptr,
-    bool locally_consume_tolerance_to_avoid_infeasibility = false);
+MipPresolveStatus MergeExactDuplicateRows(sat::MipModelProtoWrapper* model,
+                                          SolverLogger* logger = nullptr);
 
 // --------------------------------------------------------
 // PresolveFixedVariables (work on the MipModelProtoWrapper)
@@ -323,9 +322,7 @@ class VariableSubstitutionPostsolve {
 // Substituted variables become unused [0, 0] integer placeholders in `model`
 // and are restored by `postsolve->Postsolve()`.
 //
-// When `locally_consume_tolerance_to_avoid_infeasibility` is false, a bound
-// conflict within an equivalence class returns `kInfeasible`. When it is true,
-// performs a best-effort repair under the `MipModelProto` `(F_in, F_out)`
+// Performs a best-effort repair under the `MipModelProto` `(F_in, F_out)`
 // contract: if an equivalence class has conflicting bounds (or no integer in
 // the intersected domain of an integer representative), the pass tries to
 // absorb the gap along the spanning-tree path of equality rows between the
@@ -341,9 +338,7 @@ class VariableSubstitutionPostsolve {
 MipPresolveStatus SubstituteExactEquivalentVariables(
     sat::MipModelProtoWrapper* absl_nonnull model,
     VariableSubstitutionPostsolve* absl_nonnull postsolve,
-    SolverLogger* logger = nullptr,
-    bool locally_consume_tolerance_to_avoid_infeasibility = false,
-    bool allow_dual_reductions = true);
+    SolverLogger* logger = nullptr, bool allow_dual_reductions = true);
 
 // --------------------------------------------------------
 // MergeExactDuplicateColumns (work on the MipModelProtoWrapper)

@@ -582,7 +582,7 @@ else()
   target_compile_definitions(ortools_proto PUBLIC "OR_PROTO_DLL=")
 endif()
 
-if((BUILD_CXX_TESTING OR BUILD_PYTHON_TESTING) AND ORTOOLS_CPP_TEST_PROTOS)
+if((BUILD_CXX_TESTING OR BUILD_PYTHON_TESTING OR BUILD_JAVA_TESTING) AND ORTOOLS_CPP_TEST_PROTOS)
   set(TEST_PROTO_HDRS)
   set(TEST_PROTO_SRCS)
   foreach(PROTO_FILE IN LISTS ORTOOLS_CPP_TEST_PROTOS)
@@ -605,7 +605,8 @@ if((BUILD_CXX_TESTING OR BUILD_PYTHON_TESTING) AND ORTOOLS_CPP_TEST_PROTOS)
   endforeach()
 
   # Omit TESTING: `ortools_cxx_library()` gates it on `BUILD_CXX_TESTING`, while
-  # Python tests also link `ortools_test_proto` when `BUILD_PYTHON_TESTING` is ON.
+  # Python and Java tests also link `ortools_test_proto` when
+  # `BUILD_PYTHON_TESTING` or `BUILD_JAVA_TESTING` is ON.
   ortools_cxx_library(
     NAME
       ortools_test_proto
@@ -647,12 +648,16 @@ set_target_properties(ortools PROPERTIES
   COMPATIBLE_INTERFACE_STRING ortools_MAJOR_VERSION
 )
 
+# Keep this include order aligned with the generator's bundle order
+# (core < packing < scheduling < routing < math_opt): non-production targets
+# that depend on multiple bundles are emitted into the last required bundle
+# fragment and expect earlier bundle targets to already be defined.
 include(generated/core)
 
-include(generated/math_opt)
 include(generated/packing)
-include(generated/routing)
 include(generated/scheduling)
+include(generated/routing)
+include(generated/math_opt)
 
 ###############
 ## Doc rules ##

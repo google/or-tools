@@ -703,6 +703,9 @@ LbTreeSearch::DiveResult LbTreeSearch::Dive(
     if (decision == kNoLiteralIndex) {
       // We should be at optimal!
       feasible_solution_observer();
+      if (integer_trail_->LowerBound(objective_var_) <= current_objective_lb_) {
+        result.found_optimal = true;
+      }
       return result;
     }
 
@@ -867,8 +870,14 @@ SatSolver::Status LbTreeSearch::Search(
 
     // This is the current bound we try to improve. We cache it here to avoid
     // getting the lock many times and it is also easier to follow the code if
-    // this is assumed constant for one iteration.
-    current_objective_lb_ = shared_response_->GetInnerObjectiveLowerBound();
+    // this is assumed constant for one iteration. Take the max with our locally
+    // proven bound so FullRestart() within a chunk does not regress to a stale
+    // synchronized bound when always_synchronize is false.
+    current_objective_lb_ = std::max(
+        current_objective_lb_, shared_response_->GetInnerObjectiveLowerBound());
+    const IntegerValue ub =
+        std::min(integer_trail_->LevelZeroUpperBound(objective_var_),
+                 shared_response_->GetInnerObjectiveUpperBound());
     if (!current_branch_.empty()) {
       nodes_[current_branch_[0]].UpdateObjective(current_objective_lb_);
       for (int i = 1; i < current_branch_.size(); ++i) {
@@ -884,6 +893,9 @@ SatSolver::Status LbTreeSearch::Search(
         current_objective_lb_ = bound;
         if (VLOG_IS_ON(3)) DebugDisplayTree(current_branch_[0]);
       }
+    }
+    if (current_objective_lb_ > ub) {
+      return SatSolver::INFEASIBLE;
     }
 
     // Forget the whole tree and restart.
@@ -1310,8 +1322,9 @@ SatSolver::Status LbTreeSearch::Search(
         }
       }
 
-      auto [new_decisions, new_lb, new_base_level] =
+      auto [new_decisions, new_lb, new_base_level, found_optimal] =
           Dive(base_level, feasible_solution_observer, candidates);
+      if (found_optimal) return SatSolver::FEASIBLE;
       if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
       backtrack_level = new_base_level;
 

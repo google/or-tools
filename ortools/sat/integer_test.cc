@@ -1668,6 +1668,157 @@ TEST(GenericLiteralWatcherTest,
   EXPECT_TRUE(inc_propagator.seen_watch_indices().empty());
 }
 
+TEST(IntegerTrailTest, LowerAndUpperBoundBeforeBasicAndAffine) {
+  for (const bool use_new_resolution : {false, true}) {
+    Model model;
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    auto* trail = model.GetOrCreate<Trail>();
+    auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+    if (use_new_resolution) {
+      integer_trail->UseNewConflictResolution();
+    }
+
+    const IntegerVariable x = model.Add(NewIntegerVariable(0, 10));
+    const Literal b_dec1(model.Add(NewBooleanVariable()), true);
+    const Literal b_dec2(model.Add(NewBooleanVariable()), true);
+    ASSERT_TRUE(sat_solver->Propagate());
+
+    // Enter decision level 1 and push x in [3, 8].
+    ASSERT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(b_dec1));
+    ASSERT_TRUE(integer_trail->Enqueue(IntegerLiteral::GreaterOrEqual(x, 3),
+                                       {b_dec1.Negated()}, {}));
+    ASSERT_TRUE(integer_trail->Enqueue(IntegerLiteral::LowerOrEqual(x, 8),
+                                       {b_dec1.Negated()}, {}));
+
+    const GlobalTrailIndex mid_index{
+        .level = trail->CurrentDecisionLevel(),
+        .bool_index = trail->Index(),
+        .integer_index = integer_trail->Index(),
+    };
+
+    // Enter decision level 2 and tighten x to [6, 7].
+    ASSERT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(b_dec2));
+    ASSERT_TRUE(integer_trail->Enqueue(IntegerLiteral::GreaterOrEqual(x, 6),
+                                       {b_dec2.Negated()}, {}));
+    ASSERT_TRUE(integer_trail->Enqueue(IntegerLiteral::LowerOrEqual(x, 7),
+                                       {b_dec2.Negated()}, {}));
+
+    const GlobalTrailIndex end_index{
+        .level = trail->CurrentDecisionLevel(),
+        .bool_index = trail->Index(),
+        .integer_index = integer_trail->Index(),
+    };
+
+    EXPECT_EQ(integer_trail->LowerBoundBefore(x, mid_index), IntegerValue(3));
+    EXPECT_EQ(integer_trail->UpperBoundBefore(x, mid_index), IntegerValue(8));
+    EXPECT_EQ(integer_trail->LowerBoundBefore(x, end_index), IntegerValue(6));
+    EXPECT_EQ(integer_trail->UpperBoundBefore(x, end_index), IntegerValue(7));
+
+    // Constant, positive-coeff, and negative-coeff AffineExpression overloads.
+    const AffineExpression kConstExpr(IntegerValue(42));
+    const AffineExpression pos_expr(x, IntegerValue(2), IntegerValue(1));
+    const AffineExpression neg_expr(x, IntegerValue(-2), IntegerValue(1));
+    EXPECT_EQ(integer_trail->LowerBoundBefore(kConstExpr, mid_index),
+              IntegerValue(42));
+    EXPECT_EQ(integer_trail->UpperBoundBefore(kConstExpr, mid_index),
+              IntegerValue(42));
+    EXPECT_EQ(integer_trail->LowerBoundBefore(pos_expr, mid_index),
+              IntegerValue(7));
+    EXPECT_EQ(integer_trail->UpperBoundBefore(pos_expr, mid_index),
+              IntegerValue(17));
+    EXPECT_EQ(integer_trail->LowerBoundBefore(neg_expr, mid_index),
+              IntegerValue(-15));
+    EXPECT_EQ(integer_trail->UpperBoundBefore(neg_expr, mid_index),
+              IntegerValue(-5));
+
+    // Level-zero / out-of-range source indices safely return level-0 bounds
+    // (including Boolean level-0 indices without `integer_index`).
+    EXPECT_EQ(integer_trail->LowerBoundBefore(x, GlobalTrailIndex{0, 0}),
+              IntegerValue(0));
+    EXPECT_EQ(integer_trail->UpperBoundBefore(x, GlobalTrailIndex{0, 0}),
+              IntegerValue(10));
+    EXPECT_EQ(integer_trail->LowerBoundBefore(x, GlobalTrailIndex{0, 0, 0}),
+              IntegerValue(0));
+    EXPECT_EQ(integer_trail->UpperBoundBefore(x, GlobalTrailIndex{0, 0, -1}),
+              IntegerValue(10));
+    if (use_new_resolution) {
+      // Boolean GlobalTrailIndex at level 1 includes all integer bounds pushed
+      // at or before (1, mid_index.bool_index).
+      EXPECT_EQ(integer_trail->LowerBoundBefore(
+                    x, GlobalTrailIndex{mid_index.level, mid_index.bool_index}),
+                IntegerValue(3));
+      EXPECT_EQ(integer_trail->UpperBoundBefore(
+                    x, GlobalTrailIndex{mid_index.level, mid_index.bool_index}),
+                IntegerValue(8));
+    }
+  }
+}
+
+TEST(IntegerTrailDeathTest,
+     LowerBoundBeforeRequiresIntegerIndexWithoutNewResolution) {
+  if (!DEBUG_MODE) GTEST_SKIP() << "Moot in opt mode";
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* trail = model.GetOrCreate<Trail>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 10));
+  const Literal b_dec(model.Add(NewBooleanVariable()), true);
+  ASSERT_TRUE(sat_solver->Propagate());
+  ASSERT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(b_dec));
+  ASSERT_TRUE(integer_trail->Enqueue(IntegerLiteral::GreaterOrEqual(x, 3),
+                                     {b_dec.Negated()}, {}));
+  EXPECT_DEATH(
+      integer_trail->LowerBoundBefore(
+          x, GlobalTrailIndex{trail->CurrentDecisionLevel(), trail->Index()}),
+      "IsInteger");
+}
+
+TEST(IntegerTrailTest, LowerBoundBeforeHandlesUnlinkedAssociatedLiteral) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* trail = model.GetOrCreate<Trail>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  auto* encoder = model.GetOrCreate<IntegerEncoder>();
+  integer_trail->UseNewConflictResolution();
+
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable y = model.Add(NewIntegerVariable(0, 10));
+  const Literal b_dec1(model.Add(NewBooleanVariable()), true);
+  const Literal b_x_ge_5 = encoder->GetOrCreateAssociatedLiteral(
+      IntegerLiteral::GreaterOrEqual(x, 5));
+  const Literal b_dec2(model.Add(NewBooleanVariable()), true);
+  ASSERT_TRUE(sat_solver->Propagate());
+
+  ASSERT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(b_dec1));
+  ASSERT_EQ(trail->CurrentDecisionLevel(), 1);
+
+  // Enqueue b_x_ge_5 at bool_index B0 and b_dec2 at B0 + 1 without running
+  // IntegerTrail::Propagate(), then push weaker bound x >= 2 at bool_index
+  // B0 + 2 before capturing `source_index`.
+  ASSERT_TRUE(integer_trail->EnqueueLiteral(b_x_ge_5, {b_dec1.Negated()}, {}));
+  ASSERT_TRUE(integer_trail->EnqueueLiteral(b_dec2, {b_dec1.Negated()}, {}));
+  ASSERT_TRUE(integer_trail->Enqueue(IntegerLiteral::GreaterOrEqual(x, 2),
+                                     {b_dec2.Negated()}, {}));
+
+  const GlobalTrailIndex source_index{
+      .level = trail->CurrentDecisionLevel(),
+      .bool_index = trail->Index(),
+      .integer_index = integer_trail->Index(),
+  };
+
+  // Push y >= 1 AFTER `source_index` at the exact same (level, bool_index).
+  ASSERT_TRUE(integer_trail->Enqueue(IntegerLiteral::GreaterOrEqual(y, 1),
+                                     {b_dec2.Negated()}, {}));
+
+  // Propagating b_x_ge_5 calls EnqueueAssociatedIntegerLiteral(x >= 5), which
+  // unlinks x >= 2 and appends x >= 5 at a higher integer_trail_index with an
+  // earlier GlobalTrailIndex (level 1, bool_index = B0 + 1 < B0 + 2).
+  ASSERT_TRUE(sat_solver->Propagate());
+
+  EXPECT_EQ(integer_trail->LowerBoundBefore(x, source_index), IntegerValue(5));
+  EXPECT_EQ(integer_trail->LowerBoundBefore(y, source_index), IntegerValue(0));
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

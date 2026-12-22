@@ -263,6 +263,8 @@ $(TEMP_JAVA_DIR)/$1/%/pom.xml: \
  $(TEMP_JAVA_DIR)$S$1$S$$*$Spom.xml
 	$(SED) -i -e 's/@JAVA_PROJECT@/$(JAVA_ORTOOLS_PROJECT)/' \
  $(TEMP_JAVA_DIR)$S$1$S$$*$Spom.xml
+	$(SED) -i -e 's/@JAVA_TEST_ARGLINE@//' \
+ $(TEMP_JAVA_DIR)$S$1$S$$*$Spom.xml
 
 $(TEMP_JAVA_DIR)/$1/%/$(JAVA_TEST_DIR)/%.java: \
  $(SRC_DIR)/ortools/$1/java/%.java \

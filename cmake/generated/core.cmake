@@ -1113,6 +1113,7 @@ ortools_cxx_binary(
     absl::log
     absl::log_flags
     absl::span
+    absl::status
     absl::string_view
     absl::strings
     ortools::ortools_core
@@ -4187,6 +4188,8 @@ if(BUILD_CXX_TESTING)
     LINK_LIBRARIES
       absl::check
       absl::span
+      absl::status
+      absl::status_matchers
       absl::string_view
       absl::strings
       base_gmock_main
@@ -4256,6 +4259,12 @@ if(BUILD_CXX_TESTING)
   ortools_cxx_test(
     NAME sat_shaving_search_test
     SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/shaving_search_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_shaving_solver_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/shaving_solver_test.cc
     LINK_LIBRARIES base_gmock_main
   )
 

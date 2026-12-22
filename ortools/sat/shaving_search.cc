@@ -133,7 +133,8 @@ std::optional<Literal> RoundRobinShavingSearch::NextBoolCandidate() {
 
 void RoundRobinShavingSearch::ResetAttemptCounters() {
   attempt_start_failures_ = sat_solver_->num_failures();
-  attempt_start_dtime_ = time_limit_->GetElapsedDeterministicTime();
+  attempt_elapsed_dtime_ = 0.0;
+  last_seen_dtime_ = time_limit_->GetElapsedDeterministicTime();
 }
 
 BooleanOrIntegerLiteral RoundRobinShavingSearch::StartIntAttempt(
@@ -166,13 +167,20 @@ bool RoundRobinShavingSearch::ShouldRestart(int conflict_limit,
   if (sat_solver_->CurrentDecisionLevel() <= sat_solver_->AssumptionLevel()) {
     return false;
   }
+  bool dtime_exceeded = false;
+  if (dtime_limit > 0.0) {
+    const double current_dtime = time_limit_->GetElapsedDeterministicTime();
+    // FullProblemSolver resets TimeLimit at each interleave_search chunk
+    // boundary (setting elapsed deterministic time back to 0.0).
+    attempt_elapsed_dtime_ += current_dtime >= last_seen_dtime_
+                                  ? current_dtime - last_seen_dtime_
+                                  : current_dtime;
+    last_seen_dtime_ = current_dtime;
+    dtime_exceeded = attempt_elapsed_dtime_ >= dtime_limit;
+  }
   const bool conflict_exceeded =
       conflict_limit > 0 &&
       sat_solver_->num_failures() - attempt_start_failures_ >= conflict_limit;
-  const bool dtime_exceeded =
-      dtime_limit > 0.0 &&
-      time_limit_->GetElapsedDeterministicTime() - attempt_start_dtime_ >=
-          dtime_limit;
   if (conflict_exceeded || dtime_exceeded) {
     ResetAttemptCounters();
     return true;
