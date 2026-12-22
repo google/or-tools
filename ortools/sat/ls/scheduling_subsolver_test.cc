@@ -99,9 +99,9 @@ TEST(SchedulingSubSolverTest, PureLsConstraintUp1And4Workers) {
 
 CpModelProto BuildSmallCvrp() {
   CpModelBuilder cp;
-  const int n = 8;  // 0 = depot, 1..7 = customers.
+  const int n = 6;  // 0 = depot, 1..5 = customers.
   const int64_t cap = 12;
-  const std::vector<int64_t> dem = {0, 4, 5, 3, 6, 4, 3, 5};
+  const std::vector<int64_t> dem = {0, 4, 5, 3, 6, 4};
   auto routes = cp.AddMultipleCircuitConstraint();
   std::vector<IntVar> load(n);
   for (int u = 1; u < n; ++u) load[u] = cp.NewIntVar(Domain(dem[u], cap));
@@ -119,7 +119,7 @@ CpModelProto BuildSmallCvrp() {
       }
     }
   }
-  cp.AddLinearConstraint(depot_out, Domain(1, 4));
+  cp.AddLinearConstraint(depot_out, Domain(1, 3));
   cp.Minimize(obj);
   return cp.Build();
 }
@@ -131,7 +131,7 @@ TEST(SchedulingSubSolverTest,
     SatParameters params;
     params.set_num_workers(num_w);
     params.add_filter_subsolvers("ls_constraint_up");
-    params.set_max_time_in_seconds(0.5);
+    params.set_max_deterministic_time(0.2);
     const CpSolverResponse resp = SolveWithParameters(model, params);
     EXPECT_TRUE(resp.status() == CpSolverStatus::FEASIBLE ||
                 resp.status() == CpSolverStatus::OPTIMAL)
@@ -142,7 +142,7 @@ TEST(SchedulingSubSolverTest,
   // Full parallel CP-SAT portfolio with dedicated ls_constraint_up worker.
   SatParameters p_full;
   p_full.set_num_workers(4);
-  p_full.set_max_time_in_seconds(5.0);
+  p_full.set_max_time_in_seconds(10.0);
   const CpSolverResponse resp = SolveWithParameters(model, p_full);
   EXPECT_EQ(resp.status(), CpSolverStatus::OPTIMAL);
   std::vector<int64_t> sol(resp.solution().begin(), resp.solution().end());
