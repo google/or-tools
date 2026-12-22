@@ -1089,8 +1089,7 @@ void DefinePybindWrapperForLinearExpr(py::module& m) {
           }))
       // Pre PEP8 compatibility layer.
       .def("Name", &IntVar::name)
-      .def("Proto", &IntVar::proto, py::return_value_policy::reference,
-           py::keep_alive<1, 0>(),
+      .def("Proto", &IntVar::proto, py::return_value_policy::reference_internal,
            "Returns the IntegerVariableProto of this variable.")
       .def("Not",
            [](const std::shared_ptr<IntVar>& self) {
