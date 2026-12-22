@@ -11,9 +11,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@rules_java//java:java_binary.bzl", "java_binary")
 load("@rules_python//python:py_binary.bzl", "py_binary")
 load("@rules_python//python:py_test.bzl", "py_test")
 load("//bazel:or_cc_rules.bzl", "or_cc_test")
+load("//bazel:run_binary_test.bzl", "run_binary_test")
 
 py_test(
     name = "3_jugs_mip",
@@ -871,4 +873,630 @@ py_test(
     name = "young_tableaux",
     srcs = ["young_tableaux.py"],
     deps = ["//ortools/constraint_solver/python:constraint_solver_py"],
+)
+
+# Java examples.
+
+java_binary(
+    name = "AllDifferentExcept0_java",
+    srcs = ["AllDifferentExcept0.java"],
+    main_class = "com.google.ortools.contrib.AllDifferentExcept0",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "AllDifferentExcept0_java_test",
+    binary = ":AllDifferentExcept0_java",
+)
+
+java_binary(
+    name = "AllInterval_java",
+    srcs = ["AllInterval.java"],
+    main_class = "com.google.ortools.contrib.AllInterval",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "AllInterval_java_test",
+    binary = ":AllInterval_java",
+)
+
+java_binary(
+    name = "Circuit_java",
+    srcs = ["Circuit.java"],
+    main_class = "com.google.ortools.contrib.Circuit",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "Circuit_java_test",
+    binary = ":Circuit_java",
+)
+
+java_binary(
+    name = "CoinsGrid_java",
+    srcs = ["CoinsGrid.java"],
+    main_class = "com.google.ortools.contrib.CoinsGrid",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "CoinsGrid_java_test",
+    binary = ":CoinsGrid_java",
+)
+
+java_binary(
+    name = "CoinsGridMIP_java",
+    srcs = ["CoinsGridMIP.java"],
+    main_class = "com.google.ortools.contrib.CoinsGridMIP",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:enabled_solvers",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "CoinsGridMIP_java_test",
+    binary = ":CoinsGridMIP_java",
+)
+
+java_binary(
+    name = "ColoringMIP_java",
+    srcs = ["ColoringMIP.java"],
+    main_class = "com.google.ortools.contrib.ColoringMIP",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:enabled_solvers",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "ColoringMIP_java_test",
+    binary = ":ColoringMIP_java",
+)
+
+java_binary(
+    name = "CoveringOpl_java",
+    srcs = ["CoveringOpl.java"],
+    main_class = "com.google.ortools.contrib.CoveringOpl",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "CoveringOpl_java_test",
+    binary = ":CoveringOpl_java",
+)
+
+java_binary(
+    name = "Crossword_java",
+    srcs = ["Crossword.java"],
+    main_class = "com.google.ortools.contrib.Crossword",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "Crossword_java_test",
+    binary = ":Crossword_java",
+)
+
+java_binary(
+    name = "DeBruijn_java",
+    srcs = ["DeBruijn.java"],
+    main_class = "com.google.ortools.contrib.DeBruijn",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "DeBruijn_java_test",
+    binary = ":DeBruijn_java",
+)
+
+java_binary(
+    name = "Diet_java",
+    srcs = ["Diet.java"],
+    main_class = "com.google.ortools.contrib.Diet",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "Diet_java_test",
+    binary = ":Diet_java",
+)
+
+java_binary(
+    name = "DietMIP_java",
+    srcs = ["DietMIP.java"],
+    main_class = "com.google.ortools.contrib.DietMIP",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:enabled_solvers",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "DietMIP_java_test",
+    binary = ":DietMIP_java",
+)
+
+java_binary(
+    name = "DivisibleBy9Through1_java",
+    srcs = ["DivisibleBy9Through1.java"],
+    main_class = "com.google.ortools.contrib.DivisibleBy9Through1",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "DivisibleBy9Through1_java_test",
+    binary = ":DivisibleBy9Through1_java",
+)
+
+java_binary(
+    name = "KnapsackMIP_java",
+    srcs = ["KnapsackMIP.java"],
+    main_class = "com.google.ortools.contrib.KnapsackMIP",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_cbc",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "KnapsackMIP_java_test",
+    binary = ":KnapsackMIP_java",
+)
+
+java_binary(
+    name = "LeastDiff_java",
+    srcs = ["LeastDiff.java"],
+    main_class = "com.google.ortools.contrib.LeastDiff",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "LeastDiff_java_test",
+    binary = ":LeastDiff_java",
+)
+
+java_binary(
+    name = "MagicSquare_java",
+    srcs = ["MagicSquare.java"],
+    main_class = "com.google.ortools.contrib.MagicSquare",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "MagicSquare_java_test",
+    binary = ":MagicSquare_java",
+)
+
+java_binary(
+    name = "Map_java",
+    srcs = ["Map.java"],
+    main_class = "com.google.ortools.contrib.Map",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "Map_java_test",
+    binary = ":Map_java",
+)
+
+java_binary(
+    name = "Map2_java",
+    srcs = ["Map2.java"],
+    main_class = "com.google.ortools.contrib.Map2",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "Map2_java_test",
+    binary = ":Map2_java",
+)
+
+java_binary(
+    name = "Minesweeper_java",
+    srcs = ["Minesweeper.java"],
+    main_class = "com.google.ortools.contrib.Minesweeper",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "Minesweeper_java_test",
+    binary = ":Minesweeper_java",
+)
+
+java_binary(
+    name = "MultiThreadTest_java",
+    srcs = ["MultiThreadTest.java"],
+    main_class = "com.google.ortools.contrib.MultiThreadTest",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:linear_solver_cbc",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "MultiThreadTest_java_test",
+    binary = ":MultiThreadTest_java",
+)
+
+java_binary(
+    name = "NQueens_java",
+    srcs = ["NQueens.java"],
+    main_class = "com.google.ortools.contrib.NQueens",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "NQueens_java_test",
+    binary = ":NQueens_java",
+)
+
+java_binary(
+    name = "NQueens2_java",
+    srcs = ["NQueens2.java"],
+    main_class = "com.google.ortools.contrib.NQueens2",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "NQueens2_java_test",
+    binary = ":NQueens2_java",
+)
+
+java_binary(
+    name = "QuasigroupCompletion_java",
+    srcs = ["QuasigroupCompletion.java"],
+    main_class = "com.google.ortools.contrib.QuasigroupCompletion",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "QuasigroupCompletion_java_test",
+    binary = ":QuasigroupCompletion_java",
+)
+
+java_binary(
+    name = "SendMoreMoney_java",
+    srcs = ["SendMoreMoney.java"],
+    main_class = "com.google.ortools.contrib.SendMoreMoney",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "SendMoreMoney_java_test",
+    binary = ":SendMoreMoney_java",
+)
+
+java_binary(
+    name = "SendMoreMoney2_java",
+    srcs = ["SendMoreMoney2.java"],
+    main_class = "com.google.ortools.contrib.SendMoreMoney2",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "SendMoreMoney2_java_test",
+    binary = ":SendMoreMoney2_java",
+)
+
+java_binary(
+    name = "SendMostMoney_java",
+    srcs = ["SendMostMoney.java"],
+    main_class = "com.google.ortools.contrib.SendMostMoney",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "SendMostMoney_java_test",
+    binary = ":SendMostMoney_java",
+)
+
+java_binary(
+    name = "Seseman_java",
+    srcs = ["Seseman.java"],
+    main_class = "com.google.ortools.contrib.Seseman",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "Seseman_java_test",
+    binary = ":Seseman_java",
+)
+
+java_binary(
+    name = "SetCovering_java",
+    srcs = ["SetCovering.java"],
+    main_class = "com.google.ortools.contrib.SetCovering",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "SetCovering_java_test",
+    binary = ":SetCovering_java",
+)
+
+java_binary(
+    name = "SetCovering2_java",
+    srcs = ["SetCovering2.java"],
+    main_class = "com.google.ortools.contrib.SetCovering2",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "SetCovering2_java_test",
+    binary = ":SetCovering2_java",
+)
+
+java_binary(
+    name = "SetCovering3_java",
+    srcs = ["SetCovering3.java"],
+    main_class = "com.google.ortools.contrib.SetCovering3",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "SetCovering3_java_test",
+    binary = ":SetCovering3_java",
+)
+
+java_binary(
+    name = "SetCovering4_java",
+    srcs = ["SetCovering4.java"],
+    main_class = "com.google.ortools.contrib.SetCovering4",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "SetCovering4_java_test",
+    binary = ":SetCovering4_java",
+)
+
+java_binary(
+    name = "SetCoveringDeployment_java",
+    srcs = ["SetCoveringDeployment.java"],
+    main_class = "com.google.ortools.contrib.SetCoveringDeployment",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "SetCoveringDeployment_java_test",
+    binary = ":SetCoveringDeployment_java",
+)
+
+java_binary(
+    name = "SimpleRoutingTest_java",
+    srcs = ["SimpleRoutingTest.java"],
+    main_class = "com.google.ortools.contrib.SimpleRoutingTest",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "SimpleRoutingTest_java_test",
+    binary = ":SimpleRoutingTest_java",
+)
+
+java_binary(
+    name = "StableMarriage_java",
+    srcs = ["StableMarriage.java"],
+    main_class = "com.google.ortools.contrib.StableMarriage",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "StableMarriage_java_test",
+    binary = ":StableMarriage_java",
+)
+
+java_binary(
+    name = "StiglerMIP_java",
+    srcs = ["StiglerMIP.java"],
+    main_class = "com.google.ortools.contrib.StiglerMIP",
+    deps = [
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/linear_solver:enabled_solvers",  # buildcleaner: keep
+        "//ortools/linear_solver/java:linearsolver",
+    ],
+)
+
+run_binary_test(
+    name = "StiglerMIP_java_test",
+    binary = ":StiglerMIP_java",
+)
+
+java_binary(
+    name = "Strimko2_java",
+    srcs = ["Strimko2.java"],
+    main_class = "com.google.ortools.contrib.Strimko2",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "Strimko2_java_test",
+    binary = ":Strimko2_java",
+)
+
+java_binary(
+    name = "Sudoku_java",
+    srcs = ["Sudoku.java"],
+    main_class = "com.google.ortools.contrib.Sudoku",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "Sudoku_java_test",
+    binary = ":Sudoku_java",
+)
+
+java_binary(
+    name = "SurvoPuzzle_java",
+    srcs = ["SurvoPuzzle.java"],
+    main_class = "com.google.ortools.contrib.SurvoPuzzle",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "SurvoPuzzle_java_test",
+    binary = ":SurvoPuzzle_java",
+)
+
+java_binary(
+    name = "ToNum_java",
+    srcs = ["ToNum.java"],
+    main_class = "com.google.ortools.contrib.ToNum",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "ToNum_java_test",
+    binary = ":ToNum_java",
+)
+
+java_binary(
+    name = "WhoKilledAgatha_java",
+    srcs = ["WhoKilledAgatha.java"],
+    main_class = "com.google.ortools.contrib.WhoKilledAgatha",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "WhoKilledAgatha_java_test",
+    binary = ":WhoKilledAgatha_java",
+)
+
+java_binary(
+    name = "Xkcd_java",
+    srcs = ["Xkcd.java"],
+    main_class = "com.google.ortools.contrib.Xkcd",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "Xkcd_java_test",
+    binary = ":Xkcd_java",
+)
+
+java_binary(
+    name = "YoungTableaux_java",
+    srcs = ["YoungTableaux.java"],
+    main_class = "com.google.ortools.contrib.YoungTableaux",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+    ],
+)
+
+run_binary_test(
+    name = "YoungTableaux_java_test",
+    binary = ":YoungTableaux_java",
 )
