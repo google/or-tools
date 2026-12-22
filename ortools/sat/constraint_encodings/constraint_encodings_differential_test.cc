@@ -22,6 +22,7 @@
 // optimum (or infeasibility) must not depend on whether the conversion runs.
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <random>
 #include <string>
@@ -491,7 +492,7 @@ TEST(ConstraintEncodingsDifferentialTest, DeterministicFamilySweep) {
   const int num_seeds = absl::GetFlag(FLAGS_differential_num_seeds);
   const int max_families = absl::GetFlag(FLAGS_differential_max_families);
   for (int mask = 1; mask <= kAllFamilies; ++mask) {
-    if (__builtin_popcount(mask) > max_families) continue;
+    if (std::popcount(static_cast<unsigned int>(mask)) > max_families) continue;
     for (uint64_t seed = 1; seed <= num_seeds; ++seed) {
       ExpectConversionIsSound(BuildAdversarialModel(seed, mask),
                               absl::StrCat("mask=", mask, " seed=", seed));

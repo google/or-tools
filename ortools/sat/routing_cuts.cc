@@ -2511,7 +2511,7 @@ RoutingCutHelper::BestChoice RoutingCutHelper::PickBestNode(
       bests.push_back({n, false, weight});
     }
   }
-  if (bests.empty()) return {-1, true};
+  if (bests.empty()) return {-1, true, 0.0};
   return bests.size() == 1
              ? bests[0]
              : bests[absl::Uniform<int>(*random_, 0, bests.size())];
@@ -3478,7 +3478,9 @@ void RoutingCutHelper::GenerateCutsForInfeasiblePaths(
 
   path_nodes[start_node] = true;
   path_node_list.push_back(start_node);
-  states.push({start_node});
+  State init_state;
+  init_state.last_node = start_node;
+  states.push(std::move(init_state));
   while (!states.empty()) {
     State& state = states.top();
     DCHECK_EQ(states.size(), path_literals.size() + 1);

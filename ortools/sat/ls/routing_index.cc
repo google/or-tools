@@ -187,7 +187,7 @@ bool PairGiantTourDepotsByLabel(const CpModelProto& model,
   // Other per-node equalities can also hold on every depot arc (e.g. a zero
   // waiting time into end depots): an ambiguous depot keeps only the values
   // that are labels of the opposite depot role.
-  for (const int8_t ambiguous_role : {1, 2}) {
+  for (const int8_t ambiguous_role : {int8_t{1}, int8_t{2}}) {
     absl::flat_hash_set<int64_t> opposite_labels;
     for (int u = 0; u < g.num_nodes; ++u) {
       if (role[u] != 0 && role[u] != ambiguous_role && common[u].size() == 1) {
@@ -206,7 +206,7 @@ bool PairGiantTourDepotsByLabel(const CpModelProto& model,
   // A depot left without a label (e.g. when presolve turned its label
   // equality into a bound) takes, by elimination, the only label of the
   // opposite role that no depot of its own role claims.
-  for (const int8_t missing_role : {1, 2}) {
+  for (const int8_t missing_role : {int8_t{1}, int8_t{2}}) {
     int unlabeled = -1;
     absl::flat_hash_set<int64_t> claimed;
     absl::flat_hash_set<int64_t> opposite;

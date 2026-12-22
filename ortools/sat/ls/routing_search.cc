@@ -411,9 +411,9 @@ bool RoutingLocalSearchEngine::PassRelocateAndOrOpt(
         const int vpos = state->node_pos(v);
         if (dp == sp && vpos >= pos - 1 && vpos < pos + clen) continue;
 
-        for (const bool rev :
-             (clen > 1 ? std::initializer_list<bool>{false, true}
-                       : std::initializer_list<bool>{false})) {
+        const int num_revs = clen > 1 ? 2 : 1;
+        for (int ri = 0; ri < num_revs; ++ri) {
+          const bool rev = (ri == 1);
           // Exact O(1) pre-screen on pure CVRP: only build, stage and verify
           // moves that already improve the penalized objective.
           if (fast_relocate) {

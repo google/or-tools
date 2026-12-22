@@ -19,6 +19,7 @@
 #include <numeric>
 #include <random>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "absl/types/span.h"
@@ -585,6 +586,13 @@ TEST(DetectCumulativeConstraintsTest, RandomizedTimeIndexedFuzzer) {
       durs[i] = std::uniform_int_distribution<int64_t>(2, 4)(rng);
       dems[i] = disjunctive ? (cap == 1 ? 1 : 2)
                             : std::uniform_int_distribution<int64_t>(2, 3)(rng);
+    }
+    if (!disjunctive) {
+      // Force at least two tasks to demand 2 so 2 + 2 <= cap (5) and the
+      // cumulative cannot degenerate into a disjunctive no_overlap regardless
+      // of standard library RNG differences.
+      dems[0] = 2;
+      dems[1] = 2;
     }
     const int horizon = 13;
     const int t_offset = (trial % 2 == 0) ? 0 : 10;

@@ -13,6 +13,7 @@
 
 #include "ortools/sat/ls/temporal_network.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <vector>
@@ -160,7 +161,9 @@ TEST(TemporalNetworkTest, RandomBoundsMatchBruteForce) {
       // node, lst(t) must equal f + (a path bound); check root is fixed.
       for (int t = 0; t < n; ++t) {
         const int root = net.LatestBoundRoot(t);
-        if (root >= 0) EXPECT_TRUE(net.fixed(root));
+        if (root >= 0) {
+          EXPECT_TRUE(net.fixed(root));
+        }
       }
     }
   }

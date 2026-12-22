@@ -77,8 +77,9 @@ struct NodeExpression {
 
   NodeExpression() : var(kNoIntegerVariable), coeff(0), offset(0) {}
 
-  NodeExpression(IntegerVariable var, IntegerValue coeff, IntegerValue offset)
-      : var(var), coeff(coeff), offset(offset) {}
+  NodeExpression(IntegerVariable init_var, IntegerValue init_coeff,
+                 IntegerValue init_offset)
+      : var(init_var), coeff(init_coeff), offset(init_offset) {}
 
   explicit NodeExpression(const AffineExpression& expr) {
     if (expr.var == kNoIntegerVariable || VariableIsPositive(expr.var)) {

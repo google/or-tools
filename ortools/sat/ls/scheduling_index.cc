@@ -14,7 +14,9 @@
 #include "ortools/sat/ls/scheduling_index.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <string>
 #include <tuple>
@@ -102,23 +104,6 @@ bool AssignAffineValue(const AffineExpr& expr, int64_t target_val,
   if (!var_domains[expr.var].Contains(v)) return false;
   (*values)[expr.var] = v;
   return true;
-}
-
-bool ExprRefersToIntervalTime(const IntervalPrimitive& iv, int var,
-                              bool* is_end, int64_t* coeff, int64_t* offset) {
-  if (!iv.start.is_constant() && iv.start.var == var) {
-    *is_end = false;
-    *coeff = iv.start.coeff;
-    *offset = iv.start.offset;
-    return true;
-  }
-  if (!iv.end.is_constant() && iv.end.var == var) {
-    *is_end = true;
-    *coeff = iv.end.coeff;
-    *offset = iv.end.offset;
-    return true;
-  }
-  return false;
 }
 
 }  // namespace

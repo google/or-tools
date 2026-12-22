@@ -929,7 +929,7 @@ std::shared_ptr<const CompiledAutomaton> SharedAutomatonCache::GetOrCompile(
   const size_t hash = absl::HashOf(proto.exprs_size(), proto.starting_state(),
                                    sorted_finals, tails, labels, heads);
   {
-    absl::MutexLock lock(&mutex_);
+    absl::MutexLock lock(mutex_);
     const auto it = cache_.find(hash);
     if (it != cache_.end()) {
       for (const Entry& entry : it->second) {
@@ -943,7 +943,7 @@ std::shared_ptr<const CompiledAutomaton> SharedAutomatonCache::GetOrCompile(
 
   std::shared_ptr<const CompiledAutomaton> compiled =
       CompileAutomaton(model, proto);
-  absl::MutexLock lock(&mutex_);
+  absl::MutexLock lock(mutex_);
   auto& bucket = cache_[hash];
   for (const Entry& entry : bucket) {
     if (EntryMatches(entry, proto.exprs_size(), proto.starting_state(),

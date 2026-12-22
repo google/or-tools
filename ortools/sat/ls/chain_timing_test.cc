@@ -78,7 +78,9 @@ TEST(ChainTimingTest, MatchesTimePlacementOnRandomChains) {
     for (int k = 0; k < n; ++k) {
       ASSERT_GE(times[k], visits[k].lb) << "iter " << iter;
       ASSERT_LE(times[k], visits[k].ub) << "iter " << iter;
-      if (k > 0) ASSERT_GE(times[k], times[k - 1] + gaps[k - 1]);
+      if (k > 0) {
+        ASSERT_GE(times[k], times[k - 1] + gaps[k - 1]);
+      }
       recomputed += VisitCost(visits[k], times[k]);
     }
     EXPECT_EQ(recomputed, cost) << "iter " << iter;
