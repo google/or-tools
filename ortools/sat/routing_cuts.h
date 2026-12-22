@@ -204,6 +204,7 @@ class RouteRelationsHelper {
           flat_shortest_path_lbs_[dim * num_nodes_squared + tail * num_nodes_ +
                                   head];
       if (head_expr.var == kNoIntegerVariable) continue;
+      if (head_minus_tail_lb <= kMinIntegerValue) continue;
 
       IntegerValue tail_lb = integer_trail.LevelZeroLowerBound(tail_expr);
       if (tail_expr.var != kNoIntegerVariable) {
@@ -213,9 +214,15 @@ class RouteRelationsHelper {
         }
       }
 
-      // head_expr >= tail_lb + head_minus_tail_lb;
-      const IntegerLiteral i_lit =
-          head_expr.GreaterOrEqual(CapAddI(tail_lb, head_minus_tail_lb));
+      // head_expr >= tail_lb + head_minus_tail_lb.
+      const IntegerValue new_head_lb = CapAddI(tail_lb, head_minus_tail_lb);
+      if (new_head_lb <= integer_trail.LevelZeroLowerBound(head_expr)) {
+        continue;
+      }
+      if (new_head_lb > integer_trail.LevelZeroUpperBound(head_expr)) {
+        return false;  // not possible.
+      }
+      const IntegerLiteral i_lit = head_expr.GreaterOrEqual(new_head_lb);
       if (i_lit.bound > integer_trail.LevelZeroUpperBound(i_lit.var)) {
         return false;  // not possible.
       }

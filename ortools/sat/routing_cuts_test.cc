@@ -2991,6 +2991,38 @@ TEST(RouteRelationsHelperTest,
   EXPECT_TRUE(helper->PathExists(1, 3));
 }
 
+TEST(RouteRelationsHelperTest,
+     PropagateLocalBoundsUsingShortestPathsWithMissingNodeVarDoesNotUnderflow) {
+  Model model;
+  const int num_nodes = 4;
+  const std::vector<int> tails = {0, 1, 2, 3, 1};
+  const std::vector<int> heads = {1, 2, 3, 0, 3};
+  std::vector<Literal> literals;
+  for (int i = 0; i < tails.size(); ++i) {
+    literals.push_back(Literal(model.Add(NewBooleanVariable()), true));
+  }
+  const IntegerVariable u1 = model.Add(NewIntegerVariable(-5, 20));
+  const IntegerVariable u3 = model.Add(NewIntegerVariable(-5, 20));
+  ConditionalLinear2Bounds repository(&model);
+  repository.Add(literals[4], LinearExpression2::Difference(u3, u1), 15, 100);
+  repository.Build();
+
+  const std::vector<AffineExpression> exprs = {
+      AffineExpression(IntegerValue(0)),
+      AffineExpression(u1),
+      AffineExpression(IntegerValue(0)),
+      AffineExpression(u3),
+  };
+  std::unique_ptr<RouteRelationsHelper> helper = RouteRelationsHelper::Create(
+      num_nodes, tails, heads, literals, exprs, repository, &model);
+  ASSERT_NE(helper, nullptr);
+  const auto& integer_trail = *model.GetOrCreate<IntegerTrail>();
+  absl::flat_hash_map<IntegerVariable, IntegerValue> output;
+  EXPECT_TRUE(helper->PropagateLocalBoundsUsingShortestPaths(integer_trail, 1,
+                                                             3, {}, &output));
+  EXPECT_THAT(output, IsEmpty());
+}
+
 TEST(StronglyConnectedGraphCutGeneratorTest, GeneratesInfeasiblePathCut) {
   // 4-node kCircuit with a time/load dimension where path 1 -> 2 -> 3 is
   // infeasible (60 + 60 > 100) and LP assigns value 1.0 to arcs 1->2 and 2->3.
