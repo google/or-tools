@@ -297,6 +297,9 @@ bool RoutingLocalSearchEngine::RunInitialHeuristics(
   heuristics_done_ = true;
   const std::vector<RoutingHeuristicResult> starts =
       RunRoutingFirstSolutionPortfolio(index_, rng, time_limit);
+  // TODO(user): calibrate DeterministicTimer specs for routing_search.
+  DeterministicTimer<{.scale = 2.0e-06, .offset = 1.0e-04}> init_timer(
+      time_limit, customers_.size() * std::max<size_t>(1, starts.size()));
   for (const RoutingHeuristicResult& r : starts) {
     VerifyAndRecord(r.state, r.heuristic_name, callbacks,
                     /*believed_cost=*/std::nullopt);
@@ -309,6 +312,23 @@ bool RoutingLocalSearchEngine::RunInitialHeuristics(
     }
   }
   return has_incumbent_;
+}
+
+void RoutingLocalSearchEngine::FlushDeterministicTime(
+    TimeLimit* time_limit, const RoutingSearchCallbacks& callbacks) {
+  if (stats_.moves_evaluated > last_flushed_evals_) {
+    // TODO(user): calibrate DeterministicTimer specs for routing_search.
+    DeterministicTimer<{.scale = 3.0e-07}> timer(time_limit);
+    const uint64_t delta =
+        static_cast<uint64_t>(stats_.moves_evaluated - last_flushed_evals_);
+    timer.Advance(delta);
+    last_flushed_evals_ = stats_.moves_evaluated;
+    if (callbacks.on_dtime_flush) {
+      callbacks.on_dtime_flush(timer.dtime(delta));
+    }
+  } else if (callbacks.on_dtime_flush) {
+    callbacks.on_dtime_flush(0.0);
+  }
 }
 
 void RoutingLocalSearchEngine::RunSearch(
@@ -344,15 +364,7 @@ void RoutingLocalSearchEngine::RunSearch(
     RunTspIlsGlsEngine(rng, time_limit, callbacks);
   }
 
-  if (callbacks.on_dtime_flush &&
-      stats_.moves_evaluated > last_flushed_evals_) {
-    DeterministicTimer<{.scale = 5.0e-08}> timer(time_limit);
-    const uint64_t delta =
-        static_cast<uint64_t>(stats_.moves_evaluated - last_flushed_evals_);
-    timer.Advance(delta);
-    callbacks.on_dtime_flush(timer.dtime(delta));
-    last_flushed_evals_ = stats_.moves_evaluated;
-  }
+  FlushDeterministicTime(time_limit, callbacks);
 }
 
 // ============================================================================
@@ -2202,6 +2214,9 @@ void RoutingLocalSearchEngine::RunHgsEngine(
   int no_improve = 0;
 
   while (chunk_iters < iter_limit && !time_limit->LimitReached()) {
+    // TODO(user): calibrate DeterministicTimer specs for routing_search.
+    DeterministicTimer<{.scale = 2.0e-06, .offset = 5.0e-05}> gen_timer(
+        time_limit, customers_.size() + feas_pop_.size() + infeas_pop_.size());
     ++chunk_iters;
     ++stats_.iterations;
     ++stats_.hgs_generations;
@@ -2401,14 +2416,8 @@ void RoutingLocalSearchEngine::RunHgsEngine(
         no_improve = 0;
       }
     }
-    if ((chunk_iters & 7) == 0 && callbacks.on_dtime_flush &&
-        stats_.moves_evaluated > last_flushed_evals_) {
-      DeterministicTimer<{.scale = 5.0e-08}> timer(time_limit);
-      const uint64_t delta =
-          static_cast<uint64_t>(stats_.moves_evaluated - last_flushed_evals_);
-      timer.Advance(delta);
-      callbacks.on_dtime_flush(timer.dtime(delta));
-      last_flushed_evals_ = stats_.moves_evaluated;
+    if ((chunk_iters & 7) == 0) {
+      FlushDeterministicTime(time_limit, callbacks);
     }
   }
 }
@@ -2815,6 +2824,9 @@ void RoutingLocalSearchEngine::RunTspIlsGlsEngine(
   int stagnate = 0;
 
   while (chunk_iters < iter_limit && !time_limit->LimitReached()) {
+    // TODO(user): calibrate DeterministicTimer specs for routing_search.
+    DeterministicTimer<{.scale = 2.0e-06, .offset = 5.0e-05}> iter_timer(
+        time_limit, customers_.size());
     ++chunk_iters;
     ++stats_.iterations;
 
@@ -2892,14 +2904,8 @@ void RoutingLocalSearchEngine::RunTspIlsGlsEngine(
       ++stagnate;
     }
 
-    if ((chunk_iters & 7) == 0 && callbacks.on_dtime_flush &&
-        stats_.moves_evaluated > last_flushed_evals_) {
-      DeterministicTimer<{.scale = 5.0e-08}> timer(time_limit);
-      const uint64_t delta =
-          static_cast<uint64_t>(stats_.moves_evaluated - last_flushed_evals_);
-      timer.Advance(delta);
-      callbacks.on_dtime_flush(timer.dtime(delta));
-      last_flushed_evals_ = stats_.moves_evaluated;
+    if ((chunk_iters & 7) == 0) {
+      FlushDeterministicTime(time_limit, callbacks);
     }
   }
 }
@@ -2930,6 +2936,9 @@ void RoutingLocalSearchEngine::RunOptionalBudgetEngine(
   int chunk_iters = 0;
 
   while (chunk_iters < iter_limit && !time_limit->LimitReached()) {
+    // TODO(user): calibrate DeterministicTimer specs for routing_search.
+    DeterministicTimer<{.scale = 2.0e-06, .offset = 5.0e-05}> iter_timer(
+        time_limit, customers_.size());
     ++chunk_iters;
     ++stats_.iterations;
 
@@ -2945,14 +2954,8 @@ void RoutingLocalSearchEngine::RunOptionalBudgetEngine(
       }
     }
 
-    if ((chunk_iters & 7) == 0 && callbacks.on_dtime_flush &&
-        stats_.moves_evaluated > last_flushed_evals_) {
-      DeterministicTimer<{.scale = 5.0e-08}> timer(time_limit);
-      const uint64_t delta =
-          static_cast<uint64_t>(stats_.moves_evaluated - last_flushed_evals_);
-      timer.Advance(delta);
-      callbacks.on_dtime_flush(timer.dtime(delta));
-      last_flushed_evals_ = stats_.moves_evaluated;
+    if ((chunk_iters & 7) == 0) {
+      FlushDeterministicTime(time_limit, callbacks);
     }
   }
 }

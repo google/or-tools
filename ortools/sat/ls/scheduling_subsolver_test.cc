@@ -70,7 +70,7 @@ TEST(SchedulingSubSolverTest,
   params.set_num_workers(2);
   params.set_interleave_search(true);
   params.set_interleave_batch_size(1);
-  params.set_max_deterministic_time(2.0);
+  params.set_max_deterministic_time(0.5);
   const CpSolverResponse resp1 = SolveWithParameters(model, params);
   const CpSolverResponse resp2 = SolveWithParameters(model, params);
   EXPECT_EQ(resp1.status(), CpSolverStatus::OPTIMAL);
@@ -155,7 +155,7 @@ TEST(SchedulingSubSolverTest, RoutingInterleavedDeterministicMode) {
   params.set_num_workers(2);
   params.set_interleave_search(true);
   params.set_interleave_batch_size(1);
-  params.set_max_deterministic_time(2.0);
+  params.set_max_deterministic_time(0.5);
   const CpSolverResponse resp1 = SolveWithParameters(model, params);
   const CpSolverResponse resp2 = SolveWithParameters(model, params);
   EXPECT_TRUE(resp1.status() == CpSolverStatus::FEASIBLE ||

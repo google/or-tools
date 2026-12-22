@@ -230,6 +230,8 @@ class RoutingLocalSearchEngine {
   absl::flat_hash_map<int, std::vector<int>> lit_var_to_arcs_;
   int64_t num_banned_arcs_ = 0;
   void PullSharedBounds(const RoutingSearchCallbacks& callbacks);
+  void FlushDeterministicTime(TimeLimit* time_limit,
+                              const RoutingSearchCallbacks& callbacks);
 
  public:
   // Applies level-zero shared bounds: arcs whose literal is fixed to false
