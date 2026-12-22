@@ -1756,6 +1756,7 @@ void SharedClausesManager::Synchronize() {
     absl::MutexLock mutex_lock(mutex_);
     VLOG(2) << "Merging batch";
     batches_.push_back(next_batch.NextBatch());
+    ++num_synchronized_batches_;
   }
 }
 

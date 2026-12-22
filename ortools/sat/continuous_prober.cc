@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -101,8 +102,10 @@ ContinuousProber::ContinuousProber(const CpModelProto& model_proto,
       int_vars_to_probe_.push_back(var);
     }
   }
-  bool_vars_to_shave_ = bool_vars_to_probe_;
-  int_vars_to_shave_ = int_vars_to_probe_;
+  if (use_shaving_) {
+    bool_vars_to_shave_ = bool_vars_to_probe_;
+    int_vars_to_shave_ = int_vars_to_probe_;
+  }
 
   bool_shaving_.success_tracker.Reset(
       std::min(static_cast<int>(bool_vars_to_shave_.size()),
@@ -144,6 +147,9 @@ ContinuousProber::~ContinuousProber() {
 
 void ContinuousProber::CompactAndShuffleBooleanVariables(
     std::vector<BooleanVariable>& bool_vars) {
+  // TODO(user): calibrate with update_deterministic_times.
+  DeterministicTimer<{.scale = 1.5e-08, .offset = 5.0e-08}> timer(
+      time_limit_, bool_vars.size());
   int new_size = 0;
   for (int i = 0; i < bool_vars.size(); ++i) {
     if (ShouldProbe(bool_vars[i])) {
@@ -156,6 +162,9 @@ void ContinuousProber::CompactAndShuffleBooleanVariables(
 
 void ContinuousProber::CompactAndShuffleIntegerVariables(
     std::vector<IntegerVariable>& int_vars) {
+  // TODO(user): calibrate with update_deterministic_times.
+  DeterministicTimer<{.scale = 1.5e-08, .offset = 5.0e-08}> timer(
+      time_limit_, int_vars.size());
   int new_size = 0;
   for (int i = 0; i < int_vars.size(); ++i) {
     if (!integer_trail_->IsFixed(int_vars[i])) {
@@ -176,7 +185,31 @@ void ContinuousProber::CompactAndShuffleIntegerVariables(
 
 // Continuous probing procedure.
 SatSolver::Status ContinuousProber::Probe() {
+  if (needs_sync_) {
+    needs_sync_ = false;
+    num_syncs_remaining_ = 0;
+    const SatSolver::Status sync_status = PeriodicSyncAndCheck();
+    if (sync_status != SatSolver::FEASIBLE) return sync_status;
+  }
+
+  const auto progress_snapshot = [this]() {
+    return std::make_tuple(trail_->Index(),
+                           integer_trail_->num_level_zero_enqueues(),
+                           prober_->num_total_new_binary(),
+                           binary_implication_graph_->num_redundant_literals(),
+                           clause_manager_->num_clauses());
+  };
+
   while (!time_limit_->LimitReached()) {
+    if (IsDone()) return SatSolver::LIMIT_REACHED;
+
+    const bool started_at_beginning =
+        bool_probing_.current_var == 0 && int_probing_.current_var == 0 &&
+        bool_shaving_.current_var == 0 && int_shaving_.current_var == 0;
+    const auto start_progress = progress_snapshot();
+    shaving_hit_growable_limit_ = false;
+    extended_probing_hit_deadline_ = false;
+
     const double kMaxProbingTimePerMethod = 0.3;
     const auto time_chunk = [this, kMaxProbingTimePerMethod]() {
       return time_limit_->GetElapsedDeterministicTime() +
@@ -190,6 +223,12 @@ SatSolver::Status ContinuousProber::Probe() {
     RETURN_IF_VALUE(ProbeAtLeastOnes);
     RETURN_IF_VALUE(ProbeAtMostOnes);
     RETURN_IF_VALUE(ProbePairsOfBoolVars);
+
+    const bool finished_all_lists =
+        bool_probing_.current_var >= bool_vars_to_probe_.size() &&
+        int_probing_.current_var >= int_vars_to_probe_.size() &&
+        bool_shaving_.current_var >= bool_vars_to_shave_.size() &&
+        int_shaving_.current_var >= int_vars_to_shave_.size();
 
     // Probing loop finished checks & compaction.
     if (bool_probing_.current_var >= bool_vars_to_probe_.size() &&
@@ -219,6 +258,22 @@ SatSolver::Status ContinuousProber::Probe() {
       int_shaving_.current_var = 0;
       ++int_shaving_.iteration;
     }
+
+    if (IsDone()) {
+      return SatSolver::LIMIT_REACHED;
+    }
+
+    // In interleave_search mode, pause if a complete pass over all candidate
+    // lists and extended probing methods made no progress without hitting any
+    // deadline or limit, so FullProblemSolver waits until Synchronize() sees
+    // new shared information instead of spinning on no-op passes.
+    if (parameters_.interleave_search() && started_at_beginning &&
+        finished_all_lists && !extended_probing_hit_deadline_ &&
+        !shaving_hit_growable_limit_ && !time_limit_->LimitReached() &&
+        progress_snapshot() == start_progress) {
+      is_paused_ = true;
+      return SatSolver::LIMIT_REACHED;
+    }
   }
 
   return SatSolver::LIMIT_REACHED;
@@ -228,12 +283,16 @@ SatSolver::Status ContinuousProber::Probe() {
 
 std::optional<SatSolver::Status> ContinuousProber::ProbeIntegerVariables(
     double deadline) {
-  if (int_vars_to_shave_.empty()) return std::nullopt;
+  if (int_vars_to_probe_.empty()) return std::nullopt;
   // Backtrack to level 0 in case we are not there.
   if (!sat_solver_->ResetToLevelZero()) return SatSolver::INFEASIBLE;
 
+  // TODO(user): calibrate with update_deterministic_times.
+  DeterministicTimer<{.scale = 1.0e-08, .offset = 5.0e-08}> scan_timer(
+      time_limit_);
   for (; int_probing_.current_var < int_vars_to_probe_.size();
        ++int_probing_.current_var) {
+    scan_timer.Advance(1);
     const IntegerVariable int_var =
         int_vars_to_probe_[int_probing_.current_var];
     if (integer_trail_->IsFixed(int_var)) continue;
@@ -241,6 +300,7 @@ std::optional<SatSolver::Status> ContinuousProber::ProbeIntegerVariables(
             cp_model_mapping_->GetProtoVariableFromIntegerVariable(int_var))) {
       continue;
     }
+    if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
     if (time_limit_->GetElapsedDeterministicTime() > deadline) {
       break;
     }
@@ -281,8 +341,12 @@ std::optional<SatSolver::Status> ContinuousProber::ShaveIntegerVariables(
   // Backtrack to level 0 in case we are not there.
   if (!sat_solver_->ResetToLevelZero()) return SatSolver::INFEASIBLE;
 
+  // TODO(user): calibrate with update_deterministic_times.
+  DeterministicTimer<{.scale = 1.0e-08, .offset = 5.0e-08}> scan_timer(
+      time_limit_);
   for (; int_shaving_.current_var < int_vars_to_shave_.size();
        ++int_shaving_.current_var) {
+    scan_timer.Advance(1);
     const IntegerVariable int_var =
         int_vars_to_shave_[int_shaving_.current_var];
     if (integer_trail_->IsFixed(int_var)) continue;
@@ -290,6 +354,7 @@ std::optional<SatSolver::Status> ContinuousProber::ShaveIntegerVariables(
             cp_model_mapping_->GetProtoVariableFromIntegerVariable(int_var))) {
       continue;
     }
+    if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
     if (time_limit_->GetElapsedDeterministicTime() > deadline) {
       break;
     }
@@ -300,6 +365,7 @@ std::optional<SatSolver::Status> ContinuousProber::ShaveIntegerVariables(
     const SatSolver::Status lb_status =
         ShaveLiteral(shave_lb_literal, /*literal_is_an_integer_bound=*/true);
     if (ReportStatus(lb_status)) return lb_status;
+    if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
 
     const Literal shave_ub_literal =
         encoder_->GetOrCreateAssociatedLiteral(IntegerLiteral::GreaterOrEqual(
@@ -319,10 +385,15 @@ std::optional<SatSolver::Status> ContinuousProber::ProbeBooleanVariables(
   // Backtrack to level 0 in case we are not there.
   if (!sat_solver_->ResetToLevelZero()) return SatSolver::INFEASIBLE;
 
+  // TODO(user): calibrate with update_deterministic_times.
+  DeterministicTimer<{.scale = 1.0e-08, .offset = 5.0e-08}> scan_timer(
+      time_limit_);
   for (; bool_probing_.current_var < bool_vars_to_probe_.size();
        ++bool_probing_.current_var) {
+    scan_timer.Advance(1);
     const BooleanVariable bool_var =
         bool_vars_to_probe_[bool_probing_.current_var];
+    if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
     if (time_limit_->GetElapsedDeterministicTime() > deadline) {
       break;
     }
@@ -350,10 +421,15 @@ std::optional<SatSolver::Status> ContinuousProber::ShaveBooleanVariables(
   // Backtrack to level 0 in case we are not there.
   if (!sat_solver_->ResetToLevelZero()) return SatSolver::INFEASIBLE;
 
+  // TODO(user): calibrate with update_deterministic_times.
+  DeterministicTimer<{.scale = 1.0e-08, .offset = 5.0e-08}> scan_timer(
+      time_limit_);
   for (; bool_shaving_.current_var < bool_vars_to_shave_.size();
        ++bool_shaving_.current_var) {
+    scan_timer.Advance(1);
     const BooleanVariable bool_var =
         bool_vars_to_shave_[bool_shaving_.current_var];
+    if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
     if (time_limit_->GetElapsedDeterministicTime() > deadline) {
       break;
     }
@@ -368,6 +444,7 @@ std::optional<SatSolver::Status> ContinuousProber::ShaveBooleanVariables(
     const SatSolver::Status true_status =
         ShaveLiteral(literal, /*literal_is_an_integer_bound=*/false);
     if (ReportStatus(true_status)) return true_status;
+    if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
 
     if (true_status == SatSolver::ASSUMPTIONS_UNSAT) continue;
 
@@ -401,13 +478,16 @@ std::optional<SatSolver::Status> ContinuousProber::ProbeAtLeastOnes(
   if (!parameters_.use_extended_probing()) return std::nullopt;
 
   const auto& assignment = sat_solver_->Assignment();
+  bool finished = false;
   while (time_limit_->GetElapsedDeterministicTime() <= deadline) {
+    if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
     // Backtrack to level 0 in case we are not there.
     if (!sat_solver_->ResetToLevelZero()) return SatSolver::INFEASIBLE;
 
     const SatClause* clause = clause_manager_->NextClauseToProbe();
     if (clause == nullptr) {
       clause_manager_->ResetToProbeIndex();
+      finished = true;
       break;
     }
     if (AtLeastOneLiteralIsTrue(clause->AsSpan(), assignment, time_limit_)) {
@@ -433,6 +513,7 @@ std::optional<SatSolver::Status> ContinuousProber::ProbeAtLeastOnes(
 
     RETURN_IF_NOT_FEASIBLE(PeriodicSyncAndCheck());
   }
+  if (!finished) extended_probing_hit_deadline_ = true;
   return std::nullopt;
 }
 
@@ -441,7 +522,9 @@ std::optional<SatSolver::Status> ContinuousProber::ProbeAtMostOnes(
   if (!parameters_.use_extended_probing()) return std::nullopt;
 
   const auto& assignment = sat_solver_->Assignment();
+  bool finished = false;
   while (time_limit_->GetElapsedDeterministicTime() <= deadline) {
+    if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
     // Backtrack to level 0 in case we are not there.
     if (!sat_solver_->ResetToLevelZero()) return SatSolver::INFEASIBLE;
 
@@ -449,18 +532,24 @@ std::optional<SatSolver::Status> ContinuousProber::ProbeAtMostOnes(
         binary_implication_graph_->NextAtMostOne();
     if (at_most_one.empty()) {
       binary_implication_graph_->ResetAtMostOneIterator();
+      finished = true;
       break;
     }
     if (AtLeastOneLiteralIsTrue(at_most_one, assignment, time_limit_)) continue;
 
-    tmp_dnf_.clear();
-    tmp_literals_.clear();
-    for (const Literal literal : at_most_one) {
-      if (assignment.LiteralIsAssigned(literal)) continue;
-      tmp_dnf_.push_back({literal});
-      tmp_literals_.push_back(literal.Negated());
+    {
+      // TODO(user): calibrate with update_deterministic_times.
+      DeterministicTimer<{.scale = 5.0e-08}> inner_timer(time_limit_,
+                                                         at_most_one.size());
+      tmp_dnf_.clear();
+      tmp_literals_.clear();
+      for (const Literal literal : at_most_one) {
+        if (assignment.LiteralIsAssigned(literal)) continue;
+        tmp_dnf_.push_back({literal});
+        tmp_literals_.push_back(literal.Negated());
+      }
+      tmp_dnf_.push_back(tmp_literals_);
     }
-    tmp_dnf_.push_back(tmp_literals_);
     ++at_most_one_stats_.num_calls;
     const MethodStats start_stats = GetStats(prober_);
     if (!prober_->ProbeDnf("at_most_one", tmp_dnf_,
@@ -471,6 +560,7 @@ std::optional<SatSolver::Status> ContinuousProber::ProbeAtMostOnes(
 
     RETURN_IF_NOT_FEASIBLE(PeriodicSyncAndCheck());
   }
+  if (!finished) extended_probing_hit_deadline_ = true;
   return std::nullopt;
 }
 
@@ -483,7 +573,15 @@ std::optional<SatSolver::Status> ContinuousProber::ProbePairsOfBoolVars(
   const int num_bool_vars = sat_solver_->NumVariables();
   if (num_bool_vars < 2) return std::nullopt;
 
+  // TODO(user): calibrate with update_deterministic_times.
+  DeterministicTimer<{.scale = 2.0e-08, .offset = 5.0e-08}> timer(time_limit_);
   for (int i = 0; i < kNumPairsOfBooleanVarsToProbe; ++i) {
+    timer.Advance(1);
+    if (time_limit_->LimitReached()) return SatSolver::LIMIT_REACHED;
+    if (time_limit_->GetElapsedDeterministicTime() > deadline) {
+      extended_probing_hit_deadline_ = true;
+      break;
+    }
     // Backtrack to level 0 in case we are not there.
     if (!sat_solver_->ResetToLevelZero()) return SatSolver::INFEASIBLE;
 
@@ -494,7 +592,6 @@ std::optional<SatSolver::Status> ContinuousProber::ProbePairsOfBoolVars(
     const BooleanVariable bv2 =
         BooleanVariable(absl::Uniform<int>(random_, 0, num_bool_vars));
     if (bv1 == bv2 || !ShouldProbe(bv2)) continue;
-    if (time_limit_->GetElapsedDeterministicTime() > deadline) break;
 
     const MethodStats start_stats = GetStats(prober_);
     ++pairs_stats_.num_calls;
@@ -581,6 +678,10 @@ SatSolver::Status ContinuousProber::ShaveLiteral(
       status == SatSolver::ASSUMPTIONS_UNSAT || status == SatSolver::FEASIBLE,
       literal_is_an_integer_bound ? int_vars_to_shave_.size()
                                   : bool_vars_to_shave_.size());
+  if (status == SatSolver::LIMIT_REACHED &&
+      state.limit_multiplier < ShavingStats::kLimitMultiplierMax) {
+    shaving_hit_growable_limit_ = true;
+  }
   time_limit_->ChangeDeterministicLimit(original_dtime_limit);
   if (ReportStatus(status)) return status;
 

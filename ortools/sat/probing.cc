@@ -273,6 +273,10 @@ bool Prober::ProbeBooleanVariables(const double deterministic_time_limit) {
 }
 
 bool Prober::ProbeOneVariableInternal(BooleanVariable b) {
+  // Account for per-call setup/cleanup overhead even when no propagation
+  // occurs.
+  // TODO(user): calibrate with update_deterministic_times.
+  DeterministicTimer<{.offset = 5.0e-08}> call_timer(time_limit_);
   new_integer_bounds_.clear();
   propagated_.ResetAllToFalse();
   // We block clause deletion since we compute some LRAT proofs in a delayed

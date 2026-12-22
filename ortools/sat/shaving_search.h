@@ -98,9 +98,12 @@ class RoundRobinShavingSearch {
   int bool_index_ = 0;
   bool next_pool_is_bool_ = false;
 
-  // Per-attempt conflict and deterministic-time counters.
+  // Per-attempt conflict and deterministic-time counters. Deterministic time is
+  // accumulated incrementally from `last_seen_dtime_` so attempts survive
+  // `TimeLimit` resets at `interleave_search` chunk boundaries.
   int64_t attempt_start_failures_ = 0;
-  double attempt_start_dtime_ = 0.0;
+  double attempt_elapsed_dtime_ = 0.0;
+  double last_seen_dtime_ = 0.0;
 };
 
 }  // namespace sat

@@ -667,27 +667,6 @@ absl::flat_hash_map<std::string, SatParameters> GetNamedParameters(
 
   {
     SatParameters new_params = base_params;
-    new_params.set_cp_model_presolve(true);
-    new_params.set_cp_model_probing_level(0);
-    new_params.set_symmetry_level(0);
-    new_params.set_share_objective_bounds(false);
-    new_params.set_share_level_zero_bounds(false);
-    new_params.set_no_overlap_2d_boolean_relations_limit(40);
-
-    strategies["variables_shaving"] = new_params;
-
-    new_params.set_linearization_level(0);
-    strategies["variables_shaving_no_lp"] = new_params;
-
-    if (base_params.use_dual_scheduling_heuristics()) {
-      AddExtraSchedulingPropagators(new_params);
-    }
-    new_params.set_linearization_level(2);
-    strategies["variables_shaving_max_lp"] = new_params;
-  }
-
-  {
-    SatParameters new_params = base_params;
     new_params.set_search_branching(SatParameters::AUTOMATIC_SEARCH);
     new_params.set_use_probing_search(true);
     new_params.set_at_most_one_max_expansion_size(2);
@@ -1042,17 +1021,6 @@ std::vector<SatParameters> GetFullWorkerParameters(
       continue;
     }
 
-    // TODO(user): Enable probing_search in deterministic mode.
-    // Currently it timeouts on small problems as the deterministic time limit
-    // never hits the sharding limit.
-    if (params.use_probing_search() && params.interleave_search()) continue;
-
-    // TODO(user): Enable shaving search in interleave mode.
-    // Currently it does not respect ^C, and has no per chunk time limit.
-    if ((params.use_objective_shaving_search()) && params.interleave_search()) {
-      continue;
-    }
-
     // In the corner case of empty variables, let's not schedule the probing as
     // it currently just loops forever instead of returning right away.
     if (params.use_probing_search() && cp_model.variables().empty()) continue;
@@ -1065,15 +1033,6 @@ std::vector<SatParameters> GetFullWorkerParameters(
       }
 
       if (name == "less_encoding") continue;
-
-      // Disable subsolvers that do not implement the deterministic mode.
-      //
-      // TODO(user): Enable lb_tree_search in deterministic mode.
-      if (params.interleave_search() &&
-          (params.optimize_with_lb_tree_search() ||
-           params.use_objective_lb_search())) {
-        continue;
-      }
     } else {
       // Remove subsolvers that require an objective.
       if (params.optimize_with_lb_tree_search()) continue;

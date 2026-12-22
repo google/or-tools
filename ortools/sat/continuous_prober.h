@@ -63,10 +63,29 @@ class ContinuousProber {
   // It returns:
   //   - SatSolver::INFEASIBLE if the problem is proven infeasible.
   //   - SatSolver::FEASIBLE when a feasible solution is found.
-  //   - SatSolver::LIMIT_REACHED if the limit stored in the model is reached.
+  //   - SatSolver::LIMIT_REACHED if the limit stored in the model is reached,
+  //     all candidate lists are exhausted (IsDone()), or (in interleave_search
+  //     mode) a complete pass made no progress (IsPaused()).
   // Calling Probe() after it has returned FEASIBLE or LIMIT_REACHED will resume
   // probing from its previous state.
   SatSolver::Status Probe();
+
+  // Returns true once all candidate variable lists have been exhausted.
+  bool IsDone() const {
+    return bool_vars_to_probe_.empty() && int_vars_to_probe_.empty() &&
+           bool_vars_to_shave_.empty() && int_vars_to_shave_.empty();
+  }
+
+  // Returns true if a complete pass made no progress in interleave_search mode
+  // and the prober should wait for newly shared bounds/clauses before resuming.
+  bool IsPaused() const { return is_paused_; }
+
+  // Clears the paused state and forces level-zero callbacks to import newly
+  // shared bounds/clauses at the start of the next Probe() call.
+  void Resume() {
+    is_paused_ = false;
+    needs_sync_ = true;
+  }
 
  private:
   static const int kTestLimitPeriod = 20;
@@ -195,6 +214,12 @@ class ContinuousProber {
   int num_logs_remaining_ = 0;
   int num_syncs_remaining_ = 0;
   int num_test_limit_remaining_ = 0;
+
+  // Pause/resume state for interleave_search mode.
+  bool is_paused_ = false;
+  bool needs_sync_ = false;
+  bool shaving_hit_growable_limit_ = false;
+  bool extended_probing_hit_deadline_ = false;
 
   // Current statistics and states of the continuous probing and shaving
   // process.

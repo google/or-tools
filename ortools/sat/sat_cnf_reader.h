@@ -15,6 +15,7 @@
 #define ORTOOLS_SAT_SAT_CNF_READER_H_
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -22,12 +23,16 @@
 
 #include "absl/container/btree_map.h"
 #include "absl/log/check.h"
+#include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/status/status_macros.h"
 #include "absl/strings/numbers.h"
+#include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "ortools/sat/cp_model.pb.h"
-#include "ortools/util/filelineiter.h"
+#include "ortools/util/line_reader.h"
 
 namespace operations_research {
 namespace sat {
@@ -90,99 +95,108 @@ class CpModelProtoWrapper {
 // It also supports the wcnf input format for partial weighted max-sat problems.
 class SatCnfReader {
  public:
-  explicit SatCnfReader(bool wcnf_use_strong_slack = true)
-      : interpret_cnf_as_max_sat_(false),
-        wcnf_use_strong_slack_(wcnf_use_strong_slack) {}
-
-  // This type is neither copyable nor movable.
-  SatCnfReader(const SatCnfReader&) = delete;
-  SatCnfReader& operator=(const SatCnfReader&) = delete;
-
-  // If called with true, then a cnf file will be converted to the max-sat
-  // problem: Try to minimize the number of unsatisfiable clauses.
-  void InterpretCnfAsMaxSat(bool v) { interpret_cnf_as_max_sat_ = v; }
+  struct Options {
+    bool wcnf_use_strong_slack = true;
+    // If true, then a cnf file will be converted to the max-sat problem:
+    // try to minimize the number of unsatisfiable clauses.
+    bool interpret_cnf_as_max_sat = false;
+  };
 
   // Loads the given cnf filename into the given proto.
-  bool Load(const std::string& filename, CpModelProto* problem) {
+  static absl::Status Load(absl::string_view filename, CpModelProto* problem) {
+    return Load(filename, problem, Options{});
+  }
+  static absl::Status Load(absl::string_view filename, CpModelProto* problem,
+                           Options options) {
+    CHECK(problem != nullptr);
     problem->Clear();
-    problem->set_name(ExtractProblemName(filename));
     CpModelProtoWrapper wrapper(problem);
-    return LoadInternal(filename, &wrapper);
+    const absl::Status status = LoadInternal(filename, &wrapper, options);
+    if (!status.ok()) {
+      problem->Clear();
+      return status;
+    }
+    problem->set_name(ExtractProblemName(filename));
+    return absl::OkStatus();
   }
 
   // Exposed for testing, do not use.
   template <class Problem>
-  bool LoadInternal(const std::string& filename, Problem* problem) {
-    is_wcnf_ = false;
-    objective_offset_ = 0;
-    positive_literal_to_weight_.clear();
-
-    end_marker_seen_ = false;
-    hard_weight_ = 0;
-    num_skipped_soft_clauses_ = 0;
-    num_singleton_soft_clauses_ = 0;
-    num_added_clauses_ = 0;
-    num_slack_variables_ = 0;
-
-    num_variables_ = 0;
-    num_clauses_ = 0;
-    actual_num_variables_ = 0;
-
+  static absl::Status LoadInternal(absl::string_view filename,
+                                   Problem* problem) {
+    return LoadInternal(filename, problem, Options{});
+  }
+  template <class Problem>
+  static absl::Status LoadInternal(absl::string_view filename, Problem* problem,
+                                   Options options) {
+    SatCnfReader reader(options);
     int num_lines = 0;
-    for (const std::string& line : FileLines(filename)) {
+    ABSL_RETURN_IF_ERROR(ForEachLine(filename, [&](absl::string_view line) {
       ++num_lines;
-      ProcessNewLine(line, problem);
-    }
+      reader.ProcessNewLine(line, problem);
+    }));
     if (num_lines == 0) {
-      LOG(FATAL) << "File '" << filename << "' is empty or can't be read.";
+      return absl::InvalidArgumentError(
+          absl::StrCat("File '", filename, "' is empty."));
     }
 
-    if (num_variables_ > 0 && num_variables_ != actual_num_variables_) {
-      LOG(ERROR) << "Wrong number of variables ! Expected:" << num_variables_
-                 << " Seen:" << actual_num_variables_;
+    if (reader.num_variables_ > 0 &&
+        reader.num_variables_ != reader.actual_num_variables_) {
+      LOG(ERROR) << "Wrong number of variables ! Expected:"
+                 << reader.num_variables_
+                 << " Seen:" << reader.actual_num_variables_;
     }
 
-    problem->SetSizeAndPostprocess(actual_num_variables_, num_slack_variables_);
+    problem->SetSizeAndPostprocess(reader.actual_num_variables_,
+                                   reader.num_slack_variables_);
 
     // Fill the objective.
-    if (!positive_literal_to_weight_.empty() ||
-        !slack_literal_to_weight_.empty()) {
-      for (const std::pair<int, int64_t> p : positive_literal_to_weight_) {
+    if (!reader.positive_literal_to_weight_.empty() ||
+        !reader.slack_literal_to_weight_.empty()) {
+      for (const std::pair<int, int64_t> p :
+           reader.positive_literal_to_weight_) {
         if (p.second != 0) {
           problem->AddObjectiveTerm(p.first, p.second);
         }
       }
-      for (const std::pair<int, int64_t> p : slack_literal_to_weight_) {
+      for (const std::pair<int, int64_t> p : reader.slack_literal_to_weight_) {
         if (p.second != 0) {
-          problem->AddObjectiveTerm(actual_num_variables_ + p.first, p.second);
+          problem->AddObjectiveTerm(reader.actual_num_variables_ + p.first,
+                                    p.second);
         }
       }
-      problem->SetObjectiveOffset(objective_offset_);
+      problem->SetObjectiveOffset(reader.objective_offset_);
     }
 
     // Some files from the max-sat competition seem to have the wrong number of
     // clauses !? I checked manually, so still parse them with best effort.
-    const int total_seen = num_added_clauses_ + num_singleton_soft_clauses_ +
-                           num_skipped_soft_clauses_;
-    if (num_clauses_ > 0 && num_clauses_ != total_seen) {
-      LOG(ERROR) << "Wrong number of clauses ! Expected:" << num_clauses_
+    const int total_seen = reader.num_added_clauses_ +
+                           reader.num_singleton_soft_clauses_ +
+                           reader.num_skipped_soft_clauses_;
+    if (reader.num_clauses_ > 0 && reader.num_clauses_ != total_seen) {
+      LOG(ERROR) << "Wrong number of clauses ! Expected:" << reader.num_clauses_
                  << " Seen:" << total_seen;
     }
-    return true;
+    return absl::OkStatus();
   }
 
   // Exposed for testing, do not use.
   // Since the problem name is not stored in the cnf format, we infer it from
   // the file name.
-  static std::string ExtractProblemName(const std::string& filename) {
-    const int found = filename.find_last_of('/');
-    const std::string problem_name =
-        found != std::string::npos ? filename.substr(found + 1) : filename;
-    return problem_name;
+  static std::string ExtractProblemName(absl::string_view filename) {
+    const size_t found = filename.find_last_of('/');
+    return std::string(found != absl::string_view::npos
+                           ? filename.substr(found + 1)
+                           : filename);
   }
 
  private:
-  void ProcessHeader(const std::string& line) {
+  explicit SatCnfReader(Options options)
+      : interpret_cnf_as_max_sat_(options.interpret_cnf_as_max_sat),
+        wcnf_use_strong_slack_(options.wcnf_use_strong_slack) {}
+  SatCnfReader(const SatCnfReader&) = delete;
+  SatCnfReader& operator=(const SatCnfReader&) = delete;
+  void ProcessHeader(absl::string_view line) {
     static const char kWordDelimiters[] = " ";
     words_ = absl::StrSplit(line, kWordDelimiters, absl::SkipEmpty());
 
@@ -203,7 +217,7 @@ class SatCnfReader {
   }
 
   template <class Problem>
-  void ProcessNewLine(const std::string& line, Problem* problem) {
+  void ProcessNewLine(absl::string_view line, Problem* problem) {
     if (line.empty() || end_marker_seen_) return;
     if (line[0] == 'c') return;
     if (line[0] == '%') {
@@ -313,20 +327,20 @@ class SatCnfReader {
 
   // We store the objective in a map because we want the variables to appear
   // only once in the LinearObjective proto.
-  int64_t objective_offset_;
+  int64_t objective_offset_ = 0;
   absl::btree_map<int, int64_t> positive_literal_to_weight_;
   absl::btree_map<int, int64_t> slack_literal_to_weight_;
 
   // Used for the wcnf format.
-  bool is_wcnf_;
+  bool is_wcnf_ = false;
   // Some files have text after %. This indicates if we have seen the '%'.
-  bool end_marker_seen_;
+  bool end_marker_seen_ = false;
   int64_t hard_weight_ = 0;
 
-  int num_slack_variables_;
-  int num_skipped_soft_clauses_;
-  int num_singleton_soft_clauses_;
-  int num_added_clauses_;
+  int num_slack_variables_ = 0;
+  int num_skipped_soft_clauses_ = 0;
+  int num_singleton_soft_clauses_ = 0;
+  int num_added_clauses_ = 0;
 
   std::vector<int> tmp_clause_;
 };

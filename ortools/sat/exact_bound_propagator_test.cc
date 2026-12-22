@@ -2965,5 +2965,82 @@ TEST(ExactBoundPropagatorTest,
   EXPECT_EQ(lbs[4], 10.0);
 }
 
+TEST(ExactBoundPropagatorTest, UsePerConstraintToleranceRelaxesByMaxBudget) {
+  // `c0` has a 2.98e-8 residual at `(x=3, y=0)` (exceeding `1e-9` but within
+  // `c0.tolerance() = 1e-6`). `c1` and `c2` are empty rows violating their
+  // lower and upper bounds by `1e-6` (at the exact `tolerance = 1e-6`
+  // boundary, reaching both sides of `PropagateConstraintSide()`'s
+  // `only_zero_terms` branch). `c3` has `tolerance = 0.0` and a `5e-10`
+  // violation within `constraint_tolerance = 1e-9`.
+  const MipModelProtoWrapper model =
+      MipModelProtoWrapper::FromMipModelProto(ParseTestProto(R"pb(
+        variables { lower_bound: 0 upper_bound: 10 is_integer: true }
+        variables { lower_bound: 0 upper_bound: 10 is_integer: true }
+        constraints {
+          vars: [ 0, 1 ]
+          coeffs: [ 100000000.1, 1.0 ]
+          lower_bound: 300000000.3
+          upper_bound: 300000000.3
+          tolerance: 1e-6
+        }
+        constraints { lower_bound: 1e-6 upper_bound: 1e-6 tolerance: 1e-6 }
+        constraints { lower_bound: -1e-6 upper_bound: -1e-6 tolerance: 1e-6 }
+        constraints { lower_bound: 5e-10 upper_bound: 5e-10 tolerance: 0.0 }
+      )pb"));
+  {
+    auto [lbs, ubs] = ExtractBounds(model);
+    BoundPropagatorParameters params =
+        PrimalOnlyParams(/*propagation_update_threshold=*/0.0,
+                         /*safety_margin=*/1e-9);
+    EXPECT_EQ(RunPropagateBounds(model, absl::MakeSpan(lbs),
+                                 absl::MakeSpan(ubs), params),
+              MipPresolveStatus::kInfeasible);
+  }
+  {
+    auto [lbs, ubs] = ExtractBounds(model);
+    BoundPropagatorParameters params =
+        PrimalOnlyParams(/*propagation_update_threshold=*/0.0,
+                         /*safety_margin=*/1e-9);
+    params.use_per_constraint_tolerance = true;
+    EXPECT_EQ(RunPropagateBounds(model, absl::MakeSpan(lbs),
+                                 absl::MakeSpan(ubs), params),
+              MipPresolveStatus::kReduced);
+    EXPECT_THAT(lbs, ElementsAre(3.0, 0.0));
+    EXPECT_THAT(ubs, ElementsAre(3.0, 0.0));
+  }
+  // Violations exceeding `std::max(constraint_tolerance, ct.tolerance())` are
+  // still proven infeasible, both when `ct.tolerance()` dominates and when
+  // `constraint_tolerance` dominates (`tolerance: 0.0`).
+  for (const char* over_budget_pb : {
+           R"pb(
+             variables { lower_bound: 0 upper_bound: 10 is_integer: true }
+             constraints { lower_bound: 2e-6 upper_bound: 2e-6 tolerance: 1e-6 }
+           )pb",
+           R"pb(
+             variables { lower_bound: 0 upper_bound: 10 is_integer: true }
+             constraints {
+               lower_bound: -2e-6
+               upper_bound: -2e-6
+               tolerance: 1e-6
+             }
+           )pb",
+           R"pb(
+             variables { lower_bound: 0 upper_bound: 10 is_integer: true }
+             constraints { lower_bound: 2e-9 upper_bound: 2e-9 tolerance: 0.0 }
+           )pb",
+       }) {
+    const MipModelProtoWrapper over_budget =
+        MipModelProtoWrapper::FromMipModelProto(ParseTestProto(over_budget_pb));
+    auto [lbs, ubs] = ExtractBounds(over_budget);
+    BoundPropagatorParameters params =
+        PrimalOnlyParams(/*propagation_update_threshold=*/0.0,
+                         /*safety_margin=*/1e-9);
+    params.use_per_constraint_tolerance = true;
+    EXPECT_EQ(RunPropagateBounds(over_budget, absl::MakeSpan(lbs),
+                                 absl::MakeSpan(ubs), params),
+              MipPresolveStatus::kInfeasible);
+  }
+}
+
 }  // namespace
 }  // namespace operations_research::sat

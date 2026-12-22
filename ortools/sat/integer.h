@@ -911,6 +911,53 @@ class IntegerTrail final : public SatPropagator {
         integer_trail_[integer_trail_index].var,
         integer_trail_[integer_trail_index].bound);
   }
+
+  // Returns the lower/upper bound of `var` (or `expr`) strictly before
+  // `source_index`. When `new_conflict_resolution_` is enabled, this follows
+  // the global trail order (`GlobalIndexAt(index) < source_index`) so it stays
+  // consistent with `IntegerConflictResolution::ProcessIntegerLiteral()` even
+  // if `EnqueueAssociatedIntegerLiteral()` later superseded an earlier entry.
+  // When `new_conflict_resolution_` is disabled, `source_index.IsInteger()`
+  // must hold for positive decision levels because `extra_trail_info_` is not
+  // populated and only `source_index.integer_index` is compared.
+  IntegerValue LowerBoundBefore(IntegerVariable var,
+                                GlobalTrailIndex source_index) const {
+    const int num_vars = static_cast<int>(var_lbs_.size());
+    DCHECK_GE(var, 0);
+    DCHECK_LT(var, num_vars);
+    if (source_index.level == 0) return integer_trail_[var.value()].bound;
+    int index = var_trail_index_[var];
+    if (new_conflict_resolution_) {
+      while (index >= num_vars && GlobalIndexAt(index) >= source_index) {
+        index = integer_trail_[index].prev_trail_index;
+      }
+    } else {
+      DCHECK(source_index.IsInteger());
+      while (index >= num_vars && index >= source_index.integer_index) {
+        index = integer_trail_[index].prev_trail_index;
+      }
+    }
+    return integer_trail_[index].bound;
+  }
+  IntegerValue UpperBoundBefore(IntegerVariable var,
+                                GlobalTrailIndex source_index) const {
+    return -LowerBoundBefore(NegationOf(var), source_index);
+  }
+  IntegerValue LowerBoundBefore(AffineExpression expr,
+                                GlobalTrailIndex source_index) const {
+    if (expr.var == kNoIntegerVariable) return expr.constant;
+    return expr.ValueAt(expr.coeff > 0
+                            ? LowerBoundBefore(expr.var, source_index)
+                            : UpperBoundBefore(expr.var, source_index));
+  }
+  IntegerValue UpperBoundBefore(AffineExpression expr,
+                                GlobalTrailIndex source_index) const {
+    if (expr.var == kNoIntegerVariable) return expr.constant;
+    return expr.ValueAt(expr.coeff > 0
+                            ? UpperBoundBefore(expr.var, source_index)
+                            : LowerBoundBefore(expr.var, source_index));
+  }
+
   int GetFirstIndexBefore(IntegerVariable var, GlobalTrailIndex source_index,
                           int starting_integer_index) {
     DCHECK_GE(var, 0);

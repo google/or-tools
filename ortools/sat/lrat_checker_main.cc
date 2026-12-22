@@ -29,6 +29,7 @@
 #include "absl/flags/flag.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/status/status.h"
 #include "absl/strings/numbers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
@@ -62,11 +63,12 @@ int Main() {
   timer.Start();
   {
     std::cout << "Loading CNF file: " << absl::GetFlag(FLAGS_cnf) << std::endl;
-    SatCnfReader cnf_reader;
     CpModelProto problem;
-    if (!cnf_reader.Load(absl::GetFlag(FLAGS_cnf), &problem)) {
+    if (const absl::Status status =
+            SatCnfReader::Load(absl::GetFlag(FLAGS_cnf), &problem);
+        !status.ok()) {
       std::cout << "Failed to load CNF file: " << absl::GetFlag(FLAGS_cnf)
-                << std::endl;
+                << ": " << status << std::endl;
       return EXIT_FAILURE;
     }
     auto ref_to_literal = [](int ref) {

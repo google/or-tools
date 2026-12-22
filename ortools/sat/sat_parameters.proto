@@ -1300,10 +1300,9 @@ message SatParameters {
   // hardcoded objective value.
   optional bool use_objective_shaving_search = 253 [default = false];
 
-  // This search takes all Boolean or integer variables, and maximize or
-  // minimize them in order to reduce their domain. -1 is automatic, otherwise
-  // value 0 disables it, and 1, 2, or 3 changes something.
-  optional int32 variables_shaving_level = 289 [default = -1];
+  // DEPRECATED. This field is no longer used and is ignored by the solver.
+  optional int32 variables_shaving_level = 289
+      [default = -1, deprecated = true];
 
   // The solver ignores the pseudo costs of variables with number of recordings
   // less than this threshold.

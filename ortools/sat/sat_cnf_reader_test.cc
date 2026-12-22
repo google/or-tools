@@ -18,20 +18,25 @@
 #include <vector>
 
 #include "absl/log/check.h"
+#include "absl/status/status.h"
+#include "absl/status/status_matchers.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "gtest/gtest.h"
+#include "ortools/base/gmock.h"
 #include "ortools/base/helpers.h"
 #include "ortools/base/options.h"
 #include "ortools/base/path.h"
 #include "ortools/bop/boolean_problem.h"
 #include "ortools/bop/boolean_problem.pb.h"
+#include "ortools/sat/cp_model.pb.h"
 
 namespace operations_research {
 namespace sat {
 namespace {
 
+using ::absl_testing::StatusIs;
 using ::operations_research::bop::LinearBooleanConstraint;
 using ::operations_research::bop::LinearBooleanProblem;
 
@@ -95,14 +100,15 @@ std::string WriteTmpFileOrDie(absl::string_view content) {
   return filename;
 }
 
-LinearBooleanProblem LoadCnfFile(SatCnfReader& reader,
-                                 absl::string_view file_content) {
+LinearBooleanProblem LoadCnfFile(absl::string_view file_content,
+                                 SatCnfReader::Options options = {}) {
   LinearBooleanProblem problem;
   LinearBooleanProblemWrapper wrapper(&problem);
   problem.Clear();
   const std::string filename = WriteTmpFileOrDie(file_content);
   problem.set_name(SatCnfReader::ExtractProblemName(filename));
-  CHECK(reader.LoadInternal<LinearBooleanProblemWrapper>(filename, &wrapper));
+  CHECK_OK(SatCnfReader::LoadInternal<LinearBooleanProblemWrapper>(
+      filename, &wrapper, options));
   return problem;
 }
 
@@ -113,8 +119,7 @@ TEST(SatCnfReader, CnfFormat) {
       "-4 -5 0\n"
       "+1 0\n"
       "-1 0\n";
-  SatCnfReader reader;
-  LinearBooleanProblem problem = LoadCnfFile(reader, file_content);
+  LinearBooleanProblem problem = LoadCnfFile(file_content);
   EXPECT_EQ(file_content, LinearBooleanProblemToCnfString(problem));
 }
 
@@ -125,9 +130,9 @@ TEST(SatCnfReader, CnfFormatAsMaxSat) {
       "-4 -5 0\n"
       "+1 0\n"
       "-1 0\n";
-  SatCnfReader reader(/*wcnf_use_strong_slack=*/false);
-  reader.InterpretCnfAsMaxSat(true);
-  LinearBooleanProblem problem = LoadCnfFile(reader, file_content);
+  LinearBooleanProblem problem = LoadCnfFile(
+      file_content,
+      {.wcnf_use_strong_slack = false, .interpret_cnf_as_max_sat = true});
 
   // Note that we currently lose the objective offset of 1 due to the two
   // clauses +1 and -1 in the original problem.
@@ -145,8 +150,7 @@ TEST(SatCnfReader, CnfFormatCornerCases) {
       "-4 -5 0\n"
       "+1 0\n"
       "-1 0\n";
-  SatCnfReader reader;
-  LinearBooleanProblem problem = LoadCnfFile(reader, file_content);
+  LinearBooleanProblem problem = LoadCnfFile(file_content);
   EXPECT_EQ(file_content, LinearBooleanProblemToCnfString(problem));
 }
 
@@ -158,11 +162,10 @@ TEST(SatCnfReader, ClausesNumberMustMatch) {
       "+1 0\n"
       "0\n"
       "-1 0\n";
-  SatCnfReader reader;
 
   // Note that we changed that requirement since now we dynamically infer sizes.
   // We just log errors.
-  LoadCnfFile(reader, file_content);
+  LoadCnfFile(file_content);
 }
 
 TEST(SatCnfReader, WcnfFormat) {
@@ -183,8 +186,8 @@ TEST(SatCnfReader, WcnfFormat) {
       "99 +1 0\n"
       "3 +4 0\n"
       "3 +5 0\n";
-  SatCnfReader reader(/*wcnf_use_strong_slack=*/false);
-  LinearBooleanProblem problem = LoadCnfFile(reader, file_content);
+  LinearBooleanProblem problem =
+      LoadCnfFile(file_content, {.wcnf_use_strong_slack = false});
   EXPECT_EQ(4, problem.constraints_size());
   EXPECT_EQ(file_content, LinearBooleanProblemToCnfString(problem));
 }
@@ -199,10 +202,18 @@ TEST(SatCnfReader, WcnfNewFormat) {
       "99 +1 0\n"
       "3 +4 0\n"
       "3 +5 0\n";
-  SatCnfReader reader(/*wcnf_use_strong_slack=*/false);
-  LinearBooleanProblem problem = LoadCnfFile(reader, file_content);
+  LinearBooleanProblem problem =
+      LoadCnfFile(file_content, {.wcnf_use_strong_slack = false});
   EXPECT_EQ(4, problem.constraints_size());
   EXPECT_EQ(file_content, LinearBooleanProblemToCnfString(problem));
+}
+
+TEST(SatCnfReader, NonExistentFile) {
+  CpModelProto problem;
+  EXPECT_THAT(
+      SatCnfReader::Load(file::JoinPath(::testing::TempDir(), "missing.cnf"),
+                         &problem),
+      StatusIs(absl::StatusCode::kNotFound));
 }
 
 }  // namespace

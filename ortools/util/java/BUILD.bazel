@@ -106,9 +106,7 @@ or_java_wrap_cc(
     deps = [":java_swig_solve_interrupter"],
 )
 
-JNI_DEPS = select({
-    "//conditions:default": ["@bazel_tools//tools/jdk:jni"],
-})
+JNI_DEPS = ["@bazel_tools//tools/jdk:jni"]
 
 or_cc_library(
     name = "jni_helper",
