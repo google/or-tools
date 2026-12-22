@@ -129,8 +129,10 @@ function build_dotnet() {
   log "DONE"
 
   if [[ "${OS}" == "Darwin" ]]; then
-    log -n "  Check libortools.dylib..."
-    otool -L temp_dotnet/lib/libortools.dylib | grep -vqz "/Users"
+    log -n "  Check libortools_*.dylib..."
+    for lib in temp_dotnet/lib/libortools_*.dylib; do
+      otool -L "${lib}" | grep -vqz "/Users"
+    done
     log "DONE"
   fi
   #cmake --build temp_dotnet --target test
@@ -218,8 +220,10 @@ function build_java() {
   log "  DONE"
   log "DONE"
   if [[ "${OS}" == "Darwin" ]]; then
-    log -n "  Check libortools.dylib..."
-    otool -L temp_java/lib/libortools.dylib | grep -vqz "/Users"
+    log -n "  Check libortools_*.dylib..."
+    for lib in temp_java/lib/libortools_*.dylib; do
+      otool -L "${lib}" | grep -vqz "/Users"
+    done
     log "DONE"
   fi
   # copy jar to export
@@ -367,8 +371,9 @@ function build_python() {
   log "DONE"
 
   if [[ "${OS}" == "Darwin" ]]; then
-    log -n "  CMake build ortools..."
-    cmake --build "${TEMP_DIR}" --target ortools
+    log -n "  CMake build ortools libraries..."
+    cmake --build "${TEMP_DIR}" --target \
+      ortools_proto ortools_core ortools_math_opt ortools_packing ortools_routing ortools_scheduling
     log "DONE"
 
     log -n "  Build all few times..."
@@ -381,8 +386,10 @@ function build_python() {
     cmake --build "${TEMP_DIR}"
     log "DONE"
 
-    log -n "  Check libortools.dylib..."
-    otool -L "${TEMP_DIR}/lib/libortools.dylib" | grep -vqz "/Users"
+    log -n "  Check libortools_*.dylib..."
+    for lib in "${TEMP_DIR}"/lib/libortools_*.dylib; do
+      otool -L "${lib}" | grep -vqz "/Users"
+    done
     log "DONE"
   else
     log -n "  CMake build..."

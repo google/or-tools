@@ -26,7 +26,7 @@ option java_multiple_files = true;
 // Contains the definitions for all the sat algorithm parameters and their
 // default values.
 //
-// NEXT TAG: 389
+// NEXT TAG: 391
 message SatParameters {
   // In some context, like in a portfolio of search, it makes sense to name a
   // given parameters set for logging purpose.
@@ -566,18 +566,17 @@ message SatParameters {
 
   // If true, expand the reservoir constraints by creating booleans for all
   // possible precedences between event and encoding the constraint.
-  optional bool expand_reservoir_constraints = 182 [default = true];
+  optional bool expand_reservoir_constraints = 182 [default = false];
 
   // Max domain size for expanding linear2 constraints (ax + by ==/!= c).
   optional int32 max_domain_size_for_linear2_expansion = 340 [default = 8];
 
   // Mainly useful for testing.
   //
-  // If this and expand_reservoir_constraints is true, we use a different
-  // encoding of the reservoir constraint using circuit instead of precedences.
-  // Note that this is usually slower, but can exercise different part of the
-  // solver. Note that contrary to the precedence encoding, this easily support
-  // variable demands.
+  // If true, we use a different encoding of the reservoir constraint using
+  // circuit instead of precedences. Note that this is usually slower, but can
+  // exercise different part of the solver. Note that contrary to the precedence
+  // encoding, this easily support variable demands.
   //
   // WARNING: with this encoding, the constraint takes a slightly different
   // meaning. There must exist a permutation of the events occurring at the same
@@ -598,6 +597,12 @@ message SatParameters {
   //
   // This is mainly for experimenting compared to a custom lin_max propagator.
   optional int32 max_lin_max_size_for_expansion = 280 [default = 0];
+
+  // Automaton constraints with at most this many transitions are expanded into
+  // clauses during presolve; larger ones are kept unexpanded and loaded into
+  // the native shared-DAG automaton propagator. Set to 0 to always use the
+  // native propagator.
+  optional int32 max_automaton_size_for_expansion = 389 [default = 10000];
 
   // If true, it disable all constraint expansion.
   // This should only be used to test the presolve of expanded constraints.
@@ -662,6 +667,14 @@ message SatParameters {
   // This also controls the presolve conversion of no_overlap constraints with
   // mandatory unit-size intervals into all_diff constraints on their starts.
   optional bool infer_all_diffs = 233 [default = true];
+
+  // If true, run `constraint_encodings::ConvertEncodedConstraints` on
+  // canonicalized input models before presolve to convert standard MIP/CP
+  // encodings (routing, scheduling, time-indexed cumulative, linear ordering,
+  // 2D packing) into native CP-SAT constraints (`kRoutes`, `kCircuit`,
+  // `kNoOverlap`, `kAllDiff`, `kCumulative`, `kNoOverlap2D`) and remove
+  // redundant scaffolding.
+  optional bool convert_encoded_constraints = 390 [default = true];
 
   // Try to find large "rectangle" in the linear constraint matrix with
   // identical lines. If such rectangle is big enough, we can introduce a new
@@ -1300,10 +1313,9 @@ message SatParameters {
   // hardcoded objective value.
   optional bool use_objective_shaving_search = 253 [default = false];
 
-  // This search takes all Boolean or integer variables, and maximize or
-  // minimize them in order to reduce their domain. -1 is automatic, otherwise
-  // value 0 disables it, and 1, 2, or 3 changes something.
-  optional int32 variables_shaving_level = 289 [default = -1];
+  // DEPRECATED. This field is no longer used and is ignored by the solver.
+  optional int32 variables_shaving_level = 289
+      [default = -1, deprecated = true];
 
   // The solver ignores the pseudo costs of variables with number of recordings
   // less than this threshold.

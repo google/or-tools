@@ -26,6 +26,7 @@
 #include "absl/log/check.h"
 #include "absl/random/bit_gen_ref.h"
 #include "absl/random/random.h"
+#include "google/protobuf/arena.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
 #include "ortools/base/parse_test_proto.h"
@@ -2501,6 +2502,142 @@ TEST(PresolveCpModelTest, NoOverlap2DMerge) {
   params.set_keep_all_feasible_solutions_in_presolve(true);
   const CpModelProto presolved_model = PresolveForTest(initial_model, params);
   EXPECT_THAT(presolved_model, testing::EqualsProto(expected_presolved_model));
+}
+
+TEST(PresolveCpModelTest, NoOverlap2DMergeMoreRectanglesThanConstraints) {
+  // 20 intervals + 3 no_overlap_2d constraints = 23 constraints, but 26
+  // distinct (x_interval, y_interval) rectangle pairs forming a single 26-box
+  // clique. Sizing the local Trail and BinaryImplicationGraph in
+  // MergeCliqueConstraintsHelper() by NumConstraints() instead of the max
+  // clique variable overflows them.
+  CpModelProto initial_model;
+  for (int i = 0; i < 20; ++i) {
+    IntegerVariableProto* var = initial_model.add_variables();
+    var->add_domain(0);
+    var->add_domain(100);
+    IntervalConstraintProto* iv =
+        initial_model.add_constraints()->mutable_interval();
+    iv->mutable_start()->add_vars(i);
+    iv->mutable_start()->add_coeffs(1);
+    iv->mutable_size()->set_offset(2);
+    iv->mutable_end()->add_vars(i);
+    iv->mutable_end()->add_coeffs(1);
+    iv->mutable_end()->set_offset(2);
+  }
+  NoOverlap2DConstraintProto* ct1 =
+      initial_model.add_constraints()->mutable_no_overlap_2d();
+  NoOverlap2DConstraintProto* ct2 =
+      initial_model.add_constraints()->mutable_no_overlap_2d();
+  NoOverlap2DConstraintProto* ct3 =
+      initial_model.add_constraints()->mutable_no_overlap_2d();
+  for (int x = 0; x < 5; ++x) {
+    for (int y = 10; y < 15; ++y) {
+      ct1->add_x_intervals(x);
+      ct1->add_y_intervals(y);
+      if (x == 4 && y == 14) {
+        ct2->add_x_intervals(5);
+        ct2->add_y_intervals(15);
+      } else {
+        ct2->add_x_intervals(x);
+        ct2->add_y_intervals(y);
+      }
+    }
+  }
+  ct3->add_x_intervals(4);
+  ct3->add_y_intervals(14);
+  ct3->add_x_intervals(5);
+  ct3->add_y_intervals(15);
+  ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+  SatParameters params;
+  params.set_keep_all_feasible_solutions_in_presolve(true);
+  const CpModelProto presolved_model = PresolveForTest(initial_model, params);
+  EXPECT_EQ(
+      ValidateCpModel(presolved_model, CpModelValidationMode::kPresolvedModel),
+      "");
+  int num_no_overlap_2d = 0;
+  int merged_size = 0;
+  for (const ConstraintProto& ct : presolved_model.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kNoOverlap2D) {
+      ++num_no_overlap_2d;
+      merged_size = ct.no_overlap_2d().x_intervals_size();
+    }
+  }
+  EXPECT_EQ(num_no_overlap_2d, 1);
+  EXPECT_EQ(merged_size, 26);
+}
+
+TEST(PresolveCpModelTest,
+     NoOverlap2DMergeMoreRectanglesThanConstraintsWithDuplicatePair) {
+  // Same > NumConstraints() rectangle count, plus a duplicated (x, y) pair
+  // inside one no_overlap_2d constraint (with variable size in [0, 2] so the
+  // model stays feasible). CleanUpAndAddAtMostOnes() calls FixLiteral() on the
+  // duplicated rectangle variable, which previously wrote out of bounds into
+  // the undersized local Trail.
+  CpModelProto initial_model;
+  for (int i = 0; i < 20; ++i) {
+    IntegerVariableProto* var = initial_model.add_variables();
+    var->add_domain(0);
+    var->add_domain(100);
+  }
+  const int size_var = initial_model.variables_size();
+  IntegerVariableProto* sv = initial_model.add_variables();
+  sv->add_domain(0);
+  sv->add_domain(2);
+  const int end_var = initial_model.variables_size();
+  IntegerVariableProto* ev = initial_model.add_variables();
+  ev->add_domain(0);
+  ev->add_domain(102);
+
+  for (int i = 0; i < 20; ++i) {
+    IntervalConstraintProto* iv =
+        initial_model.add_constraints()->mutable_interval();
+    iv->mutable_start()->add_vars(i);
+    iv->mutable_start()->add_coeffs(1);
+    if (i == 5) {
+      iv->mutable_size()->add_vars(size_var);
+      iv->mutable_size()->add_coeffs(1);
+      iv->mutable_end()->add_vars(end_var);
+      iv->mutable_end()->add_coeffs(1);
+    } else {
+      iv->mutable_size()->set_offset(2);
+      iv->mutable_end()->add_vars(i);
+      iv->mutable_end()->add_coeffs(1);
+      iv->mutable_end()->set_offset(2);
+    }
+  }
+  NoOverlap2DConstraintProto* ct1 =
+      initial_model.add_constraints()->mutable_no_overlap_2d();
+  NoOverlap2DConstraintProto* ct2 =
+      initial_model.add_constraints()->mutable_no_overlap_2d();
+  for (int x = 0; x < 5; ++x) {
+    for (int y = 10; y < 15; ++y) {
+      ct1->add_x_intervals(x);
+      ct1->add_y_intervals(y);
+      if (x == 4 && y == 14) {
+        // Add rectangle (5, 15) twice so CleanUpAndAddAtMostOnes() calls
+        // FixLiteral() on rectangle index 25 (>= NumConstraints() == 22).
+        ct2->add_x_intervals(5);
+        ct2->add_y_intervals(15);
+        ct2->add_x_intervals(5);
+        ct2->add_y_intervals(15);
+      } else {
+        ct2->add_x_intervals(x);
+        ct2->add_y_intervals(y);
+      }
+    }
+  }
+  ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+  SatParameters params;
+  params.set_keep_all_feasible_solutions_in_presolve(true);
+  const CpModelProto presolved_model = PresolveForTest(initial_model, params);
+  EXPECT_EQ(
+      ValidateCpModel(presolved_model, CpModelValidationMode::kPresolvedModel),
+      "");
+  const CpSolverResponse response = Solve(initial_model);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_TRUE(SolutionIsFeasible(initial_model, response.solution()));
 }
 
 TEST(PresolveCpModelTest, NoOverlap2DMergePartial) {
@@ -6643,6 +6780,48 @@ TEST(PresolveCpModelTest, ReduceDomainsInAutomaton) {
   EXPECT_THAT(expected_presolved_model, testing::EqualsProto(presolved_model));
 }
 
+TEST(PresolveCpModelTest, ReduceDomainsInLargeAutomaton) {
+  // Same as ReduceDomainsInAutomaton, but filtered on the compiled automaton,
+  // and with a domain that only supports one path, so all variables are fixed
+  // to 1 and removed.
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 1, 1 ] }
+    variables { domain: [ 1, 1, 3, 3, 6, 10 ] }
+    variables { domain: [ 0, 10 ] }
+    constraints {
+      automaton {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        transition_tail: [ 4, 1, 1, 1, 2, 3, 4 ]
+        transition_head: [ 4, 2, 3, 4, 2, 3, 4 ]
+        transition_label: [ 4, 1, 3, 6, 1, 3, 6 ]
+        starting_state: 1
+        final_states: [ 2, 3, 4 ]
+      }
+    }
+  )pb");
+  SatParameters params;
+  params.set_disable_constraint_expansion(true);
+  params.set_max_automaton_size_for_expansion(0);
+  const CpModelProto presolved_model = PresolveForTest(initial_model, params);
+  const CpModelProto expected_presolved_model = ParseTestProto(R"pb(
+    constraints {
+      automaton {
+        exprs { offset: 1 }
+        exprs { offset: 1 }
+        exprs { offset: 1 }
+        transition_tail: [ 4, 1, 1, 1, 2, 3, 4 ]
+        transition_head: [ 4, 2, 3, 4, 2, 3, 4 ]
+        transition_label: [ 4, 1, 3, 6, 1, 3, 6 ]
+        starting_state: 1
+        final_states: [ 2, 3, 4 ]
+      }
+    }
+  )pb");
+  EXPECT_THAT(expected_presolved_model, testing::EqualsProto(presolved_model));
+}
+
 TEST(PresolveCpModelTest, UnsatIntegerLinearConstraint) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 1 ] }
@@ -7577,6 +7756,128 @@ TEST(PresolveCpModelTest, RemoveInactiveEventsFromReservoir) {
     }
   )pb");
   EXPECT_THAT(expected_presolved_model, testing::EqualsProto(presolved_model));
+}
+
+TEST(PresolveCpModelTest, ReservoirVariableDemandAlwaysFeasible) {
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 1, 3 ] }
+    variables { domain: [ -3, -1 ] }
+    constraints { dummy_constraint { vars: [ 0, 1, 2, 3 ] } }
+    constraints {
+      reservoir {
+        min_level: -3
+        max_level: 3
+        time_exprs { vars: 0 coeffs: 1 }
+        time_exprs { vars: 1 coeffs: 1 }
+        level_changes { vars: 2 coeffs: 1 }
+        level_changes { vars: 3 coeffs: 1 }
+      }
+    }
+  )pb");
+  SatParameters params;
+  params.set_disable_constraint_expansion(true);
+  params.set_cp_model_probing_level(0);
+  const CpModelProto presolved_model = PresolveForTest(initial_model, params);
+  for (const ConstraintProto& ct : presolved_model.constraints()) {
+    EXPECT_FALSE(ct.has_reservoir());
+  }
+}
+
+TEST(PresolveCpModelTest, ReservoirVariableDemandTightensLevelsAndPropagates) {
+  // Tighten min_level to reachable sum (-4) while max_level (7) constrains.
+  {
+    const CpModelProto initial_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 5 ] }
+      variables { domain: [ 3, 5 ] }
+      variables { domain: [ 3, 5 ] }
+      constraints { dummy_constraint { vars: [ 0, 1, 2 ] } }
+      constraints {
+        reservoir {
+          min_level: -10
+          max_level: 7
+          time_exprs { offset: 0 }
+          time_exprs { vars: 0 coeffs: 1 }
+          time_exprs { offset: 2 }
+          level_changes { vars: 1 coeffs: 1 }
+          level_changes { vars: 2 coeffs: 1 }
+          level_changes { offset: -4 }
+        }
+      }
+    )pb");
+    SatParameters params;
+    params.set_disable_constraint_expansion(true);
+    params.set_cp_model_probing_level(0);
+    const CpModelProto presolved_model = PresolveForTest(initial_model, params);
+    const ConstraintProto* reservoir_ct = nullptr;
+    for (const ConstraintProto& ct : presolved_model.constraints()) {
+      if (ct.has_reservoir()) reservoir_ct = &ct;
+    }
+    ASSERT_NE(reservoir_ct, nullptr);
+    EXPECT_EQ(reservoir_ct->reservoir().min_level(), -4);
+    EXPECT_EQ(reservoir_ct->reservoir().max_level(), 7);
+  }
+  // Tighten max_level to reachable sum (10) while min_level (-3) constrains.
+  {
+    const CpModelProto initial_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 5 ] }
+      variables { domain: [ 3, 5 ] }
+      variables { domain: [ 3, 5 ] }
+      constraints { dummy_constraint { vars: [ 0, 1, 2 ] } }
+      constraints {
+        reservoir {
+          min_level: -3
+          max_level: 20
+          time_exprs { offset: 0 }
+          time_exprs { vars: 0 coeffs: 1 }
+          time_exprs { offset: 2 }
+          level_changes { vars: 1 coeffs: 1 }
+          level_changes { vars: 2 coeffs: 1 }
+          level_changes { offset: -4 }
+        }
+      }
+    )pb");
+    SatParameters params;
+    params.set_disable_constraint_expansion(true);
+    params.set_cp_model_probing_level(0);
+    const CpModelProto presolved_model = PresolveForTest(initial_model, params);
+    const ConstraintProto* reservoir_ct = nullptr;
+    for (const ConstraintProto& ct : presolved_model.constraints()) {
+      if (ct.has_reservoir()) reservoir_ct = &ct;
+    }
+    ASSERT_NE(reservoir_ct, nullptr);
+    EXPECT_EQ(reservoir_ct->reservoir().min_level(), -3);
+    EXPECT_EQ(reservoir_ct->reservoir().max_level(), 10);
+  }
+  // With max_level = 5 and d0, d1 in [3, 5], at t <= 1 level >= 3 + 3 = 6 > 5,
+  // so RunPropagatorsForConstraint pushes t1 >= 2.
+  {
+    const CpModelProto initial_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 5 ] }
+      variables { domain: [ 3, 5 ] }
+      variables { domain: [ 3, 5 ] }
+      constraints { dummy_constraint { vars: [ 0, 1, 2 ] } }
+      constraints {
+        reservoir {
+          min_level: -4
+          max_level: 5
+          time_exprs { offset: 0 }
+          time_exprs { vars: 0 coeffs: 1 }
+          time_exprs { offset: 2 }
+          level_changes { vars: 1 coeffs: 1 }
+          level_changes { vars: 2 coeffs: 1 }
+          level_changes { offset: -4 }
+        }
+      }
+    )pb");
+    SatParameters params;
+    params.set_disable_constraint_expansion(true);
+    params.set_cp_model_probing_level(0);
+    const CpModelProto presolved_model = PresolveForTest(initial_model, params);
+    EXPECT_EQ(presolved_model.variables(0).domain(0), 2);
+    EXPECT_EQ(presolved_model.variables(0).domain(1), 5);
+  }
 }
 
 TEST(PresolveCpModelTest, RemoveUnusedEncoding) {
@@ -12423,6 +12724,291 @@ TEST(PresolveCpModelTest, SetPPCSubsetCoeffShiftOverflow) {
   EXPECT_EQ(
       ValidateCpModel(presolved_model, CpModelValidationMode::kPresolvedModel),
       "");
+}
+
+TEST(PresolveCpModelTest,
+     ArenaBackedPresolveReusesSlotsAcrossSatAndCliquePasses) {
+  // Build a MaxSAT-like Boolean model with 120 3-clauses (below the 127-slot
+  // RepeatedPtrField capacity tier) plus an objective so PresolvePureSatPart(),
+  // Probe() MaxClique, and ConvertToBoolAnd() run across iterations without
+  // taking the pure-SAT shortcut.
+  CpModelProto initial_model;
+  constexpr int kNumVars = 40;
+  for (int v = 0; v < kNumVars; ++v) {
+    IntegerVariableProto* var = initial_model.add_variables();
+    var->add_domain(0);
+    var->add_domain(1);
+    initial_model.mutable_objective()->add_vars(v);
+    initial_model.mutable_objective()->add_coeffs(1 + (v % 3));
+  }
+  constexpr int kNumClauses = 120;
+  for (int i = 0; i < kNumClauses; ++i) {
+    BoolArgumentProto* clause =
+        initial_model.add_constraints()->mutable_bool_or();
+    const int a = i % kNumVars;
+    const int b = (i * 7 + 3) % kNumVars;
+    const int c = (i * 13 + 11) % kNumVars;
+    clause->add_literals(i % 2 == 0 ? a : NegatedRef(a));
+    clause->add_literals(i % 3 == 0 ? NegatedRef(b) : b);
+    clause->add_literals(c);
+  }
+  ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+  google::protobuf::Arena arena;
+  CpModelProto* working_model =
+      google::protobuf::Arena::Create<CpModelProto>(&arena);
+  CpModelProto* mapping_model =
+      google::protobuf::Arena::Create<CpModelProto>(&arena);
+  *working_model = initial_model;
+  const int initial_capacity = working_model->constraints().Capacity();
+  ASSERT_GE(initial_capacity, kNumClauses);
+
+  Model model;
+  SatParameters* params = model.GetOrCreate<SatParameters>();
+  params->set_cp_model_use_sat_presolve(true);
+  params->set_cp_model_probing_level(1);
+  params->set_max_presolve_iterations(3);
+
+  PresolveContext context(&model, working_model, mapping_model);
+  std::vector<int> postsolve_mapping;
+  const CpSolverStatus status = PresolveCpModel(&context, &postsolve_mapping);
+  EXPECT_NE(status, CpSolverStatus::INFEASIBLE);
+  EXPECT_EQ(
+      ValidateCpModel(*working_model, CpModelValidationMode::kPresolvedModel),
+      "");
+  EXPECT_LE(working_model->constraints().Capacity(), initial_capacity);
+
+  SatParameters no_presolve_params;
+  no_presolve_params.set_cp_model_presolve(false);
+  const CpSolverResponse ref_response =
+      SolveWithParameters(initial_model, no_presolve_params);
+  const CpSolverResponse presolved_response =
+      SolveWithParameters(initial_model, *params);
+  ASSERT_EQ(ref_response.status(), CpSolverStatus::OPTIMAL);
+  ASSERT_EQ(presolved_response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(presolved_response.objective_value(),
+            ref_response.objective_value());
+  EXPECT_TRUE(SolutionIsFeasible(initial_model, presolved_response.solution()));
+}
+
+TEST(PresolveCpModelTest, DeduplicatesReverseCircuitAndRoutes) {
+  // 1. Two kCircuit constraints where the second is the transpose with
+  // permuted node labels -> deduplicated down to 1 circuit.
+  {
+    const CpModelProto initial_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        circuit {
+          tails: [ 0, 0, 1, 1, 2, 2 ]
+          heads: [ 1, 2, 0, 2, 0, 1 ]
+          literals: [ 0, 1, 2, 3, 4, 5 ]
+        }
+      }
+      constraints {
+        circuit {
+          tails: [ 2, 0, 1, 0, 1, 2 ]
+          heads: [ 1, 1, 2, 2, 0, 0 ]
+          literals: [ 0, 1, 2, 3, 4, 5 ]
+        }
+      }
+    )pb");
+    const CpModelProto presolved =
+        PresolveForTest(initial_model, SatParameters{});
+    int num_circuits = 0;
+    for (const ConstraintProto& ct : presolved.constraints()) {
+      if (ct.constraint_case() == ConstraintProto::kCircuit) ++num_circuits;
+    }
+    EXPECT_EQ(num_circuits, 1);
+  }
+
+  // 2. Dimension-free reverse kRoutes are deduplicated, whereas kRoutes with
+  // dimensions are preserved because dimensions are direction-dependent.
+  {
+    const CpModelProto no_dim = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        routes {
+          tails: [ 0, 0, 1, 2, 1, 2 ]
+          heads: [ 1, 2, 0, 0, 2, 1 ]
+          literals: [ 0, 1, 2, 3, 4, 5 ]
+        }
+      }
+      constraints {
+        routes {
+          tails: [ 1, 2, 0, 0, 2, 1 ]
+          heads: [ 0, 0, 1, 2, 1, 2 ]
+          literals: [ 0, 1, 2, 3, 4, 5 ]
+        }
+      }
+    )pb");
+    const CpModelProto no_dim_presolved =
+        PresolveForTest(no_dim, SatParameters{});
+    int num_routes = 0;
+    for (const ConstraintProto& ct : no_dim_presolved.constraints()) {
+      if (ct.constraint_case() == ConstraintProto::kRoutes) ++num_routes;
+    }
+    EXPECT_EQ(num_routes, 1);
+
+    const CpModelProto with_dim = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 10 ] }
+      variables { domain: [ 0, 10 ] }
+      variables { domain: [ 0, 10 ] }
+      constraints {
+        routes {
+          tails: [ 0, 0, 1, 2, 1, 2 ]
+          heads: [ 1, 2, 0, 0, 2, 1 ]
+          literals: [ 0, 1, 2, 3, 4, 5 ]
+          dimensions {
+            exprs {
+              vars: [ 6 ]
+              coeffs: [ 1 ]
+            }
+            exprs {
+              vars: [ 7 ]
+              coeffs: [ 1 ]
+            }
+            exprs {
+              vars: [ 8 ]
+              coeffs: [ 1 ]
+            }
+          }
+        }
+      }
+      constraints {
+        routes {
+          tails: [ 1, 2, 0, 0, 2, 1 ]
+          heads: [ 0, 0, 1, 2, 1, 2 ]
+          literals: [ 0, 1, 2, 3, 4, 5 ]
+          dimensions {
+            exprs {
+              vars: [ 6 ]
+              coeffs: [ 1 ]
+            }
+            exprs {
+              vars: [ 7 ]
+              coeffs: [ 1 ]
+            }
+            exprs {
+              vars: [ 8 ]
+              coeffs: [ 1 ]
+            }
+          }
+        }
+      }
+    )pb");
+    const CpModelProto with_dim_presolved =
+        PresolveForTest(with_dim, SatParameters{});
+    int num_dim_routes = 0;
+    for (const ConstraintProto& ct : with_dim_presolved.constraints()) {
+      if (ct.constraint_case() == ConstraintProto::kRoutes) ++num_dim_routes;
+    }
+    EXPECT_EQ(num_dim_routes, 2);
+  }
+}
+
+TEST(PresolveCpModelTest, RemovesRedundantDepotBoolOrWhenMandatory) {
+  // 4-node routes constraint (depot 0, customers 1..3 mandatory: no customer
+  // self-loops) plus both an outgoing depot bool_or and an incoming depot
+  // linear constraint `sum(depot_in) in [1, 3]`, which presolve converts to
+  // bool_or and must subsequently eliminate.
+  CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      routes {
+        tails: [ 0, 0, 0, 1, 2, 3, 1, 2, 3 ]
+        heads: [ 1, 2, 3, 2, 3, 1, 0, 0, 0 ]
+        literals: [ 0, 1, 2, 3, 4, 5, 6, 7, 8 ]
+      }
+    }
+    constraints { bool_or { literals: [ 0, 1, 2 ] } }
+    constraints {
+      linear {
+        vars: [ 6, 7, 8 ]
+        coeffs: [ 1, 1, 1 ]
+        domain: [ 1, 3 ]
+      }
+    }
+    objective {
+      vars: [ 0, 1, 2, 3, 4, 5, 6, 7, 8 ]
+      coeffs: [ 10, 12, 15, 3, 4, 5, 8, 9, 11 ]
+    }
+  )pb");
+  SatParameters params;
+  params.set_cp_model_probing_level(0);
+  const CpModelProto presolved = PresolveForTest(initial_model, params);
+  int num_routes = 0;
+  int num_bool_or = 0;
+  for (const ConstraintProto& ct : presolved.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kRoutes) ++num_routes;
+    if (ct.constraint_case() == ConstraintProto::kBoolOr) ++num_bool_or;
+  }
+  EXPECT_EQ(num_routes, 1);
+  EXPECT_EQ(num_bool_or, 0);
+
+  // Negative control: when EVERY non-depot node has an active self-loop, an
+  // empty route visiting 0 customers is valid for `routes` (and optimal under
+  // positive arc costs), so a depot bool_or forcing at least one visit is
+  // binding and must be preserved.
+  const CpModelProto optional_only = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }  # 0: 0->1
+    variables { domain: [ 0, 1 ] }  # 1: 0->2
+    variables { domain: [ 0, 1 ] }  # 2: 1->0
+    variables { domain: [ 0, 1 ] }  # 3: 2->0
+    variables { domain: [ 0, 1 ] }  # 4: 1->2
+    variables { domain: [ 0, 1 ] }  # 5: 2->1
+    variables { domain: [ 0, 1 ] }  # 6: 1->1
+    variables { domain: [ 0, 1 ] }  # 7: 2->2
+    constraints {
+      routes {
+        tails: [ 0, 0, 1, 2, 1, 2, 1, 2 ]
+        heads: [ 1, 2, 0, 0, 2, 1, 1, 2 ]
+        literals: [ 0, 1, 2, 3, 4, 5, 6, 7 ]
+      }
+    }
+    constraints { bool_or { literals: [ 0, 1 ] } }
+    objective {
+      vars: [ 0, 1, 2, 3, 4, 5 ]
+      coeffs: [ 5, 7, 3, 4, 2, 6 ]
+    }
+  )pb");
+  SatParameters opt_params = params;
+  opt_params.set_keep_all_feasible_solutions_in_presolve(true);
+  const CpModelProto opt_presolved = PresolveForTest(optional_only, opt_params);
+  int opt_disj_clauses = 0;
+  for (const ConstraintProto& ct : opt_presolved.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kBoolOr ||
+        ct.constraint_case() == ConstraintProto::kBoolAnd) {
+      ++opt_disj_clauses;
+    }
+  }
+  EXPECT_EQ(opt_disj_clauses, 1);
+  const CpSolverResponse opt_resp = Solve(optional_only);
+  ASSERT_EQ(opt_resp.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(opt_resp.objective_value(), 8.0);  // 0->1->0 (5+3=8) instead of 0.
 }
 }  // namespace
 }  // namespace sat

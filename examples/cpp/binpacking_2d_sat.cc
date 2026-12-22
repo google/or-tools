@@ -52,8 +52,6 @@ ABSL_FLAG(int, max_bins, 0,
           "Maximum number of bins. The 0 default value implies the code will "
           "use some heuristics to compute this number.");
 ABSL_FLAG(int, symmetry_breaking_level, 3, "Use symmetry breaking constraints");
-ABSL_FLAG(bool, use_global_cumulative, true,
-          "Use a global cumulative relaxation");
 
 namespace operations_research {
 namespace sat {
@@ -441,22 +439,6 @@ void LoadAndSolve(const std::string& file_name, int instance) {
 
   // Objective variable.
   const IntVar obj = cp_model.NewIntVar({trivial_lb, max_bins});
-
-  // Global cumulative.
-  if (absl::GetFlag(FLAGS_use_global_cumulative)) {
-    DCHECK_EQ(num_dimensions, 2);
-    for (int dim = 0; dim < num_dimensions; ++dim) {
-      const int other_size = bin_sizes[1 - dim];
-      CumulativeConstraint cumul = cp_model.AddCumulative(obj * other_size);
-      for (int item = 0; item < num_items; ++item) {
-        const int size = problem.items(item).shapes(0).dimensions(dim);
-        const int demand = problem.items(item).shapes(0).dimensions(1 - dim);
-        cumul.AddDemand(cp_model.NewFixedSizeIntervalVar(
-                            starts_by_dimension[item][dim], size),
-                        demand);
-      }
-    }
-  }
 
   // Maintain one Boolean variable per bin that indicates if the bin is used
   // or not.

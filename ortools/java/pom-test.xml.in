@@ -87,13 +87,6 @@
     <version>1.4.5</version>
     <scope>test</scope>
   </dependency>
-  <!-- Source: https://mvnrepository.com/artifact/com.google.auto.value/auto-value-annotations -->
-  <dependency>
-    <groupId>com.google.auto.value</groupId>
-    <artifactId>auto-value-annotations</artifactId>
-    <version>1.11.0</version>
-    <scope>provided</scope>
-  </dependency>
 </dependencies>
 
 <build>
@@ -103,7 +96,7 @@
       <version>3.6.0</version>
       <configuration>
         <!-- Disable WARNING: java.lang.System::loadLibrary -->
-        <argLine>--enable-native-access=ALL-UNNAMED</argLine>
+        <argLine>--enable-native-access=ALL-UNNAMED@JAVA_TEST_ARGLINE@</argLine>
         <!-- Activate the use of TCP to transmit events to the plugin -->
         <forkNode implementation="org.apache.maven.plugin.surefire.extensions.SurefireForkNodeFactory"/>
       </configuration>
@@ -116,13 +109,6 @@
         <release>21</release>
         <source>21</source>
         <target>21</target>
-        <annotationProcessorPaths>
-          <path>
-            <groupId>com.google.auto.value</groupId>
-            <artifactId>auto-value</artifactId>
-            <version>1.11.0</version>
-          </path>
-        </annotationProcessorPaths>
       </configuration>
     </plugin>
     <plugin>

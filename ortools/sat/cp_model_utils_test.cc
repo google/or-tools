@@ -38,6 +38,7 @@ namespace sat {
 namespace {
 
 using ::google::protobuf::contrib::parse_proto::ParseTestProto;
+using ::testing::ElementsAre;
 using ::testing::UnorderedElementsAre;
 
 TEST(LinearExpressionGcdTest, Empty) {
@@ -835,6 +836,96 @@ TEST(CanonicalizeGraphArcsAndNodesTest,
   EXPECT_FALSE(CanonicalizeGraphArcsAndNodes(
       a.mutable_tails(), a.mutable_heads(), a.mutable_literals(),
       /*keep_node_zero_index=*/false, /*true_lit=*/3));
+}
+
+TEST(SharedArraysTest, Accessors) {
+  const CpModelProto model = ParseTestProto(R"pb(
+    constraints { table { values: [ 7, 8 ] } }
+    constraints { table { values_array: 1 } }
+    constraints {
+      automaton {
+        transition_tail: [ 3 ]
+        transition_head_array: 0
+        transition_label_array: 1
+      }
+    }
+    int64_arrays { values: [ 4 ] }
+    int64_arrays { values: [ 5, 6 ] }
+  )pb");
+  EXPECT_THAT(GetTableValues(model, model.constraints(0).table()),
+              ElementsAre(7, 8));
+  EXPECT_THAT(GetTableValues(model, model.constraints(1).table()),
+              ElementsAre(5, 6));
+  const AutomatonConstraintProto& automaton = model.constraints(2).automaton();
+  EXPECT_THAT(GetAutomatonTransitionTails(model, automaton), ElementsAre(3));
+  EXPECT_THAT(GetAutomatonTransitionHeads(model, automaton), ElementsAre(4));
+  EXPECT_THAT(GetAutomatonTransitionLabels(model, automaton),
+              ElementsAre(5, 6));
+}
+
+TEST(SharedArraysTest, RemoveUnusedSharedArrays) {
+  CpModelProto model = ParseTestProto(R"pb(
+    constraints { table { values_array: 2 } }
+    constraints {
+      automaton {
+        transition_tail_array: 2
+        transition_head_array: 0
+        transition_label_array: 3
+      }
+    }
+    int64_arrays { values: [ 0 ] }
+    int64_arrays { values: [ 1 ] }
+    int64_arrays { values: [ 2 ] }
+    int64_arrays { values: [ 3 ] }
+  )pb");
+  RemoveUnusedSharedArrays(&model);
+  EXPECT_THAT(model, testing::EqualsProto(R"pb(
+                constraints { table { values_array: 1 } }
+                constraints {
+                  automaton {
+                    transition_tail_array: 1
+                    transition_head_array: 0
+                    transition_label_array: 2
+                  }
+                }
+                int64_arrays { values: [ 0 ] }
+                int64_arrays { values: [ 2 ] }
+                int64_arrays { values: [ 3 ] }
+              )pb"));
+}
+
+TEST(SharedArraysTest, ShareDuplicateArrays) {
+  CpModelProto model = ParseTestProto(R"pb(
+    constraints { table { values: [ 1, 2 ] } }
+    constraints { table { values: [ 3, 4 ] } }
+    constraints { table { values: [ 1, 2 ] } }
+    constraints { table { values_array: 0 } }
+    constraints {
+      automaton {
+        transition_tail: [ 1, 2 ]
+        transition_head: [ 0, 0 ]
+        transition_label: [ 5, 6 ]
+      }
+    }
+    int64_arrays { values: [ 3, 4 ] }
+  )pb");
+  ShareDuplicateArrays(&model);
+  // Note that we do not deduplicate against existing shared arrays.
+  EXPECT_THAT(model, testing::EqualsProto(R"pb(
+                constraints { table { values_array: 1 } }
+                constraints { table { values: [ 3, 4 ] } }
+                constraints { table { values_array: 1 } }
+                constraints { table { values_array: 0 } }
+                constraints {
+                  automaton {
+                    transition_tail_array: 1
+                    transition_head: [ 0, 0 ]
+                    transition_label: [ 5, 6 ]
+                  }
+                }
+                int64_arrays { values: [ 3, 4 ] }
+                int64_arrays { values: [ 1, 2 ] }
+              )pb"));
 }
 
 }  // namespace

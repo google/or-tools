@@ -268,7 +268,8 @@ class ProductDecomposer {
   explicit ProductDecomposer(Model* model)
       : integer_trail_(model->GetOrCreate<IntegerTrail>()),
         element_encodings_(model->GetOrCreate<ElementEncodings>()),
-        integer_encoder_(model->GetOrCreate<IntegerEncoder>()) {}
+        integer_encoder_(model->GetOrCreate<IntegerEncoder>()),
+        implications_(model->GetOrCreate<BinaryImplicationGraph>()) {}
 
   // Tries to decompose a product left * right into a list of constant
   // alternatives left_value * right_value controlled by literals in an exactly
@@ -295,6 +296,7 @@ class ProductDecomposer {
   IntegerTrail* integer_trail_;
   ElementEncodings* element_encodings_;
   IntegerEncoder* integer_encoder_;
+  BinaryImplicationGraph* implications_;
 };
 
 // Class used to detect and hold all the information about a variable being the

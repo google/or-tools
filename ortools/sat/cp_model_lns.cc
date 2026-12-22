@@ -340,16 +340,6 @@ void NeighborhoodGeneratorHelper::RecomputeHelperData() {
     // them efficiently.
     simplified_model_proto_ =
         google::protobuf::Arena::Create<CpModelProto>(local_arena_.get());
-    absl::flat_hash_set<int> ignored_constraints;
-    if (parameters_.lns_ignore_redundant_constraints() &&
-        scheduling_relaxation_ != nullptr &&
-        scheduling_relaxation_->HasRedundantConstraints()) {
-      for (const auto& problem : scheduling_relaxation_->problems) {
-        for (int c : problem.redundant_cumulative) {
-          ignored_constraints.insert(c);
-        }
-      }
-    }
     ModelCopy copier(simplified_model_proto_, &local_model, mapping);
 
     // When the model is unsat, we abort any update.
@@ -357,19 +347,7 @@ void NeighborhoodGeneratorHelper::RecomputeHelperData() {
     if (copier.ImportVariables(model_proto_with_only_variables_).unsat()) {
       return;
     }
-    if (ignored_constraints.empty()) {
-      if (!copier.ImportAndSimplifyConstraints(model_proto_).ok()) return;
-    } else {
-      auto active_constraints = [&ignored_constraints](int c) {
-        return !ignored_constraints.contains(c);
-      };
-      if (!copier
-               .ImportAndSimplifyConstraints(model_proto_, /*first_copy=*/false,
-                                             active_constraints)
-               .ok()) {
-        return;
-      }
-    }
+    if (!copier.ImportAndSimplifyConstraints(model_proto_).ok()) return;
     if (copier.ImportObjective(model_proto_, /*clear_internal_fields=*/false)
             .unsat()) {
       return;
@@ -542,6 +520,7 @@ void NeighborhoodGeneratorHelper::RecomputeHelperData() {
       // presolve to simplify this to a single component.
       CpModelProto copy;
       *copy.mutable_variables() = model_proto_with_only_variables_.variables();
+      *copy.mutable_int64_arrays() = simplified_model_proto_->int64_arrays();
 
       // Copy only relevant constraints.
       for (const ConstraintProto& constraint :
@@ -2728,6 +2707,122 @@ Neighborhood SchedulingResourceWindowsNeighborhoodGenerator::Generate(
   gtl::STLSortAndRemoveDuplicates(&variables_to_fix);
   return GenerateSchedulingNeighborhoodFromRelaxedIntervals(
       intervals_to_relax, variables_to_fix, initial_solution, random, helper_);
+}
+
+namespace {
+
+bool IsReservoirConstraintEnforcedInSolution(const ConstraintProto& ct,
+                                             const CpSolverResponse& solution) {
+  for (const int lit : ct.enforcement_literal()) {
+    const int64_t val = solution.solution(PositiveRef(lit));
+    if (RefIsPositive(lit) ? (val == 0) : (val != 0)) return false;
+  }
+  return true;
+}
+
+bool IsReservoirEventActiveInSolution(const ReservoirConstraintProto& reservoir,
+                                      int event_index,
+                                      const CpSolverResponse& solution) {
+  if (reservoir.active_literals().empty()) return true;
+  const int lit = reservoir.active_literals(event_index);
+  const int64_t val = solution.solution(PositiveRef(lit));
+  return RefIsPositive(lit) ? (val != 0) : (val == 0);
+}
+
+void MarkExpressionVariables(const LinearExpressionProto& expr,
+                             Bitset64<int>* bitset) {
+  for (const int var : expr.vars()) {
+    bitset->Set(PositiveRef(var));
+  }
+}
+
+}  // namespace
+
+Neighborhood ReservoirTimeWindowNeighborhoodGenerator::Generate(
+    const CpSolverResponse& initial_solution, SolveData& data,
+    absl::BitGenRef random) {
+  const absl::Span<const int> reservoir_cts =
+      helper_.TypeToConstraints(ConstraintProto::kReservoir);
+  if (reservoir_cts.empty()) return helper_.FullNeighborhood();
+
+  struct ReservoirEventRef {
+    int64_t time;
+    double noise;
+    int ct_index;
+    int event_index;
+    bool is_active;
+    bool operator<(const ReservoirEventRef& other) const {
+      return std::tie(time, noise, ct_index, event_index) <
+             std::tie(other.time, other.noise, other.ct_index,
+                      other.event_index);
+    }
+  };
+
+  const CpModelProto& model_proto = helper_.ModelProto();
+  std::vector<ReservoirEventRef> all_events;
+  for (const int ct_index : reservoir_cts) {
+    const ConstraintProto& ct = model_proto.constraints(ct_index);
+    if (!IsReservoirConstraintEnforcedInSolution(ct, initial_solution)) {
+      continue;
+    }
+    const ReservoirConstraintProto& reservoir = ct.reservoir();
+    const int num_events = reservoir.time_exprs_size();
+    for (int e = 0; e < num_events; ++e) {
+      const int64_t time_val =
+          GetLinearExpressionValue(reservoir.time_exprs(e), initial_solution);
+      const bool is_active =
+          IsReservoirEventActiveInSolution(reservoir, e, initial_solution);
+      all_events.push_back(
+          {time_val, absl::Uniform(random, 0.0, 1.0), ct_index, e, is_active});
+    }
+  }
+  if (all_events.empty()) return helper_.FullNeighborhood();
+
+  std::sort(all_events.begin(), all_events.end());
+  const int num_events = static_cast<int>(all_events.size());
+  const int relaxed_size = std::max(
+      1, static_cast<int>(
+             std::floor(std::clamp(data.difficulty, 0.0, 1.0) * num_events)));
+  const int max_start_index = std::max(0, num_events - relaxed_size);
+  const int start_index = absl::Uniform<int>(random, 0, max_start_index + 1);
+  const int end_index = std::min(num_events, start_index + relaxed_size);
+
+  const int num_vars = helper_.NumVariables();
+  Bitset64<int> relaxed_vars(num_vars);
+  Bitset64<int> vars_to_fix(num_vars);
+  for (int i = 0; i < num_events; ++i) {
+    const ReservoirEventRef& ev = all_events[i];
+    const ReservoirConstraintProto& reservoir =
+        model_proto.constraints(ev.ct_index).reservoir();
+    const bool is_relaxed = (i >= start_index && i < end_index);
+    if (is_relaxed) {
+      MarkExpressionVariables(reservoir.time_exprs(ev.event_index),
+                              &relaxed_vars);
+      MarkExpressionVariables(reservoir.level_changes(ev.event_index),
+                              &relaxed_vars);
+      if (!reservoir.active_literals().empty()) {
+        relaxed_vars.Set(
+            PositiveRef(reservoir.active_literals(ev.event_index)));
+      }
+    } else if (!ev.is_active) {
+      if (!reservoir.active_literals().empty()) {
+        vars_to_fix.Set(PositiveRef(reservoir.active_literals(ev.event_index)));
+      }
+    } else {
+      MarkExpressionVariables(reservoir.time_exprs(ev.event_index),
+                              &vars_to_fix);
+      MarkExpressionVariables(reservoir.level_changes(ev.event_index),
+                              &vars_to_fix);
+      if (!reservoir.active_literals().empty()) {
+        vars_to_fix.Set(PositiveRef(reservoir.active_literals(ev.event_index)));
+      }
+    }
+  }
+
+  for (const int var : relaxed_vars) {
+    vars_to_fix.Clear(var);
+  }
+  return helper_.FixGivenVariables(initial_solution, vars_to_fix);
 }
 
 Neighborhood RandomRectanglesPackingNeighborhoodGenerator::Generate(

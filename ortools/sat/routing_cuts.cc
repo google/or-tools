@@ -137,6 +137,8 @@ MinOutgoingFlowHelper::MinOutgoingFlowHelper(
       index_in_subset_(num_nodes, -1),
       incoming_arc_indices_(num_nodes),
       outgoing_arc_indices_(num_nodes),
+      incoming_outside_arc_indices_(num_nodes),
+      outgoing_outside_arc_indices_(num_nodes),
       reachable_(num_nodes, false),
       next_reachable_(num_nodes, false),
       node_var_lower_bounds_(num_nodes),
@@ -187,6 +189,8 @@ void MinOutgoingFlowHelper::PrecomputeDataForSubset(
 
   for (auto& v : incoming_arc_indices_) v.clear();
   for (auto& v : outgoing_arc_indices_) v.clear();
+  for (auto& v : incoming_outside_arc_indices_) v.clear();
+  for (auto& v : outgoing_outside_arc_indices_) v.clear();
   for (int i = 0; i < tails_.size(); ++i) {
     const int tail = tails_[i];
     const int head = heads_[i];
@@ -201,9 +205,11 @@ void MinOutgoingFlowHelper::PrecomputeDataForSubset(
       incoming_arc_indices_[head].push_back(i);
     } else if (tail_in && !head_in) {
       outgoing_arcs_to_outside_[tail].Add(i);
+      outgoing_outside_arc_indices_[tail].push_back(i);
       has_outgoing_arcs_to_outside_[tail] = true;
     } else if (!tail_in && head_in) {
       incoming_arcs_from_outside_[head].Add(i);
+      incoming_outside_arc_indices_[head].push_back(i);
       has_incoming_arcs_from_outside_[head] = true;
     }
   }
@@ -278,49 +284,92 @@ MinOutgoingFlowHelper::RelaxIntoSpecialBinPackingProblem(
                                                       kMinIntegerValue);
 
   // Lower bound on the node expression when it is first to serve the subset.
+  // If n can be entered from outside the subset via arcs a in A_in(n), then
+  // expr(n) >= min_{a in A_in(n)} (lb(tail(a)) + offset_lb(a)).
   const auto lb_when_first = [&helper, this](int n, int dimension,
                                              bool negate_expressions) {
     AffineExpression expr = helper.GetNodeExpression(n, dimension);
     if (negate_expressions) expr = expr.Negated();
-    IntegerValue lb = integer_trail_.LevelZeroLowerBound(expr);
-    if (incoming_arcs_from_outside_[n].IsUnique()) {
-      const int a = incoming_arcs_from_outside_[n].Get();
-      AffineExpression tail_expr =
-          helper.GetNodeExpression(tails_[a], dimension);
-      if (negate_expressions) tail_expr = tail_expr.Negated();
-      const IntegerValue offset =
-          helper.GetArcOffsetLowerBound(a, dimension, negate_expressions);
-      lb = std::max(lb, integer_trail_.LevelZeroLowerBound(tail_expr) + offset);
+    const IntegerValue lb = integer_trail_.LevelZeroLowerBound(expr);
+    if (!incoming_outside_arc_indices_[n].empty()) {
+      IntegerValue min_from_outside = kMaxIntegerValue;
+      for (const int a : incoming_outside_arc_indices_[n]) {
+        AffineExpression tail_expr =
+            helper.GetNodeExpression(tails_[a], dimension);
+        if (negate_expressions) tail_expr = tail_expr.Negated();
+        const IntegerValue offset =
+            helper.GetArcOffsetLowerBound(a, dimension, negate_expressions);
+        const IntegerValue tail_lb =
+            integer_trail_.LevelZeroLowerBound(tail_expr);
+        if (tail_lb <= kMinIntegerValue / 2 || offset <= kMinIntegerValue / 2) {
+          return lb;
+        }
+        const IntegerValue candidate = CapAddI(tail_lb, offset);
+        if (candidate <= lb) return lb;
+        min_from_outside = std::min(min_from_outside, candidate);
+      }
+      if (min_from_outside < kMaxIntegerValue) {
+        return std::max(lb, min_from_outside);
+      }
     }
     return lb;
   };
 
   // Upper bound on the node expression when it is last to serve the subset.
+  // If n can exit the subset via arcs a in A_out(n), then
+  // expr(n) <= max_{a in A_out(n)} (ub(head(a)) - offset_lb(a)).
   const auto ub_when_last = [&helper, this](int n, int dimension,
                                             bool negate_expressions) {
     AffineExpression expr = helper.GetNodeExpression(n, dimension);
     if (negate_expressions) expr = expr.Negated();
-    IntegerValue ub = integer_trail_.LevelZeroUpperBound(expr);
-    if (outgoing_arcs_to_outside_[n].IsUnique()) {
-      const int a = outgoing_arcs_to_outside_[n].Get();
-      AffineExpression head_expr =
-          helper.GetNodeExpression(heads_[a], dimension);
-      if (negate_expressions) head_expr = head_expr.Negated();
-      const IntegerValue offset =
-          helper.GetArcOffsetLowerBound(a, dimension, negate_expressions);
-      ub = std::min(ub, integer_trail_.LevelZeroUpperBound(head_expr) - offset);
+    const IntegerValue ub = integer_trail_.LevelZeroUpperBound(expr);
+    if (!outgoing_outside_arc_indices_[n].empty()) {
+      IntegerValue max_to_outside = kMinIntegerValue;
+      for (const int a : outgoing_outside_arc_indices_[n]) {
+        AffineExpression head_expr =
+            helper.GetNodeExpression(heads_[a], dimension);
+        if (negate_expressions) head_expr = head_expr.Negated();
+        const IntegerValue offset =
+            helper.GetArcOffsetLowerBound(a, dimension, negate_expressions);
+        const IntegerValue head_ub =
+            integer_trail_.LevelZeroUpperBound(head_expr);
+        if (head_ub >= kMaxIntegerValue / 2 || offset <= kMinIntegerValue / 2) {
+          return ub;
+        }
+        const IntegerValue candidate = CapSubI(head_ub, offset);
+        if (candidate >= ub) return ub;
+        max_to_outside = std::max(max_to_outside, candidate);
+      }
+      if (max_to_outside > kMinIntegerValue) {
+        return std::min(ub, max_to_outside);
+      }
     }
     return ub;
   };
+
+  // Precompute boundary bounds once per node in subset (used by both passes
+  // and the bin capacity loop below).
+  const int size = subset.size();
+  std::vector<IntegerValue> subset_lb(size);
+  std::vector<IntegerValue> subset_ub(size);
+  for (int i = 0; i < size; ++i) {
+    const int n = subset[i];
+    if (has_incoming_arcs_from_outside_[n] || use_incoming) {
+      subset_lb[i] = lb_when_first(n, dimension, negate_expressions);
+    }
+    if (has_outgoing_arcs_to_outside_[n] || !use_incoming) {
+      subset_ub[i] = ub_when_last(n, dimension, negate_expressions);
+    }
+  }
 
   // We do a forward and a backward pass in order to compute the min/max
   // of all the other nodes for each node.
   for (const bool forward_pass : {true, false}) {
     IntegerValue local_min = kMaxIntegerValue;
     IntegerValue local_max = kMinIntegerValue;
-    const int size = subset.size();
     for (int i = 0; i < size; ++i) {
-      const int n = forward_pass ? subset[i] : subset[size - 1 - i];
+      const int idx = forward_pass ? i : size - 1 - i;
+      const int n = subset[idx];
 
       // The local_min/max contains the min/max of all nodes strictly before 'n'
       // in the forward pass (resp. strictly after). So after two passes,
@@ -333,17 +382,16 @@ MinOutgoingFlowHelper::RelaxIntoSpecialBinPackingProblem(
 
       // Update local_min/max.
       if (has_incoming_arcs_from_outside_[n]) {
-        local_min = std::min(local_min,
-                             lb_when_first(n, dimension, negate_expressions));
+        local_min = std::min(local_min, subset_lb[idx]);
       }
       if (has_outgoing_arcs_to_outside_[n]) {
-        local_max =
-            std::max(local_max, ub_when_last(n, dimension, negate_expressions));
+        local_max = std::max(local_max, subset_ub[idx]);
       }
     }
   }
 
-  for (const int n : subset) {
+  for (int i = 0; i < size; ++i) {
+    const int n = subset[i];
     const absl::Span<const int> arcs =
         use_incoming ? incoming_arc_indices_[n] : outgoing_arc_indices_[n];
     IntegerValue demand = kMaxIntegerValue;
@@ -360,12 +408,12 @@ MinOutgoingFlowHelper::RelaxIntoSpecialBinPackingProblem(
     // a non-negative capacity (see above).
     obj.capacity = 0;
     if (use_incoming) {
-      const IntegerValue lb = lb_when_first(n, dimension, negate_expressions);
+      const IntegerValue lb = subset_lb[i];
       if (max_upper_bound_of_others[n] > lb) {
         obj.capacity = max_upper_bound_of_others[n] - lb;
       }
     } else {
-      const IntegerValue ub = ub_when_last(n, dimension, negate_expressions);
+      const IntegerValue ub = subset_ub[i];
       if (ub > min_lower_bound_of_others[n]) {
         obj.capacity = ub - min_lower_bound_of_others[n];
       }
@@ -830,7 +878,15 @@ bool MinOutgoingFlowHelper::SubsetMightBeServedWithKRoutes(
     subset = tmp_subset_;
   }
 
-  PrecomputeDataForSubset(subset);
+  const bool use_shortest_paths_only =
+      helper != nullptr && manager == nullptr && special_node < 0;
+  if (use_shortest_paths_only) {
+    for (int i = 0; i < subset.size(); ++i) {
+      index_in_subset_[subset[i]] = i;
+    }
+  } else {
+    PrecomputeDataForSubset(subset);
+  }
   ++num_full_dp_calls_;
 
   // We need a special graph here to handle both options.
@@ -902,9 +958,13 @@ bool MinOutgoingFlowHelper::SubsetMightBeServedWithKRoutes(
                                      : has_outgoing_arcs_to_outside_;
 
   uint32_t can_be_last_mask = 0;
-  for (int i = 0; i < subset.size(); ++i) {
-    if (can_be_last_set[subset[i]]) {
-      can_be_last_mask |= (1 << i);
+  if (use_shortest_paths_only) {
+    can_be_last_mask = final_mask;
+  } else {
+    for (int i = 0; i < subset.size(); ++i) {
+      if (can_be_last_set[subset[i]]) {
+        can_be_last_mask |= (1 << i);
+      }
     }
   }
 
@@ -968,7 +1028,7 @@ bool MinOutgoingFlowHelper::SubsetMightBeServedWithKRoutes(
       const int num_extra = k - num_routes - 1;
       for (int i = 0; i + num_extra < size; ++i) {
         if (from_state.node_set >> i) continue;
-        if (!can_be_first_set[subset[i]]) continue;
+        if (!use_shortest_paths_only && !can_be_first_set[subset[i]]) continue;
 
         // All "initial-state" start with an empty hash-map that corresponds to
         // the level zero bounds.
@@ -979,11 +1039,13 @@ bool MinOutgoingFlowHelper::SubsetMightBeServedWithKRoutes(
         to_state.lbs = from_state.lbs;
         to_state.sum_of_reduced_costs = from_state.sum_of_reduced_costs;
 
-        const UniqueArc unique_arc =
-            use_forward_direction ? incoming_arcs_from_outside_[subset[i]]
-                                  : outgoing_arcs_to_outside_[subset[i]];
-        if (!update_using_unique_arc(unique_arc, to_state)) {
-          continue;
+        if (manager != nullptr) {
+          const UniqueArc unique_arc =
+              use_forward_direction ? incoming_arcs_from_outside_[subset[i]]
+                                    : outgoing_arcs_to_outside_[subset[i]];
+          if (!update_using_unique_arc(unique_arc, to_state)) {
+            continue;
+          }
         }
 
         if (to_state.node_set == final_mask) {
@@ -1046,21 +1108,24 @@ bool MinOutgoingFlowHelper::SubsetMightBeServedWithKRoutes(
 
           // Add the constraints implied by each last node that has a unique
           // way to leave the subset.
-          bool infeasible = false;
-          int last_mask = to_state.last_nodes_set;
-          for (int j = 0; last_mask; j++, last_mask /= 2) {
-            if ((last_mask & 1) == 0) continue;
+          if (manager != nullptr) {
+            bool infeasible = false;
+            int last_mask = to_state.last_nodes_set;
+            for (int j = 0; last_mask; j++, last_mask /= 2) {
+              if ((last_mask & 1) == 0) continue;
 
-            const UniqueArc unique_arc =
-                use_forward_direction ? outgoing_arcs_to_outside_[subset[j]]
-                                      : incoming_arcs_from_outside_[subset[j]];
-            if (!update_using_unique_arc(unique_arc, to_state)) {
-              infeasible = true;
-              break;
+              const UniqueArc unique_arc =
+                  use_forward_direction
+                      ? outgoing_arcs_to_outside_[subset[j]]
+                      : incoming_arcs_from_outside_[subset[j]];
+              if (!update_using_unique_arc(unique_arc, to_state)) {
+                infeasible = true;
+                break;
+              }
             }
-          }
-          if (infeasible) {
-            continue;
+            if (infeasible) {
+              continue;
+            }
           }
 
           ++num_full_dp_early_abort_;
@@ -1094,21 +1159,6 @@ struct LocalRelation {
            lhs == r.lhs && rhs == r.rhs;
   }
 };
-
-IntegerVariable UniqueSharedVariable(const sat::Relation& r1,
-                                     const sat::Relation& r2) {
-  const IntegerVariable X[2] = {PositiveVariable(r1.expr.vars[0]),
-                                PositiveVariable(r1.expr.vars[1])};
-  const IntegerVariable Y[2] = {PositiveVariable(r2.expr.vars[0]),
-                                PositiveVariable(r2.expr.vars[1])};
-  DCHECK_NE(X[0], X[1]);
-  DCHECK_NE(Y[0], Y[1]);
-  if (X[0] == Y[0] && X[1] != Y[1]) return X[0];
-  if (X[0] == Y[1] && X[1] != Y[0]) return X[0];
-  if (X[1] == Y[0] && X[0] != Y[1]) return X[1];
-  if (X[1] == Y[1] && X[0] != Y[0]) return X[1];
-  return kNoIntegerVariable;
-}
 
 class RouteRelationsBuilder {
  public:
@@ -1162,14 +1212,20 @@ class RouteRelationsBuilder {
       // node, per dimension.
       ComputeAdjacentRelationsPerNodeAndDimension();
       // - find variable associations by using variables which are uniquely
-      // shared by two adjacent relations of a node.
+      // shared by two adjacent relations of a node. Dimensions where a node has
+      // conflicting shared variables are discarded individually rather than
+      // aborting all dimensions.
+      std::vector<bool> valid_dimensions(num_dimensions_, true);
       std::queue<std::pair<int, int>> node_dim_pairs =
-          ComputeVarAssociationsFromSharedVariableOfAdjacentRelations();
+          ComputeVarAssociationsFromSharedVariableOfAdjacentRelations(
+              &valid_dimensions);
       if (node_dim_pairs.empty()) return false;
       // - find more variable associations by using arcs from nodes with
       // an associated variable, whose other end has no associated variable, and
       // where only one variable can be associated with it.
       ComputeVarAssociationsFromRelationsWithSingleFreeVar(node_dim_pairs);
+      CompactValidDimensions(valid_dimensions);
+      if (num_dimensions_ == 0) return false;
     }
     return true;
   }
@@ -1185,8 +1241,9 @@ class RouteRelationsBuilder {
   // TODO(user): can we be smarter and compute a "scheduling" like lower bound
   // that exploit the [lb, ub] of the node expression even more?
   void BuildShortestPaths(Model* model) {
-    if (num_nodes_ >= 100) return;
+    if (num_nodes_ > 250) return;
 
+    auto* time_limit = model->GetOrCreate<TimeLimit>();
     auto& integer_trail = *model->GetOrCreate<IntegerTrail>();
     std::vector<IntegerValue> flat_trivial_lbs(num_nodes_ * num_nodes_);
     const auto trivial = [this, &flat_trivial_lbs](int i,
@@ -1200,14 +1257,44 @@ class RouteRelationsBuilder {
                                    std::numeric_limits<IntegerValue>::max());
 
     for (int dim = 0; dim < num_dimensions_; ++dim) {
-      // We can never beat trivial bound relations, start by filling them.
+      std::vector<bool> has_var(num_nodes_, false);
+      std::vector<IntegerValue> node_lb(num_nodes_, kMinIntegerValue);
+      std::vector<IntegerValue> node_ub(num_nodes_, kMaxIntegerValue);
       for (int i = 1; i < num_nodes_; ++i) {
         const AffineExpression& i_expr = node_expression(i, dim);
-        const IntegerValue i_ub = integer_trail.LevelZeroUpperBound(i_expr);
+        if (i_expr.var == kNoIntegerVariable || i_expr.coeff == 0) continue;
+        has_var[i] = true;
+        node_lb[i] = integer_trail.LevelZeroLowerBound(i_expr);
+        node_ub[i] = integer_trail.LevelZeroUpperBound(i_expr);
+      }
+      // If any node i >= 1 has no variable in this dimension (e.g. an extra
+      // vehicle start/end depot in a giant-tour kCircuit where the dimension
+      // resets), a path between two customer nodes can pass through that depot
+      // node without visiting node 0, so single-route shortest-path bounds
+      // excluding only node 0 do not apply to this dimension.
+      bool all_non_zero_nodes_have_var = true;
+      for (int i = 1; i < num_nodes_; ++i) {
+        if (!has_var[i]) {
+          all_non_zero_nodes_have_var = false;
+          break;
+        }
+      }
+      if (!all_non_zero_nodes_have_var) {
+        for (int i = 1; i < num_nodes_; ++i) {
+          for (int j = 1; j < num_nodes_; ++j) {
+            if (i == j) continue;
+            flat_shortest_path_lbs_[dim * num_nodes_ * num_nodes_ +
+                                    i * num_nodes_ + j] = kMinIntegerValue;
+          }
+        }
+        continue;
+      }
+
+      // We can never beat trivial bound relations, start by filling them.
+      for (int i = 1; i < num_nodes_; ++i) {
         for (int j = 1; j < num_nodes_; ++j) {
           if (i == j) continue;
-          const AffineExpression& j_expr = node_expression(j, dim);
-          trivial(i, j) = integer_trail.LevelZeroLowerBound(j_expr) - i_ub;
+          trivial(i, j) = node_lb[j] - node_ub[i];
         }
       }
 
@@ -1220,21 +1307,52 @@ class RouteRelationsBuilder {
         const int tail = tails_[arc];
         const int head = heads_[arc];
         if (tail == 0 || head == 0 || tail == head) continue;
-        path(dim, tail, head) =
-            std::max(trivial(tail, head),
-                     flat_arc_dim_relations_[arc * num_dimensions_ + dim].lhs);
+        const IntegerValue arc_lhs =
+            flat_arc_dim_relations_[arc * num_dimensions_ + dim].lhs;
+        if (arc_lhs > CapSubI(node_ub[head], node_lb[tail])) continue;
+        path(dim, tail, head) = std::min(
+            path(dim, tail, head), std::max(trivial(tail, head), arc_lhs));
       }
 
-      // We do floyd-warshall to complete them into shortest paths.
+      // Floyd-Warshall with intermediate node level-0 bound tightening:
+      // along i -> ... -> k -> ... -> j, we also have:
+      //   x_j - x_i >= (lb(x_k) + path(k, j)) - ub(x_i)
+      //   x_j - x_i >= lb(x_j) - (ub(x_k) - path(i, k))
+      // Any path requiring x_j - x_i > ub(x_j) - lb(x_i) is infeasible.
       for (int k = 1; k < num_nodes_; ++k) {
+        if (time_limit->LimitReached()) {
+          flat_shortest_path_lbs_.clear();
+          return;
+        }
         for (int i = 1; i < num_nodes_; ++i) {
           if (i == k) continue;
+          const IntegerValue pik = path(dim, i, k);
+          if (pik == std::numeric_limits<IntegerValue>::max()) continue;
           for (int j = 1; j < num_nodes_; ++j) {
             if (j == k || j == i) continue;
-            path(dim, i, j) =
-                std::min(path(dim, i, j),
-                         std::max(trivial(i, j),
-                                  CapAddI(path(dim, i, k), path(dim, k, j))));
+            const IntegerValue pkj = path(dim, k, j);
+            if (pkj == std::numeric_limits<IntegerValue>::max()) continue;
+            IntegerValue via_k = std::max(trivial(i, j), CapAddI(pik, pkj));
+            if (node_lb[k] > kMinIntegerValue / 2 &&
+                node_ub[i] < kMaxIntegerValue / 2) {
+              via_k = std::max(via_k,
+                               CapSubI(CapAddI(node_lb[k], pkj), node_ub[i]));
+            }
+            if (node_lb[j] > kMinIntegerValue / 2 &&
+                node_ub[k] < kMaxIntegerValue / 2) {
+              via_k = std::max(via_k,
+                               CapSubI(node_lb[j], CapSubI(node_ub[k], pik)));
+            }
+            if (via_k > CapSubI(node_ub[j], node_lb[i])) continue;
+            path(dim, i, j) = std::min(path(dim, i, j), via_k);
+          }
+        }
+      }
+      for (int i = 1; i < num_nodes_; ++i) {
+        for (int j = 1; j < num_nodes_; ++j) {
+          if (i == j) continue;
+          if (path(dim, i, j) > CapSubI(node_ub[j], node_lb[i])) {
+            path(dim, i, j) = std::numeric_limits<IntegerValue>::max();
           }
         }
       }
@@ -1329,41 +1447,85 @@ class RouteRelationsBuilder {
   }
 
   // Returns the (node, dimension) pairs for which a variable association has
-  // been found.
+  // been found. Marks `(*valid_dimensions)[d] = false` for any dimension `d`
+  // where a node has conflicting shared variables or no associated variables.
   std::queue<std::pair<int, int>>
-  ComputeVarAssociationsFromSharedVariableOfAdjacentRelations() {
+  ComputeVarAssociationsFromSharedVariableOfAdjacentRelations(
+      std::vector<bool>* valid_dimensions) {
     flat_node_dim_expressions_ = std::vector<AffineExpression>(
         num_nodes_ * num_dimensions_, AffineExpression());
     std::queue<std::pair<int, int>> result;
-    for (int n = 0; n < num_nodes_; ++n) {
-      for (int d = 0; d < num_dimensions_; ++d) {
-        // If two relations on incoming or outgoing arcs of n have a unique
-        // shared variable, such as in the case of l <-X,Y-> n <-Y,Z-> m (i.e. a
-        // relation between X and Y on the (l,n) arc, and a relation between Y
-        // and Z on the (n,m) arc), then this variable is necessarily associated
-        // with n.
-        for (const int r1_index : adjacent_relation_indices_[d][n]) {
-          const auto& r1 = binary_relation_repository_.relation(r1_index);
-          for (const int r2_index : adjacent_relation_indices_[d][n]) {
-            if (r1_index == r2_index) continue;
-            const auto& r2 = binary_relation_repository_.relation(r2_index);
-            const IntegerVariable shared_var = UniqueSharedVariable(r1, r2);
-            if (shared_var == kNoIntegerVariable) continue;
-            DCHECK_EQ(dimension_by_var_[GetPositiveOnlyIndex(shared_var)], d);
-            AffineExpression& node_expr = node_expression(n, d);
-            if (node_expr.IsConstant()) {
-              result.push({n, d});
-            } else if (node_expr.var != shared_var) {
-              VLOG(2) << "Several vars per node and dimension in route with "
-                      << num_nodes_ << " nodes and " << num_arcs_ << " arcs";
-              return {};
-            }
-            node_expr = shared_var;
+    absl::flat_hash_map<IntegerVariable, IntegerVariable> first_partner;
+    for (int d = 0; d < num_dimensions_; ++d) {
+      std::vector<int> nodes_for_dim;
+      bool valid = true;
+      for (int n = 0; n < num_nodes_ && valid; ++n) {
+        // Two relations on incoming or outgoing arcs of `n` (each over two
+        // distinct positive variables) have a unique shared variable `var` iff
+        // `var` appears with at least two distinct partner variables across the
+        // relations incident to `n`, such as `l <-X,Y-> n <-Y,Z-> m`. Recording
+        // each variable's first partner finds every such `var` in O(deg(n))
+        // time instead of scanning all O(deg(n)^2) pairs.
+        first_partner.clear();
+        AffineExpression& node_expr = node_expression(n, d);
+        const auto record_pair = [&](IntegerVariable var,
+                                     IntegerVariable partner) {
+          const auto [it, inserted] = first_partner.emplace(var, partner);
+          if (inserted || it->second == partner) return true;
+          DCHECK_EQ(dimension_by_var_[GetPositiveOnlyIndex(var)], d);
+          if (node_expr.IsConstant()) {
+            nodes_for_dim.push_back(n);
+          } else if (node_expr.var != var) {
+            VLOG(2) << "Several vars per node in dimension " << d
+                    << " of route with " << num_nodes_ << " nodes and "
+                    << num_arcs_ << " arcs";
+            return false;
           }
+          node_expr = var;
+          return true;
+        };
+        for (const int r_index : adjacent_relation_indices_[d][n]) {
+          const auto& r = binary_relation_repository_.relation(r_index);
+          const IntegerVariable var0 = PositiveVariable(r.expr.vars[0]);
+          const IntegerVariable var1 = PositiveVariable(r.expr.vars[1]);
+          DCHECK_NE(var0, var1);
+          if (!record_pair(var0, var1) || !record_pair(var1, var0)) {
+            valid = false;
+            break;
+          }
+        }
+      }
+      if (!valid) {
+        (*valid_dimensions)[d] = false;
+        for (int n = 0; n < num_nodes_; ++n) {
+          node_expression(n, d) = AffineExpression();
+        }
+      } else {
+        for (const int n : nodes_for_dim) {
+          result.push({n, d});
         }
       }
     }
     return result;
+  }
+
+  void CompactValidDimensions(const std::vector<bool>& valid_dimensions) {
+    int new_num_dimensions = 0;
+    for (int d = 0; d < num_dimensions_; ++d) {
+      if (valid_dimensions[d]) ++new_num_dimensions;
+    }
+    if (new_num_dimensions == num_dimensions_) return;
+    std::vector<AffineExpression> compacted;
+    compacted.reserve(num_nodes_ * new_num_dimensions);
+    for (int n = 0; n < num_nodes_; ++n) {
+      for (int d = 0; d < num_dimensions_; ++d) {
+        if (valid_dimensions[d]) {
+          compacted.push_back(node_expression(n, d));
+        }
+      }
+    }
+    flat_node_dim_expressions_ = std::move(compacted);
+    num_dimensions_ = new_num_dimensions;
   }
 
   void ComputeVarAssociationsFromRelationsWithSingleFreeVar(
@@ -2016,7 +2178,11 @@ class RoutingCutHelper {
         min_outgoing_flow_helper_(num_nodes, tails_, heads_, literals_, model),
         route_relations_helper_(RouteRelationsHelper::Create(
             num_nodes, tails_, heads_, literals_, flat_node_dim_expressions,
-            *model->GetOrCreate<ConditionalLinear2Bounds>(), model)) {}
+            *model->GetOrCreate<ConditionalLinear2Bounds>(), model)) {
+    if (is_route_constraint_ && route_relations_helper_ != nullptr) {
+      ExtractCapacityDimensions();
+    }
+  }
 
   int num_nodes() const { return num_nodes_; }
 
@@ -2091,7 +2257,22 @@ class RoutingCutHelper {
   // LP solution which are actually infeasible.
   void TryInfeasiblePathCuts(LinearConstraintManager* manager);
 
+  // Separates Generalized Large Multistar (GLM) inequalities via a single
+  // max-flow call per capacity dimension (Letchford-Eglese-Lysgaard 2002),
+  // and also tries Rounded Capacity / dimension cuts on the resulting subset.
+  int TryGeneralizedLargeMultistarCuts(LinearConstraintManager* manager);
+
+  // Greedy 2-path cut separation for VRPTW (Kohl et al. 1999): grows small
+  // customer subsets S with outgoing LP flow < 2 and tests ShortestPathBound().
+  int TryTwoPathCuts(LinearConstraintManager* manager);
+
  private:
+  struct CapacityDimension {
+    int64_t capacity = 0;
+    std::vector<int64_t> demands;
+  };
+
+  void ExtractCapacityDimensions();
   // If bool is true it is an "incoming" cut, otherwise an "outgoing" one.
   struct BestChoice {
     int node;
@@ -2125,7 +2306,9 @@ class RoutingCutHelper {
       int start_node, int max_path_length,
       const CompactVectorVector<int, std::pair<int, double>>&
           outgoing_arcs_with_lp_values,
-      LinearConstraintManager* manager, TopNCuts& top_n_cuts);
+      CompactVectorVector<int, int>* all_outgoing_arcs,
+      std::vector<int>* node_pos, LinearConstraintManager* manager,
+      TopNCuts& top_n_cuts);
 
   const int num_nodes_;
   const bool is_route_constraint_;
@@ -2165,6 +2348,7 @@ class RoutingCutHelper {
   MaxBoundedSubsetSumExact max_bounded_subset_sum_exact_;
   MinOutgoingFlowHelper min_outgoing_flow_helper_;
   std::unique_ptr<RouteRelationsHelper> route_relations_helper_;
+  std::vector<CapacityDimension> capacity_dimensions_;
 };
 
 void RoutingCutHelper::FilterFalseArcsAtLevelZero() {
@@ -2383,9 +2567,52 @@ bool RoutingCutHelper::AddOutgoingCut(LinearConstraintManager* manager,
                                       std::string name, int subset_size,
                                       const std::vector<bool>& in_subset,
                                       int64_t rhs_lower_bound) {
+  // For a single-circuit TSP with mandatory nodes (`rhs_lower_bound == 1`) and
+  // no depot inside `in_subset`, an outgoing arc `u -> v` from `S` to `V \ S`
+  // can only be used after visiting all of `S` if every `w in S` can reach `v`
+  // without passing through node 0 (`PathExists(w, v)`). Symmetrically, an
+  // incoming arc `v -> u` into `S` requires `PathExists(v, w)` for all `w in S`
+  // (pi- and sigma-precedence subtour cut strengthening).
+  const bool use_precedence_strengthening =
+      !is_route_constraint_ && rhs_lower_bound == 1 && !in_subset[0] &&
+      nodes_with_self_arc_.empty() && route_relations_helper_ != nullptr &&
+      route_relations_helper_->HasShortestPathsInformation();
+  std::vector<bool> valid_out_head;
+  std::vector<bool> valid_in_tail;
+  if (use_precedence_strengthening) {
+    valid_out_head.assign(num_nodes_, true);
+    valid_in_tail.assign(num_nodes_, true);
+    for (int v = 1; v < num_nodes_; ++v) {
+      if (in_subset[v]) continue;
+      for (int w = 1; w < num_nodes_; ++w) {
+        if (!in_subset[w]) continue;
+        if (!route_relations_helper_->PathExists(w, v)) {
+          valid_out_head[v] = false;
+        }
+        if (!route_relations_helper_->PathExists(v, w)) {
+          valid_in_tail[v] = false;
+        }
+      }
+    }
+  }
+
   // Skip cut if it is not violated.
-  const auto [in_flow, out_flow] =
-      GetIncomingAndOutgoingLpFlow(relevant_arcs_, in_subset);
+  double in_flow = 0.0;
+  double out_flow = 0.0;
+  if (use_precedence_strengthening) {
+    for (const auto arc : relevant_arcs_) {
+      const bool tail_in = in_subset[arc.tail];
+      const bool head_in = in_subset[arc.head];
+      if (tail_in && !head_in) {
+        if (valid_out_head[arc.head]) out_flow += arc.lp_value;
+      } else if (!tail_in && head_in) {
+        if (valid_in_tail[arc.tail]) in_flow += arc.lp_value;
+      }
+    }
+  } else {
+    std::tie(in_flow, out_flow) =
+        GetIncomingAndOutgoingLpFlow(relevant_arcs_, in_subset);
+  }
   const double out_violation = static_cast<double>(rhs_lower_bound) - out_flow;
   const double in_violation = static_cast<double>(rhs_lower_bound) - in_flow;
   if (out_violation <= 1e-3 && in_violation <= 1e-3) return false;
@@ -2403,18 +2630,38 @@ bool RoutingCutHelper::AddOutgoingCut(LinearConstraintManager* manager,
     const bool tail_in = in_subset[tails_[i]];
     const bool head_in = in_subset[heads_[i]];
     if (tail_in && !head_in) {
-      CHECK(outgoing.AddLiteralTerm(literals_[i], IntegerValue(1)));
+      if (!use_precedence_strengthening || valid_out_head[heads_[i]]) {
+        CHECK(outgoing.AddLiteralTerm(literals_[i], IntegerValue(1)));
+      }
     } else if (!tail_in && head_in) {
-      CHECK(incoming.AddLiteralTerm(literals_[i], IntegerValue(1)));
+      if (!use_precedence_strengthening || valid_in_tail[tails_[i]]) {
+        CHECK(incoming.AddLiteralTerm(literals_[i], IntegerValue(1)));
+      }
     }
+  }
+
+  // When precedence strengthening is active, outgoing (pi) and incoming (sigma)
+  // cuts have distinct arc supports and are independent facets; add both when
+  // violated. Note that use_precedence_strengthening implies no optional nodes.
+  if (use_precedence_strengthening) {
+    bool added = false;
+    if (out_violation > 1e-3 && manager->AddCut(outgoing.Build(), name)) {
+      added = true;
+    }
+    if (in_violation > 1e-3 && manager->AddCut(incoming.Build(), name)) {
+      added = true;
+    }
+    return added;
   }
 
   // As arcs get fixed (this happens a lot in LNS subproblems), even if the
   // incoming flow is the same as the outgoing flow, the number of incoming arcs
   // might be widely different from the one of outgoing arcs. We prefer to pick
   // the sparser cut.
-  const double out_efficacy = out_violation / std::sqrt(outgoing.NumTerms());
-  const double in_efficacy = in_violation / std::sqrt(incoming.NumTerms());
+  const double out_efficacy =
+      out_violation / std::sqrt(std::max(1, outgoing.NumTerms()));
+  const double in_efficacy =
+      in_violation / std::sqrt(std::max(1, incoming.NumTerms()));
 
   // Select the best option between outgoing and incoming.
   LinearConstraintBuilder& cut_builder =
@@ -2484,7 +2731,7 @@ bool RoutingCutHelper::AddOutgoingCut(LinearConstraintManager* manager,
 
 int RoutingCutHelper::ShortestPathBound(int bound,
                                         absl::Span<const int> subset) {
-  if (!is_route_constraint_) return bound;
+  if (!is_route_constraint_ && absl::c_linear_search(subset, 0)) return bound;
   if (!nodes_with_self_arc_.empty()) return bound;
   if (route_relations_helper_ == nullptr) return bound;
   if (!route_relations_helper_->HasShortestPathsInformation()) return bound;
@@ -2522,25 +2769,23 @@ bool RoutingCutHelper::TrySubsetCut(int known_bound, std::string name,
   }
 
   // For now we can only apply fancy route cuts if all nodes in subset are
-  // mandatory.
+  // mandatory and at least one node outside the subset is mandatory.
   bool all_subset_nodes_are_mandatory = true;
-  if (is_route_constraint_) {
-    for (const int n : nodes_with_self_arc_) {
-      if (in_subset_[n]) {
-        all_subset_nodes_are_mandatory = false;
-        break;
-      }
+  int num_mandatory_nodes_outside = num_nodes_ - subset.size();
+  for (const int n : nodes_with_self_arc_) {
+    if (in_subset_[n]) {
+      all_subset_nodes_are_mandatory = false;
+    } else {
+      --num_mandatory_nodes_outside;
     }
   }
 
-  // The TSP case is "easy".
-  //
-  // TODO(user): Turn on some of the automatic detection for circuit constraint.
-  // Even if we are looking for a full circuit of the mandatory nodes, some
-  // side-constraint might require to go in and out of a subset more than once.
-  //
-  // TODO(user): deal with non-mandatory nodes in the route constraint?
-  if (!is_route_constraint_ || !all_subset_nodes_are_mandatory) {
+  const bool can_use_route_relations =
+      all_subset_nodes_are_mandatory && num_mandatory_nodes_outside > 0 &&
+      (is_route_constraint_ ||
+       (!in_subset_[0] && (route_relations_helper_ != nullptr ||
+                           binary_relation_repository_.size() > 0)));
+  if (!can_use_route_relations) {
     return AddOutgoingCut(manager, name, subset.size(), in_subset_,
                           /*rhs_lower_bound=*/1);
   }
@@ -2636,6 +2881,7 @@ bool RoutingCutHelper::TryBlossomSubsetCut(
   DCHECK_LT(subset.size(), num_nodes_);
 
   // Initialize "in_subset".
+  in_subset_.assign(num_nodes_, false);
   for (const int n : subset) in_subset_[n] = true;
   auto cleanup = ::absl::MakeCleanup([subset, this]() {
     for (const int n : subset) in_subset_[n] = false;
@@ -2687,9 +2933,9 @@ bool RoutingCutHelper::TryBlossomSubsetCut(
 
   // For the route constraint, it is actually allowed to have a circuit of size
   // 2, so the reasoning is wrong if one of the edges touches the depot.
-  if (!is_route_constraint_) {
+  if (is_route_constraint_) {
     for (const auto [tail, head] : special_edges) {
-      if (tail == 0) return false;
+      if (tail == 0 || head == 0) return false;
     }
   }
 
@@ -2771,20 +3017,426 @@ void RoutingCutHelper::TryInfeasiblePathCuts(LinearConstraintManager* manager) {
 
     // Self arcs are filtered out in InitializeForNewLpSolution().
     DCHECK_NE(tail, head);
-    if (tail == 0 || head == 0) continue;
+    if (is_route_constraint_ && (tail == 0 || head == 0)) continue;
     keys.push_back(tail);
     values.push_back({arc_index, lp_value});
   }
   CompactVectorVector<int, std::pair<int, double>> outgoing_arcs_with_lp_values;
   outgoing_arcs_with_lp_values.ResetFromFlatMapping(keys, values, num_nodes_);
 
+  CompactVectorVector<int, int> all_outgoing_arcs;
+  std::vector<int> node_pos(num_nodes_, -1);
   TopNCuts top_n_cuts(5);
-  for (int i = 1; i < num_nodes_; ++i) {
+  for (int i = is_route_constraint_ ? 1 : 0; i < num_nodes_; ++i) {
     if (time_limit_->LimitReached()) break;
     GenerateCutsForInfeasiblePaths(
-        i, max_path_length, outgoing_arcs_with_lp_values, manager, top_n_cuts);
+        i, max_path_length, outgoing_arcs_with_lp_values, &all_outgoing_arcs,
+        &node_pos, manager, top_n_cuts);
   }
   top_n_cuts.TransferToManager(manager);
+}
+
+void RoutingCutHelper::ExtractCapacityDimensions() {
+  if (num_nodes_ <= 2) return;
+  const int num_dims = route_relations_helper_->num_dimensions();
+  for (int dim = 0; dim < num_dims; ++dim) {
+    double best_ratio = 1.0 + 1e-9;
+    CapacityDimension best_cap;
+    for (const bool negate : {false, true}) {
+      std::vector<int64_t> lb(num_nodes_, 0);
+      std::vector<int64_t> ub(num_nodes_, 0);
+      bool all_bounded = true;
+      for (int n = 1; n < num_nodes_; ++n) {
+        AffineExpression expr =
+            route_relations_helper_->GetNodeExpression(n, dim);
+        if (expr.var == kNoIntegerVariable || expr.coeff == 0) {
+          all_bounded = false;
+          break;
+        }
+        if (negate) expr = expr.Negated();
+        const IntegerValue n_lb = integer_trail_.LevelZeroLowerBound(expr);
+        const IntegerValue n_ub = integer_trail_.LevelZeroUpperBound(expr);
+        if (n_lb <= kMinIntegerValue / 2 || n_ub >= kMaxIntegerValue / 2) {
+          all_bounded = false;
+          break;
+        }
+        lb[n] = n_lb.value();
+        ub[n] = n_ub.value();
+      }
+      if (!all_bounded) continue;
+
+      // Require monotonicity along all non-depot customer-to-customer arcs.
+      bool monotone = true;
+      std::vector<int64_t> min_out(num_nodes_,
+                                   std::numeric_limits<int64_t>::max());
+      std::vector<int64_t> min_in(num_nodes_,
+                                  std::numeric_limits<int64_t>::max());
+      std::vector<int64_t> min_from_depot(num_nodes_,
+                                          std::numeric_limits<int64_t>::max());
+      for (int a = 0; a < tails_.size(); ++a) {
+        const int tail = tails_[a];
+        const int head = heads_[a];
+        if (tail == head || head == 0) continue;
+        const IntegerValue offset =
+            route_relations_helper_->GetArcOffsetLowerBound(a, dim, negate);
+        if (tail == 0) {
+          if (offset > kMinIntegerValue / 2) {
+            min_from_depot[head] =
+                std::min(min_from_depot[head], offset.value());
+          }
+          continue;
+        }
+        if (offset < 0) {
+          monotone = false;
+          break;
+        }
+        min_out[tail] = std::min(min_out[tail], offset.value());
+        min_in[head] = std::min(min_in[head], offset.value());
+      }
+      if (!monotone) continue;
+
+      const auto consider_candidate = [&](const std::vector<int64_t>& demands,
+                                          int64_t capacity) {
+        if (capacity <= 0 || capacity > (int64_t{1} << 40)) return;
+        int64_t sum_d = 0;
+        int64_t g = capacity;
+        for (int n = 1; n < num_nodes_; ++n) {
+          if (demands[n] < 0 || demands[n] > capacity) return;
+          if (AddIntoOverflow(demands[n], &sum_d)) return;
+          if (demands[n] > 0) g = std::gcd(g, demands[n]);
+        }
+        if (sum_d <= capacity) return;
+        const double ratio =
+            static_cast<double>(sum_d) / static_cast<double>(capacity);
+        if (ratio > best_ratio) {
+          best_ratio = ratio;
+          best_cap.capacity = capacity / g;
+          best_cap.demands.assign(num_nodes_, 0);
+          for (int n = 1; n < num_nodes_; ++n) {
+            best_cap.demands[n] = demands[n] / g;
+          }
+        }
+      };
+
+      // Convention A (load-before-serving): y_v - y_u >= d_u for all u,v >= 1.
+      {
+        std::vector<int64_t> demands(num_nodes_, 0);
+        int64_t min_lb = std::numeric_limits<int64_t>::max();
+        int64_t max_ub_plus_d = std::numeric_limits<int64_t>::min();
+        bool ok = true;
+        for (int n = 1; n < num_nodes_; ++n) {
+          demands[n] = (min_out[n] < std::numeric_limits<int64_t>::max())
+                           ? min_out[n]
+                           : 0;
+          min_lb = std::min(min_lb, lb[n]);
+          int64_t ub_plus_d = ub[n];
+          if (AddIntoOverflow(demands[n], &ub_plus_d)) {
+            ok = false;
+            break;
+          }
+          max_ub_plus_d = std::max(max_ub_plus_d, ub_plus_d);
+        }
+        int64_t capacity = max_ub_plus_d;
+        if (ok && !AddIntoOverflow(-min_lb, &capacity)) {
+          consider_candidate(demands, capacity);
+        }
+      }
+
+      // Convention B (load-after-serving): y_v - y_u >= d_v for all u,v >= 1.
+      {
+        AffineExpression depot_expr =
+            route_relations_helper_->GetNodeExpression(0, dim);
+        if (negate) depot_expr = depot_expr.Negated();
+        const IntegerValue depot_lb =
+            integer_trail_.LevelZeroLowerBound(depot_expr);
+        std::vector<int64_t> demands(num_nodes_, 0);
+        int64_t min_first_lb_minus_d = std::numeric_limits<int64_t>::max();
+        int64_t max_ub = std::numeric_limits<int64_t>::min();
+        bool has_depot_start = false;
+        bool ok = true;
+        for (int n = 1; n < num_nodes_; ++n) {
+          demands[n] =
+              (min_in[n] < std::numeric_limits<int64_t>::max()) ? min_in[n] : 0;
+          max_ub = std::max(max_ub, ub[n]);
+          if (min_from_depot[n] < std::numeric_limits<int64_t>::max()) {
+            has_depot_start = true;
+            int64_t lb_first = lb[n];
+            if (depot_lb > kMinIntegerValue / 2) {
+              int64_t from_depot = depot_lb.value();
+              if (!AddIntoOverflow(min_from_depot[n], &from_depot)) {
+                lb_first = std::max(lb_first, from_depot);
+              }
+            }
+            int64_t diff = lb_first;
+            if (AddIntoOverflow(-demands[n], &diff)) {
+              ok = false;
+              break;
+            }
+            min_first_lb_minus_d = std::min(min_first_lb_minus_d, diff);
+          }
+        }
+        int64_t capacity = max_ub;
+        if (ok && has_depot_start &&
+            !AddIntoOverflow(-min_first_lb_minus_d, &capacity)) {
+          consider_candidate(demands, capacity);
+        }
+      }
+    }
+    if (best_cap.capacity > 0) {
+      capacity_dimensions_.push_back(std::move(best_cap));
+    }
+  }
+}
+
+int RoutingCutHelper::TryGeneralizedLargeMultistarCuts(
+    LinearConstraintManager* manager) {
+  if (!is_route_constraint_ || !nodes_with_self_arc_.empty() ||
+      capacity_dimensions_.empty()) {
+    return 0;
+  }
+
+  // Accumulate symmetrized LP weights for depot edges and customer edges.
+  std::vector<double> depot_weight(num_nodes_, 0.0);
+  std::vector<ArcWithLpValue> customer_edges;
+  customer_edges.reserve(relevant_arcs_.size());
+  for (const ArcWithLpValue& arc : relevant_arcs_) {
+    if (arc.tail == 0) {
+      depot_weight[arc.head] += arc.lp_value;
+    } else if (arc.head == 0) {
+      depot_weight[arc.tail] += arc.lp_value;
+    } else {
+      customer_edges.push_back(arc);
+    }
+  }
+  SymmetrizeArcs(&customer_edges);
+
+  int num_added = 0;
+  const int source = num_nodes_;
+  const int sink = 0;
+  constexpr double kScale = 1.0e6;
+
+  for (const CapacityDimension& cap_dim : capacity_dimensions_) {
+    if (time_limit_->LimitReached()) break;
+    const int64_t Q = cap_dim.capacity;
+    const double inv_Q = 1.0 / static_cast<double>(Q);
+
+    SimpleMaxFlow max_flow;
+    int64_t total_source_cap = 0;
+    for (int i = 1; i < num_nodes_; ++i) {
+      const int64_t cap_s_i = static_cast<int64_t>(std::llround(
+          kScale * 2.0 * static_cast<double>(cap_dim.demands[i]) * inv_Q));
+      if (cap_s_i > 0) {
+        max_flow.AddArcWithCapacity(source, i, cap_s_i);
+        total_source_cap += cap_s_i;
+      }
+      if (depot_weight[i] > 1e-6) {
+        const int64_t cap_i_t =
+            static_cast<int64_t>(std::llround(kScale * depot_weight[i]));
+        if (cap_i_t > 0) {
+          max_flow.AddArcWithCapacity(i, sink, cap_i_t);
+        }
+      }
+    }
+    if (total_source_cap == 0) continue;
+    for (const ArcWithLpValue& edge : customer_edges) {
+      const int i = edge.tail;
+      const int j = edge.head;
+      const int64_t cap_ij = static_cast<int64_t>(
+          std::llround(kScale * static_cast<double>(Q - cap_dim.demands[j]) *
+                       inv_Q * edge.lp_value));
+      if (cap_ij > 0) {
+        max_flow.AddArcWithCapacity(i, j, cap_ij);
+      }
+      const int64_t cap_ji = static_cast<int64_t>(
+          std::llround(kScale * static_cast<double>(Q - cap_dim.demands[i]) *
+                       inv_Q * edge.lp_value));
+      if (cap_ji > 0) {
+        max_flow.AddArcWithCapacity(j, i, cap_ji);
+      }
+    }
+
+    if (max_flow.Solve(source, sink) != SimpleMaxFlow::OPTIMAL) continue;
+    if (max_flow.OptimalFlow() >= total_source_cap - 1000) continue;
+
+    std::vector<int> min_cut;
+    max_flow.GetSourceSideMinCut(&min_cut);
+    std::vector<int> subset;
+    subset.reserve(min_cut.size());
+    in_subset_.assign(num_nodes_, false);
+    int64_t sum_d_S = 0;
+    for (const int n : min_cut) {
+      if (n == source || n == sink) continue;
+      in_subset_[n] = true;
+      subset.push_back(n);
+      sum_d_S += cap_dim.demands[n];
+    }
+    if (subset.empty()) continue;
+
+    // Verify exact LP violation of the GLM inequality:
+    //   Q * sum_{i in S} (x_{0,i} + x_{i,0})
+    // + sum_{i in S, j in V_c \ S} (Q - d_j) * (x_{i,j} + x_{j,i})
+    // >= 2 * sum_{i in S} d_i.
+    double lhs_lp = 0.0;
+    for (const int i : subset) {
+      lhs_lp += static_cast<double>(Q) * depot_weight[i];
+    }
+    for (const ArcWithLpValue& edge : customer_edges) {
+      if (in_subset_[edge.tail] == in_subset_[edge.head]) continue;
+      const int outside = in_subset_[edge.tail] ? edge.head : edge.tail;
+      lhs_lp +=
+          static_cast<double>(Q - cap_dim.demands[outside]) * edge.lp_value;
+    }
+    const double rhs_exact = 2.0 * static_cast<double>(sum_d_S);
+    if (lhs_lp < rhs_exact - 1e-3 * static_cast<double>(Q)) {
+      int64_t rhs_int = sum_d_S;
+      if (!AddIntoOverflow(sum_d_S, &rhs_int)) {
+        LinearConstraintBuilder builder(encoder_, IntegerValue(rhs_int),
+                                        kMaxIntegerValue);
+        for (int a = 0; a < tails_.size(); ++a) {
+          const int tail = tails_[a];
+          const int head = heads_[a];
+          if (tail == head || in_subset_[tail] == in_subset_[head]) continue;
+          const int outside = in_subset_[tail] ? head : tail;
+          const int64_t coeff =
+              (outside == 0) ? Q : (Q - cap_dim.demands[outside]);
+          if (coeff > 0) {
+            CHECK(builder.AddLiteralTerm(literals_[a], IntegerValue(coeff)));
+          }
+        }
+        if (manager->AddCut(builder.Build(), "CircuitGLM")) {
+          ++num_added;
+        }
+      }
+    }
+
+    // Also try Rounded Capacity / dimension cut on the demand-aware subset S.
+    if (subset.size() >= 2 && subset.size() < num_nodes_ &&
+        TrySubsetCut(/*known_bound=*/1, "CircuitGLMRCI", subset, manager)) {
+      ++num_added;
+    }
+  }
+  return num_added;
+}
+
+int RoutingCutHelper::TryTwoPathCuts(LinearConstraintManager* manager) {
+  if (!is_route_constraint_ || !nodes_with_self_arc_.empty() ||
+      route_relations_helper_ == nullptr ||
+      !route_relations_helper_->HasShortestPathsInformation()) {
+    return 0;
+  }
+  const int max_size =
+      std::min(params_.routing_cut_subset_size_for_shortest_paths_bound(), 10);
+  if (max_size < 2) return 0;
+
+  // Compute directed outgoing LP flow per customer and symmetrized non-depot
+  // adjacency list.
+  std::vector<double> out_flow(num_nodes_, 0.0);
+  std::vector<ArcWithLpValue> customer_edges;
+  customer_edges.reserve(relevant_arcs_.size());
+  for (const ArcWithLpValue& arc : relevant_arcs_) {
+    if (arc.tail != 0) {
+      out_flow[arc.tail] += arc.lp_value;
+    }
+    if (arc.tail != 0 && arc.head != 0) {
+      customer_edges.push_back(arc);
+    }
+  }
+  if (customer_edges.empty()) return 0;
+  SymmetrizeArcs(&customer_edges);
+
+  std::vector<int> adj_keys;
+  std::vector<std::pair<int, double>> adj_values;
+  adj_keys.reserve(2 * customer_edges.size());
+  adj_values.reserve(2 * customer_edges.size());
+  std::vector<double> max_incident(num_nodes_, 0.0);
+  for (const ArcWithLpValue& edge : customer_edges) {
+    adj_keys.push_back(edge.tail);
+    adj_values.push_back({edge.head, edge.lp_value});
+    adj_keys.push_back(edge.head);
+    adj_values.push_back({edge.tail, edge.lp_value});
+    max_incident[edge.tail] = std::max(max_incident[edge.tail], edge.lp_value);
+    max_incident[edge.head] = std::max(max_incident[edge.head], edge.lp_value);
+  }
+  CompactVectorVector<int, std::pair<int, double>> adj;
+  adj.ResetFromFlatMapping(adj_keys, adj_values, num_nodes_);
+
+  std::vector<int> seeds;
+  seeds.reserve(num_nodes_ - 1);
+  for (int n = 1; n < num_nodes_; ++n) {
+    if (!adj[n].empty()) seeds.push_back(n);
+  }
+  std::sort(seeds.begin(), seeds.end(),
+            [&](int a, int b) { return max_incident[a] > max_incident[b]; });
+
+  const auto node_hash = [](int n) -> uint64_t {
+    uint64_t x = static_cast<uint64_t>(n) + 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+  };
+
+  absl::flat_hash_set<uint64_t> seen_subsets;
+  std::vector<bool> in_s(num_nodes_, false);
+  std::vector<double> weight_to_s(num_nodes_, 0.0);
+  std::vector<int> frontier;
+  std::vector<int> subset;
+  int num_added = 0;
+  const int max_seeds = std::min<int>(seeds.size(), 30);
+
+  for (int si = 0; si < max_seeds && num_added < 10; ++si) {
+    if (time_limit_->LimitReached()) break;
+    const int seed = seeds[si];
+    subset.clear();
+    frontier.clear();
+
+    subset.push_back(seed);
+    in_s[seed] = true;
+    double cut_flow = out_flow[seed];
+    uint64_t subset_hash = node_hash(seed);
+    for (const auto [nb, w] : adj[seed]) {
+      if (weight_to_s[nb] == 0.0) frontier.push_back(nb);
+      weight_to_s[nb] += w;
+    }
+
+    while (subset.size() < max_size) {
+      int best_v = -1;
+      double best_flow = 2.0 - 1e-3;
+      for (const int v : frontier) {
+        if (in_s[v]) continue;
+        const double candidate_flow = cut_flow + out_flow[v] - weight_to_s[v];
+        if (candidate_flow < best_flow) {
+          best_flow = candidate_flow;
+          best_v = v;
+        }
+      }
+      if (best_v == -1) break;
+
+      subset.push_back(best_v);
+      in_s[best_v] = true;
+      cut_flow = best_flow;
+      subset_hash ^= node_hash(best_v);
+      for (const auto [nb, w] : adj[best_v]) {
+        if (in_s[nb]) continue;
+        if (weight_to_s[nb] == 0.0) frontier.push_back(nb);
+        weight_to_s[nb] += w;
+      }
+
+      if (seen_subsets.insert(subset_hash).second) {
+        const int bound = ShortestPathBound(/*bound=*/1, subset);
+        if (bound >= 2) {
+          if (TrySubsetCut(bound, "Circuit2Path", subset, manager)) {
+            ++num_added;
+          }
+          break;
+        }
+      }
+    }
+
+    for (const int n : subset) in_s[n] = false;
+    for (const int n : frontier) weight_to_s[n] = 0.0;
+  }
+
+  return num_added;
 }
 
 // Note that it makes little sense to use reduced cost here as the LP solution
@@ -2793,7 +3445,9 @@ void RoutingCutHelper::GenerateCutsForInfeasiblePaths(
     int start_node, int max_path_length,
     const CompactVectorVector<int, std::pair<int, double>>&
         outgoing_arcs_with_lp_values,
-    LinearConstraintManager* manager, TopNCuts& top_n_cuts) {
+    CompactVectorVector<int, int>* all_outgoing_arcs,
+    std::vector<int>* node_pos, LinearConstraintManager* manager,
+    TopNCuts& top_n_cuts) {
   // Performs a DFS on the residual graph, starting from the given node. To save
   // stack space, we use a manual stack on the heap instead of using recursion.
   // Each stack element corresponds to a feasible path from `start_node` to
@@ -2817,14 +3471,18 @@ void RoutingCutHelper::GenerateCutsForInfeasiblePaths(
   // Whether each node is on the current path. The current path is the one
   // corresponding to the top stack element.
   std::vector<bool> path_nodes(num_nodes_, false);
-  // The literals corresponding to the current path's arcs.
+  // Ordered list of nodes [v_0, ..., v_{path_length}] on the current path.
+  std::vector<int> path_node_list;
+  // The literals corresponding to the current path's consecutive arcs.
   std::vector<Literal> path_literals;
 
   path_nodes[start_node] = true;
+  path_node_list.push_back(start_node);
   states.push({start_node});
   while (!states.empty()) {
     State& state = states.top();
     DCHECK_EQ(states.size(), path_literals.size() + 1);
+    DCHECK_EQ(path_node_list.size(), path_literals.size() + 1);
     // The number of arcs in the current path.
     const int path_length = static_cast<int>(path_literals.size());
     const auto& outgoing_arcs = outgoing_arcs_with_lp_values[state.last_node];
@@ -2838,14 +3496,10 @@ void RoutingCutHelper::GenerateCutsForInfeasiblePaths(
       next_state.iteration = 0;
       // We only consider simple paths.
       if (path_nodes[next_state.last_node]) continue;
-      // If a path of length l is infeasible, we can exclude it by adding a cut
-      // saying the sum of its arc literals must be strictly less than l. But
-      // this is only beneficial if the sum of the corresponding LP values is
-      // currently greater than l. If it is not, and since it cannot become
-      // greater for some extension of the path (the LP sum increases at most by
-      // 1 for each arc, but l increases exactly by 1), we can stop the search
-      // here.
-      // Note: "<= path_length" is equivalent to "< l" (l = path_length + 1).
+
+      // Keep tight path-arc DFS pruning to avoid flooding the LP on dense
+      // graphs; once an infeasible path is found, we lift it in-place to the
+      // strictly stronger Tournament inequality.
       if (next_state.sum_of_lp_values <=
           static_cast<double>(path_length) + 1e-4) {
         continue;
@@ -2860,17 +3514,82 @@ void RoutingCutHelper::GenerateCutsForInfeasiblePaths(
         // Do not explore "long" paths to keep the search time bounded.
         if (path_length < max_path_length) {
           path_nodes[next_state.last_node] = true;
+          path_node_list.push_back(next_state.last_node);
           path_literals.push_back(literals_[arc_index]);
           states.push(std::move(next_state));
           new_state_pushed = true;
           break;
         }
       } else if (path_length > 0) {
+        // Lazily build adjacency list of all non-depot arcs for tournament
+        // lifting.
+        if (all_outgoing_arcs->empty()) {
+          std::vector<int> all_keys;
+          std::vector<int> all_values;
+          all_keys.reserve(tails_.size());
+          all_values.reserve(tails_.size());
+          for (int a = 0; a < tails_.size(); ++a) {
+            const int tail = tails_[a];
+            const int head = heads_[a];
+            if (tail == head) continue;
+            if (is_route_constraint_ && (tail == 0 || head == 0)) continue;
+            all_keys.push_back(tail);
+            all_values.push_back(a);
+          }
+          all_outgoing_arcs->ResetFromFlatMapping(all_keys, all_values,
+                                                  num_nodes_);
+        }
+
         LinearConstraintBuilder cut_builder(encoder_, 0, path_length);
         for (const Literal literal : path_literals) {
           CHECK(cut_builder.AddLiteralTerm(literal, IntegerValue(1)));
         }
         CHECK(cut_builder.AddLiteralTerm(next_literal, IntegerValue(1)));
+
+        // Lift with all forward skip arcs (v_i, v_j) for 0 <= i < j <= l with
+        // j >= i + 2 only when lifting strictly improves the cut efficacy
+        // (violation / ||a||_2). When skip arcs carry ~0 LP value, lifting
+        // bloats LP density and hurts efficacy/orthogonality.
+        const auto& lp_values = manager->LpValues();
+        for (int i = 0; i < path_node_list.size(); ++i) {
+          (*node_pos)[path_node_list[i]] = i;
+        }
+        (*node_pos)[next_state.last_node] = path_length + 1;
+        std::vector<Literal> skip_literals;
+        double skip_lp_sum = 0.0;
+        for (int i = 0; i < path_length; ++i) {
+          for (const int skip_arc : (*all_outgoing_arcs)[path_node_list[i]]) {
+            if ((*node_pos)[heads_[skip_arc]] >= i + 2) {
+              const Literal skip_lit = literals_[skip_arc];
+              skip_literals.push_back(skip_lit);
+              const IntegerVariable direct_view =
+                  encoder_->GetLiteralView(skip_lit);
+              skip_lp_sum += direct_view != kNoIntegerVariable
+                                 ? lp_values[direct_view]
+                                 : 1.0 - lp_values[encoder_->GetLiteralView(
+                                             skip_lit.Negated())];
+            }
+          }
+        }
+        for (const int n : path_node_list) {
+          (*node_pos)[n] = -1;
+        }
+        (*node_pos)[next_state.last_node] = -1;
+
+        const double path_violation =
+            next_state.sum_of_lp_values - static_cast<double>(path_length);
+        const double tournament_violation = path_violation + skip_lp_sum;
+        const int path_terms = path_length + 1;
+        const int tournament_terms =
+            path_terms + static_cast<int>(skip_literals.size());
+        if (!skip_literals.empty() &&
+            tournament_violation * tournament_violation * path_terms >
+                path_violation * path_violation * tournament_terms) {
+          for (const Literal skip_lit : skip_literals) {
+            CHECK(cut_builder.AddLiteralTerm(skip_lit, IntegerValue(1)));
+          }
+        }
+
         top_n_cuts.AddCut(cut_builder.Build(), "CircuitInfeasiblePath",
                           manager->LpValues());
       }
@@ -2879,6 +3598,7 @@ void RoutingCutHelper::GenerateCutsForInfeasiblePaths(
       if (!path_literals.empty()) {
         path_literals.pop_back();
       }
+      path_node_list.pop_back();
       path_nodes[state.last_node] = false;
       states.pop();
     }
@@ -3092,7 +3812,7 @@ int TryAllSubsets(std::string cut_name, absl::Span<const int> subset_data,
     int lb_for_that_subset = 1;
     bool included_cut_was_added = false;
     const int start = static_cast<int>(subset.data() - subset_data.data());
-    for (int i = start; i < subset.size(); ++i) {
+    for (int i = start; i < start + subset.size(); ++i) {
       lb_for_that_subset = std::max(lb_for_that_subset, shortest_path_lb[i]);
       if (cut_was_added[i]) {
         included_cut_was_added = true;
@@ -3149,6 +3869,10 @@ void SeparateSubtourInequalities(RoutingCutHelper& helper,
   int num_added =
       TryAllSubsets("Circuit", subset_data, subsets, helper, manager);
 
+  if (num_added == 0 && !helper.time_limit()->LimitReached()) {
+    num_added += helper.TryGeneralizedLargeMultistarCuts(manager);
+  }
+
   // If there was no cut added by the heuristic above, we try exact separation.
   //
   // With n-1 max_flow from a source to all destinations, we can get the global
@@ -3174,6 +3898,10 @@ void SeparateSubtourInequalities(RoutingCutHelper& helper,
   ExtractAllSubsetsFromForest(parent, &subset_data, &subsets);
   num_added +=
       TryAllSubsets("CircuitExact", subset_data, subsets, helper, manager);
+
+  if (num_added == 0 && !helper.time_limit()->LimitReached()) {
+    num_added += helper.TryTwoPathCuts(manager);
+  }
 
   // Exact separation of symmetric Blossom cut. We use the algorithm in the
   // paper: "A Faster Exact Separation Algorithm for Blossom Inequalities", Adam
@@ -3236,16 +3964,21 @@ std::vector<IntegerVariable> GetAssociatedVariables(
 CutGenerator CreateStronglyConnectedGraphCutGenerator(
     int num_nodes, absl::Span<const int> tails, absl::Span<const int> heads,
     absl::Span<const Literal> literals, Model* model) {
+  const auto& binary_relation_repository =
+      *model->GetOrCreate<ConditionalLinear2Bounds>();
+  const RoutingCumulExpressions cumuls = DetectDimensionsAndCumulExpressions(
+      num_nodes, tails, heads, literals, binary_relation_repository);
   auto helper = std::make_unique<RoutingCutHelper>(
       num_nodes, /*is_route_constraint=*/false,
-      /*flat_node_dim_expressions=*/
-      absl::Span<const AffineExpression>{}, tails, heads, literals, model);
+      cumuls.flat_node_dim_expressions, tails, heads, literals, model);
   CutGenerator result;
   result.vars = GetAssociatedVariables(literals, model);
   result.generate_cuts =
       [helper = std::move(helper)](LinearConstraintManager* manager) {
+        manager->CacheReducedCostsInfo();
         helper->InitializeForNewLpSolution(manager);
         SeparateSubtourInequalities(*helper, manager);
+        helper->TryInfeasiblePathCuts(manager);
         return true;
       };
   return result;
@@ -3256,6 +3989,14 @@ CutGenerator CreateCVRPCutGenerator(
     absl::Span<const Literal> literals,
     absl::Span<const AffineExpression> flat_node_dim_expressions,
     Model* model) {
+  RoutingCumulExpressions detected_cumuls;
+  if (flat_node_dim_expressions.empty()) {
+    const auto& binary_relation_repository =
+        *model->GetOrCreate<ConditionalLinear2Bounds>();
+    detected_cumuls = DetectDimensionsAndCumulExpressions(
+        num_nodes, tails, heads, literals, binary_relation_repository);
+    flat_node_dim_expressions = detected_cumuls.flat_node_dim_expressions;
+  }
   auto helper = std::make_unique<RoutingCutHelper>(
       num_nodes, /*is_route_constraint=*/true, flat_node_dim_expressions, tails,
       heads, literals, model);

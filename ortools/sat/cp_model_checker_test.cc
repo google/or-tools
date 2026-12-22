@@ -944,6 +944,125 @@ TEST(ValidateCpModelTest, DuplicateAutomatonTransitions) {
               HasSubstr("automaton: duplicate transition"));
 }
 
+TEST(ValidateCpModelTest, SharedArrays) {
+  const CpModelProto model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        values_array: 0
+      }
+    }
+    constraints {
+      automaton {
+        final_states: 1
+        exprs { vars: 0 coeffs: 1 }
+        transition_tail_array: 1
+        transition_head_array: 2
+        transition_label: [ 0, 1 ]
+      }
+    }
+    int64_arrays { values: [ 0, 1, 1, 0 ] }
+    int64_arrays { values: [ 0, 0 ] }
+    int64_arrays { values: [ 1, 1 ] }
+  )pb");
+  EXPECT_EQ(ValidateCpModel(model), "");
+
+  CpModelProto bad_index = model;
+  bad_index.mutable_constraints(0)->mutable_table()->set_values_array(3);
+  EXPECT_THAT(ValidateCpModel(bad_index),
+              HasSubstr("Out of bound values_array index"));
+
+  CpModelProto both_set = model;
+  both_set.mutable_constraints(0)->mutable_table()->add_values(0);
+  EXPECT_THAT(ValidateCpModel(both_set),
+              HasSubstr("Both values_array and its inline counterpart"));
+
+  CpModelProto bad_arity = model;
+  bad_arity.mutable_int64_arrays(0)->add_values(1);
+  EXPECT_THAT(ValidateCpModel(bad_arity), HasSubstr("must be a multiple"));
+
+  CpModelProto bad_size = model;
+  bad_size.mutable_int64_arrays(2)->add_values(0);
+  EXPECT_THAT(ValidateCpModel(bad_size), HasSubstr("same size"));
+
+  CpModelProto negative_index = model;
+  negative_index.mutable_constraints(1)
+      ->mutable_automaton()
+      ->set_transition_head_array(-1);
+  EXPECT_THAT(ValidateCpModel(negative_index),
+              HasSubstr("Out of bound transition_head_array index"));
+}
+
+TEST(ValidateCpModelTest, DuplicateTransitionsInSharedArrays) {
+  // Each automaton is valid on its own, but the shared transitions are
+  // validated only once, so the second automaton must still be checked as it
+  // uses a different set of shared arrays.
+  const CpModelProto model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      automaton {
+        final_states: 0
+        vars: 0
+        transition_tail_array: 0
+        transition_head_array: 0
+        transition_label_array: 1
+      }
+    }
+    constraints {
+      automaton {
+        final_states: 0
+        vars: 0
+        transition_tail_array: 0
+        transition_head_array: 0
+        transition_label_array: 0
+      }
+    }
+    int64_arrays { values: [ 0, 0 ] }
+    int64_arrays { values: [ 0, 1 ] }
+  )pb");
+  EXPECT_THAT(ValidateCpModel(model),
+              HasSubstr("automaton: duplicate transition"));
+}
+
+TEST(SolutionIsFeasibleTest, SharedArrays) {
+  // The table allows (0, 1) and (1, 0). The automaton accepts the sequences
+  // of length 2 with labels 0 then 1, or 1 then 0.
+  const CpModelProto model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        values_array: 0
+      }
+    }
+    constraints {
+      automaton {
+        starting_state: 0
+        final_states: 3
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        transition_tail_array: 1
+        transition_head_array: 2
+        transition_label_array: 3
+      }
+    }
+    int64_arrays { values: [ 0, 1, 1, 0 ] }
+    int64_arrays { values: [ 0, 0, 1, 2 ] }
+    int64_arrays { values: [ 1, 2, 3, 3 ] }
+    int64_arrays { values: [ 0, 1, 1, 0 ] }
+  )pb");
+  ASSERT_EQ(ValidateCpModel(model), "");
+  EXPECT_TRUE(SolutionIsFeasible(model, {0, 1}));
+  EXPECT_TRUE(SolutionIsFeasible(model, {1, 0}));
+  EXPECT_FALSE(SolutionIsFeasible(model, {0, 0}));
+  EXPECT_FALSE(SolutionIsFeasible(model, {1, 1}));
+}
+
 TEST(ValidateCpModelTest, IntervalMustAppearBeforeTheyAreUsed) {
   const CpModelProto model = ParseTestProto(R"pb(
     constraints { no_overlap { intervals: [ 1, 2 ] } }

@@ -829,6 +829,21 @@ class SchedulingResourceWindowsNeighborhoodGenerator
   const std::vector<std::vector<int>> intervals_in_constraints_;
 };
 
+// Similar to SchedulingResourceWindowsNeighborhoodGenerator except for
+// unexpanded reservoir constraints: sorts all events across enforced reservoir
+// constraints by their incumbent time, relaxes a contiguous time window meeting
+// the difficulty, and fixes the time/demand/presence variables of events
+// outside the window (except variables shared with relaxed events).
+class ReservoirTimeWindowNeighborhoodGenerator : public NeighborhoodGenerator {
+ public:
+  explicit ReservoirTimeWindowNeighborhoodGenerator(
+      NeighborhoodGeneratorHelper const* helper, absl::string_view name)
+      : NeighborhoodGenerator(name, helper) {}
+
+  Neighborhood Generate(const CpSolverResponse& initial_solution,
+                        SolveData& data, absl::BitGenRef random) final;
+};
+
 // Only makes sense for problems with no_overlap_2d constraints. This selects a
 // random set of rectangles (i.e. a pair of intervals) of the problem according
 // to the difficulty. Then fixes all variables in the selected intervals.

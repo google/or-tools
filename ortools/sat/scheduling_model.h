@@ -22,6 +22,7 @@
 
 #include "absl/algorithm/container.h"
 #include "absl/base/nullability.h"
+#include "absl/container/flat_hash_map.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_format.h"
 #include "absl/strings/str_join.h"
@@ -516,7 +517,6 @@ struct SchedulingProblem {
   // Objective / Makespan
   std::optional<AffineExpr> makespan_expr;
   int makespan_interval = -1;
-  std::vector<int> redundant_cumulative;
 
   template <typename Sink>
   friend void AbslStringify(Sink& sink, const SchedulingProblem& problem) {
@@ -552,9 +552,60 @@ struct SchedulingRelaxation {
   };
   RelaxedObjective relaxed_objective;
 
-  bool HasRedundantConstraints() const;
   std::string ToString(const CpModelProto* model_proto = nullptr) const;
 };
+
+// Post-presolve canonical scheduling form:
+//
+// CP-SAT presolve does NOT retain unreferenced `kInterval` constraints (such as
+// a task's unconditional "main" interval when no `no_overlap` or `cumulative`
+// references it) or unused `end` variables. Keeping them would add dead
+// variables and equalities to the presolved model; instead, downstream
+// consumers (`DetectSchedulingProblems()`, `DetectInferredConstraints()`, and
+// scheduling local search) decode the canonical forms emitted by presolve:
+//
+//   1. Mandatory multi-mode tasks without a main interval appear solely as
+//      single-enforced optional `kInterval` constraints whose presence literals
+//      are grouped by an unconditional `kExactlyOne` (size >= 3) or by a
+//      complementary pair `{b, NegatedRef(b)}` (size 2, since presolve replaces
+//      size-2 `exactly_one` via an affine relation).
+//   2. Precedence and makespan inequalities `end_a <= target + c` appear in one
+//      of three canonical linear forms (no separate `end_a` variable or 2-term
+//      `end_a <= target` row is guaranteed to remain):
+//        (a) Mode-independent duration `d`: 2-term `start_a - target <= c - d`.
+//        (b) Variable duration (`>= 3` distinct values, variable `v`): 3-term
+//            `start_a + scale * v - target <= c - offset`, with `v` linked to
+//            mode literals by enforced 1-var equalities `lit_m => v == val_m`.
+//        (c) 2-value affine duration (`d_0 + k * lit`): 3-term
+//            `start_a + k * lit - target <= c - d_0`, where `lit` is a Boolean
+//            mode literal (e.g. from `{b, ~b}` or a single-alternative duration
+//            substitution) linked via `bool_and` implications.
+//   3. Negative literals in `CpModelProto` follow `NegatedRef(v) = -v - 1`
+//      (bitwise NOT), not `-v`.
+//
+// Finds an affine expression `scale * v + offset` (with `scale != 0`) such that
+// `lits[j] => scale * v + offset == durs[j]` for every `j`, recovering a task's
+// eliminated duration variable from post-presolve implications.
+//
+// `lit_to_var_eq` / `var_lit_eq` store indexed implications `lit => v == val`
+// from enforced 1-variable equalities (with `val ∈ [-kint64max / 2,
+// kint64max / 2]`) and `bool_and` constraints (including their
+// contrapositives). When `start_var >= 0`, candidates appearing alongside
+// `start_var` in `pair_to_linear3` (keyed by sorted `{min, max}`) are
+// preferred; otherwise the first deterministic match is returned. Also checks
+// `v`'s full domain in `model_proto` against `kint64max / 2` so downstream
+// affine/linear arithmetic cannot overflow.
+//
+// Assumes `lits.size() == durs.size() >= 2` and `d_min < d_max`.
+std::optional<AffineExpr> MatchAffineDurationExpr(
+    const CpModelProto& model_proto, int start_var, absl::Span<const int> lits,
+    absl::Span<const int64_t> durs, int64_t d_min, int64_t d_max,
+    const absl::flat_hash_map<int, std::vector<std::pair<int, int64_t>>>&
+        lit_to_var_eq,
+    const absl::flat_hash_map<int, absl::flat_hash_map<int, int64_t>>&
+        var_lit_eq,
+    const absl::flat_hash_map<std::pair<int, int>, std::vector<int>>&
+        pair_to_linear3);
 
 // Detects all the scheduling sub-problems in the model and returns a set of
 // scheduling problems that together correspond to a relaxation of the original
@@ -676,9 +727,6 @@ CompactVectorVector<int> PartitionByIncomparabilityExact(
     const GraphForPartition& graph, TimeLimit* absl_nonnull time_limit);
 bool ProbableSplitExists(const GraphForPartition& graph,
                          TimeLimit* absl_nonnull time_limit);
-
-std::vector<int> DetectRedundantCumulativeConstraints(
-    const CpModelProto& model_proto, const SchedulingProblem& structure);
 
 }  // namespace sat
 }  // namespace operations_research

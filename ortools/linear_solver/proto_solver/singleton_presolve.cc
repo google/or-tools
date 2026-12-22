@@ -146,38 +146,76 @@ struct SingletonDomain {
   // The bound is derived from the exact quotient bounds `QuotientBounds(rhs,
   // coeff)`, rounded to the exact `ceil` / `floor` of `rhs / coeff` for integer
   // variables when this is safe, so it never cuts an exactly-feasible point.
+  // When `is_integer` and `inner_tolerance > 0.0`, relaxes `rhs` outward by at
+  // most `std::min(inner_tolerance, tolerance)` before integer rounding so
+  // `inner_tolerance`-feasible integer points are preserved without growing
+  // `F_out`.
   bool Tighten(const double coeff, const double rhs, const double tolerance,
-               const bool is_integer, const RowSide side) {
+               const bool is_integer, const RowSide side,
+               const double inner_tolerance = 0.0) {
     if (side == RowSide::kLower ? rhs == -kInfinity : rhs == kInfinity) {
       return true;
     }
     const bool is_lower_bound = (side == RowSide::kLower) == (coeff > 0.0);
-    const auto [q_lb, q_ub] = QuotientBounds(rhs, coeff);
-    // `q_ub` (`ExactQuotientUb`) is the smallest double `>= q = rhs / coeff`
-    // and `q_lb` (`ExactQuotientLb`) is the largest double `<= q`.
-    // - For integer variables, whenever `q_ub - q_lb <= 1.0` (which covers
-    //   every exact quotient and every `|q| <= 2^53`, because every integer in
-    //   `[-2^53, 2^53]` is an exact double), no integer lies strictly between
-    //   `q_lb` and `q_ub`, so `std::ceil(q_ub)` equals the exact `ceil(q)` and
-    //   `std::floor(q_lb)` equals the exact `floor(q)`. Adding `0.0`
-    //   canonicalizes `-0.0` to `+0.0`.
-    // - For continuous variables, `q_lb` (`ExactQuotientLb`) is the largest
-    //   double `<= q` and `q_ub` (`ExactQuotientUb`) is the smallest double
-    //   `>= q`, which is bit-identical to `fl(rhs / coeff)` plus a one-step
-    //   outward retry whenever `fl(rhs / coeff)` is finite.
-    // - For integer variables with `q_ub - q_lb > 1.0` (i.e., `|q| > 2^53` or
-    //   overflow), finite endpoints are already exact integers and non-double
-    //   integers lie strictly between `q_lb` and `q_ub`, so the outward
-    //   endpoint cuts no integer point.
-    const double bound_value =
-        (is_integer && q_ub - q_lb <= 1.0)
-            ? (is_lower_bound ? std::ceil(q_ub) + 0.0 : std::floor(q_lb) + 0.0)
-            : (is_lower_bound ? q_lb : q_ub);
-    // If the exact quotient overflows in the tightening direction,
-    // `bound_value` is +/-DBL_MAX, which still cuts nothing. If it overflows in
-    // the relaxing direction, `bound_value` is infinite: no bound is derived
-    // and the side is kept.
-    if (!std::isfinite(bound_value)) return false;
+    const double eff_tol =
+        is_integer ? std::min(inner_tolerance, tolerance) : 0.0;
+    double bound_value = 0.0;
+    bool use_exact_quotient = (eff_tol == 0.0);
+    if (!use_exact_quotient) {
+      const double relaxed = (side == RowSide::kLower)
+                                 ? ExactSumLb(rhs, -eff_tol)
+                                 : ExactSumUb(rhs, eff_tol);
+      const auto [q_lb, q_ub] =
+          QuotientBounds(std::isfinite(relaxed) ? relaxed : rhs, coeff);
+      if (q_ub - q_lb <= 1.0) {
+        bound_value =
+            is_lower_bound ? std::ceil(q_ub) + 0.0 : std::floor(q_lb) + 0.0;
+        if (!std::isfinite(bound_value)) return false;
+        // Correct any outward rounding of `ExactSumLb`/`ExactSumUb` beyond
+        // `eff_tol` (at most 2 integer steps when `|bound_value| <= 2^53`,
+        // since `|q| <= 2^53` bounds `ULP(relaxed) <= 2 * |coeff|`).
+        const double inward_step = is_lower_bound ? 1.0 : -1.0;
+        while (SideExcess(coeff, bound_value, rhs, side).Add(eff_tol) < 0.0) {
+          const double next = bound_value + inward_step;
+          if (next == bound_value) {
+            use_exact_quotient = true;
+            break;
+          }
+          bound_value = next;
+        }
+        bound_value += 0.0;
+      } else {
+        use_exact_quotient = true;
+      }
+    }
+    if (use_exact_quotient) {
+      const auto [q_lb, q_ub] = QuotientBounds(rhs, coeff);
+      // `q_ub` (`ExactQuotientUb`) is the smallest double `>= q = rhs / coeff`
+      // and `q_lb` (`ExactQuotientLb`) is the largest double `<= q`.
+      // - For integer variables, whenever `q_ub - q_lb <= 1.0` (which covers
+      //   every exact quotient and every `|q| <= 2^53`, because every integer
+      //   in `[-2^53, 2^53]` is an exact double), no integer lies strictly
+      //   between `q_lb` and `q_ub`, so `std::ceil(q_ub)` equals the exact
+      //   `ceil(q)` and `std::floor(q_lb)` equals the exact `floor(q)`. Adding
+      //   `0.0` canonicalizes `-0.0` to `+0.0`.
+      // - For continuous variables, `q_lb` (`ExactQuotientLb`) is the largest
+      //   double `<= q` and `q_ub` (`ExactQuotientUb`) is the smallest double
+      //   `>= q`, which is bit-identical to `fl(rhs / coeff)` plus a one-step
+      //   outward retry whenever `fl(rhs / coeff)` is finite.
+      // - For integer variables with `q_ub - q_lb > 1.0` (i.e., `|q| > 2^53` or
+      //   overflow), finite endpoints are already exact integers and non-double
+      //   integers lie strictly between `q_lb` and `q_ub`, so the outward
+      //   endpoint cuts no integer point.
+      bound_value = (is_integer && q_ub - q_lb <= 1.0)
+                        ? (is_lower_bound ? std::ceil(q_ub) + 0.0
+                                          : std::floor(q_lb) + 0.0)
+                        : (is_lower_bound ? q_lb : q_ub);
+      // If the exact quotient overflows in the tightening direction,
+      // `bound_value` is +/-DBL_MAX, which still cuts nothing. If it overflows
+      // in the relaxing direction, `bound_value` is infinite: no bound is
+      // derived and the side is kept.
+      if (!std::isfinite(bound_value)) return false;
+    }
 
     // Backward check: every `x` within the bound satisfies the side within the
     // tolerance, i.e., `excess(bound_value) + tolerance >= 0`.
@@ -522,9 +560,11 @@ struct IndexQueue {
 //    preserving the relative order of the remaining terms and rows.
 //
 // Each column is eliminated at most once and each row is removed at most once.
-// A row is pushed at most once (when its live-term count reaches 1, which only
-// decreases), and a column at most once on reaching a live count of 1 plus once
-// per `ProcessRow()`. Hence there are at most `num_constraints` row steps and
+// A row is pushed when its live-term count reaches 1 (at most once) and, when
+// `preserve_singleton_row_tolerance_ > 0`, at most once more when its sole
+// continuous variable's live-row count drops to 1; a column is pushed at most
+// once on reaching a live count of 1 plus once per `ProcessRow()`. Hence there
+// are at most `num_constraints + num_variables` row steps and
 // `num_variables + num_constraints` column steps. Cached `RowActivity` entries
 // are populated lazily in O(row len) and updated in O(1) on term removal or
 // bound tightening; shared postsolve rows make zero-cost substitutions and all
@@ -537,15 +577,13 @@ class SingletonPresolver {
  public:
   SingletonPresolver(sat::MipModelProtoWrapper* model,
                      SingletonColumnsPostsolve* postsolve,
-                     double max_objective_error,
-                     bool locally_consume_tolerance_to_avoid_infeasibility,
-                     bool allow_rational_postsolve)
+                     double max_objective_error, bool allow_rational_postsolve,
+                     double preserve_singleton_row_tolerance)
       : model_(model),
         postsolve_(postsolve),
         max_objective_error_(max_objective_error),
-        locally_consume_tolerance_to_avoid_infeasibility_(
-            locally_consume_tolerance_to_avoid_infeasibility),
         allow_rational_postsolve_(allow_rational_postsolve),
+        preserve_singleton_row_tolerance_(preserve_singleton_row_tolerance),
         num_vars_(model->num_variables()),
         num_rows_(model->num_constraints()),
         col_count_(num_vars_, 0),
@@ -613,6 +651,19 @@ class SingletonPresolver {
   // Removes kept, unenforced `row` (`row_live_[row] >= 2`) if both sides are
   // implied by variable bounds within `ct.tolerance()`.
   void MaybeRemoveTrivialRow(int row);
+  // Records `|coeff| / ratio_tol` (or `+inf` when `ratio_tol == 0`) into
+  // `col_top_ratios_` for all live terms of `row`.
+  void RecordRowTopRatios(int row, double ratio_tol);
+  // Updates `col_top_ratios_` when `row`'s tolerance drops below
+  // `row_ratio_tol_[row]`, halving the recorded denominator so each row scans
+  // at most O(log(tol / min_double)) times while staying a sound upper bound.
+  void RefreshRowTopRatios(int row);
+  // Returns whether converting singleton row `row` (`coeff * var`) into exact
+  // zero-tolerance bounds on continuous `var` could amplify a
+  // `min(preserve_singleton_row_tolerance_, row_tol)` residual past another
+  // live row's tolerance budget.
+  bool HasAmplifyingOtherRow(int row, int var, double coeff,
+                             double row_tol) const;
   // Folds singleton row `row` into the bounds of its variable, removing it if
   // both of its sides become redundant.
   SingletonStepOutcome ProcessRow(int row);
@@ -686,8 +737,8 @@ class SingletonPresolver {
   sat::MipModelProtoWrapper* const model_;
   SingletonColumnsPostsolve* const postsolve_;
   const double max_objective_error_;
-  const bool locally_consume_tolerance_to_avoid_infeasibility_;
   const bool allow_rational_postsolve_;
+  const double preserve_singleton_row_tolerance_;
   const int num_vars_;
   const int num_rows_;
   SingletonPresolveStats stats_;
@@ -717,6 +768,21 @@ class SingletonPresolver {
   std::vector<std::unique_ptr<RowActivity>> row_activity_;
   std::vector<RowIntegrality> row_integrality_;
   std::vector<int> saved_row_id_;
+
+  // Top-2 largest `|coeff| / row_ratio_tol_[row]` ratios (or `+inf` when
+  // `row_ratio_tol_[row] == 0`) across rows containing a variable. Populated in
+  // `Init()` and refreshed whenever a kept row's tolerance drops below
+  // `row_ratio_tol_[row]`, only when `preserve_singleton_row_tolerance_ > 0.0`.
+  struct ColTopRatios {
+    double max1 = 0.0;
+    int row1 = -1;
+    double max2 = 0.0;
+  };
+  std::vector<ColTopRatios> col_top_ratios_;
+  // Tolerance denominator currently reflected in `col_top_ratios_` for each
+  // row (always `<= ct.tolerance()`). Populated only when
+  // `preserve_singleton_row_tolerance_ > 0.0`.
+  std::vector<double> row_ratio_tol_;
 };
 
 void SingletonPresolver::RowActivity::UpdateTerm(const double coeff,
@@ -810,6 +876,10 @@ const SingletonPresolver::RowActivity& SingletonPresolver::GetRowActivity(
 }
 
 void SingletonPresolver::Init() {
+  if (preserve_singleton_row_tolerance_ > 0.0) {
+    col_top_ratios_.resize(num_vars_);
+    row_ratio_tol_.resize(num_rows_);
+  }
   std::vector<int> num_col_terms(num_vars_, 0);
   for (int row = 0; row < num_rows_; ++row) {
     const sat::EnforcedLinearConstraintProto& ct = model_->constraints(row);
@@ -818,11 +888,16 @@ void SingletonPresolver::Init() {
     }
     const int num_terms = ct.vars().size();
     for (int pos = 0; pos < num_terms; ++pos) {
-      if (ct.coeffs(pos) == 0.0) continue;
+      const double coeff = ct.coeffs(pos);
+      if (coeff == 0.0) continue;
       const int col = ct.vars(pos);
       ++col_count_[col];
       ++num_col_terms[col];
       ++row_live_[row];
+    }
+    if (preserve_singleton_row_tolerance_ > 0.0) {
+      row_ratio_tol_[row] = ct.tolerance();
+      RecordRowTopRatios(row, row_ratio_tol_[row]);
     }
   }
   col_start_.assign(num_vars_ + 1, 0);
@@ -871,6 +946,14 @@ void SingletonPresolver::DecrementColCount(const int col) {
   if (--col_count_[col] == 1) {
     SetSoleTerm(col);
     col_queue_.Push(col);
+    if (preserve_singleton_row_tolerance_ > 0.0 &&
+        !model_->variables(col).is_integer()) {
+      const int sole_row = sole_term_[col].row;
+      if (row_live_[sole_row] == 1 &&
+          model_->constraints(sole_row).enforcement_vars().empty()) {
+        row_queue_.Push(sole_row);
+      }
+    }
   }
 }
 
@@ -915,6 +998,53 @@ void SingletonPresolver::MaybeRemoveTrivialRow(const int row) {
   RemoveRow(row);
 }
 
+void SingletonPresolver::RecordRowTopRatios(const int row,
+                                            const double ratio_tol) {
+  const sat::EnforcedLinearConstraintProto& ct = model_->constraints(row);
+  const int num_terms = ct.vars().size();
+  for (int pos = 0; pos < num_terms; ++pos) {
+    const double coeff = ct.coeffs(pos);
+    if (coeff == 0.0) continue;
+    const double ratio =
+        ratio_tol > 0.0 ? std::abs(coeff) / ratio_tol : kInfinity;
+    ColTopRatios& top = col_top_ratios_[ct.vars(pos)];
+    if (top.row1 == row) {
+      top.max1 = std::max(top.max1, ratio);
+    } else if (ratio >= top.max1) {
+      top.max2 = top.max1;
+      top.max1 = ratio;
+      top.row1 = row;
+    } else if (ratio > top.max2) {
+      top.max2 = ratio;
+    }
+  }
+}
+
+void SingletonPresolver::RefreshRowTopRatios(const int row) {
+  if (preserve_singleton_row_tolerance_ == 0.0) return;
+  const double row_tol = model_->constraints(row).tolerance();
+  if (row_tol >= row_ratio_tol_[row]) return;
+  // Halve the recorded denominator so repeated small deductions on a long row
+  // trigger at most O(log(tol / min_double)) scans while keeping
+  // `col_top_ratios_` a sound upper bound on `|coeff| / ct.tolerance()`.
+  row_ratio_tol_[row] = 0.5 * row_tol;
+  RecordRowTopRatios(row, row_ratio_tol_[row]);
+}
+
+bool SingletonPresolver::HasAmplifyingOtherRow(const int row, const int var,
+                                               const double coeff,
+                                               const double row_tol) const {
+  if (preserve_singleton_row_tolerance_ == 0.0 || col_count_[var] <= 1) {
+    return false;
+  }
+  const double eff_tol = std::min(preserve_singleton_row_tolerance_, row_tol);
+  if (eff_tol == 0.0) return false;
+  const ColTopRatios& top = col_top_ratios_[var];
+  const double max_other_ratio = (top.row1 == row) ? top.max2 : top.max1;
+  return max_other_ratio == kInfinity ||
+         max_other_ratio * eff_tol > std::abs(coeff);
+}
+
 SingletonStepOutcome SingletonPresolver::ProcessRow(const int row) {
   // Rows are processed before columns, and processing a row only modifies that
   // row, so a queued row is still an unremoved singleton row.
@@ -941,13 +1071,16 @@ SingletonStepOutcome SingletonPresolver::ProcessRow(const int row) {
     const double row_ub = ct.upper_bound();
     if (row_lb > row_ub) return false;
     const double row_tol = ct.tolerance();
+    const double int_inner_tol =
+        is_integer ? preserve_singleton_row_tolerance_ : 0.0;
     var_domain = {.lb = old_var_lb, .ub = old_var_ub};
-    lower_redundant =
-        var_domain.Tighten(coeff, row_lb, row_tol, is_integer, RowSide::kLower);
+    lower_redundant = var_domain.Tighten(coeff, row_lb, row_tol, is_integer,
+                                         RowSide::kLower, int_inner_tol);
     // Add `+ 0.0` to canonicalize `-0.0` to `+0.0`, matching the verified Rust
     // port (`singleton.rs`).
-    upper_redundant = var_domain.Tighten(coeff, row_ub + 0.0, row_tol,
-                                         is_integer, RowSide::kUpper);
+    upper_redundant =
+        var_domain.Tighten(coeff, row_ub + 0.0, row_tol, is_integer,
+                           RowSide::kUpper, int_inner_tol);
     if (var_domain.ub < var_domain.lb) return false;
     if (!(lower_redundant && upper_redundant) &&
         IsSingletonRowInfeasible(coeff, var_domain.lb, var_domain.ub, row_lb,
@@ -961,13 +1094,19 @@ SingletonStepOutcome SingletonPresolver::ProcessRow(const int row) {
         is_integer ? (std::ceil(old_var_lb) + 0.0) : old_var_lb;
     const double eff_ub =
         is_integer ? (std::floor(old_var_ub) + 0.0) : old_var_ub;
-    if (!locally_consume_tolerance_to_avoid_infeasibility_ ||
-        !TryRepairSingletonRow(model_, row, coeff, eff_lb, eff_ub,
+    if (!TryRepairSingletonRow(model_, row, coeff, eff_lb, eff_ub,
                                is_integer) ||
         !try_tighten()) {
       return SingletonStepOutcome::kInfeasible;
     }
+    RefreshRowTopRatios(row);
     ++stats_.num_feasibility_repairs;
+  }
+  if (!is_integer &&
+      (var_domain.lb != old_var_lb || var_domain.ub != old_var_ub) &&
+      HasAmplifyingOtherRow(row, var, coeff,
+                            model_->constraints(row).tolerance())) {
+    return SingletonStepOutcome::kContinue;
   }
 
   const bool bounds_changed =
@@ -1073,14 +1212,14 @@ SingletonStepOutcome SingletonPresolver::ProcessCol(const int col) {
   double row_lb = constraint.lower_bound();
   double row_ub = constraint.upper_bound();
   if (row_lb > row_ub) {
-    if (!locally_consume_tolerance_to_avoid_infeasibility_ ||
-        !std::isfinite(row_lb) || !std::isfinite(row_ub)) {
+    if (!std::isfinite(row_lb) || !std::isfinite(row_ub)) {
       return SingletonStepOutcome::kInfeasible;
     }
     const double mid = std::midpoint(row_ub, row_lb) + 0.0;
     if (!ExpandRowBoundsWithinTolerance(model_, row, mid, mid)) {
       return SingletonStepOutcome::kInfeasible;
     }
+    RefreshRowTopRatios(row);
     ++stats_.num_feasibility_repairs;
     row_lb = mid;
     row_ub = mid;
@@ -1104,10 +1243,10 @@ SingletonStepOutcome SingletonPresolver::ProcessCol(const int col) {
   if (eff_ub < eff_lb) return SingletonStepOutcome::kInfeasible;
   if (row_live_[row] == 1 &&
       IsSingletonRowInfeasible(a, eff_lb, eff_ub, row_lb, row_ub)) {
-    if (!locally_consume_tolerance_to_avoid_infeasibility_ ||
-        !TryRepairSingletonRow(model_, row, a, eff_lb, eff_ub, is_int)) {
+    if (!TryRepairSingletonRow(model_, row, a, eff_lb, eff_ub, is_int)) {
       return SingletonStepOutcome::kInfeasible;
     }
+    RefreshRowTopRatios(row);
     ++stats_.num_feasibility_repairs;
     row_lb = model_->constraints(row).lower_bound();
     row_ub = model_->constraints(row).upper_bound();
@@ -1578,6 +1717,7 @@ bool SingletonPresolver::TrySubstituteCol(const int col) {
   } else {
     MaybeRemoveTrivialRow(row);
   }
+  if (!row_removed_[row]) RefreshRowTopRatios(row);
   return true;
 }
 
@@ -1677,7 +1817,9 @@ MipPresolveStatus SingletonPresolver::Run() {
   // queue sizes bound the number of steps (see the class comment).
   CHECK_LE(stats_.num_eliminated_cols + stats_.num_removed_rows,
            int64_t{num_vars_} + num_rows_);
-  DCHECK_LE(row_queue_.items.size(), num_rows_);
+  DCHECK_LE(row_queue_.items.size(), preserve_singleton_row_tolerance_ > 0.0
+                                         ? int64_t{num_rows_} + num_vars_
+                                         : int64_t{num_rows_});
   DCHECK_LE(col_queue_.items.size(), int64_t{num_vars_} + num_rows_);
   Finalize();
   return (stats_.num_tightened_bounds > 0 || stats_.num_removed_rows > 0 ||
@@ -1815,16 +1957,17 @@ void SingletonColumnsPostsolve::Postsolve(absl::Span<double> solution) const {
 MipPresolveStatus PresolveSingletons(
     sat::MipModelProtoWrapper* model, SolverLogger* logger,
     SingletonColumnsPostsolve* absl_nonnull postsolve,
-    const double max_objective_error,
-    const bool locally_consume_tolerance_to_avoid_infeasibility,
-    const bool allow_rational_postsolve) {
+    const double max_objective_error, const bool allow_rational_postsolve,
+    const double preserve_singleton_row_tolerance) {
   CHECK(std::isfinite(model->objective_max_rounding_error()));
   CHECK_GE(model->objective_max_rounding_error(), 0.0);
   CHECK(std::isfinite(max_objective_error));
+  CHECK(std::isfinite(preserve_singleton_row_tolerance));
+  CHECK_GE(preserve_singleton_row_tolerance, 0.0);
   *postsolve = SingletonColumnsPostsolve(model->num_variables());
   SingletonPresolver presolver(model, postsolve, max_objective_error,
-                               locally_consume_tolerance_to_avoid_infeasibility,
-                               allow_rational_postsolve);
+                               allow_rational_postsolve,
+                               preserve_singleton_row_tolerance);
   const MipPresolveStatus status = presolver.Run();
   if (StatusIsClosed(status)) return status;
 

@@ -218,6 +218,33 @@ void ApplyToAllLinearExpressions(
     absl::FunctionRef<void(const LinearExpressionProto& expr)> function,
     const ConstraintProto& ct);
 
+// Applies the given function to all the indices of CpModelProto.int64_arrays
+// referenced by the constraint.
+void ApplyToAllSharedArrayIndices(absl::FunctionRef<void(int*)> function,
+                                  ConstraintProto* ct);
+
+// Returns the flattened tuples of a table constraint, or one of the transition
+// lists of an automaton constraint, whether they are stored inline or in
+// `model.int64_arrays()`. The indices must be valid (see ValidateCpModel()).
+absl::Span<const int64_t> GetTableValues(const CpModelProto& model,
+                                         const TableConstraintProto& table);
+absl::Span<const int64_t> GetAutomatonTransitionTails(
+    const CpModelProto& model, const AutomatonConstraintProto& automaton);
+absl::Span<const int64_t> GetAutomatonTransitionHeads(
+    const CpModelProto& model, const AutomatonConstraintProto& automaton);
+absl::Span<const int64_t> GetAutomatonTransitionLabels(
+    const CpModelProto& model, const AutomatonConstraintProto& automaton);
+
+// Removes the entries of `model->int64_arrays()` that no constraint references
+// and remaps the indices of the remaining ones.
+void RemoveUnusedSharedArrays(CpModelProto* model);
+
+// Moves every non-empty inline table tuple list or automaton transition list
+// whose exact content appears in at least two constraints to a new entry of
+// `model->int64_arrays()` referenced by all these constraints. This is meant
+// for model writers that do not deduplicate these lists themselves.
+void ShareDuplicateArrays(CpModelProto* model);
+
 // Returns the name of the ConstraintProto::ConstraintCase oneof enum.
 // NOTE(user): There is no such function in the proto API as of 16/01/2017.
 constexpr absl::string_view ConstraintCaseName(

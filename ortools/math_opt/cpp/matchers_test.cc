@@ -1791,10 +1791,9 @@ TEST(IsFeasibleTest, Feasible) {
       /*lower_bound=*/0.0, /*upper_bound=*/5.0, "x");
   EXPECT_THAT((ComputeInfeasibleSubsystemResult{
                   .feasibility = FeasibilityStatus::kFeasible,
-                  .infeasible_subsystem =
-                      {
-                          .variable_integrality = {x},
-                      },
+                  .infeasible_subsystem = {
+                      .variable_integrality = {x},
+                  },
                   .is_minimal = true,
               }),
               Not(IsFeasible()));
@@ -1814,10 +1813,9 @@ TEST(IsFeasibleTest, Infeasible) {
       /*lower_bound=*/0.0, /*upper_bound=*/5.0, "x");
   EXPECT_THAT((ComputeInfeasibleSubsystemResult{
                   .feasibility = FeasibilityStatus::kInfeasible,
-                  .infeasible_subsystem =
-                      {
-                          .variable_integrality = {x},
-                      },
+                  .infeasible_subsystem = {
+                      .variable_integrality = {x},
+                  },
                   .is_minimal = true,
               }),
               Not(IsFeasible()));
@@ -1844,10 +1842,9 @@ TEST(IsUndeterminedTest, Undetermined) {
       /*lower_bound=*/0.0, /*upper_bound=*/5.0, "x");
   EXPECT_THAT((ComputeInfeasibleSubsystemResult{
                   .feasibility = FeasibilityStatus::kUndetermined,
-                  .infeasible_subsystem =
-                      {
-                          .variable_integrality = {x},
-                      },
+                  .infeasible_subsystem = {
+                      .variable_integrality = {x},
+                  },
                   .is_minimal = true,
               }),
               Not(IsUndetermined()));
@@ -1867,10 +1864,9 @@ TEST(IsUndeterminedTest, Infeasible) {
       /*lower_bound=*/0.0, /*upper_bound=*/5.0, "x");
   EXPECT_THAT((ComputeInfeasibleSubsystemResult{
                   .feasibility = FeasibilityStatus::kInfeasible,
-                  .infeasible_subsystem =
-                      {
-                          .variable_integrality = {x},
-                      },
+                  .infeasible_subsystem = {
+                      .variable_integrality = {x},
+                  },
                   .is_minimal = true,
               }),
               Not(IsUndetermined()));
@@ -1883,10 +1879,9 @@ TEST(IsInfeasibleTest, Infeasible) {
 
   EXPECT_THAT((ComputeInfeasibleSubsystemResult{
                   .feasibility = FeasibilityStatus::kInfeasible,
-                  .infeasible_subsystem =
-                      {
-                          .variable_integrality = {x},
-                      },
+                  .infeasible_subsystem = {
+                      .variable_integrality = {x},
+                  },
                   .is_minimal = true,
               }),
               IsInfeasible());
@@ -1894,10 +1889,9 @@ TEST(IsInfeasibleTest, Infeasible) {
   // Same with .is_minimal = false.
   EXPECT_THAT((ComputeInfeasibleSubsystemResult{
                   .feasibility = FeasibilityStatus::kInfeasible,
-                  .infeasible_subsystem =
-                      {
-                          .variable_integrality = {x},
-                      },
+                  .infeasible_subsystem = {
+                      .variable_integrality = {x},
+                  },
                   .is_minimal = false,
               }),
               IsInfeasible());
@@ -1938,10 +1932,9 @@ TEST(IsInfeasibleTest, Infeasible) {
   // Testing .expected_infeasible_subsystem.
   EXPECT_THAT((ComputeInfeasibleSubsystemResult{
                   .feasibility = FeasibilityStatus::kInfeasible,
-                  .infeasible_subsystem =
-                      {
-                          .variable_integrality = {x},
-                      },
+                  .infeasible_subsystem = {
+                      .variable_integrality = {x},
+                  },
                   .is_minimal = false,
               }),
               IsInfeasible(/*expected_is_minimal=*/std::nullopt,

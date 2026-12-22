@@ -76,6 +76,82 @@ TEST(TableTest, DuplicateVariablesInTable) {
   EXPECT_FALSE(TableNeedsNormalization(model_proto.constraints(0), context));
 }
 
+TEST(TableTest, NormalizeTableNeverModifiesSharedArrays) {
+  CpModelProto model_proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 1, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        values_array: 0
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 2 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        values_array: 0
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        values_array: 0
+      }
+    }
+    int64_arrays { values: [ 0, 1, 1, 1, 2, 0 ] }
+  )pb");
+
+  Model model;
+  PresolveContext context(&model, &model_proto, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  for (int c = 0; c < 3; ++c) {
+    NormalizeTable(&context, model_proto.mutable_constraints(c));
+  }
+
+  // The first two tables are rewritten to the same new shared array. The last
+  // one is already normalized and keeps its array, which is unchanged.
+  const CpModelProto expected_presolved_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 2 ] }
+    variables { domain: [ 1, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        values_array: 1
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 2 coeffs: 1 }
+        values_array: 1
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 2 coeffs: 1 }
+        values_array: 0
+      }
+    }
+    int64_arrays { values: [ 0, 1, 1, 1, 2, 0 ] }
+    int64_arrays { values: [ 0, 1 ] }
+  )pb");
+  EXPECT_THAT(expected_presolved_model, testing::EqualsProto(model_proto));
+
+  // Once the last table is gone, its array can be garbage collected.
+  model_proto.mutable_constraints(2)->Clear();
+  context.RemoveUnusedSharedArrays();
+  EXPECT_EQ(model_proto.int64_arrays_size(), 1);
+  EXPECT_EQ(model_proto.constraints(0).table().values_array(), 0);
+  EXPECT_EQ(model_proto.constraints(1).table().values_array(), 0);
+  EXPECT_EQ(context.GetOrAddSharedArray({0, 1}), 0);
+  EXPECT_EQ(context.GetOrAddSharedArray({4}), 1);
+}
+
 TEST(TableTest, NormalizeTableFixedColumns) {
   CpModelProto model_proto = ParseTestProto(R"pb(
     variables { domain: [ 0, 2 ] }

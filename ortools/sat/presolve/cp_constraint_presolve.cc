@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <string>
@@ -46,6 +47,7 @@
 #include "ortools/base/protobuf_util.h"
 #include "ortools/base/stl_util.h"
 #include "ortools/base/types.h"
+#include "ortools/sat/automaton.h"
 #include "ortools/sat/circuit.h"
 #include "ortools/sat/clause.h"
 #include "ortools/sat/cp_model.pb.h"
@@ -5693,7 +5695,9 @@ FeasibilityStatus CpConstraintPresolver::PresolveInterval(int c) {
   }
 
   // Note that the linear relation is stored elsewhere, so it is safe to just
-  // remove such special interval constraint.
+  // remove such special interval constraint. Downstream scheduling consumers
+  // decode the resulting post-presolve canonical form documented in
+  // `scheduling_model.h` rather than relying on unreferenced main intervals.
   if (context_->IntervalUsage(c) == 0) {
     context_->UpdateRuleStats("intervals: removed unused interval");
     return context_->ClearConstraint(c);
@@ -6201,7 +6205,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveTable(int c) {
     return context_->ClearConstraint(c);
   }
 
-  if (ct.table().values().empty()) {
+  if (GetTableValues(context_->WorkingModel(), ct.table()).empty()) {
     if (ct.table().negated()) {
       context_->UpdateRuleStats("table: negative table without tuples");
       return context_->ClearConstraint(c);
@@ -6217,8 +6221,10 @@ FeasibilityStatus CpConstraintPresolver::PresolveTable(int c) {
   }
   if (num_fixed_exprs == ct.table().exprs_size()) {
     context_->UpdateRuleStats("table: all expressions are fixed");
-    DCHECK_LE(ct.table().values_size(), num_fixed_exprs);
-    if (ct.table().negated() == ct.table().values().empty()) {
+    const absl::Span<const int64_t> values =
+        GetTableValues(context_->WorkingModel(), ct.table());
+    DCHECK_LE(values.size(), num_fixed_exprs);
+    if (ct.table().negated() == values.empty()) {
       context_->UpdateRuleStats("table: always true");
       return context_->ClearConstraint(c);
     } else {
@@ -6244,8 +6250,10 @@ FeasibilityStatus CpConstraintPresolver::PresolveTable(int c) {
   }
 
   // Filter the variables domains.
+  const absl::Span<const int64_t> values =
+      GetTableValues(context_->WorkingModel(), ct.table());
   const int num_exprs = ct.table().exprs_size();
-  const int num_tuples = ct.table().values_size() / num_exprs;
+  const int num_tuples = values.size() / num_exprs;
   std::vector<std::vector<int64_t>> new_domains(num_exprs);
   for (int e = 0; e < num_exprs; ++e) {
     const LinearExpressionProto& expr = ct.table().exprs(e);
@@ -6255,7 +6263,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveTable(int c) {
     }
 
     for (int t = 0; t < num_tuples; ++t) {
-      new_domains[e].push_back(ct.table().values(t * num_exprs + e));
+      new_domains[e].push_back(values[t * num_exprs + e]);
     }
     gtl::STLSortAndRemoveDuplicates(&new_domains[e]);
     DCHECK_EQ(1, expr.vars_size());
@@ -6297,7 +6305,7 @@ FeasibilityStatus CpConstraintPresolver::PresolveTable(int c) {
     for (int t = 0; t < num_tuples; ++t) {
       current_tuples[t].resize(num_exprs);
       for (int e = 0; e < num_exprs; ++e) {
-        current_tuples[t][e] = ct.table().values(t * num_exprs + e);
+        current_tuples[t][e] = values[t * num_exprs + e];
       }
     }
 
@@ -6325,15 +6333,15 @@ FeasibilityStatus CpConstraintPresolver::PresolveTable(int c) {
                         diff.begin());
 
     // Negate the constraint.
-    context_->ModifyConstraint(c, [&diff](ConstraintProto* mutable_ct) {
+    std::vector<int64_t> flat_diff;
+    flat_diff.reserve(diff.size() * num_exprs);
+    for (const std::vector<int64_t>& t : diff) {
+      flat_diff.insert(flat_diff.end(), t.begin(), t.end());
+    }
+    context_->ModifyConstraint(c, [&](ConstraintProto* mutable_ct) {
       TableConstraintProto* mutable_table = mutable_ct->mutable_table();
       mutable_table->set_negated(!mutable_table->negated());
-      mutable_table->clear_values();
-      for (const std::vector<int64_t>& t : diff) {
-        for (const int64_t v : t) {
-          mutable_table->add_values(v);
-        }
-      }
+      SetTableValues(flat_diff, context_, mutable_table);
     });
     context_->UpdateRuleStats("table: negated");
   }
@@ -8633,8 +8641,13 @@ FeasibilityStatus CpConstraintPresolver::PresolveAutomaton(int c) {
   if (HasEnforcementLiteral(ct)) return kOk;
 
   const AutomatonConstraintProto& proto = ct.automaton();
-  if (proto.exprs_size() == 0 || proto.transition_label_size() == 0) {
+  const int num_transitions =
+      GetAutomatonTransitionLabels(context_->WorkingModel(), proto).size();
+  if (proto.exprs_size() == 0 || num_transitions == 0) {
     return kOk;
+  }
+  if (num_transitions > context_->params().max_automaton_size_for_expansion()) {
+    return PresolveLargeAutomaton(c);
   }
 
   std::vector<absl::flat_hash_set<int64_t>> reachable_states;
@@ -8665,6 +8678,68 @@ FeasibilityStatus CpConstraintPresolver::PresolveAutomaton(int c) {
       if (removed_values) {
         context_->UpdateRuleStats("automaton: reduce variable domain");
       }
+    }
+  }
+  return kOk;
+}
+
+// Large automata are not expanded, so PropagateAutomaton(), which builds hash
+// sets for each step, would be slow, and many constraints often share the same
+// large automaton. Instead, this filters the domains on the compiled layered
+// DAG of the automaton, which is shared by all identical automata and reused by
+// AutomatonPropagator, in O(|nodes| + |edges|). The automaton itself is never
+// rewritten.
+FeasibilityStatus CpConstraintPresolver::PresolveLargeAutomaton(int c) {
+  const AutomatonConstraintProto& proto = context_->Constraint(c).automaton();
+  const std::shared_ptr<const CompiledAutomaton> automaton =
+      context_->GetCompiledAutomaton(proto);
+  if (automaton->is_empty) {
+    return FeasibilityStatus(
+        MarkConstraintAsFalseInternal(c, "automaton: unsat"));
+  }
+  DCHECK_EQ(automaton->num_layers, proto.exprs_size());
+
+  // Since every node of a compiled automaton is on a root to sink path, all
+  // values are supported when all labels are in the domains.
+  std::vector<bool> allowed(automaton->total_values);
+  bool all_allowed = true;
+  for (int k = 0; k < automaton->num_layers; ++k) {
+    const std::vector<int64_t>& values = automaton->layers[k].values;
+    const int32_t offset = automaton->layer_val_offset[k];
+    for (int v = 0; v < values.size(); ++v) {
+      allowed[offset + v] = context_->DomainContains(proto.exprs(k), values[v]);
+      all_allowed = all_allowed && allowed[offset + v];
+    }
+  }
+  std::vector<bool> supported;
+  if (!all_allowed) {
+    // TODO(user): calibrate DeterministicTimer.
+    DeterministicTimer<{.scale = 1.0e-8, .offset = 1.0e-7}> timer(
+        time_limit_, automaton->total_nodes + automaton->total_edges);
+    if (!ComputeAutomatonSupport(*automaton, allowed, &supported)) {
+      return FeasibilityStatus(
+          MarkConstraintAsFalseInternal(c, "automaton: unsat"));
+    }
+  }
+  const std::vector<bool>& supported_ref = all_allowed ? allowed : supported;
+
+  for (int k = 0; k < automaton->num_layers; ++k) {
+    const LinearExpressionProto& expr = proto.exprs(k);
+    const std::vector<int64_t>& values = automaton->layers[k].values;
+    const int32_t offset = automaton->layer_val_offset[k];
+    std::vector<int64_t> supported_values;
+    for (int v = 0; v < values.size(); ++v) {
+      if (supported_ref[offset + v]) supported_values.push_back(values[v]);
+    }
+    bool removed_values = false;
+    if (context_
+            ->IntersectDomainWith(expr, Domain::FromValues(supported_values),
+                                  &removed_values)
+            .unsat()) {
+      return kUnsat;
+    }
+    if (removed_values) {
+      context_->UpdateRuleStats("automaton: reduce variable domain");
     }
   }
   return kOk;
@@ -8727,31 +8802,29 @@ FeasibilityStatus CpConstraintPresolver::PresolveReservoir(int c) {
         "reservoir: remove zero level_changes or inactive events");
   }
 
-  // The rest of the presolve only applies if all demands are fixed.
-  for (const LinearExpressionProto& level_change : proto.level_changes()) {
-    if (!context_->IsFixed(level_change)) {
-      return kOk;
-    }
-  }
-
   const int num_events = proto.level_changes_size();
-  int64_t gcd = proto.level_changes().empty()
-                    ? 0
-                    : std::abs(context_->FixedValue(proto.level_changes(0)));
+  bool all_demands_fixed = true;
+  int64_t gcd = 0;
   int num_positives = 0;
   int num_negatives = 0;
   int64_t max_sum_of_positive_level_changes = 0;
   int64_t min_sum_of_negative_level_changes = 0;
   for (int i = 0; i < num_events; ++i) {
-    const int64_t demand = context_->FixedValue(proto.level_changes(i));
-    gcd = std::gcd(gcd, std::abs(demand));
-    if (demand > 0) {
-      num_positives++;
-      max_sum_of_positive_level_changes += demand;
+    const LinearExpressionProto& level_change = proto.level_changes(i);
+    const int64_t min_demand = context_->MinOf(level_change);
+    const int64_t max_demand = context_->MaxOf(level_change);
+    if (min_demand == max_demand) {
+      gcd = std::gcd(gcd, std::abs(min_demand));
     } else {
-      DCHECK_LT(demand, 0);
+      all_demands_fixed = false;
+    }
+    if (max_demand > 0) {
+      num_positives++;
+      max_sum_of_positive_level_changes += max_demand;
+    }
+    if (min_demand < 0) {
       num_negatives++;
-      min_sum_of_negative_level_changes += demand;
+      min_sum_of_negative_level_changes += min_demand;
     }
   }
 
@@ -8790,58 +8863,62 @@ FeasibilityStatus CpConstraintPresolver::PresolveReservoir(int c) {
     context_->UpdateRuleStats("reservoir: reduce max_level to reachable value");
   }
 
-  if (proto.min_level() <= 0 && proto.max_level() >= 0 &&
-      (num_positives == 0 || num_negatives == 0)) {
-    // If all level_changes have the same sign, and if the initial state is
-    // always feasible, we do not care about the order, just the sum.
-    context_->AddConstraint([&](ConstraintProto* new_ct) {
-      auto* const sum = new_ct->mutable_linear();
-      int64_t fixed_contrib = 0;
-      for (int i = 0; i < proto.level_changes_size(); ++i) {
-        const int64_t demand = context_->FixedValue(proto.level_changes(i));
-        DCHECK_NE(demand, 0);
+  if (all_demands_fixed) {
+    if (proto.min_level() <= 0 && proto.max_level() >= 0 &&
+        (num_positives == 0 || num_negatives == 0)) {
+      // If all level_changes have the same sign, and if the initial state is
+      // always feasible, we do not care about the order, just the sum.
+      context_->AddConstraint([&](ConstraintProto* new_ct) {
+        auto* const sum = new_ct->mutable_linear();
+        int64_t fixed_contrib = 0;
+        for (int i = 0; i < proto.level_changes_size(); ++i) {
+          const int64_t demand = context_->FixedValue(proto.level_changes(i));
+          DCHECK_NE(demand, 0);
 
-        const int active = proto.active_literals(i);
-        if (RefIsPositive(active)) {
-          sum->add_vars(active);
-          sum->add_coeffs(demand);
-        } else {
-          sum->add_vars(PositiveRef(active));
-          sum->add_coeffs(-demand);
-          fixed_contrib += demand;
+          const int active = proto.active_literals(i);
+          if (RefIsPositive(active)) {
+            sum->add_vars(active);
+            sum->add_coeffs(demand);
+          } else {
+            sum->add_vars(PositiveRef(active));
+            sum->add_coeffs(-demand);
+            fixed_contrib += demand;
+          }
         }
-      }
-      sum->add_domain(proto.min_level() - fixed_contrib);
-      sum->add_domain(proto.max_level() - fixed_contrib);
-    });
-    context_->UpdateRuleStats("reservoir: converted to linear");
-    return context_->ClearConstraint(c);
-  }
+        sum->add_domain(proto.min_level() - fixed_contrib);
+        sum->add_domain(proto.max_level() - fixed_contrib);
+      });
+      context_->UpdateRuleStats("reservoir: converted to linear");
+      return context_->ClearConstraint(c);
+    }
 
-  if (gcd > 1) {
-    // Adjust min and max levels.
-    //   max level is always rounded down.
-    //   min level is always rounded up.
-    const Domain reduced_domain = Domain({proto.min_level(), proto.max_level()})
-                                      .InverseMultiplicationBy(gcd);
-    context_->ModifyConstraint(c, [&](ConstraintProto* mutable_ct) {
-      ReservoirConstraintProto* mutable_proto = mutable_ct->mutable_reservoir();
-      for (int i = 0; i < mutable_proto->level_changes_size(); ++i) {
-        LinearExpressionProto* expr = mutable_proto->mutable_level_changes(i);
-        expr->set_offset(context_->FixedValue(*expr) / gcd);
-        expr->clear_vars();
-        expr->clear_coeffs();
-      }
-      mutable_proto->set_min_level(reduced_domain.Min());
-      mutable_proto->set_max_level(reduced_domain.Max());
-    });
-    context_->UpdateRuleStats(
-        "reservoir: simplify level_changes and levels by gcd");
-  }
+    if (gcd > 1) {
+      // Adjust min and max levels.
+      //   max level is always rounded down.
+      //   min level is always rounded up.
+      const Domain reduced_domain =
+          Domain({proto.min_level(), proto.max_level()})
+              .InverseMultiplicationBy(gcd);
+      context_->ModifyConstraint(c, [&](ConstraintProto* mutable_ct) {
+        ReservoirConstraintProto* mutable_proto =
+            mutable_ct->mutable_reservoir();
+        for (int i = 0; i < mutable_proto->level_changes_size(); ++i) {
+          LinearExpressionProto* expr = mutable_proto->mutable_level_changes(i);
+          expr->set_offset(context_->FixedValue(*expr) / gcd);
+          expr->clear_vars();
+          expr->clear_coeffs();
+        }
+        mutable_proto->set_min_level(reduced_domain.Min());
+        mutable_proto->set_max_level(reduced_domain.Max());
+      });
+      context_->UpdateRuleStats(
+          "reservoir: simplify level_changes and levels by gcd");
+    }
 
-  if (num_positives == 1 && num_negatives > 0) {
-    context_->UpdateRuleStats(
-        "TODO reservoir: one producer, multiple consumers");
+    if (num_positives == 1 && num_negatives > 0) {
+      context_->UpdateRuleStats(
+          "TODO reservoir: one producer, multiple consumers");
+    }
   }
 
   absl::flat_hash_set<std::tuple<int, int64_t, int64_t, int>> time_active_set;
@@ -9249,7 +9326,7 @@ CpConstraintPresolver::CpConstraintPresolver(PresolveContext* context)
       solution_crush_(context->solution_crush()),
       logger_(context->logger()),
       time_limit_(context->time_limit()),
-      interval_representative_(context->NumConstraints(),
+      interval_representative_(0,
                                IntervalConstraintHash{&context->WorkingModel()},
                                IntervalConstraintEq{&context->WorkingModel()}) {
 }

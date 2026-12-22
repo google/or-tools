@@ -38,6 +38,7 @@
 #include "ortools/base/strong_vector.h"
 #include "ortools/base/types.h"
 #include "ortools/sat/all_different.h"
+#include "ortools/sat/automaton.h"
 #include "ortools/sat/circuit.h"
 #include "ortools/sat/clause.h"
 #include "ortools/sat/cp_constraints.h"
@@ -1992,6 +1993,17 @@ void LoadReservoirConstraint(const ConstraintProto& ct, Model* m) {
                          m);
 }
 
+void LoadAutomatonConstraint(const CpModelProto& model_proto,
+                             const ConstraintProto& ct, Model* m) {
+  auto* mapping = m->GetOrCreate<CpModelMapping>();
+  const std::vector<Literal> enforcement_literals =
+      mapping->Literals(ct.enforcement_literal());
+  const std::vector<AffineExpression> exprs =
+      mapping->Affines(ct.automaton().exprs());
+  AddAutomatonConstraint(enforcement_literals, exprs, model_proto,
+                         ct.automaton(), m);
+}
+
 void LoadCircuitConstraint(const ConstraintProto& ct, Model* m) {
   const auto& circuit = ct.circuit();
   if (circuit.tails().empty()) return;
@@ -2023,7 +2035,8 @@ void LoadRoutesConstraint(const ConstraintProto& ct, Model* m) {
                            /*multiple_subcircuit_through_zero=*/true);
 }
 
-bool LoadConstraint(const ConstraintProto& ct, Model* m) {
+bool LoadConstraint(const CpModelProto& model_proto, const ConstraintProto& ct,
+                    Model* m) {
   switch (ct.constraint_case()) {
     case ConstraintProto::ConstraintCase::CONSTRAINT_NOT_SET:
       return true;
@@ -2080,6 +2093,9 @@ bool LoadConstraint(const ConstraintProto& ct, Model* m) {
       return true;
     case ConstraintProto::ConstraintProto::kRoutes:
       LoadRoutesConstraint(ct, m);
+      return true;
+    case ConstraintProto::ConstraintProto::kAutomaton:
+      LoadAutomatonConstraint(model_proto, ct, m);
       return true;
     default:
       return false;

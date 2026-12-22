@@ -577,6 +577,11 @@ class MinOutgoingFlowHelper {
   std::vector<std::vector<int>> incoming_arc_indices_;
   std::vector<std::vector<int>> outgoing_arc_indices_;
 
+  // For each node n in the subset, the indices (in tails_, heads_) of arcs
+  // entering n from outside the subset or leaving n to outside the subset.
+  std::vector<std::vector<int>> incoming_outside_arc_indices_;
+  std::vector<std::vector<int>> outgoing_outside_arc_indices_;
+
   // This can only be true for nodes in the current subset. If a node 'n' has no
   // incoming arcs from outside the subset, the part of a route serving node 'n'
   // in a subset cannot start at that node. And if it has no outgoing arc

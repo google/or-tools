@@ -14,7 +14,9 @@
 """Paired Bazel codegen macros for OR-Tools.
 
 Keep Python macros in sync with `ortools_codegen_py_library` and
-`ortools_pybind_proto_library` in `cmake/python.cmake`.
+`ortools_pybind_proto_library` in `cmake/python.cmake`, and keep
+`or_java_swig_proto_library` in sync with `ortools_java_swig_proto_library` in
+`cmake/java.cmake`.
 """
 
 load("@rules_python//python:py_library.bzl", "py_library")

@@ -190,13 +190,12 @@ TEST_P(MessageCallbackTest, ObjectiveValueAndEndingSubstring) {
 
   SolveArguments args = {
       .parameters = GetParam().solve_parameters,
-      .message_callback =
-          [&](absl::Span<const std::string> messages) {
-            const absl::MutexLock lock(mutex);
-            for (const auto& message : messages) {
-              callback_messages.push_back(message);
-            }
-          },
+      .message_callback = [&](absl::Span<const std::string> messages) {
+        const absl::MutexLock lock(mutex);
+        for (const auto& message : messages) {
+          callback_messages.push_back(message);
+        }
+      },
   };
 
   // First test with enable_output being false.

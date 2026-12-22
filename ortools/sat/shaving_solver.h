@@ -29,11 +29,8 @@
 #include "ortools/sat/cp_model_solver_helpers.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/model.h"
-#include "ortools/sat/presolve/cp_model_copy.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/subsolver.h"
-#include "ortools/util/full_precision_inequalities.h"
-#include "ortools/util/sorted_interval_list.h"
 
 namespace operations_research {
 namespace sat {
@@ -55,10 +52,20 @@ class ObjectiveShavingSolver : public SubSolver {
   std::string Info();
 
   void ResetModel();
-  bool ResetAndSolveModel(int64_t task_id);
+  // Copies the model with current bounds, turns the objective into a constraint
+  // objective in [objective_lb_, current_objective_target_ub_], runs presolve
+  // if enabled, and loads the resulting model into local_model_. Returns false
+  // if the submodel was resolved as infeasible, had an empty target domain, or
+  // hit the time limit before loading.
+  bool ResetAndLoadModel(int64_t task_id);
 
   // This is fixed at construction.
   SatParameters local_params_;
+  // In interleave_search mode, execution is split into bounded deterministic
+  // chunks matching FullProblemSolver: the first chunk loads the submodel and
+  // subsequent chunks resume SolveLoadedCpModel() until resolved or invalidated
+  // by Synchronize().
+  const bool split_in_chunks_;
   NeighborhoodGeneratorHelper* helper_;
   SharedClasses* shared_;
 
@@ -80,84 +87,13 @@ class ObjectiveShavingSolver : public SubSolver {
   IntegerValue objective_ub_ ABSL_GUARDED_BY(mutex_);
   IntegerValue current_objective_target_ub_ ABSL_GUARDED_BY(mutex_);
   bool task_in_flight_ ABSL_GUARDED_BY(mutex_) = false;
+  // True only in split_in_chunks_ mode while local_model_ is loaded and can be
+  // resumed on the next chunk without rebuilding or represolving.
+  bool model_loaded_ ABSL_GUARDED_BY(mutex_) = false;
 
   // The deterministic time of the tasks completed since the last call to
   // Synchronize().
   double dtime_since_last_sync_ ABSL_GUARDED_BY(mutex_) = 0.0;
-};
-
-class VariablesShavingSolver : public SubSolver {
- public:
-  struct State {
-    int var_index;
-    bool minimize;
-
-    // We have two modes:
-    // - When "shave_using_objective" is true, we shave by minimizing the value
-    //   of a variable.
-    // - When false, we restrict its domain and detect feasible/infeasible.
-    Domain reduced_domain;
-    bool shave_using_objective = false;
-  };
-
-  VariablesShavingSolver(const SatParameters& local_parameters,
-                         SharedClasses* shared);
-
-  ~VariablesShavingSolver() override;
-
-  bool TaskIsAvailable() override;
-
-  void ProcessLocalResponse(const CpSolverResponse& local_response,
-                            const State& state);
-
-  std::function<void()> GenerateTask(int64_t task_id) override;
-
-  void Synchronize() override;
-
- private:
-  std::string Info();
-
-  int64_t DomainSize(int var) const ABSL_SHARED_LOCKS_REQUIRED(mutex_);
-
-  bool VarIsFixed(int int_var) const ABSL_SHARED_LOCKS_REQUIRED(mutex_);
-
-  bool ConstraintIsInactive(int c) const ABSL_SHARED_LOCKS_REQUIRED(mutex_);
-
-  bool FindNextVar(State* state) ABSL_SHARED_LOCKS_REQUIRED(mutex_);
-
-  // Returns kUnsat if the submodel is infeasible, kCopyTimeLimitReached if
-  // the time limit is reached, or kOk otherwise.
-  CopyStatus CopyModelConnectedToVar(State* state, Model* local_model,
-                                     CpModelProto* shaving_proto,
-                                     bool* has_no_overlap_2d)
-      ABSL_SHARED_LOCKS_REQUIRED(mutex_);
-
-  bool ResetAndSolveModel(int64_t task_id, State* state, Model* local_model,
-                          CpModelProto* shaving_proto);
-
-  // This is fixed at construction.
-  SatParameters local_params_;
-  SharedClasses* shared_;
-  int shared_bounds_id_ = -1;
-
-  // Allows controlling the local time limit in addition to a potential user-
-  // defined external Boolean.
-  std::atomic<bool> stop_current_chunk_;
-
-  const CpModelProto& model_proto_;
-
-  absl::Mutex mutex_;
-  int64_t current_index_ = -1;
-  std::vector<Domain> var_domains_ ABSL_GUARDED_BY(mutex_);
-
-  // The exact sum of the deterministic time of the tasks completed since the
-  // last call to Synchronize().
-  TightSum dtime_since_last_sync_ ABSL_GUARDED_BY(mutex_);
-
-  // Stats.
-  int num_vars_tried_ ABSL_GUARDED_BY(mutex_) = 0;
-  int num_vars_shaved_ ABSL_GUARDED_BY(mutex_) = 0;
-  int num_infeasible_found_ ABSL_GUARDED_BY(mutex_) = 0;
 };
 
 }  // namespace sat

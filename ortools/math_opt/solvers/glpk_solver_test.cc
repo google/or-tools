@@ -622,8 +622,8 @@ TEST(GlpkSolverTest, TriviallyUnboundedLP) {
       const SolveResult result,
       Solve(model, SolverType::kGlpk,
             {
-                .parameters = {.glpk = {.compute_unbound_rays_if_possible =
-                                            true}},
+                .parameters = {
+                    .glpk = {.compute_unbound_rays_if_possible = true}},
                 .message_callback = InfoLoggerMessageCallback("[solver] "),
             }));
   EXPECT_THAT(result, TerminatesWithOneOf({TerminationReason::kUnbounded}));

@@ -335,6 +335,17 @@ class BoundPropagatorImpl {
     return c == obj_cst_idx_ ? obj_constraint_ : mp_model_.constraints(c);
   }
 
+  double PrimalConstraintTolerance(
+      const EnforcedLinearConstraintProto& ct) const {
+    if (!parameters_.use_per_constraint_tolerance) {
+      return parameters_.constraint_tolerance;
+    }
+    const double ct_tol = ct.tolerance();
+    DCHECK(std::isfinite(ct_tol));
+    DCHECK_GE(ct_tol, 0.0);
+    return std::max(parameters_.constraint_tolerance, ct_tol);
+  }
+
   template <Side side>
   double& var_bound(const int v) {
     return var_bounds_[static_cast<int>(side)][v];
@@ -826,7 +837,7 @@ inline bool BoundPropagatorImpl::CanSkipPrimalConstraint(const int c) {
   const double activity_bound =
       EnclosureValue<kOp<side>>(*side_activity.cst_activity_bound_enclosure[c]);
   const double relaxed_bound = OptimisticRelaxedBound<kOp<side>>(
-      ConstraintBound<kOp<side>>(ct), parameters_.constraint_tolerance);
+      ConstraintBound<kOp<side>>(ct), PrimalConstraintTolerance(ct));
   const double slack_down =
       FastStepDown(side == Side::kUpper ? activity_bound - relaxed_bound
                                         : relaxed_bound - activity_bound);
@@ -1227,11 +1238,10 @@ inline double BoundPropagatorImpl::CurrentPrimalImpliedBound(
   const double bound =
       coeff > 0.0 ? ConstraintBound<side>(ct) : ConstraintBound<kOp<side>>(ct);
   DCHECK(std::isfinite(bound));
+  const double tol = PrimalConstraintTolerance(ct);
   const double term_bound =
-      coeff > 0.0 ? TermBound<side, kind>(c, v, coeff, bound,
-                                          parameters_.constraint_tolerance)
-                  : TermBound<kOp<side>, kind>(
-                        c, v, coeff, bound, parameters_.constraint_tolerance);
+      coeff > 0.0 ? TermBound<side, kind>(c, v, coeff, bound, tol)
+                  : TermBound<kOp<side>, kind>(c, v, coeff, bound, tol);
   if constexpr (kind == BoundKind::kExact) {
     if (var_is_integer_[v]) {
       return BestLooserIntQuotient<side>(term_bound, coeff);
@@ -1338,19 +1348,20 @@ void BoundPropagatorImpl::PropagateConstraintSide(const int c) {
       TightSum offset;
       if (c == obj_cst_idx_) offset = mp_model_.exact_objective_offset();
       const double bound = ConstraintBound<kOp<side>>(ct);
-      if (parameters_.constraint_tolerance == 0.0) {
+      const double tol = PrimalConstraintTolerance(ct);
+      if (tol == 0.0) {
         if (side == Side::kUpper ? offset < bound : offset > bound) {
           status_ = MipPresolveStatus::kInfeasible;
           return;
         }
       } else if (side == Side::kUpper) {
-        offset.Add(parameters_.constraint_tolerance);
+        offset.Add(tol);
         if (offset < bound) {
           status_ = MipPresolveStatus::kInfeasible;
           return;
         }
       } else {
-        offset.Add(-parameters_.constraint_tolerance);
+        offset.Add(-tol);
         if (offset > bound) {
           status_ = MipPresolveStatus::kInfeasible;
           return;

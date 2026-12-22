@@ -363,6 +363,61 @@ TEST(NonOverlappingRectanglesTest,
   EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
   EXPECT_EQ(response.num_branches(), 0);
 }
+
+TEST(NonOverlappingRectanglesTest,
+     NoOverlap2DLazyNotLastWithExtraExplanationAndResetFromSubset) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  auto* encoder = model.GetOrCreate<IntegerEncoder>();
+  auto* intervals_repo = model.GetOrCreate<IntervalsRepository>();
+
+  // Subset 1 on X: triggers DisjunctiveNotLast when y_overlap_lit forces box 2
+  // (y2_start <= 1, mandatory part [1, 2)) to overlap boxes 0 and 1 on Y.
+  // Subset 2 on X: separate component far away on X so diffn calls
+  // ResetFromSubset across multiple subsets and dimensions.
+  const std::vector<IntervalVariable> x = {
+      model.Add(NewInterval(4, 10, 3)),    model.Add(NewInterval(4, 10, 3)),
+      model.Add(NewInterval(0, 13, 4)),    model.Add(NewInterval(100, 106, 3)),
+      model.Add(NewInterval(100, 106, 3)), model.Add(NewInterval(96, 109, 4)),
+  };
+  const std::vector<IntervalVariable> y = {
+      model.Add(NewInterval(0, 2, 2)), model.Add(NewInterval(0, 2, 2)),
+      model.Add(NewInterval(0, 4, 2)), model.Add(NewInterval(0, 2, 2)),
+      model.Add(NewInterval(0, 2, 2)), model.Add(NewInterval(0, 2, 2)),
+  };
+  const IntegerVariable x2_start = intervals_repo->Start(x[2]).var;
+  const AffineExpression x2_end = intervals_repo->End(x[2]);
+  const IntegerVariable y2_start = intervals_repo->Start(y[2]).var;
+  const Literal y_overlap_lit = encoder->GetOrCreateAssociatedLiteral(
+      IntegerLiteral::LowerOrEqual(y2_start, 1));
+  AddNonOverlappingRectangles(/*enforcement_literals=*/{}, x, y, &model);
+
+  ASSERT_TRUE(sat_solver->Propagate());
+  ASSERT_NE(sat_solver->EnqueueDecisionAndBackjumpOnConflict(y_overlap_lit),
+            kUnsatTrailIndex);
+  EXPECT_LE(integer_trail->UpperBound(x2_end), 7);
+
+  // The reason for x2_end <= 7 must be non-empty (from the 2D extra
+  // explanation callback on Y) and survive ResetFromSubset across subsets/dims.
+  const std::vector<Literal> reason =
+      integer_trail->ReasonFor(x2_end.LowerOrEqual(7));
+  EXPECT_FALSE(reason.empty());
+  for (const Literal l : reason) {
+    EXPECT_TRUE(sat_solver->Assignment().LiteralIsFalse(l));
+  }
+  EXPECT_FALSE(integer_trail->Enqueue(
+      AffineExpression(x2_start).GreaterOrEqual(4), {}, {}));
+
+  // Verify x2_start >= 4 is indeed feasible when y_overlap_lit = false.
+  sat_solver->Backtrack(0);
+  const Literal x2_ge_4 = encoder->GetOrCreateAssociatedLiteral(
+      IntegerLiteral::GreaterOrEqual(x2_start, 4));
+  ASSERT_TRUE(sat_solver->AddUnitClause(x2_ge_4));
+  const SatSolver::Status status = SolveIntegerProblemWithLazyEncoding(&model);
+  EXPECT_EQ(status, SatSolver::Status::FEASIBLE);
+  EXPECT_FALSE(sat_solver->Assignment().LiteralIsTrue(y_overlap_lit));
+}
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

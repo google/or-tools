@@ -1626,6 +1626,15 @@ bool IntegerTrail::EnqueueLiteralInternal(
     DCHECK_EQ(lazy_reason_index, 0);
     trail_->EnqueueWithUnitReason(literal);
   } else {
+    if (lazy_reason_index >= 0 &&
+        !ReasonBuffersHaveCapacity(1, literal_reason.size(),
+                                   integer_reason.size())) {
+      if (first_level_without_full_propagation_ == -1) {
+        first_level_without_full_propagation_ = trail_->CurrentDecisionLevel();
+      }
+      return true;
+    }
+
     // If we are fixing something at a positive level, remember it.
     if (integer_reason.empty() && literal_reason.empty() &&
         lazy_reason_index >= 0) {
@@ -1764,6 +1773,20 @@ void IntegerTrail::CanonicalizeLiteralIfNeeded(IntegerLiteral* i_lit) {
   }
 }
 
+// Safety net to avoid overflowing the int32 indices in
+// literals_reason_starts_ / bounds_reason_starts_ (which would hit CHECK_LT).
+bool IntegerTrail::ReasonBuffersHaveCapacity(int num_new_reasons,
+                                             int64_t num_literals,
+                                             int64_t num_bounds) const {
+  return static_cast<int64_t>(literals_reason_starts_.size()) +
+                 num_new_reasons <
+             kint32max &&
+         static_cast<int64_t>(literals_reason_buffer_.size()) + num_literals <
+             kint32max &&
+         static_cast<int64_t>(bounds_reason_buffer_.size()) + num_bounds <
+             kint32max;
+}
+
 ReasonIndex IntegerTrail::AppendReasonToInternalBuffers(
     absl::Span<const Literal> literal_reason,
     absl::Span<const IntegerLiteral> integer_reason) {
@@ -1876,6 +1899,15 @@ bool IntegerTrail::EnqueueInternal(
       }
       return true;
     }
+  }
+  if (!integer_search_levels_.empty() && lazy_reason == nullptr &&
+      !ReasonBuffersHaveCapacity(
+          2, 2 * static_cast<int64_t>(literal_reason.size()),
+          2 * static_cast<int64_t>(integer_reason.size()))) {
+    if (first_level_without_full_propagation_ == -1) {
+      first_level_without_full_propagation_ = trail_->CurrentDecisionLevel();
+    }
+    return true;
   }
 
   // Notify the watchers.

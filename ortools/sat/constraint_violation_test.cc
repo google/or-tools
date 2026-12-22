@@ -13,16 +13,21 @@
 
 #include "ortools/sat/constraint_violation.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 
+#include "absl/random/random.h"
 #include "absl/types/span.h"
 #include "gtest/gtest.h"
 #include "ortools/base/dump_vars.h"
 #include "ortools/base/gmock.h"
 #include "ortools/base/log_severity.h"
 #include "ortools/base/parse_test_proto.h"
+#include "ortools/sat/automaton.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/sat_parameters.pb.h"
@@ -158,6 +163,117 @@ TEST(LinearEvaluatorTest, ViolationChangeIsConvexOnlyForSingleInterval) {
     evaluator.PrecomputeCompactView(/*var_max_variation=*/{4});
     EXPECT_EQ(evaluator.ViolationChangeIsConvex(0), expected_convex)
         << "rhs=" << rhs;
+  }
+}
+
+// Returns a random (cyclic) automaton constraint on `num_vars` variables in
+// [0, 2], with repeated variables, affine expressions and an optional
+// enforcement literal (variable num_vars).
+CpModelProto RandomAutomatonModelForLs(absl::BitGen& rng, int num_vars) {
+  CpModelProto model;
+  for (int i = 0; i <= num_vars; ++i) {
+    auto* v = model.add_variables();
+    v->add_domain(0);
+    v->add_domain(i == num_vars ? 1 : 2);
+  }
+  auto* ct = model.add_constraints();
+  if (absl::Bernoulli(rng, 0.3)) ct->add_enforcement_literal(num_vars);
+  AutomatonConstraintProto* automaton = ct->mutable_automaton();
+  const int num_steps = absl::Uniform(rng, 0, 5);
+  for (int k = 0; k < num_steps; ++k) {
+    auto* e = automaton->add_exprs();
+    e->add_vars(absl::Uniform(rng, 0, num_vars));
+    e->add_coeffs(absl::Bernoulli(rng, 0.5) ? 1 : -1);
+    e->set_offset(absl::Uniform(rng, 0, 3));
+  }
+  const int num_states = absl::Uniform(rng, 1, 5);
+  automaton->set_starting_state(0);
+  for (int s = 0; s < num_states; ++s) {
+    if (absl::Bernoulli(rng, 0.4)) automaton->add_final_states(s);
+    for (int64_t label = -2; label <= 4; ++label) {
+      if (!absl::Bernoulli(rng, 0.4)) continue;
+      automaton->add_transition_tail(s);
+      automaton->add_transition_head(absl::Uniform(rng, 0, num_states));
+      automaton->add_transition_label(label);
+    }
+  }
+  return model;
+}
+
+// Brute force violation: minimum number of mismatched labels over all the
+// accepted transition sequences (num_steps + 1 if there is none), 0 if not
+// enforced.
+int64_t BruteForceAutomatonViolation(const ConstraintProto& ct,
+                                     absl::Span<const int64_t> solution) {
+  for (const int lit : ct.enforcement_literal()) {
+    if (solution[lit] == 0) return 0;
+  }
+  const AutomatonConstraintProto& automaton = ct.automaton();
+  const int n = automaton.exprs_size();
+  int64_t best = n + 1;
+  std::function<void(int, int64_t, int64_t)> dfs = [&](int k, int64_t state,
+                                                       int64_t cost) {
+    if (k == n) {
+      for (const int64_t f : automaton.final_states()) {
+        if (f == state) best = std::min(best, cost);
+      }
+      return;
+    }
+    const LinearExpressionProto& expr = automaton.exprs(k);
+    const int64_t value =
+        expr.coeffs(0) * solution[expr.vars(0)] + expr.offset();
+    for (int t = 0; t < automaton.transition_tail_size(); ++t) {
+      if (automaton.transition_tail(t) != state) continue;
+      dfs(k + 1, automaton.transition_head(t),
+          cost + (automaton.transition_label(t) != value));
+    }
+  };
+  dfs(0, automaton.starting_state(), 0);
+  return best;
+}
+
+TEST(ConstraintViolationTest, RandomAutomatonViolationsAndDeltas) {
+  absl::BitGen rng;
+  for (int trial = 0; trial < 200; ++trial) {
+    const int num_vars = absl::Uniform(rng, 2, 4);
+    const CpModelProto model = RandomAutomatonModelForLs(rng, num_vars);
+    const ConstraintProto& ct = model.constraints(0);
+    for (const int64_t budget : {int64_t{0}, int64_t{1000}}) {
+      int64_t remaining_budget = budget;
+      CompiledAutomatonConstraint compiled(
+          ct,
+          std::make_shared<AutomatonLsGraph>(
+              CompileAutomaton(model, ct.automaton())),
+          &remaining_budget);
+      std::vector<int64_t> solution(num_vars + 1);
+      for (int i = 0; i <= num_vars; ++i) {
+        solution[i] = absl::Uniform(rng, 0, i == num_vars ? 2 : 3);
+      }
+      compiled.InitializeViolation(solution);
+      ASSERT_EQ(compiled.violation(),
+                BruteForceAutomatonViolation(ct, solution))
+          << model.DebugString();
+      for (int move = 0; move < 20; ++move) {
+        const int var = absl::Uniform(rng, 0, num_vars + 1);
+        const int64_t old_value = solution[var];
+        // Like the local search, only perform actual changes.
+        const int num_values = var == num_vars ? 2 : 3;
+        solution[var] =
+            (old_value + absl::Uniform(rng, 1, num_values)) % num_values;
+        const int64_t expected = BruteForceAutomatonViolation(ct, solution);
+        ASSERT_EQ(compiled.violation() +
+                      compiled.ViolationDelta(var, old_value, solution),
+                  expected)
+            << model.DebugString();
+        // Sometimes revert the move instead of performing it.
+        if (absl::Bernoulli(rng, 0.3)) {
+          solution[var] = old_value;
+          continue;
+        }
+        compiled.PerformMove(var, old_value, solution);
+        ASSERT_EQ(compiled.violation(), expected);
+      }
+    }
   }
 }
 

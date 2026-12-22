@@ -130,108 +130,100 @@ INSTANTIATE_TEST_SUITE_P(
         RecordReaderInvalidPayloadTestParams{
             .name = "bad_magic",
             .use_compression = false,
-            .update_data =
-                [](std::string& contents) {
-                  CHECK_GE(contents.size(), sizeof(int));  // kMagicNumber
-                  static_assert(sizeof(int) >= 4);
-                  // Replace the magic number by the first 4 bytes
-                  // of a PNG file
-                  // (https://en.wikipedia.org/wiki/PNG).
-                  contents[0] = '\x89';
-                  contents[1] = 'P';
-                  contents[2] = 'N';
-                  contents[3] = 'G';
-                },
+            .update_data = [](std::string& contents) {
+              CHECK_GE(contents.size(), sizeof(int));  // kMagicNumber
+              static_assert(sizeof(int) >= 4);
+              // Replace the magic number by the first 4 bytes
+              // of a PNG file
+              // (https://en.wikipedia.org/wiki/PNG).
+              contents[0] = '\x89';
+              contents[1] = 'P';
+              contents[2] = 'N';
+              contents[3] = 'G';
+            },
         },
         RecordReaderInvalidPayloadTestParams{
             .name = "usize_max_with_compression",
             .use_compression = true,
-            .update_data =
-                [](std::string& contents) {
-                  CHECK_GE(contents.size(),
-                           sizeof(int) +               // kMagicNumber
-                               2 * sizeof(uint64_t));  // usize + csize
-                  // Change usize to 0xFF...
-                  for (size_t i = sizeof(int);
-                       i < sizeof(int) + sizeof(uint64_t); ++i) {
-                    contents[i] = '\xff';
-                  }
-                },
+            .update_data = [](std::string& contents) {
+              CHECK_GE(contents.size(),
+                       sizeof(int) +               // kMagicNumber
+                           2 * sizeof(uint64_t));  // usize + csize
+              // Change usize to 0xFF...
+              for (size_t i = sizeof(int); i < sizeof(int) + sizeof(uint64_t);
+                   ++i) {
+                contents[i] = '\xff';
+              }
+            },
         },
         RecordReaderInvalidPayloadTestParams{
             .name = "usize_max_without_compression",
             .use_compression = false,
-            .update_data =
-                [](std::string& contents) {
-                  CHECK_GE(contents.size(),
-                           sizeof(int) +               // kMagicNumber
-                               2 * sizeof(uint64_t));  // usize + csize
-                  // Change usize to 0xFF...
-                  for (size_t i = sizeof(int);
-                       i < sizeof(int) + sizeof(uint64_t); ++i) {
-                    contents[i] = '\xff';
-                  }
-                },
+            .update_data = [](std::string& contents) {
+              CHECK_GE(contents.size(),
+                       sizeof(int) +               // kMagicNumber
+                           2 * sizeof(uint64_t));  // usize + csize
+              // Change usize to 0xFF...
+              for (size_t i = sizeof(int); i < sizeof(int) + sizeof(uint64_t);
+                   ++i) {
+                contents[i] = '\xff';
+              }
+            },
         },
         RecordReaderInvalidPayloadTestParams{
             .name = "csize_max",
             .use_compression = true,
-            .update_data =
-                [](std::string& contents) {
-                  CHECK_GE(contents.size(),
-                           sizeof(int) +               // kMagicNumber
-                               2 * sizeof(uint64_t));  // usize + csize
-                  // Change csize to 0xFF...
-                  for (size_t i = sizeof(int) + sizeof(uint64_t);
-                       i < sizeof(int) + 2 * sizeof(uint64_t); ++i) {
-                    contents[i] = '\xff';
-                  }
-                },
+            .update_data = [](std::string& contents) {
+              CHECK_GE(contents.size(),
+                       sizeof(int) +               // kMagicNumber
+                           2 * sizeof(uint64_t));  // usize + csize
+              // Change csize to 0xFF...
+              for (size_t i = sizeof(int) + sizeof(uint64_t);
+                   i < sizeof(int) + 2 * sizeof(uint64_t); ++i) {
+                contents[i] = '\xff';
+              }
+            },
         },
         RecordReaderInvalidPayloadTestParams{
             .name = "usize_too_small_with_compression",
             .expected_dfatal_regex = "Uncompress error occurred!",
             .use_compression = true,
-            .update_data =
-                [](std::string& contents) {
-                  CHECK_GE(contents.size(),
-                           sizeof(int) +               // kMagicNumber
-                               2 * sizeof(uint64_t));  // usize + csize
-                  // SomeMessage{x=1} serializes to 2 bytes; set usize to 1 so
-                  // zlib uncompress() fails with Z_BUF_ERROR.
-                  const uint64_t new_usize = 1;
-                  std::memcpy(&contents[sizeof(int)], &new_usize,
-                              sizeof(new_usize));
-                },
+            .update_data = [](std::string& contents) {
+              CHECK_GE(contents.size(),
+                       sizeof(int) +               // kMagicNumber
+                           2 * sizeof(uint64_t));  // usize + csize
+              // SomeMessage{x=1} serializes to 2 bytes; set usize to 1 so
+              // zlib uncompress() fails with Z_BUF_ERROR.
+              const uint64_t new_usize = 1;
+              std::memcpy(&contents[sizeof(int)], &new_usize,
+                          sizeof(new_usize));
+            },
         },
         RecordReaderInvalidPayloadTestParams{
             .name = "usize_too_large_with_compression",
             .expected_dfatal_regex = "Uncompress size mismatch",
             .use_compression = true,
-            .update_data =
-                [](std::string& contents) {
-                  CHECK_GE(contents.size(),
-                           sizeof(int) +               // kMagicNumber
-                               2 * sizeof(uint64_t));  // usize + csize
-                  // Set usize larger than the actual decompressed payload.
-                  const uint64_t new_usize = 100;
-                  std::memcpy(&contents[sizeof(int)], &new_usize,
-                              sizeof(new_usize));
-                },
+            .update_data = [](std::string& contents) {
+              CHECK_GE(contents.size(),
+                       sizeof(int) +               // kMagicNumber
+                           2 * sizeof(uint64_t));  // usize + csize
+              // Set usize larger than the actual decompressed payload.
+              const uint64_t new_usize = 100;
+              std::memcpy(&contents[sizeof(int)], &new_usize,
+                          sizeof(new_usize));
+            },
         },
         RecordReaderInvalidPayloadTestParams{
             .name = "corrupted_compressed_payload",
             .expected_dfatal_regex = "Uncompress error occurred!",
             .use_compression = true,
-            .update_data =
-                [](std::string& contents) {
-                  constexpr size_t kHeaderSize =
-                      sizeof(int) + 2 * sizeof(uint64_t);
-                  CHECK_GT(contents.size(), kHeaderSize);
-                  for (size_t i = kHeaderSize; i < contents.size(); ++i) {
-                    contents[i] = '\xff';
-                  }
-                },
+            .update_data = [](std::string& contents) {
+              constexpr size_t kHeaderSize = sizeof(int) + 2 * sizeof(uint64_t);
+              CHECK_GT(contents.size(), kHeaderSize);
+              for (size_t i = kHeaderSize; i < contents.size(); ++i) {
+                contents[i] = '\xff';
+              }
+            },
         }),
     [](const testing::TestParamInfo<RecordReaderInvalidPayloadTest::ParamType>&
            info) { return info.param.name; });

@@ -54,7 +54,6 @@ struct JobshopModelOptions {
   bool use_optional_variables = false;
   bool use_interval_makespan = false;
   bool use_variable_duration_to_encode_transition = false;
-  bool use_cumulative_relaxation = true;
   int64_t horizon = -1;  // If -1, compute the horizon from the problem.
 };
 JobshopModelMapping CreateJobshopModel(

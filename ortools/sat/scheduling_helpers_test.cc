@@ -309,6 +309,74 @@ TEST(SchedulingConstraintHelperTest,
   }
 }
 
+TEST(SchedulingConstraintHelperTest, TaskOrderPushIsNoOp) {
+  // 1. Both optional and unassigned -> no-op.
+  // 2. One present, one unassigned, order neither implied nor conflicting ->
+  //    no-op.
+  // 3. One present, one unassigned, order conflicting -> NOT no-op.
+  // 4. Both present -> NOT no-op.
+  // 5. One absent -> no-op.
+  {
+    Model model;
+    auto* repo = model.GetOrCreate<IntervalsRepository>();
+    const Literal p0(model.Add(NewBooleanVariable()), true);
+    const Literal p1(model.Add(NewBooleanVariable()), true);
+    const IntegerVariable s0 = model.Add(NewIntegerVariable(0, 10));
+    const IntegerVariable s1 = model.Add(NewIntegerVariable(0, 10));
+    const IntervalVariable i0 = repo->CreateInterval(
+        AffineExpression(s0), AffineExpression(s0, 1, 3), AffineExpression(3),
+        p0.Index(), /*add_linear_relation=*/false);
+    const IntervalVariable i1 = repo->CreateInterval(
+        AffineExpression(s1), AffineExpression(s1, 1, 3), AffineExpression(3),
+        p1.Index(), /*add_linear_relation=*/false);
+    SchedulingConstraintHelper* helper =
+        repo->GetOrCreateHelper(/*enforcement_literals=*/{}, {i0, i1});
+
+    ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+    EXPECT_TRUE(helper->TaskOrderPushIsNoOp(0, 1));
+
+    // Fix p0 = true, p1 still unassigned, s0/s1 overlap-neutral -> no-op.
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    ASSERT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(p0));
+    ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+    EXPECT_TRUE(helper->TaskOrderPushIsNoOp(0, 1));
+
+    // Fix p1 = true -> both present -> NOT no-op.
+    ASSERT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(p1));
+    ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+    EXPECT_FALSE(helper->TaskOrderPushIsNoOp(0, 1));
+  }
+  {
+    // One present, one unassigned, order conflicting (end_min(0) >
+    // start_max(1))
+    // -> NOT no-op, and PushTaskOrderWhenPresent pushes absence of task 1.
+    Model model;
+    auto* repo = model.GetOrCreate<IntervalsRepository>();
+    const Literal p0(model.Add(NewBooleanVariable()), true);
+    const Literal p1(model.Add(NewBooleanVariable()), true);
+    const IntegerVariable s0 = model.Add(NewIntegerVariable(5, 10));
+    const IntegerVariable s1 = model.Add(NewIntegerVariable(0, 4));
+    const IntervalVariable i0 = repo->CreateInterval(
+        AffineExpression(s0), AffineExpression(s0, 1, 3), AffineExpression(3),
+        p0.Index(), /*add_linear_relation=*/false);
+    const IntervalVariable i1 = repo->CreateInterval(
+        AffineExpression(s1), AffineExpression(s1, 1, 3), AffineExpression(3),
+        p1.Index(), /*add_linear_relation=*/false);
+    SchedulingConstraintHelper* helper =
+        repo->GetOrCreateHelper(/*enforcement_literals=*/{}, {i0, i1});
+
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    ASSERT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(p0));
+    ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+    EXPECT_FALSE(helper->TaskOrderPushIsNoOp(0, 1));
+    helper->ResetReason();
+    helper->AddPresenceReason(0);
+    EXPECT_TRUE(helper->PushTaskOrderWhenPresent(0, 1));
+    EXPECT_TRUE(helper->IsAbsent(1));
+    EXPECT_TRUE(helper->TaskOrderPushIsNoOp(0, 1));
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

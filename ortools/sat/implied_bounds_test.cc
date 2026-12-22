@@ -21,16 +21,23 @@
 #include "ortools/base/gmock.h"
 #include "ortools/base/strong_vector.h"
 #include "ortools/sat/cp_model.pb.h"
+#include "ortools/sat/cp_model_checker.h"
 #include "ortools/sat/cp_model_loader.h"
 #include "ortools/sat/cp_model_mapping.h"
 #include "ortools/sat/cp_model_solver_helpers.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
+#include "ortools/sat/intervals.h"
 #include "ortools/sat/linear_constraint.h"
 #include "ortools/sat/model.h"
+#include "ortools/sat/presolve/cp_model_presolve.h"
+#include "ortools/sat/presolve/presolve_context.h"
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
+#include "ortools/sat/scheduling_helpers.h"
+#include "ortools/sat/synchronization.h"
+#include "ortools/util/sorted_interval_list.h"
 #include "ortools/util/strong_integers.h"
 
 namespace operations_research {
@@ -989,6 +996,227 @@ TEST(ProductDetectorTest, RLT) {
               UnorderedElementsAre(NegationOf(z)));
   EXPECT_THAT(detector->BoolRLTCandidates(NegationOf(z)),
               UnorderedElementsAre(y));
+}
+
+TEST(DetectLinearEncodingOfProductsTest,
+     ReconcileSize2WithManyModeImplications) {
+  // 4 modes {m0..m3}: durations {0, 4, 8, 12} (element-encoded),
+  // demands {3, 3, 5, 5} (size-2 affine demand = 3 + 2 * b_dem).
+  for (const bool use_amo_cliques : {false, true}) {
+    Model model;
+    const Literal m0(model.Add(NewBooleanVariable()), true);
+    const Literal m1(model.Add(NewBooleanVariable()), true);
+    const Literal m2(model.Add(NewBooleanVariable()), true);
+    const Literal m3(model.Add(NewBooleanVariable()), true);
+    const Literal b_dem(model.Add(NewBooleanVariable()), true);
+
+    EXPECT_TRUE(
+        model.GetOrCreate<SatSolver>()->AddProblemClause({m0, m1, m2, m3}));
+    auto* implications = model.GetOrCreate<BinaryImplicationGraph>();
+    EXPECT_TRUE(implications->AddAtMostOne({m0, m1, m2, m3}));
+    if (use_amo_cliques) {
+      EXPECT_TRUE(implications->AddAtMostOne({b_dem, m0, m1}));
+      EXPECT_TRUE(implications->AddAtMostOne({b_dem.Negated(), m2, m3}));
+    } else {
+      implications->AddImplication(m0, b_dem.Negated());
+      implications->AddImplication(m1, b_dem.Negated());
+      implications->AddImplication(m2, b_dem);
+      implications->AddImplication(m3, b_dem);
+    }
+
+    const IntegerVariable size = model.Add(NewIntegerVariable(0, 12));
+    const IntegerVariable b_var = model.Add(NewIntegerVariable(0, 1));
+    auto* integer_encoder = model.GetOrCreate<IntegerEncoder>();
+    integer_encoder->AssociateToIntegerEqualValue(b_dem, b_var,
+                                                  IntegerValue(1));
+    auto* element_encodings = model.GetOrCreate<ElementEncodings>();
+    element_encodings->Add(size,
+                           {{IntegerValue(0), m0},
+                            {IntegerValue(4), m1},
+                            {IntegerValue(8), m2},
+                            {IntegerValue(12), m3}},
+                           /*key=*/1);
+
+    model.Add(NewIntegerVariableFromLiteral(m0));
+    model.Add(NewIntegerVariableFromLiteral(m1));
+    model.Add(NewIntegerVariableFromLiteral(m2));
+    model.Add(NewIntegerVariableFromLiteral(m3));
+
+    const AffineExpression demand_expr(b_var, IntegerValue(2), IntegerValue(3));
+    auto* decomposer = model.GetOrCreate<ProductDecomposer>();
+    const std::vector<LiteralValueValue> decomp =
+        decomposer->TryToDecompose(size, demand_expr);
+    ASSERT_EQ(decomp.size(), 4);
+    EXPECT_THAT(decomp,
+                UnorderedElementsAre(
+                    LiteralValueValue{m0, IntegerValue(0), IntegerValue(3)},
+                    LiteralValueValue{m1, IntegerValue(4), IntegerValue(3)},
+                    LiteralValueValue{m2, IntegerValue(8), IntegerValue(5)},
+                    LiteralValueValue{m3, IntegerValue(12), IntegerValue(5)}));
+
+    // Symmetric order (size2 left, element right).
+    const std::vector<LiteralValueValue> rev_decomp =
+        decomposer->TryToDecompose(demand_expr, size);
+    EXPECT_THAT(rev_decomp,
+                UnorderedElementsAre(
+                    LiteralValueValue{m0, IntegerValue(3), IntegerValue(0)},
+                    LiteralValueValue{m1, IntegerValue(3), IntegerValue(4)},
+                    LiteralValueValue{m2, IntegerValue(5), IntegerValue(8)},
+                    LiteralValueValue{m3, IntegerValue(5), IntegerValue(12)}));
+
+    LinearConstraintBuilder builder(&model);
+    ASSERT_TRUE(decomposer->TryToLinearize(size, demand_expr, &builder));
+    const LinearExpression expr = builder.BuildExpression();
+    EXPECT_EQ(expr.offset, IntegerValue(0));
+    EXPECT_EQ(expr.vars.size(), 3);
+    EXPECT_THAT(expr.coeffs,
+                UnorderedElementsAre(IntegerValue(12), IntegerValue(40),
+                                     IntegerValue(60)));
+  }
+
+  // Negative control: if one mode (m3) does NOT imply either value of b_dem,
+  // reconciliation must return empty rather than guessing.
+  {
+    Model model;
+    const Literal m0(model.Add(NewBooleanVariable()), true);
+    const Literal m1(model.Add(NewBooleanVariable()), true);
+    const Literal m2(model.Add(NewBooleanVariable()), true);
+    const Literal m3(model.Add(NewBooleanVariable()), true);
+    const Literal b_dem(model.Add(NewBooleanVariable()), true);
+    EXPECT_TRUE(
+        model.GetOrCreate<SatSolver>()->AddProblemClause({m0, m1, m2, m3}));
+    auto* implications = model.GetOrCreate<BinaryImplicationGraph>();
+    EXPECT_TRUE(implications->AddAtMostOne({m0, m1, m2, m3}));
+    implications->AddImplication(m0, b_dem.Negated());
+    implications->AddImplication(m1, b_dem.Negated());
+    implications->AddImplication(m2, b_dem);
+    const IntegerVariable size = model.Add(NewIntegerVariable(2, 12));
+    const IntegerVariable b_var = model.Add(NewIntegerVariable(0, 1));
+    model.GetOrCreate<IntegerEncoder>()->AssociateToIntegerEqualValue(
+        b_dem, b_var, IntegerValue(1));
+    model.GetOrCreate<ElementEncodings>()->Add(size,
+                                               {{IntegerValue(2), m0},
+                                                {IntegerValue(4), m1},
+                                                {IntegerValue(8), m2},
+                                                {IntegerValue(12), m3}},
+                                               /*key=*/1);
+    const AffineExpression demand_expr(b_var, IntegerValue(2), IntegerValue(3));
+    EXPECT_TRUE(model.GetOrCreate<ProductDecomposer>()
+                    ->TryToDecompose(size, demand_expr)
+                    .empty());
+  }
+}
+
+TEST(DetectLinearEncodingOfProductsTest,
+     PresolvedMultiModeCumulativeDecomposesFewDistinctValues) {
+  // End-to-end: presolve a multi-mode task (4 modes with durations {0, 4, 8,
+  // 12} and only 2 distinct demands {3, 3, 5, 5}), load into Model, and check
+  // SchedulingDemandHelper recovers all 4 decomposed energy terms.
+  CpModelProto initial_model;
+  for (int i = 0; i < 4; ++i) {
+    FillDomainInProto(Domain(0, 1), initial_model.add_variables());  // m0..m3
+  }
+  const int start = 4;
+  const int dur = 5;
+  const int end = 6;
+  const int dem = 7;
+  FillDomainInProto(Domain(0, 20), initial_model.add_variables());
+  FillDomainInProto(Domain::FromValues({0, 4, 8, 12}),
+                    initial_model.add_variables());
+  FillDomainInProto(Domain(0, 32), initial_model.add_variables());
+  FillDomainInProto(Domain::FromValues({3, 5}), initial_model.add_variables());
+
+  ConstraintProto* exo = initial_model.add_constraints();
+  for (int i = 0; i < 4; ++i) exo->mutable_exactly_one()->add_literals(i);
+
+  const int durs[4] = {0, 4, 8, 12};
+  const int dems[4] = {3, 3, 5, 5};
+  for (int i = 0; i < 4; ++i) {
+    ConstraintProto* c_dur = initial_model.add_constraints();
+    c_dur->add_enforcement_literal(i);
+    c_dur->mutable_linear()->add_vars(dur);
+    c_dur->mutable_linear()->add_coeffs(1);
+    c_dur->mutable_linear()->add_domain(durs[i]);
+    c_dur->mutable_linear()->add_domain(durs[i]);
+
+    ConstraintProto* c_dem = initial_model.add_constraints();
+    c_dem->add_enforcement_literal(i);
+    c_dem->mutable_linear()->add_vars(dem);
+    c_dem->mutable_linear()->add_coeffs(1);
+    c_dem->mutable_linear()->add_domain(dems[i]);
+    c_dem->mutable_linear()->add_domain(dems[i]);
+  }
+  // Interval constraint (idx = 9) and cumulative (idx = 10).
+  const int itv_idx = initial_model.constraints_size();
+  ConstraintProto* itv = initial_model.add_constraints();
+  itv->mutable_interval()->mutable_start()->add_vars(start);
+  itv->mutable_interval()->mutable_start()->add_coeffs(1);
+  itv->mutable_interval()->mutable_size()->add_vars(dur);
+  itv->mutable_interval()->mutable_size()->add_coeffs(1);
+  itv->mutable_interval()->mutable_end()->add_vars(end);
+  itv->mutable_interval()->mutable_end()->add_coeffs(1);
+
+  // Need a second interval before adding cumulative so vector growth doesn't
+  // invalidate pointers.
+  const int itv2_idx = initial_model.constraints_size();
+  ConstraintProto* itv2 = initial_model.add_constraints();
+  itv2->mutable_interval()->mutable_start()->set_offset(0);
+  itv2->mutable_interval()->mutable_size()->set_offset(10);
+  itv2->mutable_interval()->mutable_end()->set_offset(10);
+
+  ConstraintProto* cum = initial_model.add_constraints();
+  cum->mutable_cumulative()->mutable_capacity()->set_offset(5);
+  cum->mutable_cumulative()->add_intervals(itv_idx);
+  cum->mutable_cumulative()->add_demands()->add_vars(dem);
+  cum->mutable_cumulative()->mutable_demands(0)->add_coeffs(1);
+  cum->mutable_cumulative()->add_intervals(itv2_idx);
+  cum->mutable_cumulative()->add_demands()->set_offset(1);
+  ASSERT_EQ(ValidateCpModel(initial_model), "");
+
+  Model presolve_model;
+  CpModelProto working_model = initial_model;
+  CpModelProto mapping_model;
+  std::vector<int> postsolve_mapping;
+  PresolveContext context(&presolve_model, &working_model, &mapping_model);
+  PresolveCpModel(&context, &postsolve_mapping);
+
+  Model load_model;
+  load_model.GetOrCreate<SatParameters>()->set_linearization_level(2);
+  LoadCpModel(working_model, &load_model);
+  auto* repo = load_model.GetOrCreate<IntervalsRepository>();
+  repo->InitAllDecomposedEnergies();
+
+  int cum_interval_idx = -1;
+  std::vector<AffineExpression> cum_demands;
+  std::vector<IntervalVariable> cum_intervals;
+  auto* mapping = load_model.GetOrCreate<CpModelMapping>();
+  for (int c = 0; c < working_model.constraints_size(); ++c) {
+    const ConstraintProto& ct = working_model.constraints(c);
+    if (ct.constraint_case() != ConstraintProto::kCumulative) continue;
+    for (int i = 0; i < ct.cumulative().intervals_size(); ++i) {
+      const int itv_c = ct.cumulative().intervals(i);
+      const IntervalVariable iv = mapping->Interval(itv_c);
+      cum_intervals.push_back(iv);
+      cum_demands.push_back(mapping->Affine(ct.cumulative().demands(i)));
+      if (!working_model.constraints(itv_c).interval().size().vars().empty()) {
+        cum_interval_idx = i;
+      }
+    }
+  }
+  ASSERT_GE(cum_interval_idx, 0);
+  auto* helper =
+      repo->GetOrCreateHelper(/*enforcement_literals=*/{}, cum_intervals);
+  SchedulingDemandHelper* demands_helper =
+      repo->GetOrCreateDemandHelper(helper, cum_demands);
+  const std::vector<LiteralValueValue>& energy =
+      demands_helper->DecomposedEnergies()[cum_interval_idx];
+  ASSERT_EQ(energy.size(), 4);
+  std::vector<std::pair<int64_t, int64_t>> pairs;
+  for (const LiteralValueValue& term : energy) {
+    pairs.push_back({term.left_value.value(), term.right_value.value()});
+  }
+  EXPECT_THAT(pairs, UnorderedElementsAre(Pair(0, 3), Pair(4, 3), Pair(8, 5),
+                                          Pair(12, 5)));
 }
 
 }  // namespace

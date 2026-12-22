@@ -348,10 +348,10 @@ INSTANTIATE_TEST_SUITE_P(
         ProdBoundsIntIntTestCase{
             .a = (int64_t{1} << 50) + 1,
             .b = (int64_t{1} << 50) + 1,
-            .expected_bounds = {std::ldexp(1.0, 100) + std::ldexp(1.0, 51),
-                                std::nextafter(std::ldexp(1.0, 100) +
-                                                   std::ldexp(1.0, 51),
-                                               kInf)}},
+            .expected_bounds = {
+                std::ldexp(1.0, 100) + std::ldexp(1.0, 51),
+                std::nextafter(std::ldexp(1.0, 100) + std::ldexp(1.0, 51),
+                               kInf)}},
         ProdBoundsIntIntTestCase{
             .a = std::numeric_limits<int64_t>::max(),
             .b = 1,
@@ -419,9 +419,9 @@ INSTANTIATE_TEST_SUITE_P(
         ProdBoundsIntDoubleTestCase{
             .a = 3,
             .b = std::nextafter(1.0, 2.0),
-            .expected_bounds = {std::nextafter(3.0, 4.0),
-                                std::nextafter(std::nextafter(3.0, 4.0),
-                                               kInf)}},
+            .expected_bounds = {
+                std::nextafter(3.0, 4.0),
+                std::nextafter(std::nextafter(3.0, 4.0), kInf)}},
         ProdBoundsIntDoubleTestCase{
             .a = (int64_t{1} << 50) + 1,
             .b = 1.5,
@@ -482,21 +482,21 @@ INSTANTIATE_TEST_SUITE_P(
         ProdBoundsDoubleDoubleTestCase{
             .a = 1.0 + std::ldexp(1.0, -25),
             .b = 1.0 + std::ldexp(1.0, -25),
-            .expected_bounds =
-                {1.0 + std::ldexp(1.0, -24) + std::ldexp(1.0, -50),
-                 1.0 + std::ldexp(1.0, -24) + std::ldexp(1.0, -50)}},
+            .expected_bounds = {
+                1.0 + std::ldexp(1.0, -24) + std::ldexp(1.0, -50),
+                1.0 + std::ldexp(1.0, -24) + std::ldexp(1.0, -50)}},
         ProdBoundsDoubleDoubleTestCase{
             .a = 1.0 + std::ldexp(1.0, -30),
             .b = 1.0 + std::ldexp(1.0, -30),
-            .expected_bounds = {1.0 + std::ldexp(1.0, -29),
-                                std::nextafter(1.0 + std::ldexp(1.0, -29),
-                                               kInf)}},
+            .expected_bounds = {
+                1.0 + std::ldexp(1.0, -29),
+                std::nextafter(1.0 + std::ldexp(1.0, -29), kInf)}},
         ProdBoundsDoubleDoubleTestCase{
             .a = std::nextafter(1.0, 2.0),
             .b = std::nextafter(1.0, 2.0),
-            .expected_bounds = {1.0 + std::ldexp(1.0, -51),
-                                std::nextafter(1.0 + std::ldexp(1.0, -51),
-                                               kInf)}},
+            .expected_bounds = {
+                1.0 + std::ldexp(1.0, -51),
+                std::nextafter(1.0 + std::ldexp(1.0, -51), kInf)}},
         ProdBoundsDoubleDoubleTestCase{
             .a = std::nextafter(1.0, 2.0),
             .b = std::nextafter(1.0, 0.0),
@@ -508,11 +508,10 @@ INSTANTIATE_TEST_SUITE_P(
         ProdBoundsDoubleDoubleTestCase{
             .a = std::numeric_limits<double>::max(),
             .b = 2,
-            .expected_bounds =
-                {
-                    std::numeric_limits<double>::max(),
-                    std::numeric_limits<double>::infinity(),
-                }},
+            .expected_bounds = {
+                std::numeric_limits<double>::max(),
+                std::numeric_limits<double>::infinity(),
+            }},
         ProdBoundsDoubleDoubleTestCase{.a = 0.232366,
                                        .b = 4.94066e-324,
                                        .expected_bounds = {
@@ -1315,9 +1314,9 @@ INSTANTIATE_TEST_SUITE_P(
         SumBoundsIntDoubleTestCase{
             .a = -1,
             .b = std::numeric_limits<double>::max(),
-            .expected_bounds = {std::nextafter(
-                                    std::numeric_limits<double>::max(), 0.0),
-                                std::numeric_limits<double>::max()}},
+            .expected_bounds = {
+                std::nextafter(std::numeric_limits<double>::max(), 0.0),
+                std::numeric_limits<double>::max()}},
         SumBoundsIntDoubleTestCase{
             .a = -1,
             .b = -std::numeric_limits<double>::max(),
@@ -1369,9 +1368,9 @@ INSTANTIATE_TEST_SUITE_P(
         SumBoundsDoubleDoubleTestCase{
             .a = std::numeric_limits<double>::denorm_min(),
             .b = std::numeric_limits<double>::denorm_min(),
-            .expected_bounds = {2.0 * std::numeric_limits<double>::denorm_min(),
-                                2.0 *
-                                    std::numeric_limits<double>::denorm_min()}},
+            .expected_bounds = {
+                2.0 * std::numeric_limits<double>::denorm_min(),
+                2.0 * std::numeric_limits<double>::denorm_min()}},
         SumBoundsDoubleDoubleTestCase{
             .a = std::numeric_limits<double>::denorm_min(),
             .b = -std::numeric_limits<double>::denorm_min(),
@@ -1445,15 +1444,15 @@ INSTANTIATE_TEST_SUITE_P(
         SumBoundsDoubleDoubleTestCase{
             .a = std::numeric_limits<double>::max(),
             .b = -std::numeric_limits<double>::denorm_min(),
-            .expected_bounds = {std::nextafter(
-                                    std::numeric_limits<double>::max(), 0.0),
-                                std::numeric_limits<double>::max()}},
+            .expected_bounds = {
+                std::nextafter(std::numeric_limits<double>::max(), 0.0),
+                std::numeric_limits<double>::max()}},
         SumBoundsDoubleDoubleTestCase{
             .a = std::numeric_limits<double>::max(),
             .b = -std::ldexp(1.0, 971),
-            .expected_bounds =
-                {std::nextafter(std::numeric_limits<double>::max(), 0.0),
-                 std::nextafter(std::numeric_limits<double>::max(), 0.0)}},
+            .expected_bounds = {
+                std::nextafter(std::numeric_limits<double>::max(), 0.0),
+                std::nextafter(std::numeric_limits<double>::max(), 0.0)}},
         SumBoundsDoubleDoubleTestCase{
             .a = -std::numeric_limits<double>::max(),
             .b = -std::numeric_limits<double>::denorm_min(),

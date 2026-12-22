@@ -45,6 +45,7 @@
 #include "ortools/base/version.h"  // IWYU pragma: keep
 #include "ortools/graph/connected_components.h"
 #include "ortools/port/proto_utils.h"
+#include "ortools/sat/automaton.h"
 #include "ortools/sat/clause.h"
 #include "ortools/sat/continuous_prober.h"
 #include "ortools/sat/cp_model.pb.h"
@@ -58,6 +59,7 @@
 #include "ortools/sat/feasibility_pump.h"
 #include "ortools/sat/gate_congruence_closure.h"
 #include "ortools/sat/implied_bounds.h"
+#include "ortools/sat/inferred_constraints.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/integer_expr.h"
@@ -1275,7 +1277,7 @@ void LoadBaseModel(const CpModelProto& model_proto, Model* model) {
       continue;
     }
 
-    if (!LoadConstraint(ct, model)) {
+    if (!LoadConstraint(model_proto, ct, model)) {
       unsupported_types.insert(ct.constraint_case());
       continue;
     }
@@ -1413,6 +1415,11 @@ void LoadCpModel(const CpModelProto& model_proto, Model* model) {
     model->GetOrCreate<GreaterThanAtLeastOneOfDetector>()
         ->AddGreaterThanAtLeastOneOfConstraints(model);
     if (!sat_solver->FinishPropagation()) return unsat();
+  }
+
+  LoadInferredConstraintsForWorker(model_proto, model);
+  if (sat_solver->ModelIsUnsat() || !sat_solver->FinishPropagation()) {
+    return unsat();
   }
 
   // When linearization_level == 0 and no element encoding candidates exist,
@@ -1776,17 +1783,49 @@ void SolveLoadedCpModel(const CpModelProto& model_proto, Model* model) {
   SatSolver::Status status;
 
   if (parameters.use_probing_search()) {
-    ContinuousProber prober(model_proto, model);
+    // Persist the prober on Model so interleaved chunks resume from their saved
+    // variable/shaving cursors instead of restarting from index 0.
+    ContinuousProber* prober = model->Mutable<ContinuousProber>();
+    if (prober == nullptr) {
+      prober = new ContinuousProber(model_proto, model);
+      model->Register(prober);
+      model->TakeOwnership(prober);
+    }
     while (true) {
-      status = prober.Probe();
+      status = prober->Probe();
       if (status == SatSolver::INFEASIBLE) {
         shared_response_manager->NotifyThatImprovingProblemIsInfeasible(
             model->Name());
         break;
       }
-      if (status == SatSolver::FEASIBLE) {
-        solution_observer();
-      } else {
+      if (status != SatSolver::FEASIBLE) break;
+
+      const IntegerValue objective =
+          model_proto.has_objective()
+              ? model->GetOrCreate<IntegerTrail>()->LowerBound(
+                    model->GetOrCreate<ObjectiveDefinition>()->objective_var)
+              : kMaxIntegerValue;
+      solution_observer();
+      if (parameters.stop_after_first_solution()) break;
+      if (!model_proto.has_objective()) {
+        if (!parameters.enumerate_all_solutions()) break;
+        model->Add(ExcludeCurrentSolutionAndBacktrack());
+        continue;
+      }
+      // In multi-worker interleave_search mode, SharedResponseManager defers
+      // updating its synchronized objective upper bound until Synchronize().
+      // Tighten objective_var locally so the next Probe() call does not repeat
+      // the same shaving subproblem on the same variable.
+      auto* sat_solver = model->GetOrCreate<SatSolver>();
+      auto* integer_trail = model->GetOrCreate<IntegerTrail>();
+      const IntegerVariable objective_var =
+          model->GetOrCreate<ObjectiveDefinition>()->objective_var;
+      if (!sat_solver->ResetToLevelZero() ||
+          !integer_trail->Enqueue(
+              IntegerLiteral::LowerOrEqual(objective_var, objective - 1), {},
+              {})) {
+        shared_response_manager->NotifyThatImprovingProblemIsInfeasible(
+            model->Name());
         break;
       }
     }
@@ -2319,6 +2358,15 @@ SharedClasses::SharedClasses(const CpModelProto* proto, Model* global_model)
     scheduling_relaxation = nullptr;
   }
 
+  if (!time_limit->LimitReached() && !params.check_lrat_proof() &&
+      !params.output_lrat_proof()) {
+    InferredConstraints detected = DetectInferredConstraints(*proto);
+    if (!detected.empty()) {
+      inferred_constraints =
+          std::make_unique<InferredConstraints>(std::move(detected));
+    }
+  }
+
   if (params.share_level_zero_bounds()) {
     bounds = std::make_unique<SharedBoundsManager>(*proto);
     bounds->set_dump_prefix(absl::GetFlag(FLAGS_cp_model_dump_prefix));
@@ -2351,9 +2399,12 @@ SharedClasses::SharedClasses(const CpModelProto* proto, Model* global_model)
     root_lp_basis = std::make_unique<SharedRootLpBasis>();
   }
 
-  // Set up synchronization mode in parallel.
-  const bool always_synchronize =
-      !params.interleave_search() || params.num_workers() <= 1;
+  // Set up synchronization mode in parallel. When threads are not supported,
+  // SolvePresolvedModel() runs a single FullProblemSolver without a
+  // SynchronizationPoint, so shared repositories must synchronize eagerly.
+  const bool always_synchronize = !kTargetOsSupportsThreads ||
+                                  !params.interleave_search() ||
+                                  params.num_workers() <= 1;
   response->SetSynchronizationMode(always_synchronize);
   ls_hints->SetSynchronizationMode(always_synchronize);
   near_feasible->SetSynchronizationMode(always_synchronize);
@@ -2363,6 +2414,7 @@ SharedClasses::SharedClasses(const CpModelProto* proto, Model* global_model)
   if (params.share_binary_clauses() && params.num_workers() > 1) {
     clauses = std::make_unique<SharedClausesManager>(always_synchronize);
   }
+  automaton_cache = global_model->GetOrCreate<SharedAutomatonCache>();
 }
 
 void SharedClasses::InitSharedTreeManager(Model* model) {
@@ -2397,11 +2449,17 @@ void SharedClasses::RegisterSharedClassesInLocalModel(Model* local_model) {
   if (clauses != nullptr) {
     local_model->Register<SharedClausesManager>(clauses.get());
   }
+  if (automaton_cache != nullptr) {
+    local_model->Register<SharedAutomatonCache>(automaton_cache);
+  }
   if (linear2_bounds != nullptr) {
     local_model->Register<SharedLinear2Bounds>(linear2_bounds.get());
   }
   if (root_lp_basis != nullptr) {
     local_model->Register<SharedRootLpBasis>(root_lp_basis.get());
+  }
+  if (inferred_constraints != nullptr) {
+    local_model->Register<InferredConstraints>(inferred_constraints.get());
   }
 }
 

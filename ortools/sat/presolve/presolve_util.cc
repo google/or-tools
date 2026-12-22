@@ -794,6 +794,125 @@ bool FindSingleLinearDifference(const LinearConstraintProto& lin1,
   return *coeff1 != 0 && *coeff2 != 0;
 }
 
+namespace {
+
+// Given candidate shifts `cand_s`, computes maximal sizes
+// `d[i] = min_{j != i} (o(i, j) + cand_s[j] - cand_s[i])` and returns true
+// iff all `d[i]` are in `[1, max_safe]` and achieve the exact clique tightness
+// equality `(n - 1) * sum_i d[i] == sum_s`, where
+// `sum_s = sum_{i < j} (o(i, j) + o(j, i))`.
+bool ComputeExactSizesForShifts(int n, absl::Span<const int64_t> offset_matrix,
+                                absl::Span<const int64_t> cand_s,
+                                int64_t max_safe, int64_t sum_s,
+                                std::vector<int64_t>* sizes) {
+  std::vector<int64_t> cand_d(n, kint64max);
+  int64_t sum_d = 0;
+  for (int i = 0; i < n; ++i) {
+    int64_t d_i = kint64max;
+    for (int j = 0; j < n; ++j) {
+      if (i == j) continue;
+      d_i = std::min(
+          d_i, CapAdd(offset_matrix[i * n + j], CapSub(cand_s[j], cand_s[i])));
+    }
+    if (d_i < 1 || d_i > max_safe) return false;
+    cand_d[i] = d_i;
+    sum_d = CapAdd(sum_d, d_i);
+    if (sum_d == kint64max) return false;
+  }
+  if (CapProd(n - 1, sum_d) != sum_s) return false;
+  *sizes = std::move(cand_d);
+  return true;
+}
+
+// Anchors at index 0 to solve for exact shifted solutions where
+// `o(i, j) = d[i] + s[i] - s[j]` for all `i != j`:
+// (1) Let `a0[j] = o(0, j)` and `s0[j] = o(0, j) + o(j, 0) = d[0] + d[j]`.
+// (2) Setting `c = d[0]` and temporarily fixing `s[0] = 0` yields
+//     `s[j] = c - a0[j]`.
+// (3) For `i, j >= 1`, substituting into `o(i, j) = d[i] + s[i] - s[j]` gives
+//     `d[i] = o(i, j) + a0[i] - a0[j]` (minimum over `j >= 1, j != i`), and
+//     hence `c = s0[i] - d[i]` with `1 <= c <= min_i (s0[i] - 1)` since `d[i]
+//     >= 1`. For `n == 2`, `s0[1] = sum_s >= 2`, so `c = sum_s / 2 >= 1`
+//     splits `s0[1]` into valid positive `d[0], d[1]`.
+bool TryShiftedExactClique(int n, absl::Span<const int64_t> offset_matrix,
+                           int64_t max_safe, int64_t sum_s,
+                           std::vector<int64_t>* shifts,
+                           std::vector<int64_t>* sizes) {
+  std::vector<int64_t> a0(n, 0);
+  std::vector<int64_t> s0(n, 0);
+  for (int j = 1; j < n; ++j) {
+    a0[j] = offset_matrix[j];
+    s0[j] = CapAdd(offset_matrix[j], offset_matrix[j * n]);
+  }
+  int64_t c_max = kint64max;
+  int64_t c_upper = kint64max;
+  for (int i = 1; i < n; ++i) {
+    c_upper = std::min(c_upper, s0[i] - 1);
+    int64_t d_i = kint64max;
+    for (int j = 1; j < n; ++j) {
+      if (i == j) continue;
+      d_i =
+          std::min(d_i, CapAdd(offset_matrix[i * n + j], CapSub(a0[i], a0[j])));
+    }
+    if (d_i < 1) return false;
+    if (d_i < kint64max) {
+      c_max = std::min(c_max, CapSub(s0[i], d_i));
+    }
+  }
+  const int64_t c = (n == 2) ? (sum_s / 2) : std::min(c_max, c_upper);
+  if (c < 1 || c >= kint64max) return false;
+
+  std::vector<int64_t> cand_s(n, 0);
+  int64_t min_s = 0;
+  for (int i = 1; i < n; ++i) {
+    cand_s[i] = CapSub(c, a0[i]);
+    min_s = std::min(min_s, cand_s[i]);
+  }
+  if (min_s <= kint64min) return false;
+  for (int i = 0; i < n; ++i) {
+    cand_s[i] = CapSub(cand_s[i], min_s);
+    if (cand_s[i] > max_safe) return false;
+  }
+  if (!ComputeExactSizesForShifts(n, offset_matrix, cand_s, max_safe, sum_s,
+                                  sizes)) {
+    return false;
+  }
+  *shifts = std::move(cand_s);
+  return true;
+}
+
+// O(n^2) exact-clique fast-path when all off-diagonal `o(i, j)` are finite.
+// For any valid `(s, d)` with `d[i] <= o(i, j) + s[j] - s[i]`, summing over
+// all `i != j` gives `(n - 1) * sum_i d[i] <= sum_{i < j} (o(i, j) + o(j, i))`,
+// with equality iff every edge is tight (`o(i, j) = d[i] + s[i] - s[j]`).
+// Bypasses Bellman-Ford's 256-pass cap on large exact shifted cliques.
+bool TryFastExactCliqueShiftsAndSizes(int n,
+                                      absl::Span<const int64_t> offset_matrix,
+                                      int64_t max_safe,
+                                      std::vector<int64_t>* shifts,
+                                      std::vector<int64_t>* sizes) {
+  int64_t sum_s = 0;
+  for (int i = 0; i < n; ++i) {
+    for (int j = i + 1; j < n; ++j) {
+      const int64_t pair_sum =
+          CapAdd(offset_matrix[i * n + j], offset_matrix[j * n + i]);
+      if (pair_sum < 2) return false;
+      sum_s = CapAdd(sum_s, pair_sum);
+      if (sum_s == kint64max) return false;
+    }
+  }
+  std::vector<int64_t> zero_shifts(n, 0);
+  if (ComputeExactSizesForShifts(n, offset_matrix, zero_shifts, max_safe, sum_s,
+                                 sizes)) {
+    *shifts = std::move(zero_shifts);
+    return true;
+  }
+  return TryShiftedExactClique(n, offset_matrix, max_safe, sum_s, shifts,
+                               sizes);
+}
+
+}  // namespace
+
 bool ComputeCliqueShiftsAndSizes(int num_terms,
                                  absl::Span<const int64_t> offset_matrix,
                                  std::vector<int64_t>* shifts,
@@ -808,14 +927,22 @@ bool ComputeCliqueShiftsAndSizes(int num_terms,
   }
 
   constexpr int64_t kMaxSafe = kint64max / 4;
+  bool all_finite = true;
   for (int i = 0; i < n; ++i) {
     for (int j = 0; j < n; ++j) {
       if (i == j) continue;
       const int64_t o_ij = offset_matrix[i * n + j];
-      if (o_ij != kint64max && (o_ij < -kMaxSafe || o_ij > kMaxSafe)) {
+      if (o_ij == kint64max) {
+        all_finite = false;
+      } else if (o_ij < -kMaxSafe || o_ij > kMaxSafe) {
         return false;
       }
     }
+  }
+
+  if (all_finite && TryFastExactCliqueShiftsAndSizes(n, offset_matrix, kMaxSafe,
+                                                     shifts, sizes)) {
+    return true;
   }
 
   // Find shifts `s` satisfying `o(i, j) - s[i] + s[j] >= 1` (i.e. `sizes[i] >=

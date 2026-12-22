@@ -80,9 +80,11 @@ void PropagateEncodingFromEquivalenceRelations(const CpModelProto& model_proto,
 void AddFullEncodingFromSearchBranching(const CpModelProto& model_proto,
                                         Model* m);
 
-// Calls one of the functions below.
+// Calls one of the functions below. `ct` must be a constraint of `model_proto`
+// (or reference shared arrays of `model_proto`).
 // Returns false if we do not know how to load the given constraint.
-bool LoadConstraint(const ConstraintProto& ct, Model* m);
+bool LoadConstraint(const CpModelProto& model_proto, const ConstraintProto& ct,
+                    Model* m);
 
 void LoadBoolOrConstraint(const ConstraintProto& ct, Model* m);
 void LoadBoolAndConstraint(const ConstraintProto& ct, Model* m);

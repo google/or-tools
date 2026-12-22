@@ -691,6 +691,477 @@ TEST(TimeTablingPerTaskTest,
   EXPECT_EQ(integer_trail->UpperBound(d1_var), IntegerValue(2));
 }
 
+TEST(ReservoirTimeTablingTest, DownstreamPeakForcesOptionalAbsenceAndPresence) {
+  // Event 0: optional positive (+4) at time in [0, 2] (or fixed at t=1).
+  // Event 1: mandatory positive (+8) at fixed t=5.
+  // Event 2: optional negative (-3) at fixed t=4.
+  // Capacity = 10.
+  // At t=5: without event 2, height is 8 <= 10 (event 2 not yet forced).
+  // Wait: if event 1 has +12, then at t=5 without event 2 height is 12 > 10,
+  // so event 2 (fixed t=4 < 5, start == end!) MUST be present, bringing height
+  // at t=5 to 12 - 3 = 9. Then event 0 (+4, ub=2 <= 5) would raise t=5 to
+  // 9 + 4 = 13 > 10, so event 0 MUST be absent!
+  for (const bool fixed_pos_time : {false, true}) {
+    Model model;
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    const Literal true_lit = Literal(model.Add(NewBooleanVariable()), true);
+    EXPECT_TRUE(sat_solver->AddUnitClause(true_lit));
+    const Literal act_pos = Literal(model.Add(NewBooleanVariable()), true);
+    const Literal act_neg = Literal(model.Add(NewBooleanVariable()), true);
+
+    const AffineExpression t0 =
+        fixed_pos_time ? AffineExpression(IntegerValue(1))
+                       : AffineExpression(model.Add(NewIntegerVariable(0, 2)));
+    const std::vector<AffineExpression> times = {
+        t0, AffineExpression(IntegerValue(5)),
+        AffineExpression(IntegerValue(4))};
+    const std::vector<AffineExpression> deltas = {
+        AffineExpression(IntegerValue(4)), AffineExpression(IntegerValue(12)),
+        AffineExpression(IntegerValue(-3))};
+    const std::vector<Literal> presences = {act_pos, true_lit, act_neg};
+
+    model.TakeOwnership(new ReservoirTimeTabling(
+        /*enforcement_literals=*/{}, times, deltas, presences, IntegerValue(10),
+        &model));
+
+    EXPECT_TRUE(sat_solver->Propagate());
+    const VariablesAssignment& assignment =
+        model.GetOrCreate<Trail>()->Assignment();
+    EXPECT_TRUE(assignment.LiteralIsTrue(act_neg));
+    EXPECT_TRUE(assignment.LiteralIsFalse(act_pos));
+  }
+}
+
+TEST(ReservoirTimeTablingTest, PrunesVariableDemandUpperBoundAllSigns) {
+  // Capacity = 10.
+  // Event 0: mandatory, t=0, d0 in [0, 10] (min_d == 0).
+  // Event 1: mandatory, t in [0, 3], d1 in [2, 10] (min_d > 0).
+  // Event 2: mandatory, t in [0, 4], d2 in [-8, -1] (min_d < 0).
+  // Event 3: mandatory, t=6, fixed d3 = +13.
+  // Optimistic profile at t=6: d0_min(0) + d1_min(2) + d2_min(-8) + 13 = 7.
+  // Slack at t=6 is 10 - 7 = 3.
+  // Every event with ub(t) <= 6 gets d_e <= min_d + 3:
+  //   d0 <= 0 + 3 = 3
+  //   d1 <= 2 + 3 = 5
+  //   d2 <= -8 + 3 = -5
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  const Literal true_lit = Literal(model.Add(NewBooleanVariable()), true);
+  EXPECT_TRUE(sat_solver->AddUnitClause(true_lit));
+
+  const IntegerVariable d0 = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable d1 = model.Add(NewIntegerVariable(2, 10));
+  const IntegerVariable d2 = model.Add(NewIntegerVariable(-8, -1));
+  const IntegerVariable t1 = model.Add(NewIntegerVariable(0, 3));
+  const IntegerVariable t2 = model.Add(NewIntegerVariable(0, 4));
+
+  const std::vector<AffineExpression> times = {
+      AffineExpression(IntegerValue(0)), AffineExpression(t1),
+      AffineExpression(t2), AffineExpression(IntegerValue(6))};
+  const std::vector<AffineExpression> deltas = {
+      AffineExpression(d0), AffineExpression(d1), AffineExpression(d2),
+      AffineExpression(IntegerValue(13))};
+  const std::vector<Literal> presences = {true_lit, true_lit, true_lit,
+                                          true_lit};
+
+  model.TakeOwnership(new ReservoirTimeTabling(
+      /*enforcement_literals=*/{}, times, deltas, presences, IntegerValue(10),
+      &model));
+
+  EXPECT_TRUE(sat_solver->Propagate());
+  EXPECT_EQ(integer_trail->UpperBound(d0), IntegerValue(3));
+  EXPECT_EQ(integer_trail->UpperBound(d1), IntegerValue(5));
+  EXPECT_EQ(integer_trail->UpperBound(d2), IntegerValue(-5));
+}
+
+TEST(ReservoirTimeTablingTest, VariableDemandWakesOnTimeUbDecrease) {
+  // Event 0: mandatory, t0 in [0, 10], d0 in [-3, 5].
+  // Event 1: mandatory, t1 = 4, d1 = +8.
+  // Event 2: mandatory, t2 = 8, d2 = -8.
+  // Capacity = 10.
+  // Initially ub(t0) = 10 > 8: at t=4 profile without e0 is 8 <= 10 (no time
+  // push), and at t >= 10 profile without e0 is 0 (0 + 5 <= 10, no delta push).
+  // Once we enqueue t0 <= 4, ub(t0) = 4 reaches the peak at t=4, so the watch
+  // wakes the propagator and prunes d0 <= 10 - 8 = 2.
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  const Literal true_lit = Literal(model.Add(NewBooleanVariable()), true);
+  EXPECT_TRUE(sat_solver->AddUnitClause(true_lit));
+
+  const IntegerVariable t0 = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable d0 = model.Add(NewIntegerVariable(-3, 5));
+
+  const std::vector<AffineExpression> times = {
+      AffineExpression(t0), AffineExpression(IntegerValue(4)),
+      AffineExpression(IntegerValue(8))};
+  const std::vector<AffineExpression> deltas = {
+      AffineExpression(d0), AffineExpression(IntegerValue(8)),
+      AffineExpression(IntegerValue(-8))};
+  const std::vector<Literal> presences = {true_lit, true_lit, true_lit};
+
+  model.TakeOwnership(new ReservoirTimeTabling(
+      /*enforcement_literals=*/{}, times, deltas, presences, IntegerValue(10),
+      &model));
+
+  EXPECT_TRUE(sat_solver->Propagate());
+  EXPECT_EQ(integer_trail->UpperBound(d0), IntegerValue(5));
+
+  EXPECT_TRUE(
+      integer_trail->Enqueue(IntegerLiteral::LowerOrEqual(t0, 4), {}, {}));
+  EXPECT_TRUE(sat_solver->Propagate());
+  EXPECT_EQ(integer_trail->UpperBound(d0), IntegerValue(2));
+}
+
+TEST(ReservoirTimeTablingTest, NegativeVariableDemandChainsTimeAndDeltaPush) {
+  // Event 0: mandatory, t0 in [0, 10], d0 in [-6, -1].
+  // Event 1: mandatory, t1 = 4, d1 = +10.
+  // Event 2: mandatory, t2 = 8, d2 = -10.
+  // Capacity = 7.
+  // TryToDecreaseMax pushes t0 <= 4, and TryToDecreaseDeltaMax immediately
+  // follows with d0 <= 7 - 10 = -3.
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  const Literal true_lit = Literal(model.Add(NewBooleanVariable()), true);
+  EXPECT_TRUE(sat_solver->AddUnitClause(true_lit));
+
+  const IntegerVariable t0 = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable d0 = model.Add(NewIntegerVariable(-6, -1));
+
+  const std::vector<AffineExpression> times = {
+      AffineExpression(t0), AffineExpression(IntegerValue(4)),
+      AffineExpression(IntegerValue(8))};
+  const std::vector<AffineExpression> deltas = {
+      AffineExpression(d0), AffineExpression(IntegerValue(10)),
+      AffineExpression(IntegerValue(-10))};
+  const std::vector<Literal> presences = {true_lit, true_lit, true_lit};
+
+  model.TakeOwnership(new ReservoirTimeTabling(
+      /*enforcement_literals=*/{}, times, deltas, presences, IntegerValue(7),
+      &model));
+
+  EXPECT_TRUE(sat_solver->Propagate());
+  EXPECT_EQ(integer_trail->UpperBound(t0), IntegerValue(4));
+  EXPECT_EQ(integer_trail->UpperBound(d0), IntegerValue(-3));
+}
+
+TEST(ReservoirTimeTablingTest, VariableDemandExactSolutionCountUnderSearch) {
+  // Exhaustively enumerate solutions of a small two-sided variable-demand +
+  // optional reservoir and compare against brute-force truth.
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  const Literal true_lit = Literal(model.Add(NewBooleanVariable()), true);
+  EXPECT_TRUE(sat_solver->AddUnitClause(true_lit));
+
+  const IntegerVariable t0 = model.Add(NewIntegerVariable(0, 2));
+  const IntegerVariable t1 = model.Add(NewIntegerVariable(0, 2));
+  const IntegerVariable d0 = model.Add(NewIntegerVariable(0, 3));
+  const IntegerVariable d1 = model.Add(NewIntegerVariable(-3, 0));
+  const Literal a0 = Literal(model.Add(NewBooleanVariable()), true);
+  const Literal a1 = Literal(model.Add(NewBooleanVariable()), true);
+
+  // Fixed +2 at t=1 forces interactions with both sides [min_level=-1, max=3].
+  AddReservoirConstraint(
+      /*enforcement_literals=*/{},
+      {AffineExpression(t0), AffineExpression(t1),
+       AffineExpression(IntegerValue(1))},
+      {AffineExpression(d0), AffineExpression(d1),
+       AffineExpression(IntegerValue(2))},
+      {a0, a1, true_lit}, /*min_level=*/-1, /*max_level=*/3, &model);
+
+  int expected_solutions = 0;
+  for (int vt0 = 0; vt0 <= 2; ++vt0) {
+    for (int vt1 = 0; vt1 <= 2; ++vt1) {
+      for (int vd0 = 0; vd0 <= 3; ++vd0) {
+        for (int vd1 = -3; vd1 <= 0; ++vd1) {
+          for (int va0 = 0; va0 <= 1; ++va0) {
+            for (int va1 = 0; va1 <= 1; ++va1) {
+              bool ok = true;
+              for (int tau = 0; tau <= 2; ++tau) {
+                int level = (1 <= tau ? 2 : 0) + (va0 && vt0 <= tau ? vd0 : 0) +
+                            (va1 && vt1 <= tau ? vd1 : 0);
+                if (level < -1 || level > 3) {
+                  ok = false;
+                  break;
+                }
+              }
+              if (ok) ++expected_solutions;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  int found_solutions = 0;
+  const std::vector<IntegerVariable> vars = {t0, t1, d0, d1};
+  const std::vector<Literal> lits = {a0, a1};
+  const VariablesAssignment& assignment =
+      model.GetOrCreate<Trail>()->Assignment();
+  while (SolveIntegerProblemWithLazyEncoding(&model) ==
+         SatSolver::Status::FEASIBLE) {
+    ++found_solutions;
+    std::vector<Literal> clause;
+    for (const IntegerVariable v : vars) {
+      const IntegerValue val = integer_trail->LowerBound(v);
+      clause.push_back(model.GetOrCreate<IntegerEncoder>()
+                           ->GetOrCreateLiteralAssociatedToEquality(v, val)
+                           .Negated());
+    }
+    for (const Literal lit : lits) {
+      clause.push_back(assignment.LiteralIsTrue(lit) ? lit.Negated() : lit);
+    }
+    sat_solver->Backtrack(0);
+    if (!sat_solver->AddProblemClause(clause)) break;
+  }
+  EXPECT_EQ(found_solutions, expected_solutions);
+}
+
+TEST(ReservoirTimeTablingTest, ActiveEventsAtMaxIntegerValueBoundary) {
+  // 1. Mandatory positive event at kMaxIntegerValue must still trigger
+  // conflict.
+  {
+    Model model;
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    const Literal true_lit = Literal(model.Add(NewBooleanVariable()), true);
+    EXPECT_TRUE(sat_solver->AddUnitClause(true_lit));
+    model.TakeOwnership(new ReservoirTimeTabling(
+        /*enforcement_literals=*/{},
+        {AffineExpression(IntegerValue(0)), AffineExpression(kMaxIntegerValue)},
+        {AffineExpression(IntegerValue(5)), AffineExpression(IntegerValue(6))},
+        {true_lit, true_lit}, IntegerValue(10), &model));
+    EXPECT_FALSE(sat_solver->Propagate());
+  }
+
+  // 2. Downstream peak at kMaxIntegerValue must force earlier optional positive
+  // event absent.
+  {
+    Model model;
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    const Literal true_lit = Literal(model.Add(NewBooleanVariable()), true);
+    EXPECT_TRUE(sat_solver->AddUnitClause(true_lit));
+    const Literal act_pos = Literal(model.Add(NewBooleanVariable()), true);
+    model.TakeOwnership(new ReservoirTimeTabling(
+        /*enforcement_literals=*/{},
+        {AffineExpression(IntegerValue(0)), AffineExpression(kMaxIntegerValue)},
+        {AffineExpression(IntegerValue(4)), AffineExpression(IntegerValue(8))},
+        {act_pos, true_lit}, IntegerValue(10), &model));
+    EXPECT_TRUE(sat_solver->Propagate());
+    EXPECT_TRUE(
+        model.GetOrCreate<Trail>()->Assignment().LiteralIsFalse(act_pos));
+  }
+
+  // 3. Optional negative event at kMaxIntegerValue must stay in the profile and
+  // not be double-subtracted when height without it is <= capacity.
+  {
+    Model model;
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    const Literal true_lit = Literal(model.Add(NewBooleanVariable()), true);
+    EXPECT_TRUE(sat_solver->AddUnitClause(true_lit));
+    const Literal act_neg = Literal(model.Add(NewBooleanVariable()), true);
+    const IntegerVariable t_neg = model.Add(
+        NewIntegerVariable(kMaxIntegerValue.value(), kMaxIntegerValue.value()));
+    model.TakeOwnership(new ReservoirTimeTabling(
+        /*enforcement_literals=*/{},
+        {AffineExpression(IntegerValue(0)), AffineExpression(t_neg)},
+        {AffineExpression(IntegerValue(10)),
+         AffineExpression(IntegerValue(-5))},
+        {true_lit, act_neg}, IntegerValue(10), &model));
+    EXPECT_TRUE(sat_solver->Propagate());
+    EXPECT_FALSE(
+        model.GetOrCreate<Trail>()->Assignment().LiteralIsAssigned(act_neg));
+  }
+}
+
+TEST(ReservoirTimeTablingTest,
+     LazyAndMinimizedReasonsMatchBruteForceBothConflictResolutions) {
+  // Stress-test lazy reasons + slack minimization under both legacy and new
+  // integer conflict resolution on an enforced + optional + variable-demand
+  // reservoir with multiple overlapping events and slack.
+  for (const bool use_new_resolution : {false, true}) {
+    Model model;
+    model.GetOrCreate<SatParameters>()->set_use_new_integer_conflict_resolution(
+        use_new_resolution);
+    auto* sat_solver = model.GetOrCreate<SatSolver>();
+    auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+    const Literal true_lit = Literal(model.Add(NewBooleanVariable()), true);
+    EXPECT_TRUE(sat_solver->AddUnitClause(true_lit));
+    const Literal enf = Literal(model.Add(NewBooleanVariable()), true);
+
+    const IntegerVariable t0 = model.Add(NewIntegerVariable(0, 3));
+    const IntegerVariable t1 = model.Add(NewIntegerVariable(0, 3));
+    const IntegerVariable t2 = model.Add(NewIntegerVariable(0, 3));
+    const IntegerVariable d0 = model.Add(NewIntegerVariable(-1, 3));
+    const IntegerVariable d1 = model.Add(NewIntegerVariable(1, 3));
+    const Literal a2 = Literal(model.Add(NewBooleanVariable()), true);
+
+    AddReservoirConstraint(
+        {enf},
+        {AffineExpression(t0), AffineExpression(t1), AffineExpression(t2),
+         AffineExpression(IntegerValue(1))},
+        {AffineExpression(d0), AffineExpression(d1),
+         AffineExpression(IntegerValue(-3)), AffineExpression(IntegerValue(2))},
+        {true_lit, true_lit, a2, true_lit}, /*min_level=*/-2, /*max_level=*/3,
+        &model);
+
+    // Count solutions when enf == true.
+    EXPECT_TRUE(sat_solver->AddUnitClause(enf));
+
+    int expected = 0;
+    for (int vt0 = 0; vt0 <= 3; ++vt0) {
+      for (int vt1 = 0; vt1 <= 3; ++vt1) {
+        for (int vt2 = 0; vt2 <= 3; ++vt2) {
+          for (int vd0 = -1; vd0 <= 3; ++vd0) {
+            for (int vd1 = 1; vd1 <= 3; ++vd1) {
+              for (int va2 = 0; va2 <= 1; ++va2) {
+                bool ok = true;
+                for (int tau = 0; tau <= 3; ++tau) {
+                  const int lvl =
+                      (vt0 <= tau ? vd0 : 0) + (vt1 <= tau ? vd1 : 0) +
+                      (va2 && vt2 <= tau ? -3 : 0) + (1 <= tau ? 2 : 0);
+                  if (lvl < -2 || lvl > 3) {
+                    ok = false;
+                    break;
+                  }
+                }
+                if (ok) ++expected;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    int found = 0;
+    const std::vector<IntegerVariable> vars = {t0, t1, t2, d0, d1};
+    const VariablesAssignment& assignment =
+        model.GetOrCreate<Trail>()->Assignment();
+    while (SolveIntegerProblemWithLazyEncoding(&model) ==
+           SatSolver::Status::FEASIBLE) {
+      ++found;
+      std::vector<Literal> clause;
+      for (const IntegerVariable v : vars) {
+        const IntegerValue val = integer_trail->LowerBound(v);
+        clause.push_back(model.GetOrCreate<IntegerEncoder>()
+                             ->GetOrCreateLiteralAssociatedToEquality(v, val)
+                             .Negated());
+      }
+      clause.push_back(assignment.LiteralIsTrue(a2) ? a2.Negated() : a2);
+      sat_solver->Backtrack(0);
+      if (!sat_solver->AddProblemClause(clause)) break;
+    }
+    EXPECT_EQ(found, expected) << "use_new_resolution=" << use_new_resolution;
+  }
+}
+
+TEST(ReservoirTimeTablingTest,
+     LowerBoundBeforeHandlesUnlinkedAssociatedLiteralAndLevelZeroBounds) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* trail = model.GetOrCreate<Trail>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  auto* encoder = model.GetOrCreate<IntegerEncoder>();
+  integer_trail->UseNewConflictResolution();
+
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable y = model.Add(NewIntegerVariable(0, 10));
+  const Literal b_dec1 = Literal(model.Add(NewBooleanVariable()), true);
+  const Literal b_x_ge_5 = encoder->GetOrCreateAssociatedLiteral(
+      IntegerLiteral::GreaterOrEqual(x, 5));
+  const Literal b_dec2 = Literal(model.Add(NewBooleanVariable()), true);
+  EXPECT_TRUE(sat_solver->Propagate());
+
+  // Enter level 1 so IntegerTrail is past root level.
+  EXPECT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(b_dec1));
+  ASSERT_EQ(trail->CurrentDecisionLevel(), 1);
+
+  // Enqueue b_x_ge_5 at bool_index B0 and b_dec2 at B0 + 1 without running
+  // IntegerTrail::Propagate(), then push weaker bound x >= 2 at bool_index
+  // B0 + 2 before capturing `source_index`.
+  EXPECT_TRUE(integer_trail->EnqueueLiteral(b_x_ge_5, {b_dec1.Negated()}, {}));
+  EXPECT_TRUE(integer_trail->EnqueueLiteral(b_dec2, {b_dec1.Negated()}, {}));
+  EXPECT_TRUE(integer_trail->Enqueue(IntegerLiteral::GreaterOrEqual(x, 2),
+                                     {b_dec2.Negated()}, {}));
+
+  const GlobalTrailIndex source_index{
+      .level = trail->CurrentDecisionLevel(),
+      .bool_index = trail->Index(),
+      .integer_index = integer_trail->Index(),
+  };
+
+  // Push y >= 1 AFTER `source_index` at the exact same (level, bool_index).
+  EXPECT_TRUE(integer_trail->Enqueue(IntegerLiteral::GreaterOrEqual(y, 1),
+                                     {b_dec2.Negated()}, {}));
+
+  // Propagating b_x_ge_5 calls EnqueueAssociatedIntegerLiteral(x >= 5), which
+  // unlinks x >= 2 and appends x >= 5 at a higher integer_trail_index with an
+  // earlier GlobalTrailIndex (level 1, bool_index = B0 + 1 < B0 + 2).
+  EXPECT_TRUE(sat_solver->Propagate());
+
+  EXPECT_EQ(integer_trail->LowerBoundBefore(x, source_index), IntegerValue(5));
+  EXPECT_EQ(integer_trail->LowerBoundBefore(y, source_index), IntegerValue(0));
+
+  // Level-zero / out-of-range source indices safely return the level-0 bound.
+  EXPECT_EQ(integer_trail->LowerBoundBefore(x, GlobalTrailIndex{0, 0, 0}),
+            IntegerValue(0));
+  EXPECT_EQ(integer_trail->LowerBoundBefore(x, GlobalTrailIndex{0, 0, -1}),
+            IntegerValue(0));
+}
+
+TEST(ReservoirTimeTablingTest,
+     StaleProfileIndexNotReadAfterBacktrackAndMidPassActivation) {
+  // Regression test: an optional positive event `e4` is placed at a large
+  // profile index in branch 1, then becomes inactive in a smaller profile in
+  // branch 2, and is activated mid-pass by an earlier negative event sharing
+  // the same presence literal `shared_p`. Its lookup must not read stale
+  // rectangles past `profile_.size()`.
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  const Literal true_lit = Literal(model.Add(NewBooleanVariable()), true);
+  EXPECT_TRUE(sat_solver->AddUnitClause(true_lit));
+  const Literal shared_p = Literal(model.Add(NewBooleanVariable()), true);
+  const Literal p_big = Literal(model.Add(NewBooleanVariable()), true);
+  const Literal p_spike = Literal(model.Add(NewBooleanVariable()), true);
+  const IntegerVariable t4 = model.Add(NewIntegerVariable(0, 8));
+
+  const std::vector<AffineExpression> times = {
+      AffineExpression(IntegerValue(1)),
+      AffineExpression(IntegerValue(2)),
+      AffineExpression(IntegerValue(3)),
+      AffineExpression(IntegerValue(4)),
+      AffineExpression(t4),
+      AffineExpression(IntegerValue(5)),
+      AffineExpression(IntegerValue(6))};
+  const std::vector<AffineExpression> deltas = {
+      AffineExpression(IntegerValue(-6)), AffineExpression(IntegerValue(1)),
+      AffineExpression(IntegerValue(1)),  AffineExpression(IntegerValue(1)),
+      AffineExpression(IntegerValue(5)),  AffineExpression(IntegerValue(12)),
+      AffineExpression(IntegerValue(-5))};
+  const std::vector<Literal> presences = {shared_p, p_big,   p_big,   p_big,
+                                          shared_p, p_spike, true_lit};
+
+  model.TakeOwnership(new ReservoirTimeTabling(
+      /*enforcement_literals=*/{}, times, deltas, presences, IntegerValue(10),
+      &model));
+  EXPECT_TRUE(sat_solver->Propagate());
+
+  // Branch 1: build a large profile (size 8) placing e4 at index 6 (start=8).
+  EXPECT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(p_big));
+  EXPECT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(shared_p));
+  EXPECT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(p_spike.Negated()));
+  EXPECT_EQ(integer_trail->LowerBound(t4), IntegerValue(0));
+
+  // Backtrack to level 0, then Branch 2: smaller profile (size 5) where e4 is
+  // initially inactive, then e0 forces `shared_p = true` mid-pass.
+  sat_solver->Backtrack(0);
+  EXPECT_TRUE(sat_solver->EnqueueDecisionIfNotConflicting(p_spike));
+  EXPECT_TRUE(model.GetOrCreate<Trail>()->Assignment().LiteralIsTrue(shared_p));
+  EXPECT_EQ(integer_trail->LowerBound(t4), IntegerValue(6));
+}
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

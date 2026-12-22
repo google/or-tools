@@ -25,6 +25,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
 #include "absl/container/inlined_vector.h"
+#include "absl/hash/hash.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
@@ -713,8 +714,8 @@ FeasibilityStatus ExpandReservoir(int c, PresolveContext* context) {
   if (context->params().expand_reservoir_using_circuit()) {
     return ExpandReservoirUsingCircuit(sum_of_positive_demand,
                                        sum_of_negative_demand, c, context);
-  } else {
-    // This one is the faster option usually.
+  }
+  if (context->params().expand_reservoir_constraints()) {
     if (all_demands_are_fixed) {
       ExpandReservoirUsingPrecedences(
           sum_of_positive_demand > reservoir_ct.reservoir().max_level(),
@@ -1729,9 +1730,81 @@ void AddImplyInReachableValues(
   }
 }
 
-FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
+// Caches tail -> transition-index adjacency lists across automaton constraints
+// that share the exact same transition arrays (e.g. repeated identical
+// automata). Owns copies of the inline transition arrays because
+// ExpandAutomaton() clears each source ConstraintProto after expanding it.
+// Shared tail arrays are immutable during presolve, so they are keyed by index
+// instead.
+struct AutomatonTransitionIndex {
+  std::vector<int64_t> tail;
+  std::vector<int64_t> label;
+  std::vector<int64_t> head;
+  absl::flat_hash_map<int64_t, std::vector<int>> tail_to_transitions;
+};
+
+class AutomatonIndexCache {
+ public:
+  static absl::flat_hash_map<int64_t, std::vector<int>> Build(
+      absl::Span<const int64_t> tails) {
+    absl::flat_hash_map<int64_t, std::vector<int>> index;
+    index.reserve(tails.size() / 2 + 1);
+    for (int i = 0; i < tails.size(); ++i) {
+      index[tails[i]].push_back(i);
+    }
+    return index;
+  }
+
+  // The returned pointer is only valid until the next call.
+  const absl::flat_hash_map<int64_t, std::vector<int>>* GetOrBuild(
+      const CpModelProto& model, const AutomatonConstraintProto& proto) {
+    const absl::Span<const int64_t> tails =
+        GetAutomatonTransitionTails(model, proto);
+    if (tails.size() < 256) return nullptr;
+    if (proto.has_transition_tail_array()) {
+      // The index only depends on the tails.
+      auto& index = shared_tails_cache_[proto.transition_tail_array()];
+      if (index.empty()) index = Build(tails);
+      return &index;
+    }
+    const absl::Span<const int64_t> labels =
+        GetAutomatonTransitionLabels(model, proto);
+    const absl::Span<const int64_t> heads =
+        GetAutomatonTransitionHeads(model, proto);
+    const size_t hash = absl::HashOf(tails, labels, heads);
+    auto& bucket = cache_[hash];
+    for (const AutomatonTransitionIndex& entry : bucket) {
+      if (absl::c_equal(entry.tail, tails) &&
+          absl::c_equal(entry.label, labels) &&
+          absl::c_equal(entry.head, heads)) {
+        return &entry.tail_to_transitions;
+      }
+    }
+    AutomatonTransitionIndex entry;
+    entry.tail.assign(tails.begin(), tails.end());
+    entry.label.assign(labels.begin(), labels.end());
+    entry.head.assign(heads.begin(), heads.end());
+    entry.tail_to_transitions = Build(tails);
+    bucket.push_back(std::move(entry));
+    return &bucket.back().tail_to_transitions;
+  }
+
+ private:
+  absl::flat_hash_map<size_t, std::vector<AutomatonTransitionIndex>> cache_;
+  absl::flat_hash_map<int, absl::flat_hash_map<int64_t, std::vector<int>>>
+      shared_tails_cache_;
+};
+
+FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context,
+                                  AutomatonIndexCache* index_cache) {
   const ConstraintProto& ct = context->Constraint(c);
   const AutomatonConstraintProto& proto = ct.automaton();
+  const absl::Span<const int64_t> transition_tails =
+      GetAutomatonTransitionTails(context->WorkingModel(), proto);
+  const absl::Span<const int64_t> transition_heads =
+      GetAutomatonTransitionHeads(context->WorkingModel(), proto);
+  const absl::Span<const int64_t> transition_labels =
+      GetAutomatonTransitionLabels(context->WorkingModel(), proto);
 
   if (proto.exprs_size() == 0) {
     const int64_t initial_state = proto.starting_state();
@@ -1746,7 +1819,7 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
     return ExpandAlwaysFalseConstraint(
         c, context,
         "automaton: empty with an initial state not in the final states.");
-  } else if (proto.transition_label_size() == 0) {
+  } else if (transition_labels.empty()) {
     return ExpandAlwaysFalseConstraint(
         c, context, "automaton: non-empty with no transition.");
   }
@@ -1767,6 +1840,17 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
   EnforcedDomains enforced_domains(c, context);
 
   const int n = proto.exprs_size();
+  absl::flat_hash_map<int64_t, std::vector<int>> local_index;
+  const absl::flat_hash_map<int64_t, std::vector<int>>* cached_index =
+      index_cache->GetOrBuild(context->WorkingModel(), proto);
+  if (cached_index == nullptr) {
+    local_index = AutomatonIndexCache::Build(transition_tails);
+    cached_index = &local_index;
+  }
+  const absl::flat_hash_map<int64_t, std::vector<int>>& tail_to_transitions =
+      *cached_index;
+  TimeLimitCheckEveryNCalls time_limit_check(1000, context->time_limit());
+  std::vector<int64_t> sorted_tails;
   std::vector<SolutionCrush::StateVar> new_state_vars;
   std::vector<SolutionCrush::TransitionVar> new_transition_vars;
   for (int time = 0; time < n; ++time) {
@@ -1778,25 +1862,34 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
     std::vector<int64_t> labels;
     std::vector<int64_t> out_states;
     absl::flat_hash_set<int64_t> still_reachable_after_domain_change;
-    for (int i = 0; i < proto.transition_label_size(); ++i) {
-      const int64_t tail = proto.transition_tail(i);
-      const int64_t label = proto.transition_label(i);
-      const int64_t head = proto.transition_head(i);
+    // Sort reachable tails for deterministic clause/variable ordering.
+    sorted_tails.assign(reachable_states[time].begin(),
+                        reachable_states[time].end());
+    absl::c_sort(sorted_tails);
+    for (const int64_t tail : sorted_tails) {
+      const auto it = tail_to_transitions.find(tail);
+      if (it == tail_to_transitions.end()) continue;
+      for (const int i : it->second) {
+        if (time_limit_check.LimitReached()) return kOk;
+        const int64_t label = transition_labels[i];
+        const int64_t head = transition_heads[i];
 
-      if (!reachable_states[time].contains(tail)) continue;
-      if (!reachable_states[time + 1].contains(head)) continue;
-      if (!enforced_domains.DomainContains(proto.exprs(time), label)) continue;
+        if (!reachable_states[time + 1].contains(head)) continue;
+        if (!enforced_domains.DomainContains(proto.exprs(time), label)) {
+          continue;
+        }
 
-      still_reachable_after_domain_change.insert(head);
-      // TODO(user): if this transition corresponds to just one in-state or
-      // one-out state or one variable value, we could reuse the corresponding
-      // Boolean variable instead of creating a new one!
-      in_states.push_back(tail);
-      labels.push_back(label);
+        still_reachable_after_domain_change.insert(head);
+        // TODO(user): if this transition corresponds to just one in-state or
+        // one-out state or one variable value, we could reuse the corresponding
+        // Boolean variable instead of creating a new one!
+        in_states.push_back(tail);
+        labels.push_back(label);
 
-      // On the last step we don't need to distinguish the output states, so
-      // we use zero.
-      out_states.push_back(time + 1 == n ? 0 : head);
+        // On the last step we don't need to distinguish the output states, so
+        // we use zero.
+        out_states.push_back(time + 1 == n ? 0 : head);
+      }
     }
 
     reachable_states[time + 1] = still_reachable_after_domain_change;
@@ -1948,13 +2041,13 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
     if (use_light_encoding && !in_encoding.empty() && !encoding.empty() &&
         !out_encoding.empty()) {
       // Part 1: If an in_state is selected, restrict the set of possible
-      // labels. We also restrict the set of possible out states, but this is
-      // not needed for correctness.
+      // labels. Because `encoding` is a full encoding and Part 2 enforces
+      // (in_state, label) => out_state, restricting reachable out_states is
+      // redundant for correctness and adds up to |V| large clauses per
+      // automaton.
       absl::flat_hash_map<int64_t, std::vector<int64_t>> in_to_label;
-      absl::flat_hash_map<int64_t, std::vector<int64_t>> in_to_out;
       for (int i = 0; i < num_tuples; ++i) {
         in_to_label[in_states[i]].push_back(labels[i]);
-        in_to_out[in_states[i]].push_back(out_states[i]);
       }
       // Sort the pairs to make the order deterministic.
       std::vector<std::pair<int64_t, int>> in_to_label_pairs(
@@ -1963,13 +2056,12 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
       for (const auto [in_value, in_literal] : in_to_label_pairs) {
         AddImplyInReachableValues(ct.enforcement_literal(), in_literal,
                                   in_to_label[in_value], encoding, context);
-        AddImplyInReachableValues(ct.enforcement_literal(), in_literal,
-                                  in_to_out[in_value], out_encoding, context);
       }
 
       // Part2, add all 3-clauses: enforcement_literal && (in_state, label) =>
       // out_state.
       for (int i = 0; i < num_tuples; ++i) {
+        if (time_limit_check.LimitReached()) return kOk;
         context->AddEnforcedConstraint(ct, [&](ConstraintProto* new_ct) {
           auto* bool_or = new_ct->mutable_bool_or();
           bool_or->add_literals(NegatedRef(
@@ -2060,8 +2152,9 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
 
   enforced_domains.MaybeAddEnforcedDomainConstraints();
 
-  context->solution_crush().SetAutomatonExpandedVars(proto, new_state_vars,
-                                                     new_transition_vars);
+  context->solution_crush().SetAutomatonExpandedVars(
+      proto, transition_tails, transition_heads, transition_labels,
+      new_state_vars, new_transition_vars);
   if (removed_values) {
     context->UpdateRuleStats("automaton: reduced variable domains");
   }
@@ -2070,13 +2163,13 @@ FeasibilityStatus ExpandAutomaton(int c, PresolveContext* context) {
   return kOk;
 }
 
-bool TableIsNormalized(const ConstraintProto& ct) {
+bool TableIsNormalized(const CpModelProto& model, const ConstraintProto& ct) {
   const TableConstraintProto& table = ct.table();
   if (!table.vars().empty()) {
     LOG(ERROR) << "Table is in the legacy format.";
     return false;
   }
-  if (table.values().empty()) {
+  if (GetTableValues(model, table).empty()) {
     if (table.exprs().empty()) {
       return true;
     }
@@ -2116,9 +2209,11 @@ bool TableIsNormalized(const ConstraintProto& ct) {
 
 void ExpandNegativeTable(int c, PresolveContext* context) {
   const ConstraintProto& ct = context->Constraint(c);
-  DCHECK(TableIsNormalized(ct));
+  DCHECK(TableIsNormalized(context->WorkingModel(), ct));
   const TableConstraintProto& table = ct.table();
-  if (table.values().empty()) {  // Early exit.
+  const absl::Span<const int64_t> values =
+      GetTableValues(context->WorkingModel(), table);
+  if (values.empty()) {  // Early exit.
     context->UpdateRuleStats("table: empty negated constraint");
     context->ClearConstraint(c);
     return;
@@ -2126,12 +2221,12 @@ void ExpandNegativeTable(int c, PresolveContext* context) {
 
   const int num_exprs = table.exprs_size();
   DCHECK_GT(num_exprs, 0);
-  const int num_original_tuples = table.values_size() / num_exprs;
+  const int num_original_tuples = values.size() / num_exprs;
   std::vector<std::vector<int64_t>> tuples(num_original_tuples);
   int count = 0;
   for (int i = 0; i < num_original_tuples; ++i) {
     for (int j = 0; j < num_exprs; ++j) {
-      tuples[i].push_back(table.values(count++));
+      tuples[i].push_back(values[count++]);
     }
   }
 
@@ -2848,21 +2943,23 @@ void CompressAndExpandPositiveTable(int c, bool last_column_is_cost,
 // we can remove the need to create tuple literals.
 FeasibilityStatus ExpandPositiveTable(int c, PresolveContext* context) {
   const ConstraintProto& ct = context->Constraint(c);
-  DCHECK(TableIsNormalized(ct));
+  DCHECK(TableIsNormalized(context->WorkingModel(), ct));
   const TableConstraintProto& table = ct.table();
+  const absl::Span<const int64_t> values =
+      GetTableValues(context->WorkingModel(), table);
   if (table.exprs().empty()) {
-    CHECK(table.values().empty());
+    CHECK(values.empty());
     context->UpdateRuleStats("table: empty trivial");
     context->ClearConstraint(c);
     return kOk;
   }
   const int num_exprs = table.exprs_size();
-  const int num_original_tuples = table.values_size() / num_exprs;
+  const int num_original_tuples = values.size() / num_exprs;
 
   // Read tuples flat array and recreate the vector of tuples.
   std::vector<int> vars;
   vars.reserve(table.exprs_size());
-  if (table.values().empty()) {
+  if (values.empty()) {
     DCHECK(table.exprs_size() == 1 && table.exprs(0).vars().empty());
   } else {
     for (const LinearExpressionProto& expr : table.exprs()) {
@@ -2873,7 +2970,7 @@ FeasibilityStatus ExpandPositiveTable(int c, PresolveContext* context) {
   int count = 0;
   for (int tuple_index = 0; tuple_index < num_original_tuples; ++tuple_index) {
     for (int var_index = 0; var_index < num_exprs; ++var_index) {
-      tuples[tuple_index].push_back(table.values(count++));
+      tuples[tuple_index].push_back(values[count++]);
     }
   }
 
@@ -3504,6 +3601,7 @@ FeasibilityStatus ExpandCpModel(PresolveContext* context) {
 
   // First pass: we look at constraints that may fully encode variables.
   {
+    AutomatonIndexCache automaton_index_cache;
     DeterministicTimer<{.scale = 1.3e-08, .offset = 1.9e-07}> timer(
         context->time_limit(), context->NumConstraints());
     for (int c = 0; c < context->NumConstraints(); ++c) {
@@ -3528,13 +3626,9 @@ FeasibilityStatus ExpandCpModel(PresolveContext* context) {
           }
           break;
         case ConstraintProto::kReservoir:
-          if (context->params().expand_reservoir_constraints()) {
-            if (canonicalize_before_expand(c, ConstraintProto::kReservoir,
-                                           &skip, &status)) {
-              status = ExpandReservoir(c, context);
-            }
-          } else {
-            skip = true;
+          if (canonicalize_before_expand(c, ConstraintProto::kReservoir, &skip,
+                                         &status)) {
+            status = ExpandReservoir(c, context);
           }
           break;
         case ConstraintProto::kCumulative:
@@ -3571,12 +3665,23 @@ FeasibilityStatus ExpandCpModel(PresolveContext* context) {
             status = ExpandInverse(c, context);
           }
           break;
-        case ConstraintProto::kAutomaton:
-          if (canonicalize_before_expand(c, ConstraintProto::kAutomaton, &skip,
-                                         &status)) {
-            status = ExpandAutomaton(c, context);
+        case ConstraintProto::kAutomaton: {
+          const auto is_small_automaton = [&]() {
+            return GetAutomatonTransitionLabels(context->WorkingModel(),
+                                                ct.automaton())
+                       .size() <=
+                   context->params().max_automaton_size_for_expansion();
+          };
+          if (is_small_automaton() &&
+              canonicalize_before_expand(c, ConstraintProto::kAutomaton, &skip,
+                                         &status) &&
+              is_small_automaton()) {
+            status = ExpandAutomaton(c, context, &automaton_index_cache);
+          } else if (!status.unsat()) {
+            skip = true;
           }
           break;
+        }
         case ConstraintProto::kTable:
           if (!canonicalize_before_expand(c, ConstraintProto::kTable, &skip,
                                           &status)) {
@@ -3684,6 +3789,10 @@ FeasibilityStatus ExpandCpModel(PresolveContext* context) {
   // handle variable substitution. It is safer just to clear it at the end
   // of the expansion phase.
   context->ClearPrecedenceCache();
+
+  // Release the shared arrays only used by expanded constraints, or replaced
+  // by presolve rewrites.
+  context->RemoveUnusedSharedArrays();
 
   // Make sure the context is consistent and the proto domains are up to date.
   if (context->InitializeNewDomains().unsat()) return kUnsat;

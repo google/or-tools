@@ -34,6 +34,7 @@
 #include "ortools/sat/precedences.h"
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_parameters.pb.h"
+#include "ortools/sat/sat_trail.h"
 #include "ortools/sat/scheduling_helpers.h"
 #include "ortools/sat/timetable.h"
 #include "ortools/sat/util.h"
@@ -346,6 +347,7 @@ bool DisjunctiveWithTwoItems::Propagate() {
     return true;
   }
 
+  if (helper_->TaskOrderPushIsNoOp(task_before, task_after)) return true;
   helper_->ResetReason();
   helper_->AddReasonForBeingBeforeAssumingNoOverlap(task_before, task_after);
   if (!helper_->PushTaskOrderWhenPresent(task_before, task_after)) {
@@ -562,6 +564,10 @@ bool DisjunctiveOverloadChecker::Propagate() {
       // Note that the DisjunctiveSimplePrecedences propagators will also
       // detect such precedences between two tasks.
       const int to_push = task_with_max_end_min.task_index;
+      if (helper_->TaskOrderPushIsNoOp(task, to_push)) {
+        stats_.EndWithoutConflicts();
+        return true;
+      }
       helper_->ResetReason();
       helper_->AddReasonForBeingBeforeAssumingNoOverlap(task, to_push);
       if (!helper_->PushTaskOrderWhenPresent(task, to_push)) {
@@ -935,6 +941,7 @@ bool DisjunctiveSimplePrecedences::Push(TaskTime before, int t) {
   const int t_before = before.task_index;
 
   DCHECK_NE(t_before, t);
+  if (helper_->TaskOrderPushIsNoOp(t_before, t)) return true;
   helper_->ResetReason();
   helper_->AddReasonForBeingBeforeAssumingNoOverlap(t_before, t);
   if (!helper_->PushTaskOrderWhenPresent(t_before, t)) return false;
@@ -1584,78 +1591,240 @@ bool DisjunctiveNotLast::PropagateSubwindow(
   return true;
 }
 
+void DisjunctiveNotLast::SetLevel(int level) {
+  if (level < level_to_saved_sizes_.size()) {
+    const SavedSizes& sizes = level_to_saved_sizes_[level];
+    saved_reasons_.resize(sizes.num_reasons);
+    saved_prec_tasks_.resize(sizes.num_prec_tasks);
+    saved_prec_lits_.resize(sizes.num_prec_lits);
+    saved_prec_bounds_.resize(sizes.num_prec_bounds);
+    level_to_saved_sizes_.resize(level);
+  }
+}
+
+void DisjunctiveNotLast::Explain(int id, IntegerLiteral /*to_explain*/,
+                                 IntegerReason* reason) {
+  const bool saved_dir = helper_->CurrentTimeIsForward();
+  helper_->SetTimeDirection(time_direction_);
+  const ReasonInfo& info = saved_reasons_[id];
+  const GlobalTrailIndex source_index{
+      info.decision_level, info.bool_trail_index, reason->index_at_propagation};
+  IntegerTrail* integer_trail = helper_->integer_trail();
+  const Trail* trail = helper_->trail();
+
+  std::vector<Literal>& bool_lits_at_false =
+      integer_trail->ClearedMutableTmpLiterals();
+  std::vector<IntegerLiteral>& int_lits =
+      integer_trail->ClearedMutableTmpIntegerLiterals();
+
+  helper_->AddEnforcementReason(&bool_lits_at_false);
+  if (helper_->IsOptional(info.t)) {
+    bool_lits_at_false.push_back(helper_->PresenceLiteral(info.t).Negated());
+  }
+  if (info.smax_t != kMinIntegerValue) {
+    helper_->AddStartMaxReasonBefore(info.t, info.smax_t, source_index,
+                                     &int_lits);
+  }
+  for (int i = 0; i < info.prec_lits_size; ++i) {
+    bool_lits_at_false.push_back(saved_prec_lits_[info.prec_lits_start + i]);
+  }
+  for (int i = 0; i < info.prec_bounds_size; ++i) {
+    int_lits.push_back(saved_prec_bounds_[info.prec_bounds_start + i]);
+  }
+
+  const int num_tasks = helper_->NumTasks();
+  if (info.prec_tasks_size > 0) {
+    tmp_prec_tasks_.ClearAndResize(num_tasks);
+  }
+
+  IntegerValue total_energy = 0;
+  // First include all saved precedence tasks (those with StartMax > L that
+  // were known to be before t via min_dist(ct, t) >= 0).
+  for (int i = 0; i < info.prec_tasks_size; ++i) {
+    const int ct = saved_prec_tasks_[info.prec_tasks_start + i];
+    tmp_prec_tasks_.Set(ct);
+    const SchedulingConstraintHelper::TaskBounds bounds =
+        helper_->GetTaskBoundsBefore(ct, source_index);
+    const IntegerValue energy_after =
+        bounds.smin >= info.window_start
+            ? bounds.dmin
+            : std::min(bounds.dmin, bounds.emin - info.window_start);
+    DCHECK_GT(energy_after, 0);
+    if (helper_->IsOptional(ct)) {
+      bool_lits_at_false.push_back(helper_->PresenceLiteral(ct).Negated());
+    }
+    helper_->AddEnergyAfterReasonBefore(
+        ct, bounds, energy_after, info.window_start, source_index, &int_lits);
+    total_energy += energy_after;
+  }
+
+  // Next scan tasks present at Push time with StartMax <= largest_ct_start_max
+  // and positive energy after window_start until window_start + total_energy >
+  // smax_bound.
+  for (int ct = 0;
+       ct < num_tasks && info.window_start + total_energy <= info.smax_bound;
+       ++ct) {
+    if (ct == info.t) continue;
+    if (info.prec_tasks_size > 0 && tmp_prec_tasks_[ct]) continue;
+    if (helper_->IsOptional(ct)) {
+      if (!helper_->IsPresent(ct)) continue;
+      if (trail->Info(helper_->PresenceLiteral(ct).Variable()).trail_index >=
+          info.bool_trail_index) {
+        continue;
+      }
+    }
+    const SchedulingConstraintHelper::TaskBounds bounds =
+        helper_->GetTaskBoundsBefore(ct, source_index);
+    if (bounds.dmin <= 0 || bounds.smax > info.largest_ct_start_max) continue;
+    if (bounds.emin <= info.window_start) continue;
+    const IntegerValue energy_after =
+        bounds.smin >= info.window_start
+            ? bounds.dmin
+            : std::min(bounds.dmin, bounds.emin - info.window_start);
+    if (energy_after <= 0) continue;
+
+    if (helper_->IsOptional(ct)) {
+      bool_lits_at_false.push_back(helper_->PresenceLiteral(ct).Negated());
+    }
+    helper_->AddEnergyAfterReasonBefore(
+        ct, bounds, energy_after, info.window_start, source_index, &int_lits);
+    if (helper_->LevelZeroStartMax(ct) > info.largest_ct_start_max) {
+      helper_->AddStartMaxReasonBefore(ct, info.largest_ct_start_max,
+                                       source_index, &int_lits);
+    }
+    total_energy += energy_after;
+  }
+  DCHECK_GT(info.window_start + total_energy, info.smax_bound);
+
+  helper_->SetTimeDirection(saved_dir);
+  reason->boolean_literals_at_false = bool_lits_at_false;
+  reason->integer_literals = int_lits;
+}
+
 bool DisjunctiveNotLast::Push(const TaskSet& task_set, int t,
                               int critical_index,
                               IntegerValue end_min_of_critical_tasks) {
   const absl::Span<const TaskSet::Entry> sorted_tasks = task_set.SortedTasks();
-  helper_->ResetReason();
 
-  // Add the reason for t, we need start-max(t) < end_min_of_critical_tasks.
-  // Note that if we "tighten" this part, we can relax the window_start.
-  //
-  // TODO(user): Use a smarter relaxation logic.
+  // Compute slack and window_start for t.
   IntegerValue slack = 0;
+  IntegerValue smax_t = kMinIntegerValue;
+  IntegerValue smax_bound = kMinIntegerValue;
   if (helper_->LevelZeroStartMax(t) < end_min_of_critical_tasks) {
-    // If this part is true at level zero, use the level zero bound.
-    slack = end_min_of_critical_tasks - helper_->LevelZeroStartMax(t) - 1;
+    smax_bound = helper_->LevelZeroStartMax(t);
+    slack = end_min_of_critical_tasks - smax_bound - 1;
   } else {
-    // We prefer to relax window_start since more tasks use it.
-    const IntegerValue smax = helper_->StartMax(t);
-    CHECK_LT(smax, end_min_of_critical_tasks);
-    helper_->AddStartMaxReason(t, smax);
-    slack = end_min_of_critical_tasks - smax - 1;
+    smax_t = helper_->StartMax(t);
+    smax_bound = smax_t;
+    CHECK_LT(smax_t, end_min_of_critical_tasks);
+    slack = end_min_of_critical_tasks - smax_t - 1;
   }
-  const IntegerValue window_start =
-      sorted_tasks[critical_index].start_min - slack;
+  const IntegerValue critical_start_min =
+      sorted_tasks[critical_index].start_min;
+  const IntegerValue window_start = critical_start_min - slack;
 
-  // Find the largest start-max of the critical tasks (excluding t). The
-  // end-max for t will be pushed to be smaller than or equal to this.
+  // Find the largest start-max of the critical tasks (excluding t).
   IntegerValue largest_ct_start_max = kMinIntegerValue;
   for (int i = critical_index; i < sorted_tasks.size(); ++i) {
     const int ct = sorted_tasks[i].task;
     if (t == ct) continue;
-    helper_->AddPresenceReason(ct);
-    helper_->AddEnergyAfterReason(ct, sorted_tasks[i].size_min, window_start);
-
     const IntegerValue start_max = helper_->StartMax(ct);
-
-    // If we already know that t is after ct we can have a tighter start-max.
     if (start_max > largest_ct_start_max &&
         helper_->GetCurrentMinDistanceBetweenTasks(ct, t) < 0) {
       largest_ct_start_max = start_max;
     }
   }
 
-  // If largest_ct_start_max == kMinIntegerValue, we have a conflict. This might
-  // happen because the task is known to be after all the others, and thus it
-  // cannot be "not last".
   if (largest_ct_start_max == kMinIntegerValue) {
+    helper_->ResetReason();
+    if (smax_t != kMinIntegerValue) {
+      helper_->AddStartMaxReason(t, smax_t);
+    }
     for (int i = critical_index; i < sorted_tasks.size(); ++i) {
       const int ct = sorted_tasks[i].task;
       if (ct == t) continue;
+      helper_->AddPresenceReason(ct);
+      helper_->AddEnergyAfterReason(ct, sorted_tasks[i].size_min, window_start);
       helper_->AddReasonForBeingBeforeAssumingNoOverlap(ct, t);
     }
     return helper_->ReportConflict();
   }
 
-  // Explain the start max.
+  if (largest_ct_start_max >= helper_->EndMax(t)) {
+    return true;
+  }
+
+  ++stats_.num_propagations;
+  const int level = helper_->CurrentDecisionLevel();
+  if (level > 0 && helper_->IsPresent(t) &&
+      helper_->Ends()[t].var != kNoIntegerVariable &&
+      helper_->SupportsLazyReason()) {
+    if (level > level_to_saved_sizes_.size()) {
+      level_to_saved_sizes_.resize(
+          level, {static_cast<int>(saved_reasons_.size()),
+                  static_cast<int>(saved_prec_tasks_.size()),
+                  static_cast<int>(saved_prec_lits_.size()),
+                  static_cast<int>(saved_prec_bounds_.size())});
+    }
+    const int prec_tasks_start = saved_prec_tasks_.size();
+    const int prec_lits_start = saved_prec_lits_.size();
+    const int prec_bounds_start = saved_prec_bounds_.size();
+    for (int i = critical_index; i < sorted_tasks.size(); ++i) {
+      const int ct = sorted_tasks[i].task;
+      if (ct == t || sorted_tasks[i].size_min <= 0) continue;
+      if (helper_->LevelZeroStartMax(ct) <= largest_ct_start_max) continue;
+      if (helper_->StartMax(ct) > largest_ct_start_max &&
+          helper_->GetCurrentMinDistanceBetweenTasks(ct, t) >= 0) {
+        saved_prec_tasks_.push_back(ct);
+        helper_->ResetReason(/*ignore_enforcement=*/true);
+        helper_->AddReasonForBeingBeforeAssumingNoOverlap(ct, t);
+        for (const Literal l : helper_->literal_reason()) {
+          saved_prec_lits_.push_back(l);
+        }
+        for (const IntegerLiteral il : helper_->integer_reason()) {
+          saved_prec_bounds_.push_back(il);
+        }
+      }
+    }
+    const int id = saved_reasons_.size();
+    saved_reasons_.push_back(ReasonInfo{
+        .t = t,
+        .smax_t = smax_t,
+        .smax_bound = smax_bound,
+        .window_start = window_start,
+        .largest_ct_start_max = largest_ct_start_max,
+        .decision_level = level,
+        .bool_trail_index = helper_->trail()->Index(),
+        .prec_tasks_start = prec_tasks_start,
+        .prec_tasks_size =
+            static_cast<int>(saved_prec_tasks_.size()) - prec_tasks_start,
+        .prec_lits_start = prec_lits_start,
+        .prec_lits_size =
+            static_cast<int>(saved_prec_lits_.size()) - prec_lits_start,
+        .prec_bounds_start = prec_bounds_start,
+        .prec_bounds_size =
+            static_cast<int>(saved_prec_bounds_.size()) - prec_bounds_start,
+    });
+    return helper_->DecreaseEndMaxWithLazyReason(t, largest_ct_start_max, id,
+                                                 this);
+  }
+
+  helper_->ResetReason();
+  if (smax_t != kMinIntegerValue) {
+    helper_->AddStartMaxReason(t, smax_t);
+  }
   for (int i = critical_index; i < sorted_tasks.size(); ++i) {
     const int ct = sorted_tasks[i].task;
     if (ct == t) continue;
-
-    // This might remove the need for a "reason for being before".
+    helper_->AddPresenceReason(ct);
+    helper_->AddEnergyAfterReason(ct, sorted_tasks[i].size_min, window_start);
     if (helper_->LevelZeroStartMax(ct) <= largest_ct_start_max) continue;
-
     if (helper_->GetCurrentMinDistanceBetweenTasks(ct, t) >= 0) {
       helper_->AddReasonForBeingBeforeAssumingNoOverlap(ct, t);
     } else {
       helper_->AddStartMaxReason(ct, largest_ct_start_max);
     }
   }
-
-  // Enqueue the new end-max for t.
-  // Note that changing it will not influence the rest of the loop.
-  ++stats_.num_propagations;
   return helper_->DecreaseEndMax(t, largest_ct_start_max);
 }
 

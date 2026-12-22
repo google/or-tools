@@ -44,9 +44,6 @@ ABSL_FLAG(bool, use_interval_makespan, false,
           "Whether we encode the makespan using an interval or not.");
 ABSL_FLAG(bool, use_variable_duration_to_encode_transition, true,
           "Whether we move the transition cost to the alternative duration.");
-ABSL_FLAG(
-    bool, use_cumulative_relaxation, true,
-    "Whether we regroup multiple machines to create a cumulative relaxation.");
 ABSL_FLAG(bool, display_model, false, "Display jobshop proto before solving.");
 ABSL_FLAG(bool, display_sat_model, false, "Display sat proto before solving.");
 ABSL_FLAG(int64_t, horizon, -1, "Override horizon computation.");
@@ -68,8 +65,6 @@ void Solve(const JsspInputProblem& problem) {
   options.use_interval_makespan = absl::GetFlag(FLAGS_use_interval_makespan);
   options.use_variable_duration_to_encode_transition =
       absl::GetFlag(FLAGS_use_variable_duration_to_encode_transition);
-  options.use_cumulative_relaxation =
-      absl::GetFlag(FLAGS_use_cumulative_relaxation);
   options.horizon = absl::GetFlag(FLAGS_horizon);
 
   CpModelBuilder cp_model;

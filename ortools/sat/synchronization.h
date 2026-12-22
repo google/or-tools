@@ -827,6 +827,12 @@ class SharedBoundsManager {
   // state.
   void Synchronize();
 
+  // Returns the logical timestamp as of the last Synchronize() call.
+  int64_t SynchronizedTimestamp() const {
+    absl::MutexLock mutex_lock(mutex_);
+    return synchronized_timestamp_;
+  }
+
   void LogStatistics(SolverLogger* logger);
   int NumBoundsExported(absl::string_view worker_name);
 
@@ -846,7 +852,7 @@ class SharedBoundsManager {
   const int num_variables_;
   const CpModelProto& model_proto_;
 
-  absl::Mutex mutex_;
+  mutable absl::Mutex mutex_;
 
   // These are always up to date.
   std::vector<int64_t> lower_bounds_ ABSL_GUARDED_BY(mutex_);
@@ -1036,6 +1042,14 @@ class SharedClausesManager {
   // Search statistics.
   void LogStatistics(SolverLogger* logger);
 
+  // Returns a monotonic count of synchronized binary clauses, equivalences, and
+  // clause batches published via Synchronize().
+  int64_t SynchronizedVersion() const {
+    absl::MutexLock mutex_lock(mutex_);
+    return last_visible_binary_clause_ + synchronized_num_equivalences_ +
+           num_synchronized_batches_;
+  }
+
  private:
   // Returns true if `reader_id` should read batches produced by `writer_id`.
   bool ShouldReadBatch(int reader_id, int writer_id)
@@ -1074,6 +1088,7 @@ class SharedClausesManager {
   std::vector<int> id_to_last_finished_batch_ ABSL_GUARDED_BY(mutex_);
 
   std::deque<CompactVectorVector<int>> batches_ ABSL_GUARDED_BY(mutex_);
+  int64_t num_synchronized_batches_ ABSL_GUARDED_BY(mutex_) = 0;
   // pending_batches_ contains clauses produced by individual workers that have
   // not yet been merged into batches_, which can be read by other workers. When
   // this is long enough they will be merged into a single batch and appended to

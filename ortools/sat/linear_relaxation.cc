@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <tuple>
@@ -36,6 +38,7 @@
 #include "ortools/base/stl_util.h"
 #include "ortools/base/strong_vector.h"
 #include "ortools/base/types.h"
+#include "ortools/sat/automaton.h"
 #include "ortools/sat/circuit.h"  // for ReindexArcs.
 #include "ortools/sat/clause.h"
 #include "ortools/sat/cp_model.pb.h"
@@ -67,6 +70,7 @@
 #include "ortools/util/deterministic_time.h"
 #include "ortools/util/fp_utils.h"
 #include "ortools/util/logging.h"
+#include "ortools/util/saturated_arithmetic.h"
 #include "ortools/util/sorted_interval_list.h"
 #include "ortools/util/strong_integers.h"
 #include "ortools/util/time_limit.h"
@@ -826,8 +830,8 @@ void AddRoutesCutGenerator(const ConstraintProto& ct, Model* m,
   const int num_dimensions = ct.routes().dimensions_size();
   if (num_dimensions == 0) {
     relaxation->cut_generators.push_back(
-        CreateStronglyConnectedGraphCutGenerator(num_nodes, tails, heads,
-                                                 literals, m));
+        CreateCVRPCutGenerator(num_nodes, tails, heads, literals,
+                               /*flat_node_dim_expressions=*/{}, m));
   } else {
     std::vector<AffineExpression> flat_node_dim_expressions(
         num_dimensions * num_nodes, AffineExpression());
@@ -1069,13 +1073,21 @@ void AppendInferredAllDiffAndNoOverlapRelaxationAndCutGenerators(
       return std::tie(v1, v2, c) < std::tie(other.v1, other.v2, other.c);
     }
   };
+  bool has_all_diff = false;
+  bool has_no_overlap = false;
   std::vector<EnforcedDiffConstraint> enforced_diffs;
   const int num_constraints = model_proto.constraints_size();
   for (int c = 0; c < num_constraints; ++c) {
     const ConstraintProto& ct = model_proto.constraints(c);
-    if (ct.constraint_case() == ConstraintProto::kAllDiff ||
-        ct.constraint_case() == ConstraintProto::kNoOverlap) {
-      return;
+    if (ct.constraint_case() == ConstraintProto::kAllDiff) {
+      has_all_diff = true;
+      if (has_no_overlap) return;
+      continue;
+    }
+    if (ct.constraint_case() == ConstraintProto::kNoOverlap) {
+      has_no_overlap = true;
+      if (has_all_diff) return;
+      continue;
     }
     if (ct.constraint_case() != ConstraintProto::kLinear) continue;
     if (ct.linear().vars_size() != 2) continue;
@@ -1257,7 +1269,7 @@ void AppendInferredAllDiffAndNoOverlapRelaxationAndCutGenerators(
     }
 
     if (num_greater_than_one > 0) {
-      if (linearization_level <= 1) continue;
+      if (has_no_overlap || linearization_level <= 1) continue;
       bool overflow = false;
       for (int i = 0; i < num_terms; ++i) {
         const IntegerVariable iv =
@@ -1293,6 +1305,7 @@ void AppendInferredAllDiffAndNoOverlapRelaxationAndCutGenerators(
                                                relaxation);
       ++num_inferred_no_overlap;
     } else {
+      if (has_all_diff) continue;
       bool overflow = false;
       for (int i = 0; i < num_terms; ++i) {
         const IntegerVariable iv =
@@ -1368,6 +1381,293 @@ void AppendCumulativeRelaxationAndCutGenerator(const ConstraintProto& ct,
   if (model->GetOrCreate<SatParameters>()->linearization_level() > 1) {
     AddCumulativeCutGenerator(capacity, helper, demands_helper, makespan, model,
                               relaxation);
+  }
+}
+
+namespace {
+
+void MaybePushReservoirLinearConstraint(LinearConstraintBuilder* lc,
+                                        bool has_finite_lb, bool has_finite_ub,
+                                        const IntegerTrail& integer_trail,
+                                        LinearRelaxation* relaxation) {
+  LinearConstraint built_lc;
+  if (!lc->BuildIntoConstraintAndCheckOverflow(&built_lc)) return;
+  if (has_finite_lb &&
+      (built_lc.lb <= kMinIntegerValue || built_lc.lb >= kMaxIntegerValue)) {
+    return;
+  }
+  if (has_finite_ub &&
+      (built_lc.ub <= kMinIntegerValue || built_lc.ub >= kMaxIntegerValue)) {
+    return;
+  }
+  if (PossibleOverflow(integer_trail, built_lc)) return;
+  relaxation->linear_constraints.push_back(std::move(built_lc));
+}
+
+// Adds one-sided static global integral relaxation for
+//   sum_e z_e * (sign * d_e) * (t_end_plus_1 - t_e) <= capacity * width.
+void AddOneSidedReservoirGlobalIntegralRelaxation(
+    absl::Span<const AffineExpression> times,
+    absl::Span<const AffineExpression> deltas,
+    absl::Span<const Literal> presences, absl::Span<const int> active_indices,
+    int64_t t_end_plus_1, int64_t width, int64_t capacity, bool negate_deltas,
+    Model* model, LinearRelaxation* relaxation) {
+  int64_t rhs = 0;
+  if (MulIntoOverflow(capacity, width, &rhs) ||
+      rhs >= kMaxIntegerValue.value() || rhs <= kMinIntegerValue.value()) {
+    return;
+  }
+
+  auto* integer_trail = model->GetOrCreate<IntegerTrail>();
+  auto* encoder = model->GetOrCreate<IntegerEncoder>();
+  const VariablesAssignment& assignment =
+      model->GetOrCreate<Trail>()->Assignment();
+
+  LinearConstraintBuilder lc(model, kMinIntegerValue, IntegerValue(rhs));
+  for (const int i : active_indices) {
+    const AffineExpression delta =
+        negate_deltas ? deltas[i].Negated() : deltas[i];
+    const int64_t d_min = integer_trail->LevelZeroLowerBound(delta).value();
+    const int64_t d_max = integer_trail->LevelZeroUpperBound(delta).value();
+    const int64_t t_min = integer_trail->LevelZeroLowerBound(times[i]).value();
+    const int64_t t_max = integer_trail->LevelZeroUpperBound(times[i]).value();
+    const int64_t w_min = t_end_plus_1 - t_max;
+    const int64_t w_max = t_end_plus_1 - t_min;
+    DCHECK_GE(w_min, 1);
+    DCHECK_GE(w_max, w_min);
+
+    const bool is_mandatory = assignment.LiteralIsTrue(presences[i]);
+    if (is_mandatory && d_min == d_max) {
+      int64_t c = 0;
+      if (MulIntoOverflow(d_min, t_end_plus_1, &c)) return;
+      lc.AddConstant(IntegerValue(c));
+      lc.AddTerm(times[i], IntegerValue(-d_min));
+    } else if (is_mandatory) {
+      // Exact McCormick lower bound: d_min * w + w_min * d - d_min * w_min.
+      int64_t dt_end = 0;
+      int64_t dw = 0;
+      if (MulIntoOverflow(d_min, t_end_plus_1, &dt_end) ||
+          MulIntoOverflow(d_min, -w_min, &dw)) {
+        return;
+      }
+      lc.AddConstant(IntegerValue(dt_end));
+      lc.AddConstant(IntegerValue(dw));
+      if (d_min != 0) lc.AddTerm(times[i], IntegerValue(-d_min));
+      lc.AddTerm(delta, IntegerValue(w_min));
+    } else {
+      int64_t p_min = 0;
+      if (MulIntoOverflow(d_min, d_min >= 0 ? w_min : w_max, &p_min)) return;
+      IntegerVariable unused_var;
+      bool unused_direct;
+      if (encoder->LiteralOrNegationHasView(presences[i], &unused_var,
+                                            &unused_direct)) {
+        if (p_min != 0) {
+          CHECK(lc.AddLiteralTerm(presences[i], IntegerValue(p_min)));
+        }
+      } else if (p_min < 0) {
+        lc.AddConstant(IntegerValue(p_min));
+      }
+    }
+  }
+  MaybePushReservoirLinearConstraint(&lc, /*has_finite_lb=*/false,
+                                     /*has_finite_ub=*/true, *integer_trail,
+                                     relaxation);
+}
+
+}  // namespace
+
+void AppendReservoirRelaxationAndCutGenerator(const ConstraintProto& ct,
+                                              Model* model,
+                                              LinearRelaxation* relaxation) {
+  if (HasEnforcementLiteral(ct)) return;
+  const ReservoirConstraintProto& reservoir = ct.reservoir();
+  const int size = reservoir.time_exprs_size();
+  if (size == 0) return;
+
+  const int64_t min_level = reservoir.min_level();
+  const int64_t max_level = reservoir.max_level();
+  const bool has_lb = min_level > kMinIntegerValue.value();
+  const bool has_ub = max_level < kMaxIntegerValue.value();
+  if (!has_lb && !has_ub) return;
+
+  auto* mapping = model->GetOrCreate<CpModelMapping>();
+  auto* trivial_literals = model->GetOrCreate<TrivialLiterals>();
+  const std::vector<AffineExpression> times =
+      mapping->Affines(reservoir.time_exprs());
+  const std::vector<AffineExpression> level_changes =
+      mapping->Affines(reservoir.level_changes());
+  std::vector<Literal> presences;
+  presences.reserve(size);
+  for (int i = 0; i < size; ++i) {
+    if (!reservoir.active_literals().empty()) {
+      presences.push_back(mapping->Literal(reservoir.active_literals(i)));
+    } else {
+      presences.push_back(trivial_literals->TrueLiteral());
+    }
+  }
+
+  auto* integer_trail = model->GetOrCreate<IntegerTrail>();
+  auto* encoder = model->GetOrCreate<IntegerEncoder>();
+  const VariablesAssignment& assignment =
+      model->GetOrCreate<Trail>()->Assignment();
+
+  std::vector<int> active_indices;
+  active_indices.reserve(size);
+  bool all_mandatory = true;
+  bool all_fixed_demand = true;
+  bool all_fixed_time = true;
+  int64_t global_t_min = std::numeric_limits<int64_t>::max();
+  int64_t global_t_max = std::numeric_limits<int64_t>::min();
+  for (int i = 0; i < size; ++i) {
+    if (assignment.LiteralIsFalse(presences[i])) continue;
+    const int64_t d_min =
+        integer_trail->LevelZeroLowerBound(level_changes[i]).value();
+    const int64_t d_max =
+        integer_trail->LevelZeroUpperBound(level_changes[i]).value();
+    if (d_min == 0 && d_max == 0) continue;
+
+    active_indices.push_back(i);
+    if (!assignment.LiteralIsTrue(presences[i])) all_mandatory = false;
+    if (d_min != d_max) all_fixed_demand = false;
+    const int64_t t_min = integer_trail->LevelZeroLowerBound(times[i]).value();
+    const int64_t t_max = integer_trail->LevelZeroUpperBound(times[i]).value();
+    if (t_min != t_max) all_fixed_time = false;
+    global_t_min = std::min(global_t_min, t_min);
+    global_t_max = std::max(global_t_max, t_max);
+  }
+  if (active_indices.empty()) return;
+
+  // 1. Static terminal-level relaxation:
+  //    min_level <= sum_e z_e * d_e <= max_level.
+  if (all_mandatory) {
+    if (!all_fixed_demand) {
+      LinearConstraintBuilder lc(
+          model, has_lb ? IntegerValue(min_level) : kMinIntegerValue,
+          has_ub ? IntegerValue(max_level) : kMaxIntegerValue);
+      for (const int i : active_indices) {
+        lc.AddTerm(level_changes[i], IntegerValue(1));
+      }
+      MaybePushReservoirLinearConstraint(&lc, has_lb, has_ub, *integer_trail,
+                                         relaxation);
+    }
+  } else {
+    if (has_ub) {
+      LinearConstraintBuilder ub_lc(model, kMinIntegerValue,
+                                    IntegerValue(max_level));
+      for (const int i : active_indices) {
+        if (assignment.LiteralIsTrue(presences[i])) {
+          ub_lc.AddTerm(level_changes[i], IntegerValue(1));
+        } else {
+          const int64_t d_min =
+              integer_trail->LevelZeroLowerBound(level_changes[i]).value();
+          IntegerVariable unused_var;
+          bool unused_direct;
+          if (encoder->LiteralOrNegationHasView(presences[i], &unused_var,
+                                                &unused_direct)) {
+            if (d_min != 0) {
+              CHECK(ub_lc.AddLiteralTerm(presences[i], IntegerValue(d_min)));
+            }
+          } else if (d_min < 0) {
+            ub_lc.AddConstant(IntegerValue(d_min));
+          }
+        }
+      }
+      MaybePushReservoirLinearConstraint(&ub_lc, /*has_finite_lb=*/false,
+                                         /*has_finite_ub=*/true, *integer_trail,
+                                         relaxation);
+    }
+    if (has_lb) {
+      LinearConstraintBuilder lb_lc(model, IntegerValue(min_level),
+                                    kMaxIntegerValue);
+      for (const int i : active_indices) {
+        if (assignment.LiteralIsTrue(presences[i])) {
+          lb_lc.AddTerm(level_changes[i], IntegerValue(1));
+        } else {
+          const int64_t d_max =
+              integer_trail->LevelZeroUpperBound(level_changes[i]).value();
+          IntegerVariable unused_var;
+          bool unused_direct;
+          if (encoder->LiteralOrNegationHasView(presences[i], &unused_var,
+                                                &unused_direct)) {
+            if (d_max != 0) {
+              CHECK(lb_lc.AddLiteralTerm(presences[i], IntegerValue(d_max)));
+            }
+          } else if (d_max > 0) {
+            lb_lc.AddConstant(IntegerValue(d_max));
+          }
+        }
+      }
+      MaybePushReservoirLinearConstraint(&lb_lc, /*has_finite_lb=*/true,
+                                         /*has_finite_ub=*/false,
+                                         *integer_trail, relaxation);
+    }
+  }
+
+  // 2. Static global time-integral relaxation over [global_t_min,
+  // global_t_max]:
+  //    min_level * W <= sum_e z_e * d_e * (global_t_max + 1 - t_e)
+  //                  <= max_level * W, where W = global_t_max - global_t_min
+  //                  + 1.
+  int64_t width = 0;
+  if (!all_fixed_time && global_t_max < kMaxIntegerValue.value() &&
+      !SubIntoOverflow(global_t_max, global_t_min, &width) &&
+      !AddIntoOverflow(1, &width) && width > 0) {
+    const int64_t t_end_plus_1 = global_t_max + 1;
+    if (all_mandatory && all_fixed_demand) {
+      IntegerValue lb = kMinIntegerValue;
+      IntegerValue ub = kMaxIntegerValue;
+      int64_t bound_val = 0;
+      if (has_lb && !MulIntoOverflow(min_level, width, &bound_val) &&
+          bound_val > kMinIntegerValue.value() &&
+          bound_val < kMaxIntegerValue.value()) {
+        lb = IntegerValue(bound_val);
+      }
+      if (has_ub && !MulIntoOverflow(max_level, width, &bound_val) &&
+          bound_val > kMinIntegerValue.value() &&
+          bound_val < kMaxIntegerValue.value()) {
+        ub = IntegerValue(bound_val);
+      }
+      if (lb > kMinIntegerValue || ub < kMaxIntegerValue) {
+        LinearConstraintBuilder lc(model, lb, ub);
+        bool overflow = false;
+        for (const int i : active_indices) {
+          const int64_t d =
+              integer_trail->LevelZeroLowerBound(level_changes[i]).value();
+          int64_t c = 0;
+          if (MulIntoOverflow(d, t_end_plus_1, &c)) {
+            overflow = true;
+            break;
+          }
+          lc.AddConstant(IntegerValue(c));
+          lc.AddTerm(times[i], IntegerValue(-d));
+        }
+        if (!overflow) {
+          MaybePushReservoirLinearConstraint(
+              &lc, /*has_finite_lb=*/lb > kMinIntegerValue,
+              /*has_finite_ub=*/ub < kMaxIntegerValue, *integer_trail,
+              relaxation);
+        }
+      }
+    } else {
+      if (has_ub) {
+        AddOneSidedReservoirGlobalIntegralRelaxation(
+            times, level_changes, presences, active_indices, t_end_plus_1,
+            width, max_level, /*negate_deltas=*/false, model, relaxation);
+      }
+      if (has_lb) {
+        AddOneSidedReservoirGlobalIntegralRelaxation(
+            times, level_changes, presences, active_indices, t_end_plus_1,
+            width, -min_level, /*negate_deltas=*/true, model, relaxation);
+      }
+    }
+  }
+
+  // 3. Dynamic time-table and sub-window integral cut generators.
+  if (model->GetOrCreate<SatParameters>()->linearization_level() > 1) {
+    relaxation->cut_generators.push_back(CreateReservoirTimeTableCutGenerator(
+        times, level_changes, presences, min_level, max_level, model));
+    relaxation->cut_generators.push_back(CreateReservoirIntegralCutGenerator(
+        times, level_changes, presences, min_level, max_level, model));
   }
 }
 
@@ -2267,6 +2567,10 @@ void TryToLinearizeConstraint(const CpModelProto& /*model_proto*/,
       AppendCumulativeRelaxationAndCutGenerator(ct, model, relaxation);
       break;
     }
+    case ConstraintProto::ConstraintCase::kReservoir: {
+      AppendReservoirRelaxationAndCutGenerator(ct, model, relaxation);
+      break;
+    }
     case ConstraintProto::ConstraintCase::kNoOverlap2D: {
       // TODO(user): Use the same pattern as the other 2 scheduling methods:
       //   - single function
@@ -2614,7 +2918,285 @@ void AppendElementEncodingRelaxation(Model* m, LinearRelaxation* relaxation) {
                num_exactly_one_elements);
   }
 }
+
+// Marks arc-enforced 1-variable or 2-variable difference transition
+// constraints on an unenforced `kRoutes` dimension as already linearized when
+// none of the dimension's non-Boolean variables appear in the objective or in
+// any other constraint.
+//
+// In that case, big-M linearizations of the arc-enforced transitions add large
+// numbers of weak LP rows without tightening the LP relaxation, whereas
+// `routing_cuts` already derives stronger cuts directly from the same
+// conditional linear relations.
+void MarkRedundantRoutesDimensionConstraintsAsLinearized(
+    const CpModelProto& model_proto, const CpModelMapping& mapping,
+    std::vector<bool>* already_linearized) {
+  struct DimensionInfo {
+    absl::flat_hash_set<int> arc_literals;
+    absl::flat_hash_set<int> dim_vars;
+    std::vector<int> candidate_constraints;
+  };
+  std::vector<DimensionInfo> dimensions;
+  for (const ConstraintProto& ct : model_proto.constraints()) {
+    if (ct.constraint_case() != ConstraintProto::kRoutes ||
+        HasEnforcementLiteral(ct) || ct.routes().dimensions().empty()) {
+      continue;
+    }
+    absl::flat_hash_set<int> arc_literals;
+    for (const int literal : ct.routes().literals()) {
+      arc_literals.insert(literal);
+    }
+    for (const RoutesConstraintProto::NodeExpressions& node_exprs :
+         ct.routes().dimensions()) {
+      DimensionInfo info;
+      info.arc_literals = arc_literals;
+      bool all_affine = true;
+      for (const LinearExpressionProto& expr : node_exprs.exprs()) {
+        if (expr.vars_size() > 1) {
+          all_affine = false;
+          break;
+        }
+        if (expr.vars_size() == 1) {
+          const int var = PositiveRef(expr.vars(0));
+          if (!mapping.IsBoolean(var)) {
+            info.dim_vars.insert(var);
+          }
+        }
+      }
+      if (all_affine && !info.dim_vars.empty()) {
+        dimensions.push_back(std::move(info));
+      }
+    }
+  }
+  if (dimensions.empty()) return;
+
+  const int num_vars = model_proto.variables_size();
+  std::vector<bool> var_used_elsewhere(num_vars, false);
+  for (const int var : model_proto.objective().vars()) {
+    var_used_elsewhere[PositiveRef(var)] = true;
+  }
+  for (const int var : model_proto.floating_point_objective().vars()) {
+    var_used_elsewhere[PositiveRef(var)] = true;
+  }
+
+  const int num_constraints = model_proto.constraints_size();
+  for (int c = 0; c < num_constraints; ++c) {
+    const ConstraintProto& constraint = model_proto.constraints(c);
+    if (constraint.constraint_case() == ConstraintProto::kRoutes &&
+        !HasEnforcementLiteral(constraint)) {
+      for (const int literal : constraint.routes().literals()) {
+        var_used_elsewhere[PositiveRef(literal)] = true;
+      }
+      continue;
+    }
+    bool matched_dimension = false;
+    if (constraint.constraint_case() == ConstraintProto::kLinear &&
+        constraint.enforcement_literal_size() == 1 &&
+        (constraint.linear().vars_size() == 1 ||
+         constraint.linear().vars_size() == 2)) {
+      const LinearConstraintProto& linear = constraint.linear();
+      auto effective_coeff = [&](int index) {
+        return RefIsPositive(linear.vars(index)) ? linear.coeffs(index)
+                                                 : -linear.coeffs(index);
+      };
+      const bool valid_transition_shape =
+          (linear.vars_size() == 1 && linear.coeffs(0) != 0) ||
+          (linear.vars_size() == 2 &&
+           PositiveRef(linear.vars(0)) != PositiveRef(linear.vars(1)) &&
+           linear.coeffs(0) != 0 && linear.coeffs(1) != 0 &&
+           (effective_coeff(0) > 0) != (effective_coeff(1) > 0));
+      if (valid_transition_shape) {
+        const int enforcement_literal = constraint.enforcement_literal(0);
+        for (DimensionInfo& dimension : dimensions) {
+          if (!dimension.arc_literals.contains(enforcement_literal)) continue;
+          bool all_in_dim = true;
+          for (const int var : linear.vars()) {
+            if (!dimension.dim_vars.contains(PositiveRef(var))) {
+              all_in_dim = false;
+              break;
+            }
+          }
+          if (all_in_dim) {
+            dimension.candidate_constraints.push_back(c);
+            matched_dimension = true;
+          }
+        }
+      }
+    }
+    if (!matched_dimension) {
+      for (const int literal : constraint.enforcement_literal()) {
+        var_used_elsewhere[PositiveRef(literal)] = true;
+      }
+      const IndexReferences refs = GetReferencesUsedByConstraint(constraint);
+      for (const int var : refs.variables) {
+        var_used_elsewhere[PositiveRef(var)] = true;
+      }
+      for (const int literal : refs.literals) {
+        var_used_elsewhere[PositiveRef(literal)] = true;
+      }
+    }
+  }
+
+  int num_skipped = 0;
+  for (const DimensionInfo& dimension : dimensions) {
+    bool any_used_elsewhere = false;
+    for (const int var : dimension.dim_vars) {
+      if (var_used_elsewhere[var]) {
+        any_used_elsewhere = true;
+        break;
+      }
+    }
+    if (any_used_elsewhere) continue;
+    for (const int c : dimension.candidate_constraints) {
+      if (!(*already_linearized)[c]) {
+        (*already_linearized)[c] = true;
+        ++num_skipped;
+      }
+    }
+  }
+  if (num_skipped > 0) {
+    VLOG(2) << "Skipped " << num_skipped
+            << " redundant routes dimension constraints in linear relaxation.";
+  }
+}
 }  // namespace
+
+// Appends the network flow relaxation of an unexpanded automaton constraint on
+// its compiled layered DAG, which describes the convex hull of its accepted
+// tuples when it is not enforced and its expressions use distinct variables.
+// One new [0, 1] LP variable y_e is created per edge, only used by the LP: any
+// feasible assignment has a valid 0/1 path flow, so this is sound. These
+// variables are marked as continuous so that the search heuristics never
+// branch on them, and they are not mapped to the proto, so solutions, hints
+// and LNS ignore them. The rows are:
+//  - flow conservation at each node except the root and the sink,
+//  - root outflow = 1, or = the enforcement literal if there is exactly one
+//    (we do nothing with more than one enforcement literal),
+//  - expr_k = sum_{e leaving layer k} label_e * y_e when not enforced,
+//  - sum_{e leaving layer k with label v} y_e = [expr_k == v] (or <= if
+//    enforced) when the literal [expr_k == v] exists and has an integer view.
+// Returns false if nothing was added.
+bool AppendAutomatonFlowRelaxation(const CompiledAutomaton& automaton,
+                                   const ConstraintProto& ct, Model* model,
+                                   LinearRelaxation* relaxation) {
+  if (ct.enforcement_literal_size() > 1) return false;
+  if (automaton.is_empty || automaton.num_layers == 0) return false;
+  const int n = automaton.num_layers;
+
+  auto* mapping = model->GetOrCreate<CpModelMapping>();
+  auto* encoder = model->GetOrCreate<IntegerEncoder>();
+  const bool enforced = !ct.enforcement_literal().empty();
+  std::optional<Literal> enforcement;
+  if (enforced) {
+    enforcement = mapping->Literal(ct.enforcement_literal(0));
+    // We need an integer view of the enforcement literal.
+    LinearConstraintBuilder lc(model);
+    if (!lc.AddLiteralTerm(*enforcement, IntegerValue(1))) return false;
+  }
+
+  // The edge variables are marked as continuous so that the search never
+  // branches on them: they have no meaning outside of the LP.
+  // TODO(user): Propagate y_e <= [expr == label] in CP without creating a
+  // literal view of y_e (which the search could branch on).
+  // Edges whose label cannot be taken by their expression get no variable,
+  // as if they were absent. This is needed for the convex hull property.
+  auto* continuous = model->GetOrCreate<ContinuousVariables>();
+  auto* integer_trail = model->GetOrCreate<IntegerTrail>();
+  std::vector<AffineExpression> exprs;
+  for (const LinearExpressionProto& expr : ct.automaton().exprs()) {
+    exprs.push_back(mapping->Affine(expr));
+  }
+  // edge_vars[k][e] is the variable of edge e of layer k.
+  std::vector<std::vector<IntegerVariable>> edge_vars(n);
+  for (int k = 0; k < n; ++k) {
+    const CompiledAutomaton::Layer& layer = automaton.layers[k];
+    const AffineExpression& expr = exprs[k];
+    std::vector<bool> possible_values(layer.values.size());
+    for (int v = 0; v < layer.values.size(); ++v) {
+      const IntegerValue label(layer.values[v]);
+      if (expr.IsConstant()) {
+        possible_values[v] = expr.constant == label;
+        continue;
+      }
+      const IntegerValue shifted = label - expr.constant;
+      possible_values[v] = shifted % expr.coeff == 0 &&
+                           integer_trail->LevelZeroDomain(expr.var).Contains(
+                               (shifted / expr.coeff).value());
+    }
+    edge_vars[k].assign(layer.edges.size(), kNoIntegerVariable);
+    for (int e = 0; e < layer.edges.size(); ++e) {
+      if (!possible_values[layer.edges[e].val_idx]) continue;
+      edge_vars[k][e] = model->Add(NewIntegerVariable(0, 1));
+      continuous->MarkContinuous(edge_vars[k][e]);
+    }
+  }
+
+  // Flow conservation at the nodes of layers 0 to n - 1: in - out = -outflow
+  // at the root, 0 elsewhere. The sink row is implied.
+  for (int k = 0; k < n; ++k) {
+    const CompiledAutomaton::Layer& layer = automaton.layers[k];
+    for (int u = 0; u < layer.num_nodes; ++u) {
+      LinearConstraintBuilder lc(model, IntegerValue(0), IntegerValue(0));
+      if (k > 0) {
+        const CompiledAutomaton::Layer& previous = automaton.layers[k - 1];
+        for (const int32_t e : previous.in_edges[u]) {
+          const IntegerVariable var = edge_vars[k - 1][e];
+          if (var != kNoIntegerVariable) lc.AddTerm(var, IntegerValue(1));
+        }
+      }
+      for (int32_t e = layer.out_starts[u]; e < layer.out_starts[u + 1]; ++e) {
+        const IntegerVariable var = edge_vars[k][e];
+        if (var != kNoIntegerVariable) lc.AddTerm(var, IntegerValue(-1));
+      }
+      if (k == 0) {
+        if (enforced) {
+          CHECK(lc.AddLiteralTerm(*enforcement, IntegerValue(1)));
+        } else {
+          lc.AddConstant(IntegerValue(1));
+        }
+      }
+      relaxation->linear_constraints.push_back(lc.Build());
+    }
+  }
+
+  for (int k = 0; k < n; ++k) {
+    const CompiledAutomaton::Layer& layer = automaton.layers[k];
+    const AffineExpression& expr = exprs[k];
+    if (!enforced) {
+      LinearConstraintBuilder lc(model, IntegerValue(0), IntegerValue(0));
+      lc.AddTerm(expr, IntegerValue(1));
+      for (int e = 0; e < layer.edges.size(); ++e) {
+        if (edge_vars[k][e] == kNoIntegerVariable) continue;
+        lc.AddTerm(edge_vars[k][e],
+                   IntegerValue(-layer.values[layer.edges[e].val_idx]));
+      }
+      relaxation->linear_constraints.push_back(lc.Build());
+    }
+    if (expr.IsConstant()) continue;
+
+    // Link the edges of each label with the encoding literal of this value,
+    // if it exists. Note that a value of a variable can only be reached by
+    // one label since the expression is affine.
+    for (int v = 0; v < layer.values.size(); ++v) {
+      const IntegerValue shifted =
+          IntegerValue(layer.values[v]) - expr.constant;
+      if (shifted % expr.coeff != 0) continue;
+      const LiteralIndex lit_index =
+          encoder->GetAssociatedEqualityLiteral(expr.var, shifted / expr.coeff);
+      if (lit_index == kNoLiteralIndex) continue;
+      LinearConstraintBuilder lc(model,
+                                 enforced ? kMinIntegerValue : IntegerValue(0),
+                                 IntegerValue(0));
+      for (const int32_t e : layer.val_edges[v]) {
+        const IntegerVariable var = edge_vars[k][e];
+        if (var != kNoIntegerVariable) lc.AddTerm(var, IntegerValue(1));
+      }
+      if (!lc.AddLiteralTerm(Literal(lit_index), IntegerValue(-1))) continue;
+      relaxation->linear_constraints.push_back(lc.Build());
+    }
+  }
+  return true;
+}
 
 LinearRelaxation ComputeLinearRelaxation(const CpModelProto& model_proto,
                                          Model* m) {
@@ -2694,6 +3276,8 @@ LinearRelaxation ComputeLinearRelaxation(const CpModelProto& model_proto,
   // This is done after the "encoding" above.
   if (params.linearization_level() > 1) {
     LinearizeComplexLinear1(m, model_proto, &already_linearized, &relaxation);
+    MarkRedundantRoutesDimensionConstraintsAsLinearized(model_proto, *mapping,
+                                                        &already_linearized);
   }
 
   if (time_limit->LimitReached()) return relaxation;
@@ -2715,9 +3299,105 @@ LinearRelaxation ComputeLinearRelaxation(const CpModelProto& model_proto,
     dt.Advance(num_constraints);
   }
 
+  // The automaton constraints that are not expanded are relaxed as network
+  // flows on their compiled layered DAG at linearization level 2, but only when
+  // there is an objective, since the flow mainly helps the objective bound.
+  // Each relaxed constraint creates one LP variable per edge, even when its
+  // compiled automaton is shared with other constraints, so the total number
+  // of new LP variables is limited to the number of columns of the relaxation
+  // built so far: the flows can at most double the LP size. Smaller automata
+  // are relaxed first.
+  if (params.linearization_level() > 1 && model_proto.has_objective() &&
+      !time_limit->LimitReached()) {
+    int64_t budget = 0;
+    {
+      absl::flat_hash_set<IntegerVariable> lp_columns;
+      for (const LinearConstraint& lc : relaxation.linear_constraints) {
+        for (const IntegerVariable var : lc.VarsAsSpan()) {
+          lp_columns.insert(PositiveVariable(var));
+        }
+      }
+      budget = lp_columns.size();
+    }
+    auto* memo = m->GetOrCreate<AutomatonMemo>();
+    auto* cache = m->GetOrCreate<SharedAutomatonCache>();
+    std::vector<std::pair<int64_t, int>> automaton_constraints;
+    std::vector<std::shared_ptr<const CompiledAutomaton>> automata(
+        num_constraints);
+    for (int c = 0; c < num_constraints; ++c) {
+      const ConstraintProto& ct = model_proto.constraints(c);
+      if (!ct.has_automaton()) continue;
+      automata[c] = memo->GetOrCompile(model_proto, ct.automaton(), cache);
+      automaton_constraints.push_back({automata[c]->total_edges, c});
+    }
+    absl::c_sort(automaton_constraints);
+    int num_relaxed = 0;
+    int num_skipped = 0;
+    int64_t num_edge_variables = 0;
+    for (const auto [num_edges, c] : automaton_constraints) {
+      if (num_edges > budget) {
+        ++num_skipped;
+        continue;
+      }
+      DeterministicTimer<{.scale = 1.0e-7}> timer(time_limit, num_edges);
+      if (AppendAutomatonFlowRelaxation(
+              *automata[c], model_proto.constraints(c), m, &relaxation)) {
+        budget -= num_edges;
+        num_edge_variables += num_edges;
+        ++num_relaxed;
+      }
+    }
+    if (num_relaxed + num_skipped > 0) {
+      SOLVER_LOG(m->GetOrCreate<SolverLogger>(),
+                 "[AutomatonFlowLinearRelaxation] #relaxed:", num_relaxed,
+                 " #skipped_over_budget:", num_skipped,
+                 " #edge_variables:", num_edge_variables);
+      if (auto* stats = m->Mutable<SharedStatistics>(); stats != nullptr) {
+        stats->AddStats(
+            {{"LpRelaxation/automaton_flow", num_relaxed},
+             {"LpRelaxation/automaton_flow_skipped", num_skipped},
+             {"LpRelaxation/automaton_flow_edge_vars", num_edge_variables}});
+      }
+    }
+  }
+
   if (params.infer_all_diffs() && !time_limit->LimitReached()) {
     AppendInferredAllDiffAndNoOverlapRelaxationAndCutGenerators(model_proto, m,
                                                                 &relaxation);
+  }
+
+  if (params.linearization_level() > 0 && !time_limit->LimitReached()) {
+    auto* cache = m->Mutable<InferredConstraintsCache>();
+    if (cache != nullptr && !cache->cumulatives.empty()) {
+      for (LinearConstraint& ct : cache->extra_linear_constraints) {
+        relaxation.linear_constraints.push_back(std::move(ct));
+      }
+      cache->extra_linear_constraints.clear();
+      auto* repository = m->GetOrCreate<IntervalsRepository>();
+      for (const InferredConstraintsCache::CumulativeEntry& entry :
+           cache->cumulatives) {
+        const bool do_lp = entry.add_lp_relaxation;
+        const bool do_cuts = entry.add_cuts &&
+                             params.linearization_level() > 1 &&
+                             params.cut_level() > 0;
+        if (!do_lp && !do_cuts) continue;
+        SchedulingConstraintHelper* helper = repository->GetOrCreateHelper(
+            /*enforcement_literals=*/{}, entry.intervals);
+        if (!helper->SynchronizeAndSetTimeDirection(true)) return relaxation;
+        SchedulingDemandHelper* demands_helper =
+            repository->GetOrCreateDemandHelper(helper, entry.demands);
+        const std::optional<AffineExpression> makespan =
+            DetectMakespanFromPrecedences(*helper, m);
+        if (do_lp) {
+          AddCumulativeRelaxation(entry.capacity, helper, demands_helper,
+                                  makespan, m, &relaxation);
+        }
+        if (do_cuts) {
+          AddCumulativeCutGenerator(entry.capacity, helper, demands_helper,
+                                    makespan, m, &relaxation);
+        }
+      }
+    }
   }
 
   // TODO(user): I am not sure this is still needed. Investigate and explain why

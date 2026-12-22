@@ -14,6 +14,7 @@
 #include "ortools/sat/cp_model_checker.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <iterator>
@@ -33,6 +34,7 @@
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
 #include "absl/types/span.h"
 #include "ortools/base/types.h"
 #include "ortools/port/proto_utils.h"
@@ -654,6 +656,24 @@ std::string ValidateInverseConstraint(const CpModelProto& model,
   return "";
 }
 
+// Returns an error if a constraint field referencing a shared array, whose
+// inline counterpart has size `inline_size`, is invalid.
+std::string ValidateSharedArrayReference(const CpModelProto& model,
+                                         const ConstraintProto& ct,
+                                         absl::string_view field_name,
+                                         int index, int inline_size) {
+  if (index < 0 || index >= model.int64_arrays_size()) {
+    return absl::StrCat("Out of bound ", field_name, " index ", index, " in ",
+                        ProtobufShortDebugString(ct));
+  }
+  if (inline_size != 0) {
+    return absl::StrCat("Both ", field_name,
+                        " and its inline counterpart are set in ",
+                        ProtobufShortDebugString(ct));
+  }
+  return "";
+}
+
 std::string ValidateTableConstraint(const CpModelProto& model,
                                     const ConstraintProto& ct) {
   const TableConstraintProto& arg = ct.table();
@@ -662,16 +682,21 @@ std::string ValidateTableConstraint(const CpModelProto& model,
         "Inconsistent table with both legacy and new format defined: ",
         ProtobufShortDebugString(ct));
   }
-  if (arg.vars().empty() && arg.exprs().empty() && !arg.values().empty()) {
+  if (arg.has_values_array()) {
+    RETURN_IF_NOT_EMPTY(ValidateSharedArrayReference(
+        model, ct, "values_array", arg.values_array(), arg.values_size()));
+  }
+  const absl::Span<const int64_t> values = GetTableValues(model, arg);
+  if (arg.vars().empty() && arg.exprs().empty() && !values.empty()) {
     return absl::StrCat(
         "Inconsistent table with empty expressions and non-empty tuples: ",
         ProtobufShortDebugString(ct));
   }
-  if (arg.vars().empty() && arg.exprs().empty() && arg.values().empty()) {
+  if (arg.vars().empty() && arg.exprs().empty() && values.empty()) {
     return "";
   }
   const int arity = arg.vars().empty() ? arg.exprs().size() : arg.vars().size();
-  if (arg.values().size() % arity != 0) {
+  if (values.size() % arity != 0) {
     return absl::StrCat(
         "The flat encoding of table constraint tuples must be a multiple of "
         "the number of expressions: ",
@@ -688,21 +713,45 @@ std::string ValidateTableConstraint(const CpModelProto& model,
   return "";
 }
 
-std::string ValidateAutomatonConstraint(const CpModelProto& model,
-                                        const ConstraintProto& ct) {
+// `validated_shared_transitions` contains the (tail, head, label) shared array
+// indices of the transitions that were already validated. It is used to check
+// each set of shared transitions only once.
+std::string ValidateAutomatonConstraint(
+    const CpModelProto& model, const ConstraintProto& ct,
+    absl::flat_hash_set<std::array<int, 3>>* validated_shared_transitions) {
   const AutomatonConstraintProto& automaton = ct.automaton();
   if (!automaton.vars().empty() && !automaton.exprs().empty()) {
     return absl::StrCat(
         "Inconsistent automaton with both legacy and new format defined: ",
         ProtobufShortDebugString(ct));
   }
-  const int num_transitions = automaton.transition_tail().size();
-  if (num_transitions != automaton.transition_head().size() ||
-      num_transitions != automaton.transition_label().size()) {
+  if (automaton.has_transition_tail_array()) {
+    RETURN_IF_NOT_EMPTY(ValidateSharedArrayReference(
+        model, ct, "transition_tail_array", automaton.transition_tail_array(),
+        automaton.transition_tail_size()));
+  }
+  if (automaton.has_transition_head_array()) {
+    RETURN_IF_NOT_EMPTY(ValidateSharedArrayReference(
+        model, ct, "transition_head_array", automaton.transition_head_array(),
+        automaton.transition_head_size()));
+  }
+  if (automaton.has_transition_label_array()) {
+    RETURN_IF_NOT_EMPTY(ValidateSharedArrayReference(
+        model, ct, "transition_label_array", automaton.transition_label_array(),
+        automaton.transition_label_size()));
+  }
+  const absl::Span<const int64_t> tails =
+      GetAutomatonTransitionTails(model, automaton);
+  const absl::Span<const int64_t> heads =
+      GetAutomatonTransitionHeads(model, automaton);
+  const absl::Span<const int64_t> labels =
+      GetAutomatonTransitionLabels(model, automaton);
+  if (tails.size() != heads.size() || tails.size() != labels.size()) {
     return absl::StrCat(
         "The transitions repeated fields must have the same size: ",
         ProtobufShortDebugString(ct));
   }
+  const int num_transitions = tails.size();
   for (const int var : automaton.vars()) {
     if (!VariableIndexIsValid(model, var)) {
       return absl::StrCat("Invalid variable index in automaton constraint: ",
@@ -712,11 +761,21 @@ std::string ValidateAutomatonConstraint(const CpModelProto& model,
   for (const LinearExpressionProto& expr : automaton.exprs()) {
     RETURN_IF_NOT_EMPTY(ValidateLinearExpression(model, expr));
   }
+  if (automaton.has_transition_tail_array() &&
+      automaton.has_transition_head_array() &&
+      automaton.has_transition_label_array() &&
+      !validated_shared_transitions
+           ->insert({automaton.transition_tail_array(),
+                     automaton.transition_head_array(),
+                     automaton.transition_label_array()})
+           .second) {
+    return "";
+  }
   absl::flat_hash_map<std::pair<int64_t, int64_t>, int64_t> tail_label_to_head;
   for (int i = 0; i < num_transitions; ++i) {
-    const int64_t tail = automaton.transition_tail(i);
-    const int64_t head = automaton.transition_head(i);
-    const int64_t label = automaton.transition_label(i);
+    const int64_t tail = tails[i];
+    const int64_t head = heads[i];
+    const int64_t label = labels[i];
     if (label <= kint64min + 1 || label == kint64max) {
       return absl::StrCat("labels in the automaton constraint are too big: ",
                           label);
@@ -1314,6 +1373,7 @@ std::string ValidateCpModel(const CpModelProto& model,
   // We need to validate the intervals used first, so we add these constraints
   // here so that we can validate them in a second pass.
   std::vector<int> constraints_using_intervals;
+  absl::flat_hash_set<std::array<int, 3>> validated_shared_transitions;
 
   for (int c = 0; c < model.constraints_size(); ++c) {
     RETURN_IF_NOT_EMPTY(ValidateVariablesUsedInConstraint(model, c));
@@ -1362,7 +1422,8 @@ std::string ValidateCpModel(const CpModelProto& model,
         RETURN_IF_NOT_EMPTY(ValidateTableConstraint(model, ct));
         break;
       case ConstraintProto::ConstraintCase::kAutomaton:
-        RETURN_IF_NOT_EMPTY(ValidateAutomatonConstraint(model, ct));
+        RETURN_IF_NOT_EMPTY(ValidateAutomatonConstraint(
+            model, ct, &validated_shared_transitions));
         break;
       case ConstraintProto::ConstraintCase::kCircuit:
         RETURN_IF_NOT_EMPTY(
@@ -1796,7 +1857,8 @@ class ConstraintChecker {
     return false;
   }
 
-  bool TableConstraintIsFeasible(const ConstraintProto& ct) {
+  bool TableConstraintIsFeasible(const CpModelProto& model,
+                                 const ConstraintProto& ct) {
     std::vector<int64_t> solution;
     if (ct.table().exprs().empty()) {
       for (int i = 0; i < ct.table().vars_size(); ++i) {
@@ -1812,10 +1874,10 @@ class ConstraintChecker {
     if (solution.empty()) return true;
     const int size = solution.size();
 
-    for (int row_start = 0; row_start < ct.table().values_size();
-         row_start += size) {
+    const absl::Span<const int64_t> values = GetTableValues(model, ct.table());
+    for (int row_start = 0; row_start < values.size(); row_start += size) {
       int i = 0;
-      while (solution[i] == ct.table().values(row_start + i)) {
+      while (solution[i] == values[row_start + i]) {
         ++i;
         if (i == size) return !ct.table().negated();
       }
@@ -1823,15 +1885,37 @@ class ConstraintChecker {
     return ct.table().negated();
   }
 
-  bool AutomatonConstraintIsFeasible(const ConstraintProto& ct) {
+  bool AutomatonConstraintIsFeasible(const CpModelProto& model,
+                                     const ConstraintProto& ct) {
     // Build the transition table {tail, label} -> head.
     const AutomatonConstraintProto& automaton = ct.automaton();
-    absl::flat_hash_map<std::pair<int64_t, int64_t>, int64_t> transition_map;
-    const int num_transitions = automaton.transition_tail().size();
-    for (int i = 0; i < num_transitions; ++i) {
-      transition_map[{automaton.transition_tail(i),
-                      automaton.transition_label(i)}] =
-          automaton.transition_head(i);
+    const absl::Span<const int64_t> tails =
+        GetAutomatonTransitionTails(model, automaton);
+    const absl::Span<const int64_t> heads =
+        GetAutomatonTransitionHeads(model, automaton);
+    const absl::Span<const int64_t> labels =
+        GetAutomatonTransitionLabels(model, automaton);
+    // When all the transitions are shared, the map is computed only once for
+    // all the automata using the same arrays.
+    const bool all_shared = automaton.has_transition_tail_array() &&
+                            automaton.has_transition_head_array() &&
+                            automaton.has_transition_label_array();
+    TransitionMap* transition_map = &tmp_transition_map_;
+    bool needs_filling = true;
+    if (all_shared) {
+      const auto [it, inserted] =
+          cached_transition_maps_.insert({{automaton.transition_tail_array(),
+                                           automaton.transition_head_array(),
+                                           automaton.transition_label_array()},
+                                          {}});
+      transition_map = &it->second;
+      needs_filling = inserted;
+    }
+    if (needs_filling) {
+      transition_map->clear();
+      for (int i = 0; i < tails.size(); ++i) {
+        (*transition_map)[{tails[i], labels[i]}] = heads[i];
+      }
     }
 
     // Walk the automaton.
@@ -1843,10 +1927,9 @@ class ConstraintChecker {
           current_state, automaton.vars().empty()
                              ? LinearExpressionValue(automaton.exprs(i))
                              : Value(automaton.vars(i))};
-      if (!transition_map.contains(key)) {
-        return false;
-      }
-      current_state = transition_map[key];
+      const auto it = transition_map->find(key);
+      if (it == transition_map->end()) return false;
+      current_state = it->second;
     }
 
     // Check we are now in a final state.
@@ -2096,9 +2179,9 @@ class ConstraintChecker {
       case ConstraintProto::ConstraintCase::kElement:
         return ElementConstraintIsFeasible(ct);
       case ConstraintProto::ConstraintCase::kTable:
-        return TableConstraintIsFeasible(ct);
+        return TableConstraintIsFeasible(model, ct);
       case ConstraintProto::ConstraintCase::kAutomaton:
-        return AutomatonConstraintIsFeasible(ct);
+        return AutomatonConstraintIsFeasible(model, ct);
       case ConstraintProto::ConstraintCase::kCircuit:
         return CircuitConstraintIsFeasible(ct);
       case ConstraintProto::ConstraintCase::kRoutes:
@@ -2117,7 +2200,15 @@ class ConstraintChecker {
   }
 
  private:
+  // Maps (tail, label) to head.
+  using TransitionMap =
+      absl::flat_hash_map<std::pair<int64_t, int64_t>, int64_t>;
+
   const std::vector<int64_t> variable_values_;
+  TransitionMap tmp_transition_map_;
+  // Keyed by the (tail, head, label) shared array indices.
+  absl::flat_hash_map<std::array<int, 3>, TransitionMap>
+      cached_transition_maps_;
 };
 
 }  // namespace

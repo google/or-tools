@@ -35,6 +35,7 @@
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
 #include "ortools/base/types.h"
+#include "ortools/sat/automaton.h"
 #include "ortools/sat/constraint_violation.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/integer_base.h"
@@ -409,7 +410,8 @@ class ViolationLsSolver : public SubSolver {
       SharedLsSolutionRepository* shared_hints, SharedStatTables* stat_tables,
       std::function<bool(int)> active_constraints = nullptr,
       SharedNearFeasibleSolutionRepository* near_feasible = nullptr,
-      SharedLPSolutionRepository* lp_solutions = nullptr)
+      SharedLPSolutionRepository* lp_solutions = nullptr,
+      SharedAutomatonCache* automaton_cache = nullptr)
       : SubSolver(name, SubSolver::INCOMPLETE),
         find_first_solution_(find_first_solution),
         improve_solutions_(improve_solutions),
@@ -423,6 +425,7 @@ class ViolationLsSolver : public SubSolver {
         shared_hints_(shared_hints),
         near_feasible_(near_feasible),
         lp_solutions_(lp_solutions),
+        automaton_cache_(automaton_cache),
         stat_tables_(stat_tables),
         random_engine_(params_),
         random_(random_engine_.bit_gen_ref()) {
@@ -563,6 +566,7 @@ class ViolationLsSolver : public SubSolver {
   SharedLsSolutionRepository* const shared_hints_;
   SharedNearFeasibleSolutionRepository* const near_feasible_;
   SharedLPSolutionRepository* const lp_solutions_;
+  SharedAutomatonCache* const automaton_cache_;
   SharedStatTables* const stat_tables_;
 
   // We don't have a local Model* here, so we need to keep the underlying memory

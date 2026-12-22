@@ -340,6 +340,7 @@ PresolveContext::PresolveContext(Model* model, CpModelProto* cp_model,
     : mapping_model_(mapping),
       lrat_proof_handler_(model->Mutable<LratProofHandler>()),
       shared_response_manager_(model->Mutable<SharedResponseManager>()),
+      automaton_cache_(model->GetOrCreate<SharedAutomatonCache>()),
       logger_(model->GetOrCreate<SolverLogger>()),
       params_(*model->GetOrCreate<SatParameters>()),
       time_limit_(model->GetOrCreate<TimeLimit>()),
@@ -349,7 +350,13 @@ PresolveContext::PresolveContext(Model* model, CpModelProto* cp_model,
       solution_crush_(solution_crush_proto),
       graph_(cp_model, &solution_crush_, time_limit_),
       canonical_checker_(domains_.domains_ptr(),
-                         MakeCanonicalCheckerOptions()) {}
+                         MakeCanonicalCheckerOptions()) {
+  for (const ConstraintProto& ct : working_model_->constraints()) {
+    if (ct.constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET) {
+      ++num_empty_constraints_;
+    }
+  }
+}
 
 void PresolveContext::ClearStats() {
   num_presolve_operations_ = 0;
@@ -964,9 +971,15 @@ void PresolveContext::ModifyConstraint(
   DCHECK_NE(c, canonicalization_.detached_constraint_index);
   DCHECK_EQ(canonicalization_.active_modified_constraint_index, -1);
 
+  const bool was_empty =
+      Constraint(c).constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET;
   canonicalization_.active_modified_constraint_index = c;
   callback(working_model_->mutable_constraints(c));
   canonicalization_.active_modified_constraint_index = -1;
+  const bool is_empty =
+      Constraint(c).constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET;
+  num_empty_constraints_ +=
+      static_cast<int>(is_empty) - static_cast<int>(was_empty);
 
   DCHECK(ConstraintVariablesAreActiveRepresentatives(Constraint(c)));
   DCHECK(LinearConstraintDoesNotOverflow(Constraint(c)));
@@ -1068,6 +1081,9 @@ FeasibilityStatus PresolveContext::MarkConstraintAsFalse(
   }
   {
     ConstraintProto* mutable_ct = MutableConstraintInternal(c);
+    if (mutable_ct->constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET) {
+      --num_empty_constraints_;
+    }
     mutable_ct->mutable_bool_or()->mutable_literals()->Assign(
         tmp_set_literals_.begin(), tmp_set_literals_.end());
     mutable_ct->clear_enforcement_literal();
@@ -1773,6 +1789,12 @@ void PresolveContext::ResetAfterCopy() {
 
   objective_.Reset();
   added_implications_.clear();
+  num_empty_constraints_ = 0;
+  for (const ConstraintProto& ct : working_model_->constraints()) {
+    if (ct.constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET) {
+      ++num_empty_constraints_;
+    }
+  }
   if (solution_crush_.SolutionIsLoaded()) {
     solution_crush_.StoreSolutionAsHint(*working_model_);
   }
@@ -3589,6 +3611,7 @@ FeasibilityStatus LoadModelForPresolve(const CpModelProto& model_proto,
   auto random = std::make_unique<ModelRandomGenerator>(context->random());
   local_model->Register(random.get());
   local_model->TakeOwnership(random.release());
+  local_model->Register<SharedAutomatonCache>(context->automaton_cache());
   auto* encoder = local_model->GetOrCreate<IntegerEncoder>();
   encoder->DisableImplicationBetweenLiteral();
   auto* mapping = local_model->GetOrCreate<CpModelMapping>();
@@ -3606,7 +3629,7 @@ FeasibilityStatus LoadModelForPresolve(const CpModelProto& model_proto,
   }
   for (const ConstraintProto& ct : model_proto.constraints()) {
     if (mapping->ConstraintIsAlreadyLoaded(&ct)) continue;
-    CHECK(LoadConstraint(ct, local_model));
+    CHECK(LoadConstraint(model_proto, ct, local_model));
     if (sat_solver->ModelIsUnsat()) {
       return context->NotifyUnsat(
           absl::StrCat("after loading constraint during ", name_for_logging,
@@ -4967,8 +4990,14 @@ ChangeStatus PresolveContext::CanonicalizeConstraintInternal(
     int c, bool force_variable_usage_update) {
   DCHECK_GE(c, 0);
   DCHECK_LT(c, NumConstraints());
+  const bool was_empty =
+      Constraint(c).constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET;
   const ChangeStatus status =
       CanonicalizeConstraint(MutableConstraintInternal(c));
+  const bool is_empty =
+      Constraint(c).constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET;
+  num_empty_constraints_ +=
+      static_cast<int>(is_empty) - static_cast<int>(was_empty);
   if (status.unsat()) return kUnsat;
 
   const int old_size = canonicalization_.constraints_to_canonicalize.size();
@@ -5101,6 +5130,7 @@ FeasibilityStatus PresolveContext::CanonicalizeConstraintsLazily() {
         working_model_->mutable_constraints(c)->Swap(ct);
       } else {
         ct->Clear();
+        ++num_empty_constraints_;
       }
       if (status.unsat()) return kUnsat;
       if (status.modified()) {
@@ -5207,6 +5237,9 @@ void PresolveContext::MoveMappingConstraintsToWorkingModel() {
   UpdateRuleStats("TODO: mapping model not empty with presolve disabled");
   for (const ConstraintProto& ct : mapping_model_->constraints()) {
     *working_model_->add_constraints() = ct;
+    if (ct.constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET) {
+      ++num_empty_constraints_;
+    }
   }
   mapping_model_->clear_constraints();
   canonicalization_.constraints_to_canonicalize.Resize(NumConstraints());
@@ -5431,61 +5464,130 @@ void PresolveContext::RemapVariablesAndReset(
 }
 
 void PresolveContext::RemoveEmptyConstraints() {
+  CompactConstraintsInternal(/*finalize=*/true);
+}
+
+void PresolveContext::MaybeCompactEmptyConstraints(int64_t num_to_add) {
+  DCHECK_GE(num_to_add, 0);
+  DCHECK_GE(num_empty_constraints_, 0);
+  DCHECK_LE(num_empty_constraints_, NumConstraints());
+  if (num_empty_constraints_ == 0) return;
+
+  const int num_constraints = NumConstraints();
+  const int num_live = num_constraints - num_empty_constraints_;
+
+  // Protobuf's RepeatedPtrField::Rep::elements[] is declared with fixed size
+  // (INT_MAX - 2 * sizeof(int)) / sizeof(void*) (268,435,454 on 64-bit), so
+  // growing or indexing at or past that bound traps under array-bounds checks.
+  constexpr int64_t kMaxSafeRepeatedPtrFieldCapacity =
+      (std::numeric_limits<int>::max() - 2 * sizeof(int)) / sizeof(void*);
+  const int64_t effective_capacity =
+      std::min<int64_t>(working_model_->constraints().Capacity(),
+                        kMaxSafeRepeatedPtrFieldCapacity);
+  const int64_t projected_size = int64_t{num_constraints} + num_to_add;
+
+  // Compact whenever:
+  // 1. All existing constraints are empty (zero graph rebuild cost and
+  //    immediately recycles all allocated slots).
+  // 2. No immediate batch is planned and at least half the slots are empty.
+  // 3. Adding `num_to_add` constraints would exceed `effective_capacity`, and
+  //    either at least a quarter of the slots are empty (O(1) amortized cost
+  //    per cleared constraint) or we would cross the RepeatedPtrField array
+  //    bounds limit.
+  const bool all_empty = num_live == 0;
+  const bool mostly_empty =
+      int64_t{2} * num_empty_constraints_ >= num_constraints;
+  const bool would_grow_with_slack =
+      projected_size > effective_capacity &&
+      (int64_t{4} * num_empty_constraints_ >= num_constraints ||
+       projected_size > kMaxSafeRepeatedPtrFieldCapacity);
+  if (!all_empty && !(num_to_add == 0 && mostly_empty) &&
+      !would_grow_with_slack) {
+    return;
+  }
+
+  CompactConstraintsInternal(/*finalize=*/false);
+}
+
+void PresolveContext::CompactConstraintsInternal(bool finalize) {
+  DCHECK_EQ(canonicalization_.detached_constraint_index, -1);
+  DCHECK_EQ(canonicalization_.active_modified_constraint_index, -1);
   DeterministicTimer2<{.scale1 = 1.6e-08, .scale2 = 2.9e-08, .offset = 3.8e-08}>
       timer(time_limit_);
-  const int old_num_non_empty_constraints = NumConstraints();
+  const int old_num_constraints = NumConstraints();
   const bool keep_domain_and_graph_state = !domains_.empty();
   const int old_canonicalized_size =
       canonicalization_.constraints_to_canonicalize.size();
   std::vector<int> surviving_dirty_constraints;
   std::vector<int> surviving_routes_with_dimensions;
 
+  // Allocate interval structures lazily so models without intervals (e.g.
+  // large SAT/MaxSAT problems) do not pay O(NumConstraints()) hash-table and
+  // mapping memory.
   absl::flat_hash_map<int, int, IntervalConstraintHash, IntervalConstraintEq>
-      interval_representative(old_num_non_empty_constraints,
-                              IntervalConstraintHash{working_model_},
+      interval_representative(0, IntervalConstraintHash{working_model_},
                               IntervalConstraintEq{working_model_});
-  std::vector<int> interval_mapping(old_num_non_empty_constraints, -1);
+  std::vector<int> interval_mapping;
+  bool has_intervals = false;
+  auto* constraints = working_model_->mutable_constraints();
   int new_num_constraints = 0;
-  for (int c = 0; c < old_num_non_empty_constraints; ++c) {
-    const ConstraintProto& old_ct = working_model_->constraints(c);
+  for (int c = 0; c < old_num_constraints; ++c) {
+    const ConstraintProto& old_ct = constraints->Get(c);
     const ConstraintProto::ConstraintCase type = old_ct.constraint_case();
     if (type == ConstraintProto::CONSTRAINT_NOT_SET) continue;
-    if (type == ConstraintProto::kDummyConstraint) continue;
-    if (type == ConstraintProto::kInterval && !old_ct.interval().has_start() &&
-        !old_ct.interval().has_size() && !old_ct.interval().has_end()) {
-      continue;
+    if (finalize) {
+      if (type == ConstraintProto::kDummyConstraint) continue;
+      if (type == ConstraintProto::kInterval &&
+          !old_ct.interval().has_start() && !old_ct.interval().has_size() &&
+          !old_ct.interval().has_end()) {
+        has_intervals = true;
+        continue;
+      }
     }
     const bool was_dirty = keep_domain_and_graph_state &&
                            (c >= old_canonicalized_size ||
                             canonicalization_.constraints_to_canonicalize[c]);
     if (new_num_constraints != c) {
-      working_model_->mutable_constraints(new_num_constraints)
-          ->Swap(working_model_->mutable_constraints(c));
+      constraints->SwapElements(new_num_constraints, c);
     }
     if (type == ConstraintProto::kInterval) {
-      // Warning: interval_representative holds a pointer to working_model_ to
-      // compute hashes, so we need to be careful about not changing a
-      // constraint after its index is added to the map.
-      const auto [it, inserted] = interval_representative.insert(
-          {new_num_constraints, new_num_constraints});
-      interval_mapping[c] = it->second;
-      if (!inserted) {
-        UpdateRuleStats("intervals: change duplicate index across constraints");
-        continue;
+      has_intervals = true;
+      if (interval_mapping.empty()) {
+        interval_mapping.assign(old_num_constraints, -1);
+      }
+      if (finalize) {
+        // Warning: interval_representative holds a pointer to working_model_ to
+        // compute hashes, so we need to be careful about not changing a
+        // constraint after its index is added to the map.
+        const auto [it, inserted] = interval_representative.insert(
+            {new_num_constraints, new_num_constraints});
+        interval_mapping[c] = it->second;
+        if (!inserted) {
+          UpdateRuleStats(
+              "intervals: change duplicate index across constraints");
+          continue;
+        }
+      } else {
+        interval_mapping[c] = new_num_constraints;
       }
     }
 
-    // After first copy, interval should always be defined before they are used,
-    // so we can remap and filter dropped unperformed intervals as we re-index.
-    ConstraintProto* ct =
-        working_model_->mutable_constraints(new_num_constraints);
-    ApplyToAllIntervalIndices(
-        [&interval_mapping](int* ref) { *ref = interval_mapping[*ref]; }, ct,
-        /*filter=*/true);
-    if ((type == ConstraintProto::kNoOverlap &&
-         ct->no_overlap().intervals().empty()) ||
-        (type == ConstraintProto::kNoOverlap2D &&
-         ct->no_overlap_2d().x_intervals().empty())) {
+    // After first copy, intervals are always defined before they are used, so
+    // we can remap (and, when finalizing, filter dropped unperformed intervals)
+    // as we re-index.
+    ConstraintProto* ct = constraints->Mutable(new_num_constraints);
+    if (has_intervals) {
+      ApplyToAllIntervalIndices(
+          [&interval_mapping, finalize](int* ref) {
+            *ref = interval_mapping.empty() ? -1 : interval_mapping[*ref];
+            DCHECK(finalize || *ref >= 0);
+          },
+          ct, /*filter=*/finalize);
+    }
+    if (finalize && ((type == ConstraintProto::kNoOverlap &&
+                      ct->no_overlap().intervals().empty()) ||
+                     (type == ConstraintProto::kNoOverlap2D &&
+                      ct->no_overlap_2d().x_intervals().empty()))) {
       continue;
     }
 
@@ -5500,10 +5602,25 @@ void PresolveContext::RemoveEmptyConstraints() {
     }
     new_num_constraints++;
   }
-  working_model_->mutable_constraints()->DeleteSubrange(
-      new_num_constraints, old_num_non_empty_constraints - new_num_constraints);
+
+  // Keep cleared ConstraintProto slots in the RepeatedPtrField pool during
+  // mid-presolve compaction (and always for Arena-backed protos, where
+  // DeleteSubrange() discards Arena-allocated pointers instead of recycling
+  // them). Free heap-allocated tail objects when finalizing a non-Arena proto.
+  if (finalize && working_model_->GetArena() == nullptr) {
+    constraints->DeleteSubrange(new_num_constraints,
+                                old_num_constraints - new_num_constraints);
+  } else if (new_num_constraints == 0) {
+    constraints->Clear();
+  } else {
+    while (constraints->size() > new_num_constraints) {
+      constraints->RemoveLast();
+    }
+  }
+  num_empty_constraints_ = 0;
+
   if (keep_domain_and_graph_state) {
-    graph_.ResetConstraintIndices();
+    graph_.ResetConstraintIndices(/*preserve_small_degree_vars=*/!finalize);
     canonicalization_.Reset();
     canonicalization_.constraints_to_canonicalize.Resize(new_num_constraints);
     for (const int dirty_c : surviving_dirty_constraints) {
@@ -5515,7 +5632,36 @@ void PresolveContext::RemoveEmptyConstraints() {
     graph_.Reset();
     canonicalization_.Reset();
   }
-  timer.Advance(old_num_non_empty_constraints, new_num_constraints);
+  timer.Advance(old_num_constraints, new_num_constraints);
+  RemoveUnusedSharedArrays();
+}
+
+int PresolveContext::GetOrAddSharedArray(absl::Span<const int64_t> values) {
+  auto* arrays = working_model_->mutable_int64_arrays();
+  DCHECK_LE(num_indexed_shared_arrays_, arrays->size());
+  for (; num_indexed_shared_arrays_ < arrays->size();
+       ++num_indexed_shared_arrays_) {
+    shared_array_to_index_.insert(
+        {arrays->Get(num_indexed_shared_arrays_).values(),
+         num_indexed_shared_arrays_});
+  }
+  const auto it = shared_array_to_index_.find(values);
+  if (it != shared_array_to_index_.end()) return it->second;
+
+  const int index = arrays->size();
+  Int64ArrayProto* new_array = arrays->Add();
+  new_array->mutable_values()->Assign(values.begin(), values.end());
+  shared_array_to_index_.insert({new_array->values(), index});
+  ++num_indexed_shared_arrays_;
+  UpdateRuleStats("presolve: new shared array");
+  return index;
+}
+
+void PresolveContext::RemoveUnusedSharedArrays() {
+  shared_array_to_index_.clear();
+  num_indexed_shared_arrays_ = 0;
+  sat::RemoveUnusedSharedArrays(working_model_);
+  automaton_memo_.Clear();
 }
 
 void CreateValidModelWithSingleConstraint(const ConstraintProto& ct,
@@ -5549,6 +5695,13 @@ void CreateValidModelWithSingleConstraint(const ConstraintProto& ct,
   }
 
   *mini_model->add_constraints() = ct;
+  ApplyToAllSharedArrayIndices(
+      [&](int* index) {
+        *mini_model->add_int64_arrays() =
+            context->WorkingModel().int64_arrays(*index);
+        *index = mini_model->int64_arrays_size() - 1;
+      },
+      mini_model->mutable_constraints(mini_model->constraints_size() - 1));
 
   absl::flat_hash_map<int, int> inverse_variable_map;
   for (const ConstraintProto& cur_ct : mini_model->constraints()) {

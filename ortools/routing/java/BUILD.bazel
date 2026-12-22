@@ -1,0 +1,63 @@
+# Copyright 2010-2025 Google LLC
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Description: java wrapping of the code in ../
+
+load("//bazel:or_java_wrap_cc.bzl", "or_java_wrap_cc")
+
+or_java_wrap_cc(
+    name = "routing_swig",
+    srcs = ["routing.swig"],
+    copts = ["-fexceptions"],
+    java_deps = [
+        "//ortools/constraint_solver:search_limit_java_proto",
+        "//ortools/constraint_solver:search_stats_java_proto",
+        "//ortools/constraint_solver:solver_parameters_java_proto",
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools/constraintsolver",
+        "//ortools/java/com/google/ortools/constraintsolver:functions",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:ils_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/util/java:sorted_interval_list",
+        "@maven//:com_google_errorprone_error_prone_annotations",
+        "@protobuf//java/core",
+    ],
+    package = "com.google.ortools.routing",
+    swig_includes = [
+        ":index_manager.swig",
+        ":types.swig",
+        "//ortools/base:base_swig",
+        "//ortools/constraint_solver/java:constraint_solver.swig",
+        "//ortools/util/java:absl_string_view.swig",
+        "//ortools/util/java:proto.i",
+        "//ortools/util/java:sorted_interval_list.swig",
+        "//ortools/util/java:tuple_set.swig",
+        "//ortools/util/java:vector.swig",
+    ],
+    use_directors = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//ortools/constraint_solver:cp",
+        "//ortools/constraint_solver:search_limit_cc_proto",
+        "//ortools/constraint_solver:search_stats_cc_proto",
+        "//ortools/constraint_solver:solver_parameters_cc_proto",
+        "//ortools/routing",
+        "//ortools/routing:enums_cc_proto",
+        "//ortools/routing:ils_cc_proto",
+        "//ortools/routing:parameters_cc_proto",
+        "//ortools/routing:types",
+        "//ortools/util:sorted_interval_list",
+        "@abseil-cpp//absl/time",
+    ],
+)

@@ -129,6 +129,7 @@ SchedulingConstraintHelper::SchedulingConstraintHelper(int num_tasks,
       cached_negated_shifted_end_max_(
           std::make_unique_for_overwrite<IntegerValue[]>(capacity_)) {
   starts_.resize(num_tasks);
+  was_reset_from_subset_ = true;
   CHECK_EQ(NumTasks(), num_tasks);
 }
 
@@ -265,6 +266,7 @@ bool SchedulingConstraintHelper::UpdateCachedValues(int t) {
 
 bool SchedulingConstraintHelper::ResetFromSubset(
     const SchedulingConstraintHelper& other, absl::Span<const int> tasks) {
+  was_reset_from_subset_ = true;
   current_time_direction_ = other.current_time_direction_;
 
   const int num_tasks = tasks.size();
@@ -749,6 +751,21 @@ bool SchedulingConstraintHelper::DecreaseEndMax(int t, IntegerValue value) {
   return PushIntervalBound(t, ends_[t].LowerOrEqual(value));
 }
 
+bool SchedulingConstraintHelper::DecreaseEndMaxWithLazyReason(
+    int t, IntegerValue value, int id, LazyReasonInterface* explainer) {
+  DCHECK(IsPresent(t));
+  DCHECK_NE(ends_[t].var, kNoIntegerVariable);
+  CHECK(SupportsLazyReason());
+  if (!integer_trail_->EnqueueWithLazyReason(
+          ends_[t].LowerOrEqual(value), id,
+          /*propagation_slack=*/IntegerValue(0), explainer)) {
+    return false;
+  }
+  if (!UpdateCachedValues(t)) return false;
+  recompute_cache_.Clear(t);
+  return true;
+}
+
 bool SchedulingConstraintHelper::PushLiteral(Literal l) {
   return integer_trail_->EnqueueLiteral(l, literal_reason_, integer_reason_);
 }
@@ -782,6 +799,19 @@ bool SchedulingConstraintHelper::PushTaskPresence(int t) {
   RunCallbackIfSet();
   return integer_trail_->EnqueueLiteral(Literal(reason_for_presence_[t]),
                                         literal_reason_, integer_reason_);
+}
+
+bool SchedulingConstraintHelper::TaskOrderPushIsNoOp(int t_before,
+                                                     int t_after) const {
+  if (IsAbsent(t_before) || IsAbsent(t_after)) return true;
+  if (IsPresent(t_before) && IsPresent(t_after)) return false;
+  if (!IsPresent(t_before) && !IsPresent(t_after)) return true;
+  const auto [expr, rhs] =
+      EncodeDifferenceLowerThan(ends_[t_before], starts_[t_after], 0);
+  const LinearExpression2Index index = linear2_bounds_->GetIndex(expr);
+  const auto [known_lb, known_ub] =
+      linear2_bounds_->GetBoundsOnCanonicalizedExpression(index, expr);
+  return known_ub > rhs && known_lb <= rhs;
 }
 
 bool SchedulingConstraintHelper::PushTaskOrderWhenPresent(int t_before,

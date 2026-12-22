@@ -55,6 +55,7 @@
 #include "ortools/graph/topologicalsorter.h"
 #include "ortools/port/proto_utils.h"
 #include "ortools/sat/clause.h"
+#include "ortools/sat/constraint_encodings/constraint_encodings.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_checker.h"
 #include "ortools/sat/cp_model_mapping.h"
@@ -68,7 +69,6 @@
 #include "ortools/sat/precedences.h"
 #include "ortools/sat/presolve/cp_constraint_presolve.h"
 #include "ortools/sat/presolve/cp_model_canonical_checker.h"
-#include "ortools/sat/presolve/cp_model_detect_routes.h"
 #include "ortools/sat/presolve/cp_model_expand.h"
 #include "ortools/sat/presolve/cp_model_set_presolve.h"
 #include "ortools/sat/presolve/cp_model_symmetries.h"
@@ -563,6 +563,8 @@ class ImplicationMerger {
     }
   }
 
+  int NumConstraints() const { return bool_ands_.size(); }
+
   void Flush(PresolveContext* context) {
     for (const auto& [lhs, rhs_literals] : bool_ands_) {
       context->AddConstraint([lhs, &rhs_literals](ConstraintProto* new_ct) {
@@ -648,6 +650,12 @@ void ExtractClausesToContext(
     }
     timer.Advance(already_there.NumAdded());
   }
+
+  // `amo_or_exo_still_present` is no longer needed; compact cleared slots so
+  // re-inserting clauses reuses them instead of growing the constraints array.
+  context->MaybeCompactEmptyConstraints(
+      static_cast<int64_t>(container.NumClauses()) + extra_clauses.size() +
+      reconstructed_bool_ands.size());
 
   // We regroup the "implication" into bool_and to have a more concise proto and
   // also for nicer information about the number of binary clauses.
@@ -778,7 +786,7 @@ FeasibilityStatus CpModelPresolver::ConvertToBoolAnd() {
       timer(time_limit_);
   ImplicationMerger implications;
   const int num_constraints = context_->NumConstraints();
-  std::vector<int> to_remove;
+  int num_removed = 0;
   for (int c = 0; c < num_constraints; ++c) {
     const ConstraintProto& ct = context_->Constraint(c);
     if (HasEnforcementLiteral(ct)) continue;
@@ -787,7 +795,8 @@ FeasibilityStatus CpModelPresolver::ConvertToBoolAnd() {
         ct.bool_or().literals().size() == 2) {
       implications.Add(NegatedRef(ct.bool_or().literals(0)),
                        ct.bool_or().literals(1));
-      to_remove.push_back(c);
+      context_->ClearConstraint(c);
+      ++num_removed;
       continue;
     }
 
@@ -795,17 +804,15 @@ FeasibilityStatus CpModelPresolver::ConvertToBoolAnd() {
         ct.at_most_one().literals().size() == 2) {
       implications.Add(ct.at_most_one().literals(0),
                        NegatedRef(ct.at_most_one().literals(1)));
-      to_remove.push_back(c);
+      context_->ClearConstraint(c);
+      ++num_removed;
       continue;
     }
   }
+  context_->MaybeCompactEmptyConstraints(implications.NumConstraints());
   implications.Flush(context_);
-  timer.Advance(num_constraints, to_remove.size());
+  timer.Advance(num_constraints, num_removed);
 
-  DCHECK(context_->ConstraintVariableUsageIsConsistent());
-  for (const int c : to_remove) {
-    context_->ClearConstraint(c);
-  }
   DCHECK(context_->ConstraintVariableUsageIsConsistent());
   return kOk;
 }
@@ -1184,6 +1191,11 @@ FeasibilityStatus CpModelPresolver::Probe() {
                                        SafeDoubleToInt64(limit));
     dtime_accounting.AccountNow();
 
+    const int64_t num_cliques_to_add = absl::c_count_if(
+        cliques,
+        [](const std::vector<Literal>& clique) { return !clique.empty(); });
+    context_->MaybeCompactEmptyConstraints(num_cliques_to_add);
+
     // Note that because TransformIntoMaxCliques() extend cliques, we are ok
     // to ignore any unmapped literal. In case of equivalent literals, we always
     // use the smaller indices as a representative, so we should be good.
@@ -1462,6 +1474,13 @@ FeasibilityStatus CpModelPresolver::PresolvePureSatPart() {
 
   // Abort early if there was no Boolean constraints.
   if (num_removed_constraints == 0) return kOk;
+
+  // Compact cleared SAT constraints early when no saved indices remain in
+  // `amo_or_exo_still_present`, avoiding graph erasures and freeing constraint
+  // slots before running the SAT presolver.
+  if (amo_or_exo_still_present.empty()) {
+    context_->MaybeCompactEmptyConstraints(/*num_to_add=*/0);
+  }
 
   // Mark the variables appearing elsewhere or in the objective as non-removable
   // by the sat presolver. Temporary bool_and Booleans in
@@ -1874,6 +1893,7 @@ FeasibilityStatus CpModelPresolver::PresolvePureSatProblem() {
     context_->ClearConstraint(i);
   }
   if (sat_solver->ModelIsUnsat()) return unsat();
+  context_->MaybeCompactEmptyConstraints(/*num_to_add=*/0);
 
   // Some problems are formulated in such a way that our SAT heuristics
   // simply works without conflict. Get them out of the way first because it
@@ -2447,22 +2467,25 @@ ModificationStatus CpModelPresolver::MergeCliqueConstraintsHelper(
     std::vector<std::vector<Literal>>& cliques, std::string_view entry_name,
     ScopedTimeLogger& logger) {
   if (cliques.empty()) return kUnchanged;  // Nothing has changed.
-  const int num_constraints = context_->NumConstraints();
-  int old_num_clique_constraints = cliques.size();
+  const int old_num_clique_constraints = cliques.size();
   int old_num_entries = 0;
+  int num_variables = 0;
   for (const std::vector<Literal>& clique : cliques) {
     old_num_entries += clique.size();
+    for (const Literal l : clique) {
+      num_variables = std::max(num_variables, l.Variable().value() + 1);
+    }
   }
 
   // We reuse the max-clique code from sat.
   Model local_model;
-  local_model.GetOrCreate<Trail>()->Resize(num_constraints);
+  local_model.GetOrCreate<Trail>()->Resize(num_variables);
   local_model.GetOrCreate<TimeLimit>()->MergeWithGlobalTimeLimit(time_limit_);
   // Count the deterministic time spent on the local model.
   ScopedDeterministicTimeAccounting dtime_accounting(
       time_limit_, local_model.GetOrCreate<TimeLimit>());
   auto* graph = local_model.GetOrCreate<BinaryImplicationGraph>();
-  graph->Resize(num_constraints);
+  graph->Resize(num_variables);
   for (const std::vector<Literal>& clique : cliques) {
     // All variables at false is always a valid solution of the local model,
     // so this should never return UNSAT.
@@ -2710,6 +2733,11 @@ FeasibilityStatus CpModelPresolver::TransformIntoMaxCliques() {
       }
     }
   }
+
+  const int64_t num_cliques_to_add = absl::c_count_if(
+      cliques,
+      [](const std::vector<Literal>& clique) { return !clique.empty(); });
+  context_->MaybeCompactEmptyConstraints(num_cliques_to_add);
 
   int num_new_cliques = 0;
   int64_t num_literals_after = 0;
@@ -4071,6 +4099,55 @@ FeasibilityStatus CpModelPresolver::DetectDuplicateColumns() {
   return kOk;
 }
 
+namespace {
+
+// Deduplicates reverse-orientation `circuit` (or dimension-free `routes`)
+// constraints whose transposed arc list canonicalizes to an already-seen
+// constraint of the same type.
+void RemoveReverseGraphDuplicates(absl::Span<const int> ct_indices,
+                                  bool is_routes, PresolveContext* context) {
+  if (ct_indices.size() < 2) return;
+  using GraphKey = std::tuple<std::vector<int>, std::vector<int>,
+                              std::vector<int>, std::vector<int>>;
+  absl::flat_hash_set<GraphKey> seen;
+  seen.reserve(ct_indices.size());
+  for (const int c : ct_indices) {
+    const ConstraintProto& ct = context->Constraint(c);
+    const auto& tails = is_routes ? ct.routes().tails() : ct.circuit().tails();
+    const auto& heads = is_routes ? ct.routes().heads() : ct.circuit().heads();
+    const auto& lits =
+        is_routes ? ct.routes().literals() : ct.circuit().literals();
+    if (lits.size() <= 1) continue;
+
+    google::protobuf::RepeatedField<int32_t> rev_tails = heads;
+    google::protobuf::RepeatedField<int32_t> rev_heads = tails;
+    google::protobuf::RepeatedField<int32_t> rev_lits = lits;
+    const bool has_true_arc = absl::c_any_of(
+        rev_lits, [context](int lit) { return context->LiteralIsTrue(lit); });
+    const int true_lit = has_true_arc ? context->GetTrueLiteral()
+                                      : std::numeric_limits<int>::max();
+    CanonicalizeGraphArcsAndNodes(&rev_tails, &rev_heads, &rev_lits,
+                                  /*keep_node_zero_index=*/is_routes, true_lit);
+    std::vector<int> enf(ct.enforcement_literal().begin(),
+                         ct.enforcement_literal().end());
+    GraphKey rev_key(enf, std::vector<int>(rev_tails.begin(), rev_tails.end()),
+                     std::vector<int>(rev_heads.begin(), rev_heads.end()),
+                     std::vector<int>(rev_lits.begin(), rev_lits.end()));
+    if (seen.contains(rev_key)) {
+      context->ClearConstraint(c);
+      context->UpdateRuleStats(
+          is_routes ? "duplicate: removed reverse routes constraint"
+                    : "duplicate: removed reverse circuit constraint");
+      continue;
+    }
+    seen.emplace(std::move(enf), std::vector<int>(tails.begin(), tails.end()),
+                 std::vector<int>(heads.begin(), heads.end()),
+                 std::vector<int>(lits.begin(), lits.end()));
+  }
+}
+
+}  // namespace
+
 FeasibilityStatus CpModelPresolver::DetectDuplicateConstraints() {
   if (time_limit_->LimitReached()) return kOk;
   if (CanonicalizeConstraintsLazily().unsat()) return kUnsat;
@@ -4244,6 +4321,17 @@ FeasibilityStatus CpModelPresolver::DetectDuplicateConstraints() {
           });
     }
   }
+
+  RemoveReverseGraphDuplicates(
+      context_->ConstraintsOfType(ConstraintProto::kCircuit),
+      /*is_routes=*/false, context_);
+  std::vector<int> dim_free_routes;
+  for (const int c : context_->ConstraintsOfType(ConstraintProto::kRoutes)) {
+    if (context_->Constraint(c).routes().dimensions().empty()) {
+      dim_free_routes.push_back(c);
+    }
+  }
+  RemoveReverseGraphDuplicates(dim_free_routes, /*is_routes=*/true, context_);
   return kOk;
 }
 
@@ -9022,12 +9110,97 @@ void CpModelPresolver::RegisterExpandedLinMaxPostprocessor(
       });
 }
 
+namespace {
+
+// Removes unenforced `bool_or` clauses that force at least one depot exit or
+// entry arc when an active unenforced `routes` constraint already has at least
+// one mandatory non-depot customer (a customer without an active self-loop).
+FeasibilityStatus RemoveRedundantRoutesDepotClauses(PresolveContext* context,
+                                                    TimeLimit* time_limit) {
+  if (context->ConstraintsOfType(ConstraintProto::kRoutes).empty()) return kOk;
+  if (context->CanonicalizeConstraintsLazily().unsat()) return kUnsat;
+  DCHECK(context->ModelProtoIsCanonical());
+  const absl::Span<const int> routes_span =
+      context->ConstraintsOfType(ConstraintProto::kRoutes);
+  if (routes_span.empty()) return kOk;
+  const std::vector<int> routes_cts(routes_span.begin(), routes_span.end());
+
+  DeterministicTimer<{.scale = 1.5e-08}> timer(time_limit, routes_cts.size());
+  absl::flat_hash_set<int> active_customers;
+  absl::flat_hash_set<int> customers_with_self_loop;
+  std::vector<int> depot_out_lits;
+  std::vector<int> depot_in_lits;
+  std::vector<int> candidates;
+
+  for (const int c : routes_cts) {
+    const ConstraintProto& ct = context->Constraint(c);
+    if (!ct.enforcement_literal().empty()) continue;
+    const RoutesConstraintProto& routes = ct.routes();
+    const int num_arcs = routes.literals_size();
+    timer.Advance(num_arcs);
+
+    active_customers.clear();
+    customers_with_self_loop.clear();
+    depot_out_lits.clear();
+    depot_in_lits.clear();
+    for (int i = 0; i < num_arcs; ++i) {
+      const int lit = routes.literals(i);
+      if (context->LiteralIsFalse(lit)) continue;
+      const int tail = routes.tails(i);
+      const int head = routes.heads(i);
+      if (tail != 0) active_customers.insert(tail);
+      if (head != 0) active_customers.insert(head);
+      if (tail == head) {
+        if (tail != 0) customers_with_self_loop.insert(tail);
+      } else if (tail == 0) {
+        depot_out_lits.push_back(lit);
+      } else if (head == 0) {
+        depot_in_lits.push_back(lit);
+      }
+    }
+
+    bool has_mandatory_customer = false;
+    for (const int node : active_customers) {
+      if (!customers_with_self_loop.contains(node)) {
+        has_mandatory_customer = true;
+        break;
+      }
+    }
+    if (!has_mandatory_customer) continue;
+
+    for (std::vector<int>* lits : {&depot_out_lits, &depot_in_lits}) {
+      if (lits->empty()) continue;
+      gtl::STLSortAndRemoveDuplicates(lits);
+      const absl::flat_hash_set<int>& rep_cts =
+          context->VarToConstraints(PositiveRef((*lits)[0]));
+      candidates.assign(rep_cts.begin(), rep_cts.end());
+      for (const int cand : candidates) {
+        if (cand < 0 || cand == c) continue;
+        const ConstraintProto& or_ct = context->Constraint(cand);
+        if (or_ct.constraint_case() != ConstraintProto::kBoolOr ||
+            !or_ct.enforcement_literal().empty()) {
+          continue;
+        }
+        const auto& or_lits = or_ct.bool_or().literals();
+        DCHECK(absl::c_is_sorted(or_lits));
+        if (std::includes(or_lits.begin(), or_lits.end(), lits->begin(),
+                          lits->end())) {
+          context->ClearConstraint(cand);
+          context->UpdateRuleStats("routes: removed redundant depot bool_or");
+        }
+      }
+    }
+  }
+  return kOk;
+}
+
+}  // namespace
 // The presolve works as follow:
 //
 // First stage:
 // We will process all active constraints until a fix point is reached. During
 // this stage:
-// - Variable will never be deleted, but their domain will be reduced.
+// - Variables will never be deleted, but their domain will be reduced.
 // - Constraint will never be deleted (they will be marked as empty if needed).
 // - New variables and new constraints can be added after the existing ones.
 // - Constraints are added only when needed to the mapping_problem if they are
@@ -9105,9 +9278,9 @@ CpSolverStatus CpModelPresolver::Presolve() {
   // only reprocess domains that changed.
   if (PresolveInitialVariableDomains().unsat()) return InfeasibleStatus();
 
-  // We detect routes early, before other presolve rules modify the structure of
-  // the MTZ constraints.
-  if (DetectRoutesConstraints(context_, logger_, time_limit_).unsat()) {
+  // Convert standard encoded formulations into native CP-SAT constraints
+  // early, before presolve rewrites variable relations or clauses.
+  if (ConvertEncodedConstraints(context_, logger_, time_limit_).unsat()) {
     return InfeasibleStatus();
   }
 
@@ -9152,6 +9325,9 @@ CpSolverStatus CpModelPresolver::Presolve() {
 
     if (iter == 0) {
       if (ExtractAtMostOneFromAllLinears().unsat()) return InfeasibleStatus();
+      if (RemoveRedundantRoutesDepotClauses(context_, time_limit_).unsat()) {
+        return InfeasibleStatus();
+      }
     }
 
     if (context_->params().cp_model_probing_level() > 0) {
@@ -9194,8 +9370,11 @@ CpSolverStatus CpModelPresolver::Presolve() {
     if (DetectDifferentVariables().unsat()) return InfeasibleStatus();
     if (ProcessSetPPC().unsat()) return InfeasibleStatus();
     if (TransformClausesToExactlyOne().unsat()) return InfeasibleStatus();
-    if (!context_->params().keep_symmetry_in_presolve() &&
-        DetectRoutesConstraints(context_, logger_, time_limit_).unsat()) {
+    if (iter == 0 && !context_->params().keep_symmetry_in_presolve() &&
+        ConvertEncodedConstraints(context_, logger_, time_limit_).unsat()) {
+      return InfeasibleStatus();
+    }
+    if (RemoveRedundantRoutesDepotClauses(context_, time_limit_).unsat()) {
       return InfeasibleStatus();
     }
     if (SplitNoOverlapAndCumulativeConstraints().unsat()) {
@@ -9235,6 +9414,9 @@ CpSolverStatus CpModelPresolver::Presolve() {
     const int64_t num_ops =
         context_->num_presolve_operations() - old_num_presolve_op;
     if (num_ops == 0) break;
+    if (iter + 1 < context_->params().max_presolve_iterations()) {
+      context_->MaybeCompactEmptyConstraints(/*num_to_add=*/0);
+    }
   }
 
   if (time_limit_->LimitReached()) {
@@ -9315,7 +9497,10 @@ void CpModelPresolver::MaybePermuteVariablesRandomly(
 
 CpSolverStatus CpModelPresolver::LogAndValidatePresolvedModel() {
   // Stats and checks.
-  if (logger_->LoggingIsEnabled()) context_->LogInfo();
+  if (logger_->LoggingIsEnabled()) {
+    context_->LogInfo();
+    LogConstraintEncodingSummary(*context_, logger_);
+  }
 
   // This is not supposed to happen, and is more indicative of an error than an
   // INVALID model. But for our no-overflow preconditions, we might run into bad

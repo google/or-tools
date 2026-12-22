@@ -11,11 +11,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@rules_python//python:py_binary.bzl", "py_binary")
-
-package(default_visibility = ["//visibility:public"])
-
-py_binary(
-    name = "bazel2cmake",
-    srcs = ["bazel2cmake.py"],
-)
+package(default_visibility = ["//ortools/scheduling:__subpackages__"])

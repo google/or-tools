@@ -263,11 +263,11 @@ bool ViolationLsSolver::Initialize() {
   if (params_.feasibility_jump_linearization_level() == 0) {
     evaluator_ = std::make_unique<LsEvaluator>(
         model_proto, params_, ignored, absl::Span<const ConstraintProto>{},
-        &time_limit_);
+        &time_limit_, automaton_cache_);
   } else {
     evaluator_ = std::make_unique<LsEvaluator>(
         model_proto, params_, ignored, linear_model.additional_constraints(),
-        &time_limit_);
+        &time_limit_, automaton_cache_);
   }
 
   if (time_limit_.LimitReached()) {

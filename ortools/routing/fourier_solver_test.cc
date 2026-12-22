@@ -153,23 +153,21 @@ TEST(FMESolverTest, ShortestPathFlowEncoding) {
   std::vector<Scenario> scenarios = {
       {// Simple route 0 -> 1 -> 2 -> 3.
        .num_nodes = 4,
-       .arcs =
-           {
-               {.tail = 0, .head = 1, .length = 4.0},
-               {.tail = 1, .head = 2, .length = 3.0},
-               {.tail = 2, .head = 3, .length = 5.0},
-           },
+       .arcs = {
+           {.tail = 0, .head = 1, .length = 4.0},
+           {.tail = 1, .head = 2, .length = 3.0},
+           {.tail = 2, .head = 3, .length = 5.0},
+       },
        .source = 0,
        .destination = 3,
        .feasible = true,
        .objective = 12.0},
       {// Infeasible route 0 -> 1  3 -> 2.
        .num_nodes = 4,
-       .arcs =
-           {
-               {.tail = 0, .head = 1, .length = 4.0},
-               {.tail = 3, .head = 2, .length = 5.0},
-           },
+       .arcs = {
+           {.tail = 0, .head = 1, .length = 4.0},
+           {.tail = 3, .head = 2, .length = 5.0},
+       },
        .source = 0,
        .destination = 3,
        .feasible = false,
@@ -177,18 +175,17 @@ TEST(FMESolverTest, ShortestPathFlowEncoding) {
       {
           // Network Flows, figure 4.7.
           .num_nodes = 7,  // Node 0 is not used.
-          .arcs =
-              {
-                  {.tail = 1, .head = 2, .length = 6.0},
-                  {.tail = 1, .head = 3, .length = 4.0},
-                  {.tail = 2, .head = 3, .length = 2.0},
-                  {.tail = 2, .head = 4, .length = 2.0},
-                  {.tail = 3, .head = 4, .length = 1.0},
-                  {.tail = 3, .head = 5, .length = 2.0},
-                  {.tail = 4, .head = 6, .length = 7.0},
-                  {.tail = 5, .head = 4, .length = 1.0},
-                  {.tail = 5, .head = 6, .length = 3.0},
-              },
+          .arcs = {
+              {.tail = 1, .head = 2, .length = 6.0},
+              {.tail = 1, .head = 3, .length = 4.0},
+              {.tail = 2, .head = 3, .length = 2.0},
+              {.tail = 2, .head = 4, .length = 2.0},
+              {.tail = 3, .head = 4, .length = 1.0},
+              {.tail = 3, .head = 5, .length = 2.0},
+              {.tail = 4, .head = 6, .length = 7.0},
+              {.tail = 5, .head = 4, .length = 1.0},
+              {.tail = 5, .head = 6, .length = 3.0},
+          },
           .source = 1,
           .destination = 6,
           .feasible = true,
@@ -197,20 +194,19 @@ TEST(FMESolverTest, ShortestPathFlowEncoding) {
       {
           // Network Flows, figure 4.15 left.
           .num_nodes = 7,  // Node 0 is not used.
-          .arcs =
-              {
-                  {.tail = 1, .head = 2, .length = 2.0},
-                  {.tail = 1, .head = 3, .length = 8.0},
-                  {.tail = 2, .head = 3, .length = 5.0},
-                  {.tail = 2, .head = 4, .length = 3.0},
-                  {.tail = 3, .head = 2, .length = 6.0},
-                  {.tail = 3, .head = 5, .length = 0.0},
-                  {.tail = 4, .head = 3, .length = 1.0},
-                  {.tail = 4, .head = 5, .length = 7.0},
-                  {.tail = 4, .head = 6, .length = 6.0},
-                  {.tail = 5, .head = 4, .length = 4.0},
-                  {.tail = 6, .head = 5, .length = 2.0},
-              },
+          .arcs = {
+              {.tail = 1, .head = 2, .length = 2.0},
+              {.tail = 1, .head = 3, .length = 8.0},
+              {.tail = 2, .head = 3, .length = 5.0},
+              {.tail = 2, .head = 4, .length = 3.0},
+              {.tail = 3, .head = 2, .length = 6.0},
+              {.tail = 3, .head = 5, .length = 0.0},
+              {.tail = 4, .head = 3, .length = 1.0},
+              {.tail = 4, .head = 5, .length = 7.0},
+              {.tail = 4, .head = 6, .length = 6.0},
+              {.tail = 5, .head = 4, .length = 4.0},
+              {.tail = 6, .head = 5, .length = 2.0},
+          },
           .source = 1,
           .destination = 6,
           .feasible = true,
@@ -219,26 +215,25 @@ TEST(FMESolverTest, ShortestPathFlowEncoding) {
       {
           // Network Flows, figure 4.15 right.
           .num_nodes = 13,  // Node 0 is not used.
-          .arcs =
-              {
-                  {.tail = 1, .head = 2, .length = 5.0},
-                  {.tail = 1, .head = 4, .length = 10.0},
-                  {.tail = 2, .head = 3, .length = 7.0},
-                  {.tail = 2, .head = 5, .length = 1.0},
-                  {.tail = 3, .head = 6, .length = 4.0},
-                  {.tail = 4, .head = 5, .length = 3.0},
-                  {.tail = 4, .head = 11, .length = 11.0},
-                  {.tail = 5, .head = 6, .length = 3.0},
-                  {.tail = 5, .head = 8, .length = 7.0},
-                  {.tail = 6, .head = 9, .length = 5.0},
-                  {.tail = 7, .head = 8, .length = 2.0},
-                  {.tail = 7, .head = 10, .length = 9.0},
-                  {.tail = 8, .head = 9, .length = 0.0},
-                  {.tail = 8, .head = 11, .length = 1.0},
-                  {.tail = 9, .head = 12, .length = 12.0},
-                  {.tail = 10, .head = 11, .length = 2.0},
-                  {.tail = 11, .head = 12, .length = 4.0},
-              },
+          .arcs = {
+              {.tail = 1, .head = 2, .length = 5.0},
+              {.tail = 1, .head = 4, .length = 10.0},
+              {.tail = 2, .head = 3, .length = 7.0},
+              {.tail = 2, .head = 5, .length = 1.0},
+              {.tail = 3, .head = 6, .length = 4.0},
+              {.tail = 4, .head = 5, .length = 3.0},
+              {.tail = 4, .head = 11, .length = 11.0},
+              {.tail = 5, .head = 6, .length = 3.0},
+              {.tail = 5, .head = 8, .length = 7.0},
+              {.tail = 6, .head = 9, .length = 5.0},
+              {.tail = 7, .head = 8, .length = 2.0},
+              {.tail = 7, .head = 10, .length = 9.0},
+              {.tail = 8, .head = 9, .length = 0.0},
+              {.tail = 8, .head = 11, .length = 1.0},
+              {.tail = 9, .head = 12, .length = 12.0},
+              {.tail = 10, .head = 11, .length = 2.0},
+              {.tail = 11, .head = 12, .length = 4.0},
+          },
           .source = 1,
           .destination = 12,
           .feasible = true,
@@ -296,12 +291,11 @@ TEST(FMESolverTest, ShortestPaths) {
   std::vector<Scenario> scenarios = {
       {// Simple route 0 -> 1 -> 2 -> 3.
        .num_nodes = 4,
-       .arcs =
-           {
-               {.tail = 0, .head = 1, .length = 4.0},
-               {.tail = 1, .head = 2, .length = 3.0},
-               {.tail = 2, .head = 3, .length = 5.0},
-           },
+       .arcs = {
+           {.tail = 0, .head = 1, .length = 4.0},
+           {.tail = 1, .head = 2, .length = 3.0},
+           {.tail = 2, .head = 3, .length = 5.0},
+       },
        .source = 0,
        .destination = 3,
        .feasible = true,

@@ -677,29 +677,9 @@ std::vector<SchedulingResource> ScanSchedulingResources(
   return resources;
 }
 
-namespace {
-// Finds an affine expression `scale * v + offset` (with `scale != 0`) such that
-// `lits[j] => scale * v + offset == durs[j]` for every `j`.
-//
-// Motivation: presolve may canonicalize a variable-duration domain (e.g.
-// `{10, 6}` -> `v ∈ {0, 2}`, `size = -2 * v + 10`) or shrink a 2-value duration
-// to a Boolean indicator (turning `lit => v == val` into a `bool_and`).
-//
-// `lit_to_var_eq` / `var_lit_eq` store indexed implications `lit => v == val`
-// from enforced 1-variable equalities (with `val ∈ [-kint64max / 2,
-// kint64max / 2]`) and `bool_and` constraints (including their
-// contrapositives). `vj - val0`, `durs[j] - durs[0]`, and `scale = dd / dv`
-// cannot overflow `int64_t` under `ValidateCpModel()`'s `kint64max / 2` domain
-// bounds; `MulIntoOverflow()` / `SubIntoOverflow()` / `AddIntoOverflow()` still
-// guard `scale * v_j + offset` because an unrelated candidate variable `v`
-// (e.g. `v ∈ {10^12, 10^12 + 1}` against `dur ∈ {0, 10^12}`) is not coupled to
-// `durs` by any validated linear constraint and can overflow `int64_t` during
-// candidate rejection.
-//
-// Assumes `lits.size() == durs.size() >= 2` and `d_min < d_max`.
 std::optional<AffineExpr> MatchAffineDurationExpr(
-    int start_var, absl::Span<const int> lits, absl::Span<const int64_t> durs,
-    int64_t d_min, int64_t d_max,
+    const CpModelProto& model_proto, int start_var, absl::Span<const int> lits,
+    absl::Span<const int64_t> durs, int64_t d_min, int64_t d_max,
     const absl::flat_hash_map<int, std::vector<std::pair<int, int64_t>>>&
         lit_to_var_eq,
     const absl::flat_hash_map<int, absl::flat_hash_map<int, int64_t>>&
@@ -710,6 +690,7 @@ std::optional<AffineExpr> MatchAffineDurationExpr(
   // a 3-term linear constraint, falling back to the first deterministic match.
   std::optional<AffineExpr> first_match;
   const auto has_linear3 = [&](int v) {
+    if (start_var < 0) return false;
     int a = start_var;
     int b = v;
     if (a > b) std::swap(a, b);
@@ -769,6 +750,24 @@ std::optional<AffineExpr> MatchAffineDurationExpr(
         }
       }
       if (all_match && found_scale) {
+        const auto& dom = model_proto.variables(v).domain();
+        if (dom.empty() || scale == kint64min) continue;
+        const int64_t v_min = dom[0];
+        const int64_t v_max = dom[dom.size() - 1];
+        int64_t lo = 0;
+        int64_t hi = 0;
+        int64_t span = 0;
+        int64_t scaled_span = 0;
+        const int64_t abs_scale = scale < 0 ? -scale : scale;
+        if (MulIntoOverflow(scale, v_min, &lo) ||
+            AddIntoOverflow(offset, &lo) || lo < -kint64max / 2 ||
+            lo > kint64max / 2 || MulIntoOverflow(scale, v_max, &hi) ||
+            AddIntoOverflow(offset, &hi) || hi < -kint64max / 2 ||
+            hi > kint64max / 2 || SubIntoOverflow(v_max, v_min, &span) ||
+            MulIntoOverflow(span, abs_scale, &scaled_span) ||
+            scaled_span > kint64max / 2) {
+          continue;
+        }
         if (const auto expr = record_or_return(
                 AffineExpr{.var = v, .coeff = scale, .offset = offset})) {
           return expr;
@@ -825,6 +824,7 @@ std::optional<AffineExpr> MatchAffineDurationExpr(
   return first_match;
 }
 
+namespace {
 // Recovers precedences and makespan-candidate upper bounds for tasks whose
 // alternatives have varying fixed durations and whose unconditional main
 // interval was deleted by presolve (e.g. FJSSP without redundant cumulative
@@ -938,9 +938,9 @@ void RecoverVariableDurationAlternativeBounds(
     const auto [min_it, max_it] = absl::c_minmax_element(durs);
     if (*min_it == *max_it) continue;  // Fixed duration: handled by linear2.
 
-    const std::optional<AffineExpr> dur_expr =
-        MatchAffineDurationExpr(s_var, lits, durs, *min_it, *max_it,
-                                lit_to_var_eq, var_lit_eq, pair_to_linear3);
+    const std::optional<AffineExpr> dur_expr = MatchAffineDurationExpr(
+        model_proto, s_var, lits, durs, *min_it, *max_it, lit_to_var_eq,
+        var_lit_eq, pair_to_linear3);
     if (!dur_expr.has_value()) continue;
     (*first_alt_to_duration_expr)[alts[0]] = *dur_expr;
 
@@ -1194,10 +1194,6 @@ SchedulingProblem BuildSchedulingProblem(
       }
     }
   }
-
-  // --- 8. Detect Redundant Cumulative Constraints ---
-  problem.redundant_cumulative =
-      DetectRedundantCumulativeConstraints(model_proto, problem);
 
   return problem;
 }
@@ -2572,148 +2568,6 @@ CompactVectorVector<int> IntervalsNonOverlappingComponents(
   return result;
 }
 
-std::vector<int> DetectRedundantCumulativeConstraints(
-    const CpModelProto& model, const SchedulingProblem& structure) {
-  std::vector<int> redundant_cumulative_indices;
-
-  struct SchedulingConstraints {
-    std::vector<int> no_overlap_constraints;
-    std::vector<int> no_overlap_2d_constraints;
-    std::vector<int> cumulative_constraints;
-    std::vector<int> interval_constraints;
-  };
-  SchedulingConstraints scheduling_constraints;
-  for (int c = 0; c < model.constraints_size(); ++c) {
-    switch (model.constraints(c).constraint_case()) {
-      case ConstraintProto::kNoOverlap:
-        scheduling_constraints.no_overlap_constraints.push_back(c);
-        break;
-      case ConstraintProto::kNoOverlap2D:
-        scheduling_constraints.no_overlap_2d_constraints.push_back(c);
-        break;
-      case ConstraintProto::kCumulative:
-        scheduling_constraints.cumulative_constraints.push_back(c);
-        break;
-      case ConstraintProto::kInterval:
-        scheduling_constraints.interval_constraints.push_back(c);
-        break;
-      default:
-        break;
-    }
-  }
-  if (scheduling_constraints.cumulative_constraints.empty()) return {};
-
-  // Map each interval constraint index to the machines (no_overlap) containing
-  // it.
-  absl::flat_hash_map<int, std::vector<int>> interval_to_machines;
-  for (const int c : scheduling_constraints.no_overlap_constraints) {
-    for (int i : model.constraints(c).no_overlap().intervals()) {
-      interval_to_machines[i].push_back(c);
-    }
-  }
-  for (const int c : scheduling_constraints.no_overlap_2d_constraints) {
-    for (int i : model.constraints(c).no_overlap_2d().x_intervals()) {
-      interval_to_machines[i].push_back(c);
-    }
-    for (int i : model.constraints(c).no_overlap_2d().y_intervals()) {
-      interval_to_machines[i].push_back(c);
-    }
-  }
-
-  const auto& interval_to_main = structure.interval_to_main_interval;
-
-  // Map each main interval to all its alternative intervals in the model.
-  absl::flat_hash_map<int, std::vector<int>> main_to_alts;
-  for (int i : scheduling_constraints.interval_constraints) {
-    if (i >= 0 && i < interval_to_main.size()) {
-      const int main_i = interval_to_main[i];
-      if (main_i >= 0) {
-        main_to_alts[main_i].push_back(i);
-      }
-    }
-  }
-
-  // Helper to check if a LinearExpressionProto is constant.
-  auto GetConstantOpt =
-      [](const LinearExpressionProto& expr) -> std::optional<int64_t> {
-    if (expr.vars_size() == 0) return expr.offset();
-    return std::nullopt;
-  };
-
-  // Scan all cumulative constraints in the model.
-  for (const int c : scheduling_constraints.cumulative_constraints) {
-    const auto& cumulative = model.constraints(c).cumulative();
-
-    const auto capacity_opt = GetConstantOpt(cumulative.capacity());
-    if (!capacity_opt.has_value()) continue;
-    const int64_t capacity = capacity_opt.value();
-    if (capacity <= 0) continue;
-
-    // Check that demands are constant.
-    bool all_demands_constant = true;
-    for (const auto& demand : cumulative.demands()) {
-      if (!GetConstantOpt(demand).has_value()) {
-        all_demands_constant = false;
-        break;
-      }
-    }
-    if (!all_demands_constant) continue;
-
-    // Retrieve unique machines that all intervals in cumulative constraint can
-    // run on.
-    absl::flat_hash_set<int> unique_machines;
-    bool has_unmapped_interval = false;
-
-    for (int i = 0; i < cumulative.intervals_size(); ++i) {
-      const int interval_index = cumulative.intervals(i);
-      // Skip the makespan interval if it is included in cumulative
-      if (interval_index == structure.makespan_interval) {
-        continue;
-      }
-      if (interval_index < 0 || interval_index >= interval_to_main.size()) {
-        has_unmapped_interval = true;
-        break;
-      }
-
-      const int main_i = interval_to_main[interval_index];
-      if (main_i < 0) {
-        has_unmapped_interval = true;
-        break;
-      }
-
-      const auto& alts = main_to_alts[main_i];
-      for (int alt : alts) {
-        auto it = interval_to_machines.find(alt);
-        if (it != interval_to_machines.end()) {
-          for (int mach : it->second) {
-            unique_machines.insert(mach);
-          }
-        }
-      }
-    }
-
-    if (has_unmapped_interval) continue;
-
-    // The cumulative constraint is redundant if the capacity is greater than or
-    // equal to the total number of disjunctive machines that these intervals
-    // can execute on.
-    if (unique_machines.size() <= capacity && !unique_machines.empty()) {
-      redundant_cumulative_indices.push_back(c);
-    }
-  }
-
-  return redundant_cumulative_indices;
-}
-
-bool SchedulingRelaxation::HasRedundantConstraints() const {
-  for (const SchedulingProblem& problem : problems) {
-    if (!problem.redundant_cumulative.empty()) {
-      return true;
-    }
-  }
-  return false;
-}
-
 std::string SchedulingRelaxation::ToString(
     const CpModelProto* /*model_proto*/) const {
   std::string details = absl::StrCat(
@@ -2761,11 +2615,6 @@ std::string SchedulingRelaxation::ToString(
       }
       absl::StrAppend(&details, "\n");
     }
-
-    absl::StrAppend(&details, "  Redundant Cumulative Constraints (",
-                    problem.redundant_cumulative.size(),
-                    "): ", absl::StrJoin(problem.redundant_cumulative, ", "),
-                    "\n");
 
     if (problem.makespan_expr.has_value()) {
       absl::StrAppend(

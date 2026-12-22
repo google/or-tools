@@ -1359,9 +1359,19 @@ TEST(CumulativeCompletionTimeCutGeneratorTest,
   EXPECT_TRUE(trimmed[0].use_decomposed_energy_min);
   EXPECT_EQ(trimmed[0].decomposed_energy.size(), 2);
 
-  // If a non-false branch has fixed_size <= shift, trimming drops the event.
+  // With _lifted_plus, end_min = 8 > time = 5 keeps fixed_size = 5
+  // (trimmed to min(max(8, 0 + 5) - 5, 5) = 3). A non-false branch with
+  // fixed_size = 0 still has zero residual duration after time = 5.
   event.decomposed_energy.push_back(
       {Literal(alt1, false), IntegerValue(5), IntegerValue(4)});
+  std::vector<CompletionTimeEvent> lifted_plus_branches;
+  CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
+      &event, IntegerValue(5), sat_solver->Assignment(), lifted_plus_branches);
+  ASSERT_EQ(lifted_plus_branches.size(), 1);
+  EXPECT_TRUE(lifted_plus_branches[0].lifted_plus);
+
+  event.decomposed_energy.push_back(
+      {Literal(alt2, false), IntegerValue(0), IntegerValue(4)});
   std::vector<CompletionTimeEvent> dropped;
   CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
       &event, IntegerValue(5), sat_solver->Assignment(), dropped);
@@ -1562,6 +1572,693 @@ TEST(NoOverlapCompletionTimeCutGeneratorTest,
   lp_values[starts[0]] = 0.0;
   lp_values[starts[1]] = 10.0;
   lp_values[starts[2]] = 12.0;
+  EXPECT_GE(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
+}
+
+// Helper: checks whether a concrete assignment (times, deltas, presences)
+// satisfies the reservoir constraint [min_level, max_level] at every timestamp.
+bool IsReservoirAssignmentFeasible(absl::Span<const int64_t> t_vals,
+                                   absl::Span<const int64_t> d_vals,
+                                   absl::Span<const int> z_vals,
+                                   int64_t min_level, int64_t max_level) {
+  std::vector<std::pair<int64_t, int64_t>> events;
+  events.reserve(t_vals.size());
+  for (int i = 0; i < t_vals.size(); ++i) {
+    if (z_vals[i] != 0 && d_vals[i] != 0) {
+      events.push_back({t_vals[i], d_vals[i]});
+    }
+  }
+  std::sort(events.begin(), events.end());
+  int64_t level = 0;
+  for (int i = 0; i < events.size();) {
+    const int64_t t = events[i].first;
+    while (i < events.size() && events[i].first == t) {
+      level += events[i].second;
+      ++i;
+    }
+    if (level < min_level || level > max_level) return false;
+  }
+  return true;
+}
+
+TEST(ReservoirCutGeneratorsTest, TimeTableSeparatesVariableAndOptional) {
+  Model model;
+  auto* trivial_literals = model.GetOrCreate<TrivialLiterals>();
+  auto* encoder = model.GetOrCreate<IntegerEncoder>();
+
+  // Event 0: mandatory, t0 in [0, 2], d0 in [3, 8] (guaranteed by t = 2).
+  // Event 1: optional (b1), t1 in [0, 2], d1 in [4, 7] (guaranteed by t = 2).
+  // Event 2: mandatory pure consumer, t2 in [1, 5], d2 in [-4, -1] (uncertain
+  //          at t = 2, still contributes d2 cleanly!).
+  // Capacity max_level = 6, min_level = 0.
+  // At t = 2: d0 + 4*b1 + d2 <= 6 (or d0 + d1 + 7*(b1-1) + d2 <= 6).
+  const IntegerVariable t0 = model.Add(NewIntegerVariable(0, 2));
+  const IntegerVariable t1 = model.Add(NewIntegerVariable(0, 2));
+  const IntegerVariable t2 = model.Add(NewIntegerVariable(1, 5));
+  const IntegerVariable d0 = model.Add(NewIntegerVariable(3, 8));
+  const IntegerVariable d1 = model.Add(NewIntegerVariable(4, 7));
+  const IntegerVariable d2 = model.Add(NewIntegerVariable(-4, -1));
+  const BooleanVariable b1 = model.Add(NewBooleanVariable());
+  const IntegerVariable b1_view = model.Add(NewIntegerVariable(0, 1));
+  encoder->AssociateToIntegerEqualValue(Literal(b1, true), b1_view,
+                                        IntegerValue(1));
+
+  const std::vector<AffineExpression> times = {t0, t1, t2};
+  const std::vector<AffineExpression> deltas = {d0, d1, d2};
+  const std::vector<Literal> presences = {trivial_literals->TrueLiteral(),
+                                          Literal(b1, true),
+                                          trivial_literals->TrueLiteral()};
+
+  CutGenerator gen = CreateReservoirTimeTableCutGenerator(
+      times, deltas, presences, /*min_level=*/0, /*max_level=*/6, &model);
+  LinearConstraintManager* manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  lp_values[t0] = 0.0;
+  lp_values[t1] = 1.0;
+  lp_values[t2] = 3.0;
+  lp_values[d0] = 6.0;
+  lp_values[d1] = 6.0;
+  lp_values[d2] = -1.0;
+  lp_values[b1_view] = 1.0;
+
+  EXPECT_TRUE(gen.generate_cuts(manager));
+  ASSERT_GE(manager->num_cuts(), 1);
+
+  // Verify the cut separates the LP point and holds for all feasible integer
+  // assignments.
+  const auto orig_lp_values = lp_values;
+  bool separated = false;
+  for (const auto& ct_info : manager->AllConstraints()) {
+    const LinearConstraint& cut = ct_info.constraint;
+    const double lp_act = ComputeActivity(cut, orig_lp_values);
+    if (lp_act > ToDouble(cut.ub) + 1e-4 || lp_act < ToDouble(cut.lb) - 1e-4) {
+      separated = true;
+    }
+    for (int64_t vt0 = 0; vt0 <= 2; ++vt0) {
+      for (int64_t vt1 = 0; vt1 <= 2; ++vt1) {
+        for (int64_t vt2 = 1; vt2 <= 5; ++vt2) {
+          for (int64_t vd0 = 3; vd0 <= 8; ++vd0) {
+            for (int64_t vd1 = 4; vd1 <= 7; ++vd1) {
+              for (int64_t vd2 = -4; vd2 <= -1; ++vd2) {
+                for (int vz1 = 0; vz1 <= 1; ++vz1) {
+                  if (!IsReservoirAssignmentFeasible({vt0, vt1, vt2},
+                                                     {vd0, vd1, vd2},
+                                                     {1, vz1, 1}, 0, 6)) {
+                    continue;
+                  }
+                  lp_values[t0] = vt0;
+                  lp_values[t1] = vt1;
+                  lp_values[t2] = vt2;
+                  lp_values[d0] = vd0;
+                  lp_values[d1] = vd1;
+                  lp_values[d2] = vd2;
+                  lp_values[b1_view] = vz1;
+                  const double act = ComputeActivity(cut, lp_values);
+                  EXPECT_GE(act, ToDouble(cut.lb) - 1e-6);
+                  EXPECT_LE(act, ToDouble(cut.ub) + 1e-6);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(separated);
+}
+
+TEST(ReservoirCutGeneratorsTest, IntegralSeparatesSubWindowPeak) {
+  Model model;
+  auto* trivial_literals = model.GetOrCreate<TrivialLiterals>();
+
+  // 2 producers (+5 each) in [0, 3] and 2 consumers (-5 each) in [3, 6],
+  // capacity [0, 5].
+  // LP places producers at t = 1 and consumers at t = 4 -> level is 10 on
+  // [1, 3], violating max_level = 5 on sub-window [1, 3] even though the global
+  // integral over [0, 6] is 10*(6-3) = 30 <= 5*7 = 35!
+  const IntegerVariable t0 = model.Add(NewIntegerVariable(0, 3));
+  const IntegerVariable t1 = model.Add(NewIntegerVariable(0, 3));
+  const IntegerVariable t2 = model.Add(NewIntegerVariable(3, 6));
+  const IntegerVariable t3 = model.Add(NewIntegerVariable(3, 6));
+  const std::vector<AffineExpression> times = {t0, t1, t2, t3};
+  const std::vector<AffineExpression> deltas = {
+      IntegerValue(5), IntegerValue(5), IntegerValue(-5), IntegerValue(-5)};
+  const std::vector<Literal> presences(4, trivial_literals->TrueLiteral());
+
+  CutGenerator gen = CreateReservoirIntegralCutGenerator(
+      times, deltas, presences, /*min_level=*/0, /*max_level=*/5, &model);
+  LinearConstraintManager* manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  lp_values[t0] = 1.0;
+  lp_values[t1] = 1.0;
+  lp_values[t2] = 4.0;
+  lp_values[t3] = 4.0;
+
+  EXPECT_TRUE(gen.generate_cuts(manager));
+  ASSERT_GE(manager->num_cuts(), 1);
+
+  const auto orig_lp_values = lp_values;
+  bool separated = false;
+  for (const auto& ct_info : manager->AllConstraints()) {
+    const LinearConstraint& cut = ct_info.constraint;
+    const double lp_act = ComputeActivity(cut, orig_lp_values);
+    if (lp_act > ToDouble(cut.ub) + 1e-4 || lp_act < ToDouble(cut.lb) - 1e-4) {
+      separated = true;
+    }
+    for (int64_t vt0 = 0; vt0 <= 3; ++vt0) {
+      for (int64_t vt1 = 0; vt1 <= 3; ++vt1) {
+        for (int64_t vt2 = 3; vt2 <= 6; ++vt2) {
+          for (int64_t vt3 = 3; vt3 <= 6; ++vt3) {
+            if (!IsReservoirAssignmentFeasible(
+                    {vt0, vt1, vt2, vt3}, {5, 5, -5, -5}, {1, 1, 1, 1}, 0, 5)) {
+              continue;
+            }
+            lp_values[t0] = vt0;
+            lp_values[t1] = vt1;
+            lp_values[t2] = vt2;
+            lp_values[t3] = vt3;
+            const double act = ComputeActivity(cut, lp_values);
+            EXPECT_GE(act, ToDouble(cut.lb) - 1e-6);
+            EXPECT_LE(act, ToDouble(cut.ub) + 1e-6);
+          }
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(separated);
+}
+
+TEST(ReservoirCutGeneratorsTest, ExhaustiveRandomizedSoundness) {
+  absl::BitGen random;
+  for (int trial = 0; trial < 40; ++trial) {
+    Model model;
+    auto* trivial_literals = model.GetOrCreate<TrivialLiterals>();
+    auto* encoder = model.GetOrCreate<IntegerEncoder>();
+
+    const int n = 3;
+    std::vector<IntegerVariable> t_vars;
+    std::vector<IntegerVariable> d_vars;
+    std::vector<IntegerVariable> z_views;
+    std::vector<bool> z_negated;
+    std::vector<int64_t> t_mins, t_maxs, d_mins, d_maxs;
+    std::vector<bool> is_optional;
+    std::vector<AffineExpression> times;
+    std::vector<AffineExpression> deltas;
+    std::vector<Literal> presences;
+
+    for (int i = 0; i < n; ++i) {
+      const int64_t t_min = absl::Uniform<int64_t>(random, -2, 3);
+      const int64_t t_max = t_min + absl::Uniform<int64_t>(random, 0, 4);
+      const int64_t d_min = absl::Uniform<int64_t>(random, -3, 3);
+      const int64_t d_max = d_min + absl::Uniform<int64_t>(random, 0, 3);
+      t_mins.push_back(t_min);
+      t_maxs.push_back(t_max);
+      d_mins.push_back(d_min);
+      d_maxs.push_back(d_max);
+
+      const IntegerVariable tv = model.Add(NewIntegerVariable(t_min, t_max));
+      t_vars.push_back(tv);
+      times.push_back(AffineExpression(tv));
+
+      const IntegerVariable dv = model.Add(NewIntegerVariable(d_min, d_max));
+      d_vars.push_back(dv);
+      deltas.push_back(AffineExpression(dv));
+
+      const int opt_mode = absl::Uniform<int>(random, 0, 4);
+      if (opt_mode == 0) {
+        is_optional.push_back(false);
+        presences.push_back(trivial_literals->TrueLiteral());
+        z_views.push_back(kNoIntegerVariable);
+        z_negated.push_back(false);
+      } else {
+        is_optional.push_back(true);
+        const BooleanVariable bv = model.Add(NewBooleanVariable());
+        const Literal lit(bv, true);
+        presences.push_back(lit);
+        if (opt_mode == 1) {
+          // Direct view.
+          const IntegerVariable zv = model.Add(NewIntegerVariable(0, 1));
+          encoder->AssociateToIntegerEqualValue(lit, zv, IntegerValue(1));
+          z_views.push_back(zv);
+          z_negated.push_back(false);
+        } else if (opt_mode == 2) {
+          // Negated view.
+          const IntegerVariable zv = model.Add(NewIntegerVariable(0, 1));
+          encoder->AssociateToIntegerEqualValue(lit.Negated(), zv,
+                                                IntegerValue(1));
+          z_views.push_back(zv);
+          z_negated.push_back(true);
+        } else {
+          // No LP view.
+          z_views.push_back(kNoIntegerVariable);
+          z_negated.push_back(false);
+        }
+      }
+    }
+
+    const int64_t min_level = absl::Uniform<int64_t>(random, -3, 1);
+    const int64_t max_level = absl::Uniform<int64_t>(random, 0, 4);
+
+    CutGenerator tt_gen = CreateReservoirTimeTableCutGenerator(
+        times, deltas, presences, min_level, max_level, &model);
+    CutGenerator int_gen = CreateReservoirIntegralCutGenerator(
+        times, deltas, presences, min_level, max_level, &model);
+
+    LinearConstraintManager* manager =
+        model.GetOrCreate<LinearConstraintManager>();
+    const IntegerVariable num_vars =
+        model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+    auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+    lp_values.resize(num_vars.value() * 2, 0.0);
+
+    // Sample 3 random fractional LP points and collect cuts.
+    for (int sample = 0; sample < 3; ++sample) {
+      for (int i = 0; i < n; ++i) {
+        lp_values[t_vars[i]] =
+            absl::Uniform<double>(random, static_cast<double>(t_mins[i]),
+                                  static_cast<double>(t_maxs[i]) + 1e-9);
+        lp_values[d_vars[i]] =
+            absl::Uniform<double>(random, static_cast<double>(d_mins[i]),
+                                  static_cast<double>(d_maxs[i]) + 1e-9);
+        if (z_views[i] != kNoIntegerVariable) {
+          lp_values[z_views[i]] = absl::Uniform<double>(random, 0.0, 1.0);
+        }
+      }
+      EXPECT_TRUE(tt_gen.generate_cuts(manager));
+      EXPECT_TRUE(int_gen.generate_cuts(manager));
+    }
+
+    if (manager->num_cuts() == 0) continue;
+
+    // Brute-force check every generated cut against EVERY feasible integer
+    // assignment.
+    std::vector<int64_t> tv(n), dv(n);
+    std::vector<int> zv(n);
+    auto check_all = [&](auto&& self, int idx) -> void {
+      if (idx == n) {
+        if (!IsReservoirAssignmentFeasible(tv, dv, zv, min_level, max_level)) {
+          return;
+        }
+        for (int i = 0; i < n; ++i) {
+          lp_values[t_vars[i]] = static_cast<double>(tv[i]);
+          lp_values[d_vars[i]] = static_cast<double>(dv[i]);
+          if (z_views[i] != kNoIntegerVariable) {
+            lp_values[z_views[i]] =
+                static_cast<double>(z_negated[i] ? (1 - zv[i]) : zv[i]);
+          }
+        }
+        for (const auto& ct_info : manager->AllConstraints()) {
+          const LinearConstraint& cut = ct_info.constraint;
+          const double act = ComputeActivity(cut, lp_values);
+          ASSERT_GE(act, ToDouble(cut.lb) - 1e-6)
+              << "Cut violated LB: " << cut.DebugString();
+          ASSERT_LE(act, ToDouble(cut.ub) + 1e-6)
+              << "Cut violated UB: " << cut.DebugString();
+        }
+        return;
+      }
+      const int z_lo = is_optional[idx] ? 0 : 1;
+      for (int z = z_lo; z <= 1; ++z) {
+        zv[idx] = z;
+        for (int64_t t = t_mins[idx]; t <= t_maxs[idx]; ++t) {
+          tv[idx] = t;
+          for (int64_t d = d_mins[idx]; d <= d_maxs[idx]; ++d) {
+            dv[idx] = d;
+            self(self, idx + 1);
+          }
+        }
+      }
+    };
+    check_all(check_all, 0);
+  }
+}
+
+TEST(ReservoirCutsTest, FreezePresenceViewsAndOnlyReferenceRegisteredVars) {
+  Model model;
+  auto* encoder = model.GetOrCreate<IntegerEncoder>();
+  auto* trivial_literals = model.GetOrCreate<TrivialLiterals>();
+
+  const IntegerVariable t0 = model.Add(NewIntegerVariable(0, 5));
+  const IntegerVariable t1 = model.Add(NewIntegerVariable(0, 5));
+  const BooleanVariable b_both = model.Add(NewBooleanVariable());
+  const Literal lit_both(b_both, true);
+  // Create negated view BEFORE direct view so opposite_var < direct_var.
+  const IntegerVariable v_neg = model.Add(NewIntegerVariable(0, 1));
+  encoder->AssociateToIntegerEqualValue(lit_both.Negated(), v_neg,
+                                        IntegerValue(1));
+  const IntegerVariable v_dir = model.Add(NewIntegerVariable(0, 1));
+  encoder->AssociateToIntegerEqualValue(lit_both, v_dir, IntegerValue(1));
+  ASSERT_LT(v_neg, v_dir);
+
+  // Create a second optional literal with NO view at construction time.
+  const BooleanVariable b_late = model.Add(NewBooleanVariable());
+  const Literal lit_late(b_late, true);
+
+  const std::vector<AffineExpression> times = {
+      AffineExpression(t0), AffineExpression(t1),
+      AffineExpression(IntegerValue(0))};
+  const std::vector<AffineExpression> deltas = {
+      AffineExpression(IntegerValue(6)), AffineExpression(IntegerValue(6)),
+      AffineExpression(IntegerValue(6))};
+  const std::vector<Literal> presences = {lit_both, lit_late,
+                                          trivial_literals->TrueLiteral()};
+
+  CutGenerator tt_gen = CreateReservoirTimeTableCutGenerator(
+      times, deltas, presences, /*min_level=*/0, /*max_level=*/10, &model);
+  CutGenerator int_gen = CreateReservoirIntegralCutGenerator(
+      times, deltas, presences, /*min_level=*/0, /*max_level=*/10, &model);
+
+  // Associate a view for `lit_late` AFTER cut generator construction (TOCTOU).
+  const IntegerVariable v_late = model.Add(NewIntegerVariable(0, 1));
+  encoder->AssociateToIntegerEqualValue(lit_late, v_late, IntegerValue(1));
+
+  EXPECT_TRUE(std::binary_search(tt_gen.vars.begin(), tt_gen.vars.end(),
+                                 PositiveVariable(v_neg)));
+  EXPECT_FALSE(std::binary_search(tt_gen.vars.begin(), tt_gen.vars.end(),
+                                  PositiveVariable(v_dir)));
+  EXPECT_FALSE(std::binary_search(tt_gen.vars.begin(), tt_gen.vars.end(),
+                                  PositiveVariable(v_late)));
+  EXPECT_EQ(tt_gen.vars, int_gen.vars);
+
+  // Size lp_values ONLY up to the pre-TOCTOU variables so any dynamic access to
+  // `v_late` would be caught immediately.
+  LinearConstraintManager* manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.assign(v_dir.value() + 2, 0.0);
+  lp_values[t0] = 0.0;
+  lp_values[t1] = 0.0;
+  lp_values[v_neg] = 0.0;  // lit_both LP value = 1.0 -> level = 12 > 10.
+  lp_values[v_dir] = 1.0;
+
+  EXPECT_TRUE(tt_gen.generate_cuts(manager));
+  EXPECT_TRUE(int_gen.generate_cuts(manager));
+  EXPECT_GT(manager->num_cuts(), 0);
+  for (const auto& ct_info : manager->AllConstraints()) {
+    for (int k = 0; k < ct_info.constraint.num_terms; ++k) {
+      const IntegerVariable var = ct_info.constraint.vars[k];
+      EXPECT_TRUE(std::binary_search(tt_gen.vars.begin(), tt_gen.vars.end(),
+                                     PositiveVariable(var)))
+          << "Cut referenced unregistered variable " << var << ": "
+          << ct_info.constraint.DebugString();
+    }
+  }
+}
+
+TEST(ReservoirCutsTest, ExtremeTimeRangesAndSentinelCollisionRejection) {
+  // 1. Extreme time span where `t_max - t_min` exceeds INT64_MAX and
+  // global_t_max == kMaxIntegerValue (2^63 - 2 rounds to 2^63 in double).
+  {
+    Model model;
+    auto* trivial_literals = model.GetOrCreate<TrivialLiterals>();
+    const int64_t half_huge = 5000000000000000000LL;
+    const IntegerVariable t0 = model.Add(NewIntegerVariable(-half_huge, 0));
+    const IntegerVariable t1 =
+        model.Add(NewIntegerVariable(half_huge, kMaxIntegerValue.value()));
+    const std::vector<AffineExpression> times = {AffineExpression(t0),
+                                                 AffineExpression(t1)};
+    const std::vector<AffineExpression> deltas = {
+        AffineExpression(IntegerValue(5)), AffineExpression(IntegerValue(5))};
+    const std::vector<Literal> presences = {trivial_literals->TrueLiteral(),
+                                            trivial_literals->TrueLiteral()};
+    CutGenerator int_gen = CreateReservoirIntegralCutGenerator(
+        times, deltas, presences, /*min_level=*/0, /*max_level=*/4, &model);
+    LinearConstraintManager* manager =
+        model.GetOrCreate<LinearConstraintManager>();
+    auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+    lp_values.assign(
+        model.GetOrCreate<IntegerTrail>()->NumIntegerVariables().value() * 2,
+        0.0);
+    lp_values[t0] = -100.0;
+    lp_values[t1] = static_cast<double>(kMaxIntegerValue.value());
+    EXPECT_TRUE(int_gen.generate_cuts(manager));
+    for (const auto& ct_info : manager->AllConstraints()) {
+      EXPECT_GT(ct_info.constraint.ub, kMinIntegerValue);
+      EXPECT_LT(ct_info.constraint.ub, kMaxIntegerValue);
+    }
+  }
+
+  // 2. Witness where offset_ == kMaxIntegerValue shifts finite ub = 0 onto
+  // kMinIntegerValue (`-infinity` sentinel).
+  {
+    Model model;
+    auto* encoder = model.GetOrCreate<IntegerEncoder>();
+    auto* trivial_literals = model.GetOrCreate<TrivialLiterals>();
+    const int64_t b = 1844674407370955159LL;
+    const IntegerVariable t0 = model.Add(NewIntegerVariable(b - 6, b - 5));
+    const BooleanVariable bz2 = model.Add(NewBooleanVariable());
+    const Literal lit_z2(bz2, true);
+    const IntegerVariable z2 = model.Add(NewIntegerVariable(0, 1));
+    encoder->AssociateToIntegerEqualValue(lit_z2, z2, IntegerValue(1));
+
+    const std::vector<AffineExpression> times = {
+        AffineExpression(t0), AffineExpression(IntegerValue(b - 5)),
+        AffineExpression(IntegerValue(b - 5))};
+    const std::vector<AffineExpression> deltas = {
+        AffineExpression(IntegerValue(5)), AffineExpression(IntegerValue(1)),
+        AffineExpression(IntegerValue(-6))};
+    const std::vector<Literal> presences = {trivial_literals->TrueLiteral(),
+                                            trivial_literals->TrueLiteral(),
+                                            lit_z2};
+
+    CutGenerator int_gen = CreateReservoirIntegralCutGenerator(
+        times, deltas, presences, /*min_level=*/-6, /*max_level=*/0, &model);
+    LinearConstraintManager* manager =
+        model.GetOrCreate<LinearConstraintManager>();
+    auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+    lp_values.assign(
+        model.GetOrCreate<IntegerTrail>()->NumIntegerVariables().value() * 2,
+        0.0);
+    lp_values[t0] = static_cast<double>(b - 6);
+    lp_values[z2] = 0.0;
+    EXPECT_TRUE(int_gen.generate_cuts(manager));
+    for (const auto& ct_info : manager->AllConstraints()) {
+      EXPECT_GT(ct_info.constraint.ub, kMinIntegerValue);
+      EXPECT_LT(ct_info.constraint.ub, kMaxIntegerValue);
+    }
+  }
+}
+
+TEST(NoOverlapCompletionTimeCutGeneratorTest, LiftedPlusUsesEndMin) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+  const IntegerValue one(1);
+
+  std::vector<IntervalVariable> intervals;
+  std::vector<IntegerVariable> starts;
+  // Task 0: start_min = 0, size_min = 5, but end_min = 10 > 0 + 5 = 5.
+  // At window time = 7, old lifting skips task 0 (0 + 5 <= 7), while
+  // _lifted_plus recovers trimmed size = min(10 - 7, 5) = 3.
+  const IntegerVariable s0 = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable sz0 = model.Add(NewIntegerVariable(5, 10));
+  const IntegerVariable e0 = model.Add(NewIntegerVariable(10, 20));
+  starts.push_back(s0);
+  intervals.push_back(model.Add(NewInterval(s0, e0, sz0)));
+
+  for (int i = 0; i < 7; ++i) {
+    const IntegerVariable s = model.Add(NewIntegerVariable(7, 100));
+    starts.push_back(s);
+    intervals.push_back(intervals_repository->CreateInterval(
+        s, AffineExpression(s, one, IntegerValue(10)), IntegerValue(10),
+        kNoLiteralIndex, /*add_linear_relation=*/false));
+  }
+
+  SchedulingConstraintHelper* helper = intervals_repository->GetOrCreateHelper(
+      /*enforcement_literals=*/{}, intervals);
+  CutGenerator ct_cuts =
+      CreateNoOverlapCompletionTimeCutGenerator(helper, &model);
+  LinearConstraintManager* manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  // Only the start_min = 7 bucket with lifted task 0 (LP LHS = 3*10 + 70*47 =
+  // 3320 < RHS = 3530) is violated; without lifted task 0, 70*47 >= 3290.
+  lp_values[s0] = 0.0;
+  lp_values[sz0] = 5.0;
+  lp_values[e0] = 10.0;
+  for (int i = 1; i <= 7; ++i) {
+    lp_values[starts[i]] = 37.0;
+  }
+
+  EXPECT_TRUE(ct_cuts.generate_cuts(manager));
+  ASSERT_GE(manager->num_cuts(), 1);
+  const LinearConstraint& cut = manager->AllConstraints().front().constraint;
+  EXPECT_LT(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
+  // Feasible schedule: task 0 in [0, 10], tasks 1..7 at 10, 20, ..., 70.
+  lp_values[s0] = 0.0;
+  lp_values[sz0] = 10.0;
+  lp_values[e0] = 10.0;
+  for (int i = 1; i <= 7; ++i) {
+    lp_values[starts[i]] = 10.0 * i;
+  }
+  EXPECT_GE(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
+}
+
+TEST(NoOverlapCompletionTimeCutGeneratorTest,
+     JacksonFluidBoundStrengthensStaggeredReleaseDates) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+  const IntegerValue one(1);
+
+  std::vector<IntervalVariable> intervals;
+  std::vector<IntegerVariable> starts;
+  // 4 tasks starting at >= 0 and 4 starting at >= 100, all size 10 and
+  // spanning [0, 200] so they stay in one connected component.
+  for (int i = 0; i < 4; ++i) {
+    const IntegerVariable s = model.Add(NewIntegerVariable(0, 190));
+    starts.push_back(s);
+    intervals.push_back(intervals_repository->CreateInterval(
+        s, AffineExpression(s, one, IntegerValue(10)), IntegerValue(10),
+        kNoLiteralIndex, /*add_linear_relation=*/false));
+  }
+  for (int i = 0; i < 4; ++i) {
+    const IntegerVariable s = model.Add(NewIntegerVariable(100, 190));
+    starts.push_back(s);
+    intervals.push_back(intervals_repository->CreateInterval(
+        s, AffineExpression(s, one, IntegerValue(10)), IntegerValue(10),
+        kNoLiteralIndex, /*add_linear_relation=*/false));
+  }
+
+  SchedulingConstraintHelper* helper = intervals_repository->GetOrCreateHelper(
+      /*enforcement_literals=*/{}, intervals);
+  CutGenerator ct_cuts =
+      CreateNoOverlapCompletionTimeCutGenerator(helper, &model);
+  LinearConstraintManager* manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  // LP weighted sum = 4*10*20 + 4*10*125 = 5800 < Jackson bound 6000.
+  // Without Jackson, single-start_min bound on start_min=0 is 3600 <= 5800,
+  // and start_min=100 has 4 tasks with sum(end) = 500 <= 500.
+  for (int i = 0; i < 4; ++i) lp_values[starts[i]] = 10.0;
+  for (int i = 4; i < 8; ++i) lp_values[starts[i]] = 115.0;
+
+  EXPECT_TRUE(ct_cuts.generate_cuts(manager));
+  ASSERT_GE(manager->num_cuts(), 1);
+  const LinearConstraint& cut = manager->AllConstraints().front().constraint;
+  EXPECT_LT(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
+  for (int i = 0; i < 4; ++i) lp_values[starts[i]] = 10.0 * i;
+  for (int i = 4; i < 8; ++i) lp_values[starts[i]] = 100.0 + 10.0 * (i - 4);
+  EXPECT_GE(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
+}
+
+TEST(NoOverlapCompletionTimeCutGeneratorTest,
+     ExhaustiveTransitiveDelayProducesTighterCut) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+  const IntegerValue one(1);
+
+  // Feasible sequential schedule respecting end_0 <= start_1 <= start_2:
+  // all 3 tasks have sizes 2, 5, 2 in [0, 30] with 0 -> 1 -> 2, so feasible
+  // ends are >= (2, 7, 9) and task 2 starts at >= 7.
+  const std::vector<IntegerValue> sizes = {IntegerValue(2), IntegerValue(5),
+                                           IntegerValue(2)};
+  std::vector<IntervalVariable> intervals;
+  std::vector<IntegerVariable> starts;
+  for (const IntegerValue sz : sizes) {
+    const IntegerVariable s = model.Add(NewIntegerVariable(0, 30));
+    starts.push_back(s);
+    intervals.push_back(intervals_repository->CreateInterval(
+        s, AffineExpression(s, one, sz), sz, kNoLiteralIndex,
+        /*add_linear_relation=*/false));
+  }
+
+  SchedulingConstraintHelper* helper = intervals_repository->GetOrCreateHelper(
+      /*enforcement_literals=*/{}, intervals);
+  ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+  ASSERT_TRUE(helper->NotifyLevelZeroPrecedence(0, 1));
+  ASSERT_TRUE(helper->NotifyLevelZeroPrecedence(1, 2));
+
+  CutGenerator ct_cuts =
+      CreateNoOverlapCompletionTimeCutGenerator(helper, &model);
+  LinearConstraintManager* manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  // Violated LP: s0 = 0 (e0 = 2), s1 = 2 (e1 = 7), s2 = 0 (e2 = 2).
+  lp_values[starts[0]] = 0.0;
+  lp_values[starts[1]] = 2.0;
+  lp_values[starts[2]] = 0.0;
+
+  EXPECT_TRUE(ct_cuts.generate_cuts(manager));
+  ASSERT_GE(manager->num_cuts(), 1);
+  const LinearConstraint& cut = manager->AllConstraints().front().constraint;
+  EXPECT_LT(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
+  lp_values[starts[0]] = 0.0;
+  lp_values[starts[1]] = 2.0;
+  lp_values[starts[2]] = 7.0;
+  EXPECT_GE(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
+}
+
+TEST(CumulativeCompletionTimeCutGeneratorTest,
+     PrecedenceChainsTighteningAndWeightTransfer) {
+  Model model;
+  auto* intervals_repository = model.GetOrCreate<IntervalsRepository>();
+  const IntegerValue one(1);
+
+  std::vector<IntervalVariable> intervals;
+  std::vector<IntegerVariable> starts;
+  std::vector<AffineExpression> demands;
+  // 6 tasks of size 10, demand 1 forming a chain 0->1->2->3->4->5, plus task 6
+  // of size 10, demand 1, on capacity 4. TaskChain reduces reachable capacity
+  // from 4 to 2 (at most 1 chain task + task 6 active at once).
+  for (int i = 0; i < 7; ++i) {
+    const IntegerVariable s = model.Add(NewIntegerVariable(0, 100));
+    starts.push_back(s);
+    intervals.push_back(intervals_repository->CreateInterval(
+        s, AffineExpression(s, one, IntegerValue(10)), IntegerValue(10),
+        kNoLiteralIndex, /*add_linear_relation=*/false));
+    demands.push_back(AffineExpression(IntegerValue(1)));
+  }
+
+  SchedulingConstraintHelper* helper = intervals_repository->GetOrCreateHelper(
+      /*enforcement_literals=*/{}, intervals);
+  ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+  for (int i = 0; i < 5; ++i) {
+    ASSERT_TRUE(helper->NotifyLevelZeroPrecedence(i, i + 1));
+  }
+  SchedulingDemandHelper* demands_helper =
+      new SchedulingDemandHelper(demands, helper, &model);
+  model.TakeOwnership(demands_helper);
+
+  CutGenerator ct_cuts = CreateCumulativeCompletionTimeCutGenerator(
+      helper, demands_helper, AffineExpression(IntegerValue(4)), &model);
+  LinearConstraintManager* manager =
+      model.GetOrCreate<LinearConstraintManager>();
+  const IntegerVariable num_vars =
+      model.GetOrCreate<IntegerTrail>()->NumIntegerVariables();
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(num_vars.value() * 2, 0.0);
+  // Inverted LP relaxation: late chain tasks have small LP values while task 0
+  // is at 50, triggering precedence weight transfer and chain tightening.
+  for (int i = 0; i < 6; ++i) {
+    lp_values[starts[i]] = 10.0 * (5 - i);
+  }
+  lp_values[starts[6]] = 0.0;
+
+  EXPECT_TRUE(ct_cuts.generate_cuts(manager));
+  ASSERT_GE(manager->num_cuts(), 1);
+  const LinearConstraint& cut = manager->AllConstraints().front().constraint;
+  EXPECT_LT(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
+  // Feasible sequential schedule: chain 0..5 at 0, 10, ..., 50; task 6 at 0.
+  for (int i = 0; i < 6; ++i) {
+    lp_values[starts[i]] = 10.0 * i;
+  }
+  lp_values[starts[6]] = 0.0;
   EXPECT_GE(ComputeActivity(cut, lp_values), ToDouble(cut.lb));
 }
 }  // namespace

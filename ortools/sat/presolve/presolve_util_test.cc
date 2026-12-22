@@ -634,6 +634,25 @@ TEST(ComputeCliqueShiftsAndSizesTest, RandomizedSoundnessAndExactRecovery) {
   }
 }
 
+TEST(ComputeCliqueShiftsAndSizesTest, RecoversExactShiftedCliqueLargerThan256) {
+  constexpr int n = 300;
+  std::vector<int64_t> p(n);
+  std::vector<int64_t> r(n);
+  for (int i = 0; i < n; ++i) {
+    p[i] = 5 + (i % 17);
+    r[i] = (i * 37) % 1000;
+  }
+  const auto matrix = BuildShiftedOffsetMatrix(r, p);
+  std::vector<int64_t> shifts;
+  std::vector<int64_t> sizes;
+  ASSERT_TRUE(ComputeCliqueShiftsAndSizes(n, matrix, &shifts, &sizes));
+  const int64_t min_r = *std::min_element(r.begin(), r.end());
+  for (int i = 0; i < n; ++i) {
+    EXPECT_EQ(shifts[i], r[i] - min_r);
+  }
+  EXPECT_EQ(sizes, p);
+}
+
 ConstraintProto MakeLinearConstraint(absl::Span<const int> vars,
                                      absl::Span<const int64_t> coeffs,
                                      int64_t lb, int64_t ub) {

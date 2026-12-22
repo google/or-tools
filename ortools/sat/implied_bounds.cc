@@ -357,18 +357,89 @@ ElementEncodings::GetElementEncodedVariables() const {
 // negation are used to encode the Boolean variable of the affine.
 //
 // This may fail if exactly_one(l0, l1, l2, l3); l0 and l1 imply x = 0,
-// l2 and l3 imply x = 1. In that case, one must look at the binary
-// implications to find the missing link.
+// l2 and l3 imply x = 1. In that case, the binary implications and the
+// at-most-ones are used to find the missing link (`LiteralImpliesInGraph()`).
 //
 // TODO(user): Consider removing this once we are more complete in our implied
 // bounds repository. Because if we can reconcile an encoding, then any of the
 // literals in the at most one should imply a value on the boolean view used in
 // the size2 affine.
 namespace {
+
+// Returns true if `src => target` is proven, false if unknown (this is not a
+// complete or transitive test). Uses, in order: equality (also of the
+// representatives `RepresentativeOf()`), a direct binary implication
+// `src => target` or its contrapositive `~target => ~src`, and a shared
+// at-most-one between `src` and `~target` (`target_neg_amos` holds the AMO
+// indices of `~target` and `~rep_target`). Complementary literals return
+// false.
+bool LiteralImpliesInGraph(const BinaryImplicationGraph* implications,
+                           Literal src, Literal target, Literal rep_target,
+                           const absl::flat_hash_set<int>& target_neg_amos) {
+  if (src == target) return true;
+  if (implications == nullptr || src.Index() >= implications->literal_size() ||
+      target.Index() >= implications->literal_size()) {
+    return false;
+  }
+  const Literal rep_src = implications->RepresentativeOf(src);
+  if (rep_src == rep_target) return true;
+  // `src` and `target` are complementary: `src => target` would be false. The
+  // AMO test below must not conclude it from `src` belonging to an AMO of
+  // `~target` (which trivially holds for `src == ~target`).
+  if (src == target.Negated() || rep_src == rep_target.Negated()) return false;
+  const auto has_direct = [](const BinaryImplicationGraph* graph, Literal lhs,
+                             Literal rhs, Literal rep_rhs) {
+    const absl::Span<const Literal> imps = graph->Implications(lhs);
+    return std::find(imps.begin(), imps.end(), rhs) != imps.end() ||
+           (rep_rhs != rhs &&
+            std::find(imps.begin(), imps.end(), rep_rhs) != imps.end());
+  };
+  if (has_direct(implications, src, target, rep_target) ||
+      (rep_src != src &&
+       has_direct(implications, rep_src, target, rep_target)) ||
+      has_direct(implications, target.Negated(), src.Negated(),
+                 rep_src.Negated()) ||
+      (rep_target != target && has_direct(implications, rep_target.Negated(),
+                                          src.Negated(), rep_src.Negated()))) {
+    return true;
+  }
+  if (!target_neg_amos.empty()) {
+    for (const int idx : implications->AtMostOneIndices(src)) {
+      if (target_neg_amos.contains(idx)) return true;
+    }
+    if (rep_src != src) {
+      for (const int idx : implications->AtMostOneIndices(rep_src)) {
+        if (target_neg_amos.contains(idx)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+absl::flat_hash_set<int> CollectNegatedAmoIndices(
+    const BinaryImplicationGraph* implications, Literal target,
+    Literal rep_target) {
+  absl::flat_hash_set<int> result;
+  if (implications == nullptr ||
+      target.Index() >= implications->literal_size()) {
+    return result;
+  }
+  for (const int idx : implications->AtMostOneIndices(target.Negated())) {
+    result.insert(idx);
+  }
+  if (rep_target != target) {
+    for (const int idx : implications->AtMostOneIndices(rep_target.Negated())) {
+      result.insert(idx);
+    }
+  }
+  return result;
+}
+
 std::vector<LiteralValueValue> TryToReconcileEncodings(
     const AffineExpression& size2_affine, const AffineExpression& affine,
     absl::Span<const ValueLiteralPair> affine_var_encoding,
-    bool put_affine_left_in_result, IntegerEncoder* integer_encoder) {
+    bool put_affine_left_in_result, IntegerEncoder* integer_encoder,
+    const BinaryImplicationGraph* implications) {
   IntegerVariable binary = size2_affine.var;
   std::vector<LiteralValueValue> terms;
   if (!integer_encoder->VariableIsFullyEncoded(binary)) return terms;
@@ -401,9 +472,41 @@ std::vector<LiteralValueValue> TryToReconcileEncodings(
         terms.push_back({literal, size_2_value, affine_value});
       }
     }
-    break;
+    return terms;
   }
 
+  // Fallback when multiple literals in `affine_var_encoding` map to the same
+  // value of `size2_affine` via binary implications or AMOs (e.g., 4 modes
+  // collapsing onto 2 distinct demand/duration values).
+  if (implications == nullptr || lit0.Index() >= implications->literal_size() ||
+      lit1.Index() >= implications->literal_size()) {
+    return terms;
+  }
+  const Literal rep0 = implications->RepresentativeOf(lit0);
+  const Literal rep1 = implications->RepresentativeOf(lit1);
+  const absl::flat_hash_set<int> amo_neg0 =
+      CollectNegatedAmoIndices(implications, lit0, rep0);
+  const absl::flat_hash_set<int> amo_neg1 =
+      CollectNegatedAmoIndices(implications, lit1, rep1);
+
+  terms.reserve(affine_var_encoding.size());
+  for (const auto& [value, literal] : affine_var_encoding) {
+    const bool imp0 =
+        LiteralImpliesInGraph(implications, literal, lit0, rep0, amo_neg0);
+    const bool imp1 =
+        LiteralImpliesInGraph(implications, literal, lit1, rep1, amo_neg1);
+    if (imp0 == imp1) {
+      terms.clear();
+      return terms;
+    }
+    const IntegerValue size_2_value = imp0 ? value0 : value1;
+    const IntegerValue affine_value = affine.ValueAt(value);
+    if (put_affine_left_in_result) {
+      terms.push_back({literal, affine_value, size_2_value});
+    } else {
+      terms.push_back({literal, size_2_value, affine_value});
+    }
+  }
   return terms;
 }
 
@@ -411,7 +514,8 @@ std::vector<LiteralValueValue> TryToReconcileEncodings(
 // of size 2.
 std::vector<LiteralValueValue> TryToReconcileSize2Encodings(
     const AffineExpression& left, const AffineExpression& right,
-    IntegerEncoder* integer_encoder) {
+    IntegerEncoder* integer_encoder,
+    const BinaryImplicationGraph* implications) {
   std::vector<LiteralValueValue> terms;
   if (!integer_encoder->VariableIsFullyEncoded(left.var) ||
       !integer_encoder->VariableIsFullyEncoded(right.var)) {
@@ -426,6 +530,11 @@ std::vector<LiteralValueValue> TryToReconcileSize2Encodings(
     return terms;
   }
 
+  const auto rep_of = [&](Literal l) {
+    return (implications != nullptr && l.Index() < implications->literal_size())
+               ? implications->RepresentativeOf(l)
+               : l;
+  };
   const Literal left_lit0 = left_enc[0].literal;
   const IntegerValue left_value0 = left.ValueAt(left_enc[0].value);
   const Literal left_lit1 = left_enc[1].literal;
@@ -436,16 +545,21 @@ std::vector<LiteralValueValue> TryToReconcileSize2Encodings(
   const Literal right_lit1 = right_enc[1].literal;
   const IntegerValue right_value1 = right.ValueAt(right_enc[1].value);
 
-  if (left_lit0 == right_lit0 || left_lit0 == right_lit1.Negated()) {
+  const Literal l0 = rep_of(left_lit0);
+  const Literal l1 = rep_of(left_lit1);
+  const Literal r0 = rep_of(right_lit0);
+  const Literal r1 = rep_of(right_lit1);
+
+  if (l0 == r0 || l0 == r1.Negated()) {
     terms.push_back({left_lit0, left_value0, right_value0});
     terms.push_back({left_lit0.Negated(), left_value1, right_value1});
-  } else if (left_lit0 == right_lit1 || left_lit0 == right_lit0.Negated()) {
+  } else if (l0 == r1 || l0 == r0.Negated()) {
     terms.push_back({left_lit0, left_value0, right_value1});
     terms.push_back({left_lit0.Negated(), left_value1, right_value0});
-  } else if (left_lit1 == right_lit1 || left_lit1 == right_lit0.Negated()) {
+  } else if (l1 == r1 || l1 == r0.Negated()) {
     terms.push_back({left_lit1.Negated(), left_value0, right_value0});
     terms.push_back({left_lit1, left_value1, right_value1});
-  } else if (left_lit1 == right_lit0 || left_lit1 == right_lit1.Negated()) {
+  } else if (l1 == r0 || l1 == r1.Negated()) {
     terms.push_back({left_lit1.Negated(), left_value0, right_value1});
     terms.push_back({left_lit1, left_value1, right_value0});
   } else {
@@ -480,9 +594,10 @@ std::vector<LiteralValueValue> ProductDecomposer::TryToDecompose(
   if (compatible_keys.empty()) {
     if (integer_trail_->LevelZeroDomain(left.var).Size() == 2) {
       for (const auto& [index, right_encoding] : right_encodings) {
-        const std::vector<LiteralValueValue> result = TryToReconcileEncodings(
-            left, right, right_encoding,
-            /*put_affine_left_in_result=*/false, integer_encoder_);
+        const std::vector<LiteralValueValue> result =
+            TryToReconcileEncodings(left, right, right_encoding,
+                                    /*put_affine_left_in_result=*/false,
+                                    integer_encoder_, implications_);
         if (!result.empty()) {
           return result;
         }
@@ -490,9 +605,10 @@ std::vector<LiteralValueValue> ProductDecomposer::TryToDecompose(
     }
     if (integer_trail_->LevelZeroDomain(right.var).Size() == 2) {
       for (const auto& [index, left_encoding] : left_encodings) {
-        const std::vector<LiteralValueValue> result = TryToReconcileEncodings(
-            right, left, left_encoding,
-            /*put_affine_left_in_result=*/true, integer_encoder_);
+        const std::vector<LiteralValueValue> result =
+            TryToReconcileEncodings(right, left, left_encoding,
+                                    /*put_affine_left_in_result=*/true,
+                                    integer_encoder_, implications_);
         if (!result.empty()) {
           return result;
         }
@@ -501,7 +617,8 @@ std::vector<LiteralValueValue> ProductDecomposer::TryToDecompose(
     if (integer_trail_->LevelZeroDomain(left.var).Size() == 2 &&
         integer_trail_->LevelZeroDomain(right.var).Size() == 2) {
       const std::vector<LiteralValueValue> result =
-          TryToReconcileSize2Encodings(left, right, integer_encoder_);
+          TryToReconcileSize2Encodings(left, right, integer_encoder_,
+                                       implications_);
       if (!result.empty()) {
         return result;
       }

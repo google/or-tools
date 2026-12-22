@@ -131,7 +131,7 @@ std::vector<SatParameters> RepeatParameters(
 // initial solution. This is meant to be used with RepeatParameters() and
 // FilterParameters().
 std::vector<SatParameters> GetFirstSolutionBaseParams(
-    const SatParameters& base_params);
+    const CpModelProto& cp_model, const SatParameters& base_params);
 
 // Simple class used to filter executed subsolver names.
 class SubsolverNameFilter {

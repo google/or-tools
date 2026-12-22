@@ -130,6 +130,7 @@ class CpConstraintPresolver {
   // continue computing on an inconsistent state.
   FeasibilityStatus PresolveAllDiff(int c);
   FeasibilityStatus PresolveAutomaton(int c);
+  FeasibilityStatus PresolveLargeAutomaton(int c);
   FeasibilityStatus PresolveElement(int c);
   FeasibilityStatus PresolveIntDiv(int c);
   FeasibilityStatus PresolveIntMod(int c);

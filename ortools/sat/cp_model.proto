@@ -284,6 +284,8 @@ message RoutesConstraintProto {
 //    trivially false if `negated` is false, and trivially true if `negated` is
 //    true.
 //  - If `vars` and `exprs` are empty but `values` is not, the model is invalid.
+// In all the above, `values` designates the tuples wherever they are stored
+// (see values_array).
 message TableConstraintProto {
   repeated int32 vars = 1;  // Legacy field.
   repeated int64 values = 2;
@@ -292,6 +294,11 @@ message TableConstraintProto {
   // If true, the meaning is "negated", that is we forbid any of the given
   // tuples from a feasible assignment.
   bool negated = 3;
+
+  // If set, the flattened tuples are not stored in `values`, which must then be
+  // empty, but in CpModelProto.int64_arrays[values_array]. This allows many
+  // table constraints to share the same list of tuples.
+  optional int32 values_array = 5;
 }
 
 // The two arrays of expressions each represent a function, the second is the
@@ -324,6 +331,21 @@ message AutomatonConstraintProto {
   // The sequence of expressions. The automaton is run for exprs_size() "steps"
   // and the value of exprs[i] corresponds to the transition label at step i.
   repeated LinearExpressionProto exprs = 8;
+
+  // If set, the corresponding transition list is not stored in the inline
+  // field above (which must then be empty) but in
+  // CpModelProto.int64_arrays[index]. This allows many automaton constraints
+  // to share the same transitions. Each list can be shared independently, and
+  // the three lists must still have the same size.
+  optional int32 transition_tail_array = 9;
+  optional int32 transition_head_array = 10;
+  optional int32 transition_label_array = 11;
+}
+
+// A list of int64 values that can be referenced by index from several
+// constraints. See CpModelProto.int64_arrays.
+message Int64ArrayProto {
+  repeated int64 values = 1;
 }
 
 // A list of variables, without any semantics.
@@ -724,6 +746,13 @@ message CpModelProto {
   // Information about the symmetries of the feasible solution space.
   // These usually leave the objective invariant.
   SymmetryProto symmetry = 8;
+
+  // Lists of values that constraints can reference by their index in this
+  // field instead of storing them inline (see TableConstraintProto.values_array
+  // and the *_array fields of AutomatonConstraintProto). This avoids repeating
+  // large identical lists, like the tuples of a table or the transitions of an
+  // automaton, in every constraint that uses them.
+  repeated Int64ArrayProto int64_arrays = 10;
 }
 
 // The status returned by a solver trying to solve a CpModelProto.

@@ -71,12 +71,11 @@ RectangleInRange NoOverlap2DConstraintHelper::GetItemRangeForSizeMin(
     int index) const {
   return RectangleInRange{
       .box_index = index,
-      .bounding_area = {.x_min = x_helper_->StartMin(index),
-                        .x_max = x_helper_->StartMax(index) +
-                                 x_helper_->SizeMin(index),
-                        .y_min = y_helper_->StartMin(index),
-                        .y_max = y_helper_->StartMax(index) +
-                                 y_helper_->SizeMin(index)},
+      .bounding_area = {
+          .x_min = x_helper_->StartMin(index),
+          .x_max = x_helper_->StartMax(index) + x_helper_->SizeMin(index),
+          .y_min = y_helper_->StartMin(index),
+          .y_max = y_helper_->StartMax(index) + y_helper_->SizeMin(index)},
       .x_size = x_helper_->SizeMin(index),
       .y_size = y_helper_->SizeMin(index)};
 }

@@ -893,19 +893,17 @@ INSTANTIATE_TEST_SUITE_P(
                                           "x1 >= 0;"
                                           "x2 <= 0;"
                                           "c1: 0 <= 1 x1 + 1 x2 <= 0;"),
-                             .expected_primal_rays =
-                                 {
-                                     {1.0, -1.0, 0.0},
-                                 }},
+                             .expected_primal_rays = {
+                                 {1.0, -1.0, 0.0},
+                             }},
                          RevisedSimplexPrimalRayTestModel{
                              .name = "multiple_rays",
                              .lp_model = ("min: 1 x1 + 0.125 x2;"
                                           "c1: -2 <= 1 x1 - 0.125 x2 <= 2;"),
-                             .expected_primal_rays =
-                                 {
-                                     {-1.0, -8.0, 0.0},
-                                     {-0.125, -1.0, 0.0},
-                                 }},
+                             .expected_primal_rays = {
+                                 {-1.0, -8.0, 0.0},
+                                 {-0.125, -1.0, 0.0},
+                             }},
                          RevisedSimplexPrimalRayTestModel{
                              .name = "different_primal_and_dual_simplex_rays",
                              .lp_model = ("min: -10 x1 + 8 x2 + 13 x3;"
@@ -914,15 +912,14 @@ INSTANTIATE_TEST_SUITE_P(
                                           "x3 <= 7;"
                                           "c1: -2 x1 + 5 x2 <= 3;"
                                           "c2: -15 <= -8 x2 <= 3;"),
-                             .expected_primal_rays =
-                                 {
-                                     // Primal simplex phase I rays.
-                                     {0.0, 0.0, -1.0, 0.0, 0.0},
-                                     {1.0, 0.0, 0.0, 2.0, 0.0},
-                                     // Dual simplex phase II rays.
-                                     {1.0, 0.0, -1.0, 2.0, 0.0},
-                                     {0.5, 0.0, -1.0, 1.0, 0.0},
-                                 }}),
+                             .expected_primal_rays = {
+                                 // Primal simplex phase I rays.
+                                 {0.0, 0.0, -1.0, 0.0, 0.0},
+                                 {1.0, 0.0, 0.0, 2.0, 0.0},
+                                 // Dual simplex phase II rays.
+                                 {1.0, 0.0, -1.0, 2.0, 0.0},
+                                 {0.5, 0.0, -1.0, 1.0, 0.0},
+                             }}),
                      testing::Values(TestAlgorithm::kPrimalSimplex,
                                      TestAlgorithm::kDualSimplex),
                      testing::Values(TestDirection::kMinimize,
@@ -1092,10 +1089,9 @@ INSTANTIATE_TEST_SUITE_P(
                              "s: + a + b = 0;"
                              "a >= 0;"
                              "b >= 0;"),
-                .expected_minimization_dual_ray_row_combinations =
-                    {
-                        {0.0, 0.0, -1.0, 1.0},
-                    }},
+                .expected_minimization_dual_ray_row_combinations = {
+                    {0.0, 0.0, -1.0, 1.0},
+                }},
             RevisedSimplexDualRayTestModel{
                 .name = "bounds_on_constraints_only",
                 .lp_model = ("min: 1 x1 + 1 x2;"
@@ -1113,10 +1109,9 @@ INSTANTIATE_TEST_SUITE_P(
                 // ray that improves the objective is y = (1, -1) and for the
                 // min dual it is y = (-1, 1).
                 //
-                .expected_minimization_dual_ray_row_combinations =
-                    {
-                        {0.0, 0.0, -1.0, 1.0},
-                    },
+                .expected_minimization_dual_ray_row_combinations = {
+                    {0.0, 0.0, -1.0, 1.0},
+                },
             },
             RevisedSimplexDualRayTestModel{
                 .name = "bounds_variables_and_constraints",
@@ -1139,10 +1134,9 @@ INSTANTIATE_TEST_SUITE_P(
                 // -1 and r = (1, 1). If we change the primal to max (and the
                 // dual to min) the cost-improving unboundedness direction is
                 // multiplied by -1.
-                .expected_minimization_dual_ray_row_combinations =
-                    {
-                        {1.0, 1.0, 1.0},
-                    },
+                .expected_minimization_dual_ray_row_combinations = {
+                    {1.0, 1.0, 1.0},
+                },
             },
             RevisedSimplexDualRayTestModel{
                 .name = "random_with_different_primal_dual_simplex_rays",
@@ -1173,15 +1167,14 @@ INSTANTIATE_TEST_SUITE_P(
                              "x3 <= 9;"
                              "c1: 0 x1 <= -1;"
                              "c2: -6 <= 8 x2 - 1 x3 <= -4;"),
-                .expected_minimization_dual_ray_row_combinations =
-                    {
-                        // Dual-simplex rays (only one constraint).
-                        {0.0, 0.0, 0.0, 1.0, 0.0},
-                        {0.0, 8.0, -1.0, 0.0, 1.0},
-                        // Primal-simplex rays (always both constraints).
-                        {0.0, 1.0, -1.0 / 8.0, 1.0, 1.0 / 8.0},
-                        {0.0, 8.0, -1.0, 1.0, 1.0},
-                    },
+                .expected_minimization_dual_ray_row_combinations = {
+                    // Dual-simplex rays (only one constraint).
+                    {0.0, 0.0, 0.0, 1.0, 0.0},
+                    {0.0, 8.0, -1.0, 0.0, 1.0},
+                    // Primal-simplex rays (always both constraints).
+                    {0.0, 1.0, -1.0 / 8.0, 1.0, 1.0 / 8.0},
+                    {0.0, 8.0, -1.0, 1.0, 1.0},
+                },
             }),
         testing::Values(TestAlgorithm::kPrimalSimplex,
                         TestAlgorithm::kDualSimplex),

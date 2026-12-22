@@ -800,6 +800,104 @@ TEST(ReservoirExpandTest, ExpandReservoirUsingSumWithEnforcementLiteral) {
   EXPECT_EQ(1 + 2 * 2, solutions.size());
 }
 
+TEST(ReservoirExpandTest, DefaultDoesNotExpandTwoSignReservoir) {
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 2
+        time_exprs { vars: 0 coeffs: 1 }
+        time_exprs { vars: 1 coeffs: 1 }
+        time_exprs { vars: 2 coeffs: 1 }
+        time_exprs { vars: 3 coeffs: 1 }
+        level_changes { offset: 2 }
+        level_changes { offset: 2 }
+        level_changes { offset: -2 }
+        level_changes { offset: -2 }
+      }
+    }
+  )pb");
+
+  {
+    CpModelProto model_proto = initial_model;
+    Model model;
+    PresolveContext context(&model, &model_proto, nullptr);
+    EXPECT_EQ(ExpandCpModel(&context), kOk);
+    EXPECT_TRUE(model_proto.constraints(0).has_reservoir());
+  }
+  {
+    CpModelProto model_proto = initial_model;
+    Model model;
+    model.GetOrCreate<SatParameters>()->set_expand_reservoir_constraints(true);
+    PresolveContext context(&model, &model_proto, nullptr);
+    EXPECT_EQ(ExpandCpModel(&context), kOk);
+    EXPECT_FALSE(model_proto.constraints(0).has_reservoir());
+  }
+
+  absl::btree_set<std::vector<int>> solutions_default;
+  EXPECT_EQ(SolveAndCheck(initial_model, "", &solutions_default).status(),
+            OPTIMAL);
+  absl::btree_set<std::vector<int>> solutions_expanded;
+  EXPECT_EQ(SolveAndCheck(initial_model, "expand_reservoir_constraints:true",
+                          &solutions_expanded)
+                .status(),
+            OPTIMAL);
+  EXPECT_EQ(solutions_default, solutions_expanded);
+  EXPECT_FALSE(solutions_default.empty());
+}
+
+TEST(ReservoirExpandTest, DefaultExpandsSingleSignAndOptInCircuit) {
+  {
+    const CpModelProto single_sign_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        reservoir {
+          min_level: 0
+          max_level: 1
+          time_exprs { offset: 0 }
+          time_exprs { offset: 1 }
+          level_changes { offset: 1 }
+          level_changes { offset: 1 }
+          active_literals: [ 0, 1 ]
+        }
+      }
+    )pb");
+    CpModelProto model_proto = single_sign_model;
+    Model model;
+    PresolveContext context(&model, &model_proto, nullptr);
+    EXPECT_EQ(ExpandCpModel(&context), kOk);
+    EXPECT_FALSE(model_proto.constraints(0).has_reservoir());
+  }
+  {
+    const CpModelProto two_sign_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 2 ] }
+      variables { domain: [ 0, 2 ] }
+      constraints {
+        reservoir {
+          min_level: 0
+          max_level: 1
+          time_exprs { vars: 0 coeffs: 1 }
+          time_exprs { vars: 1 coeffs: 1 }
+          level_changes { offset: 1 }
+          level_changes { offset: -1 }
+        }
+      }
+    )pb");
+    CpModelProto model_proto = two_sign_model;
+    Model model;
+    model.GetOrCreate<SatParameters>()->set_expand_reservoir_using_circuit(
+        true);
+    PresolveContext context(&model, &model_proto, nullptr);
+    EXPECT_EQ(ExpandCpModel(&context), kOk);
+    EXPECT_FALSE(model_proto.constraints(0).has_reservoir());
+  }
+}
+
 TEST(ReservoirExpandTest, NegatedActiveLiteralsPreserveHint) {
   {
     const CpModelProto initial_model = ParseTestProto(R"pb(

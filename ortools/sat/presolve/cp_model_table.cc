@@ -32,14 +32,26 @@
 namespace operations_research {
 namespace sat {
 
+void SetTableValues(absl::Span<const int64_t> values, PresolveContext* context,
+                    TableConstraintProto* table) {
+  if (!table->has_values_array()) {
+    table->mutable_values()->Assign(values.begin(), values.end());
+    return;
+  }
+  DCHECK(table->values().empty());
+  table->set_values_array(context->GetOrAddSharedArray(values));
+}
+
 void NormalizeTable(PresolveContext* context, ConstraintProto* ct) {
   DCHECK(ct->table().vars().empty());
+  const absl::Span<const int64_t> values =
+      GetTableValues(context->WorkingModel(), ct->table());
   if (ct->table().exprs().empty()) {
-    CHECK(ct->table().values().empty());
+    CHECK(values.empty());
     return;
   }
 
-  if (ct->table().values().empty()) {
+  if (values.empty()) {
     // Make the trivial table constraint normalized.
     ct->mutable_table()->clear_exprs();
     ct->mutable_table()->add_exprs()->set_offset(0);
@@ -47,7 +59,7 @@ void NormalizeTable(PresolveContext* context, ConstraintProto* ct) {
   }
 
   const int num_exprs = ct->table().exprs_size();
-  const int num_tuples = ct->table().values_size() / num_exprs;
+  const int num_tuples = values.size() / num_exprs;
 
   // Detect expressions sharing the same variable as a previous expression.
   absl::flat_hash_map<int, int> var_to_position;
@@ -86,7 +98,7 @@ void NormalizeTable(PresolveContext* context, ConstraintProto* ct) {
     new_scaled_values.clear();
 
     for (int e = 0; e < num_exprs; ++e) {
-      const int64_t value = ct->table().values(t * num_exprs + e);
+      const int64_t value = values[t * num_exprs + e];
       const LinearExpressionProto& expr = ct->table().exprs(e);
       if (context->IsFixed(expr)) {
         if (value != context->FixedValue(expr)) {
@@ -153,6 +165,7 @@ void NormalizeTable(PresolveContext* context, ConstraintProto* ct) {
     const bool is_trivially_sat = all_tuples_invalid == ct->table().negated();
     ct->mutable_table()->clear_exprs();
     ct->mutable_table()->clear_values();
+    ct->mutable_table()->clear_values_array();
     ct->mutable_table()->add_exprs()->set_offset(0);
     ct->mutable_table()->set_negated(is_trivially_sat);
     return;
@@ -164,6 +177,7 @@ void NormalizeTable(PresolveContext* context, ConstraintProto* ct) {
     context->UpdateRuleStats("table: all tuples invalid");
     ct->mutable_table()->clear_exprs();
     ct->mutable_table()->clear_values();
+    ct->mutable_table()->clear_values_array();
     if (!ct->table().negated()) {
       ct->mutable_table()->add_exprs()->set_offset(0);
     }
@@ -171,17 +185,20 @@ void NormalizeTable(PresolveContext* context, ConstraintProto* ct) {
     return;
   }
 
-  // Write sorted tuples.
-  ct->mutable_table()->clear_values();
+  // Write sorted tuples. Note that `values` must not be used after this point
+  // as it may point to the inline values being overwritten.
+  std::vector<int64_t> flat_tuples;
+  flat_tuples.reserve(new_tuples.size() * num_kept_exprs);
   for (const std::vector<int64_t>& tuple : new_tuples) {
-    ct->mutable_table()->mutable_values()->Add(tuple.begin(), tuple.end());
+    flat_tuples.insert(flat_tuples.end(), tuple.begin(), tuple.end());
   }
+  SetTableValues(flat_tuples, context, ct->mutable_table());
 }
 
 bool TableNeedsNormalization(const ConstraintProto& ct,
                              const PresolveContext& context) {
   const TableConstraintProto& table = ct.table();
-  if (table.values().empty()) {
+  if (GetTableValues(context.WorkingModel(), table).empty()) {
     return !table.exprs().empty() &&
            (table.exprs_size() != 1 || table.exprs(0).offset() != 0 ||
             !table.exprs(0).vars().empty());
@@ -364,6 +381,12 @@ void PropagateAutomaton(const AutomatonConstraintProto& proto,
   const int n = proto.exprs_size();
   const absl::flat_hash_set<int64_t> final_states(
       {proto.final_states().begin(), proto.final_states().end()});
+  const absl::Span<const int64_t> transition_tails =
+      GetAutomatonTransitionTails(context.WorkingModel(), proto);
+  const absl::Span<const int64_t> transition_heads =
+      GetAutomatonTransitionHeads(context.WorkingModel(), proto);
+  const absl::Span<const int64_t> transition_labels =
+      GetAutomatonTransitionLabels(context.WorkingModel(), proto);
 
   labels->clear();
   labels->resize(n);
@@ -371,17 +394,31 @@ void PropagateAutomaton(const AutomatonConstraintProto& proto,
   states->resize(n + 1);
   (*states)[0].insert(proto.starting_state());
 
-  // Forward pass.
+  // Index transitions by tail state so layered automata run in O(|E|)
+  // instead of O(n * |E|).
+  absl::flat_hash_map<int64_t, std::vector<int>> tail_to_transitions;
+  tail_to_transitions.reserve(transition_tails.size() / 2 + 1);
+  for (int t = 0; t < transition_tails.size(); ++t) {
+    tail_to_transitions[transition_tails[t]].push_back(t);
+  }
+
+  // Forward pass. Keep the active transition indices per layer for the backward
+  // pass to avoid rescanning dead transitions.
+  std::vector<std::vector<int>> active_transitions(n);
   for (int time = 0; time < n; ++time) {
-    for (int t = 0; t < proto.transition_tail_size(); ++t) {
-      const int64_t tail = proto.transition_tail(t);
-      const int64_t label = proto.transition_label(t);
-      const int64_t head = proto.transition_head(t);
-      if (!(*states)[time].contains(tail)) continue;
-      if (!context.DomainContains(proto.exprs(time), label)) continue;
-      if (time == n - 1 && !final_states.contains(head)) continue;
-      (*labels)[time].insert(label);
-      (*states)[time + 1].insert(head);
+    const LinearExpressionProto& expr = proto.exprs(time);
+    for (const int64_t tail : (*states)[time]) {
+      const auto it = tail_to_transitions.find(tail);
+      if (it == tail_to_transitions.end()) continue;
+      for (const int t : it->second) {
+        const int64_t label = transition_labels[t];
+        const int64_t head = transition_heads[t];
+        if (!context.DomainContains(expr, label)) continue;
+        if (time == n - 1 && !final_states.contains(head)) continue;
+        (*labels)[time].insert(label);
+        (*states)[time + 1].insert(head);
+        active_transitions[time].push_back(t);
+      }
     }
   }
 
@@ -389,13 +426,10 @@ void PropagateAutomaton(const AutomatonConstraintProto& proto,
   for (int time = n - 1; time >= 0; --time) {
     absl::flat_hash_set<int64_t> new_states;
     absl::flat_hash_set<int64_t> new_labels;
-    for (int t = 0; t < proto.transition_tail_size(); ++t) {
-      const int64_t tail = proto.transition_tail(t);
-      const int64_t label = proto.transition_label(t);
-      const int64_t head = proto.transition_head(t);
-
-      if (!(*states)[time].contains(tail)) continue;
-      if (!(*labels)[time].contains(label)) continue;
+    for (const int t : active_transitions[time]) {
+      const int64_t tail = transition_tails[t];
+      const int64_t label = transition_labels[t];
+      const int64_t head = transition_heads[t];
       if (!(*states)[time + 1].contains(head)) continue;
       new_labels.insert(label);
       new_states.insert(tail);

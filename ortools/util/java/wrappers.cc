@@ -824,9 +824,9 @@ class RepeatedPtrField_string {
           {{"${camel_name}", camel_name}, {"${field_name}", field.name()}});
     }
 
-    for (int i = 0; i < msg.oneof_decl_count(); ++i) {
+    for (int i = 0; i < msg.real_oneof_decl_count(); ++i) {
       const google::protobuf::OneofDescriptor& oneof =
-          *ABSL_DIE_IF_NULL(msg.oneof_decl(i));
+          *ABSL_DIE_IF_NULL(msg.real_oneof_decl(i));
       SubstituteAndAppend(
           R"(
   void clear${camel_name}() {

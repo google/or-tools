@@ -510,9 +510,9 @@ TEST_P(QcDualsTest, MultipleQuadraticConstraintsWithFilter) {
   EXPECT_THAT(
       Solve(problem.model, GetParam().solver_type,
             {.parameters = GetParam().parameters,
-             .model_parameters =
-                 {.quadratic_dual_values_filter = MakeKeepKeysFilter(
-                      {problem.mus[1], problem.mus[4], problem.mus[6]})}}),
+             .model_parameters = {
+                 .quadratic_dual_values_filter = MakeKeepKeysFilter(
+                     {problem.mus[1], problem.mus[4], problem.mus[6]})}}),
       IsOkAndHolds(IsOptimalWithDualSolution(
           EightQuadraticConstraintsProblem::kExpectedObjectiveValue, {},
           {{problem.mus[1], problem.expected_dual_values.at(problem.mus[1])},

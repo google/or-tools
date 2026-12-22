@@ -62,8 +62,10 @@
 #include "ortools/base/types.h"
 #include "ortools/base/version.h"  // IWYU pragma: keep
 #include "ortools/port/proto_utils.h"
+#include "ortools/sat/automaton.h"
 #include "ortools/sat/clause.h"
 #include "ortools/sat/combine_solutions.h"
+#include "ortools/sat/continuous_prober.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_checker.h"
 #include "ortools/sat/cp_model_lns.h"
@@ -79,6 +81,7 @@
 #include "ortools/sat/linear_programming_constraint.h"
 #include "ortools/sat/lp_utils.h"
 #include "ortools/sat/lrat_proof_handler.h"
+#include "ortools/sat/ls/scheduling_subsolver.h"
 #include "ortools/sat/model.h"
 #include "ortools/sat/parameters_validation.h"
 #include "ortools/sat/presolve/cp_model_copy.h"
@@ -95,7 +98,6 @@
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_status.h"
-#include "ortools/sat/scheduling_local_search.h"
 #include "ortools/sat/shaving_solver.h"
 #include "ortools/sat/stat_tables.h"
 #include "ortools/sat/subsolver.h"
@@ -227,13 +229,12 @@ void DumpNoOverlap2dProblem(const ConstraintProto& ct,
 
     RectangleInRange box = {
         .box_index = i,
-        .bounding_area =
-            Rectangle{
-                .x_min = ExprMin(x_ct.interval().start(), model_proto),
-                .x_max = ExprMax(x_ct.interval().end(), model_proto),
-                .y_min = ExprMin(y_ct.interval().start(), model_proto),
-                .y_max = ExprMax(y_ct.interval().end(), model_proto),
-            },
+        .bounding_area = Rectangle{
+            .x_min = ExprMin(x_ct.interval().start(), model_proto),
+            .x_max = ExprMax(x_ct.interval().end(), model_proto),
+            .y_min = ExprMin(y_ct.interval().start(), model_proto),
+            .y_max = ExprMax(y_ct.interval().end(), model_proto),
+        },
 
         .x_size = ExprMin(x_ct.interval().size(), model_proto),
         .y_size = ExprMin(y_ct.interval().size(), model_proto)};
@@ -1186,8 +1187,13 @@ class FullProblemSolver : public SubSolver {
     // while waiting for the slower worker to finish.
     if (shared_->SearchIsDone()) return true;
 
-    return stop_at_first_solution_ &&
-           shared_->response->first_solution_solvers_should_stop()->load();
+    if (stop_at_first_solution_ &&
+        shared_->response->first_solution_solvers_should_stop()->load()) {
+      return true;
+    }
+
+    absl::MutexLock mutex_lock(mutex_);
+    return is_done_ && dtime_since_last_sync_ == 0.0;
   }
 
   bool TaskIsAvailable() override {
@@ -1200,6 +1206,7 @@ class FullProblemSolver : public SubSolver {
     if (shared_->SearchIsDone()) return false;
 
     absl::MutexLock mutex_lock(mutex_);
+    if (is_done_ || paused_) return false;
     if (previous_task_is_completed_) {
       if (solving_first_chunk_) return true;
       if (split_in_chunks_) return true;
@@ -1297,8 +1304,19 @@ class FullProblemSolver : public SubSolver {
       const double saved_dtime = time_limit->GetElapsedDeterministicTime();
       SolveLoadedCpModel(shared_->model_proto, &local_model_);
 
+      const auto* prober = local_model_.Get<ContinuousProber>();
+      const bool prober_done = prober != nullptr && prober->IsDone();
+      const bool prober_paused =
+          !prober_done && prober != nullptr && prober->IsPaused();
+
       absl::MutexLock mutex_lock(mutex_);
       previous_task_is_completed_ = true;
+      if (prober_done) {
+        is_done_ = true;
+      } else if (prober_paused) {
+        paused_ = true;
+        paused_snapshot_ = CaptureSharedStateSnapshot();
+      }
       dtime_since_last_sync_ +=
           time_limit->GetElapsedDeterministicTime() - saved_dtime;
     };
@@ -1312,9 +1330,39 @@ class FullProblemSolver : public SubSolver {
     AddTaskDeterministicDuration(dtime_since_last_sync_);
     shared_->time_limit->AdvanceDeterministicTime(dtime_since_last_sync_);
     dtime_since_last_sync_ = 0.0;
+    if (paused_ && CaptureSharedStateSnapshot() != paused_snapshot_) {
+      paused_ = false;
+      local_model_.Mutable<ContinuousProber>()->Resume();
+    }
   }
 
  private:
+  struct SharedStateSnapshot {
+    IntegerValue obj_lb = kMinIntegerValue;
+    IntegerValue obj_ub = kMaxIntegerValue;
+    int64_t bounds_timestamp = 0;
+    int64_t clauses_version = 0;
+
+    bool operator!=(const SharedStateSnapshot& other) const {
+      return obj_lb != other.obj_lb || obj_ub != other.obj_ub ||
+             bounds_timestamp != other.bounds_timestamp ||
+             clauses_version != other.clauses_version;
+    }
+  };
+
+  SharedStateSnapshot CaptureSharedStateSnapshot() const {
+    return {
+        .obj_lb = shared_->response->GetInnerObjectiveLowerBound(),
+        .obj_ub = shared_->response->GetInnerObjectiveUpperBound(),
+        .bounds_timestamp = shared_->bounds != nullptr
+                                ? shared_->bounds->SynchronizedTimestamp()
+                                : 0,
+        .clauses_version = shared_->clauses != nullptr
+                               ? shared_->clauses->SynchronizedVersion()
+                               : 0,
+    };
+  }
+
   SharedClasses* shared_;
   const bool split_in_chunks_;
   const bool stop_at_first_solution_;
@@ -1327,6 +1375,9 @@ class FullProblemSolver : public SubSolver {
   absl::Mutex mutex_;
   double dtime_since_last_sync_ ABSL_GUARDED_BY(mutex_) = 0.0;
   bool previous_task_is_completed_ ABSL_GUARDED_BY(mutex_) = true;
+  bool is_done_ ABSL_GUARDED_BY(mutex_) = false;
+  bool paused_ ABSL_GUARDED_BY(mutex_) = false;
+  SharedStateSnapshot paused_snapshot_ ABSL_GUARDED_BY(mutex_);
 };
 
 #if defined(ORTOOLS_TARGET_OS_SUPPORTS_THREADS)
@@ -1654,6 +1705,10 @@ class LnsSolver : public SubSolver {
           std::min(global_dtime_limit, data.presolve_deterministic_limit));
       // Don't let our LNS model stop the main solve.
       local_model.GetOrCreate<ModelSharedTimeLimit>()->DisableStop();
+      // Compile each large automaton once, and not once per fragment.
+      if (shared_->automaton_cache != nullptr) {
+        local_model.Register<SharedAutomatonCache>(shared_->automaton_cache);
+      }
 
       // Make sure that the deterministic time of this task is counted, even if
       // we return before recording it with AddSolveData().
@@ -2075,14 +2130,6 @@ class LnsSolver : public SubSolver {
             .unsat()) {
       return kUnsat;
     }
-    absl::flat_hash_set<int> ignored_constraints;
-    if (local_params.lns_ignore_redundant_constraints() &&
-        helper_->scheduling_relaxation() != nullptr) {
-      for (const auto& problem : helper_->scheduling_relaxation()->problems) {
-        ignored_constraints.insert(problem.redundant_cumulative.begin(),
-                                   problem.redundant_cumulative.end());
-      }
-    }
     ModelCopy copier(lns_fragment, local_model, variable_mapping);
     if (copier.ImportVariables(neighborhood.delta).unsat()) return kUnsat;
 
@@ -2095,21 +2142,10 @@ class LnsSolver : public SubSolver {
     }
 
     // Copy and simplify the constraints from the initial model.
-    if (ignored_constraints.empty()) {
-      if (const CopyStatus status =
-              copier.ImportAndSimplifyConstraints(helper_->ModelProto());
-          !status.ok()) {
-        return status;
-      }
-    } else {
-      auto active_constraints = [&ignored_constraints](int c) {
-        return !ignored_constraints.contains(c);
-      };
-      if (const CopyStatus status = copier.ImportAndSimplifyConstraints(
-              helper_->ModelProto(), /*first_copy=*/false, active_constraints);
-          !status.ok()) {
-        return status;
-      }
+    if (const CopyStatus status =
+            copier.ImportAndSimplifyConstraints(helper_->ModelProto());
+        !status.ok()) {
+      return status;
     }
 
     // Copy and simplify the constraints from the delta model.
@@ -2378,27 +2414,6 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
     }
   }
 
-  // Add variables shaving if enabled.
-  // TODO(user): Like for feasibility jump, alternate better the variables that
-  // we shave with the parameters that we use, and the time limit effort.
-  int shaving_level = params.variables_shaving_level() >= 0
-                          ? params.variables_shaving_level()
-                          : params.num_workers() / 20;
-  if (shaving_level > 0) {
-    if (shaving_level > 3) shaving_level = 3;
-    const std::string names[] = {"variables_shaving", "variables_shaving_no_lp",
-                                 "variables_shaving_max_lp"};
-    for (int i = 0; i < shaving_level; ++i) {
-      if (name_filter.Keep(names[i])) {
-        const SatParameters& local_params = name_to_params.at(names[i]);
-        ++num_interleaved_subsolver_that_do_not_need_solution;
-        reentrant_interleaved_subsolvers.push_back(
-            std::make_unique<VariablesShavingSolver>(local_params, shared));
-        continue;
-      }
-    }
-  }
-
   // Add rins/rens.
   // This behaves like an LNS, it just constructs starting solutions
   // differently.
@@ -2503,6 +2518,15 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
                 helper, intervals_in_constraints, name_filter.LastName()),
             lns_params_base, lns_params_stalling, helper, shared));
       }
+    }
+
+    // Reservoir specific LNS.
+    if (!helper->TypeToConstraints(ConstraintProto::kReservoir).empty() &&
+        name_filter.Keep("lns_reservoir_time_window")) {
+      reentrant_interleaved_subsolvers.push_back(std::make_unique<LnsSolver>(
+          std::make_unique<ReservoirTimeWindowNeighborhoodGenerator>(
+              helper, name_filter.LastName()),
+          lns_params_base, lns_params_stalling, helper, shared));
     }
 
     // Packing (no_overlap_2d) Specific LNS.
@@ -2615,32 +2639,38 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
     }
   }
 
-  // Active constraints management for violation LS.
-  std::function<bool(int)> active_constraints = nullptr;
-  if (shared->scheduling_relaxation != nullptr &&
-      shared->scheduling_relaxation->HasRedundantConstraints() &&
-      params.feasibility_jump_ignore_redundant_constraints()) {
-    absl::flat_hash_set<int> ignored_constraints;
-    for (const auto& problem : shared->scheduling_relaxation->problems) {
-      for (int c : problem.redundant_cumulative) {
-        ignored_constraints.insert(c);
-      }
-    }
-    active_constraints = [ignored_constraints](int constraint_index) {
-      return !ignored_constraints.contains(constraint_index);
-    };
-  }
-
   const bool has_objective = shared->model_proto.has_objective() &&
                              !shared->model_proto.objective().vars().empty();
 
-  if (has_objective && shared->scheduling_relaxation != nullptr &&
-      name_filter.Keep("ls_scheduling")) {
-    interleaved_subsolvers.push_back(
-        std::make_unique<SchedulingLocalSearchSolver>(
-            "ls_scheduling", SubSolver::INCOMPLETE, shared->model_proto, params,
-            shared->time_limit, shared->response, shared->stat_tables,
-            shared->scheduling_relaxation.get()));
+  // Dedicated full-time constraint-up scheduling & routing LS worker (both
+  // 1st-solution heuristics at t=0 and continuous LS improvement). Completely
+  // subsumes the legacy `ls_scheduling` subsolver.
+  // In standard portfolio mode, reserves 1 dedicated full-time worker whenever
+  // `num_workers >= 2 || interleave_search`.
+  // In pure `ls_constraint_up` mode (when `filter_subsolvers` excludes all
+  // other full workers so `full_worker_subsolvers.empty()`), spawns
+  // `params.num_workers()` diverse-seed workers (supporting 1, 4, 8+ workers).
+  const bool pure_ls_constraint_up = full_worker_subsolvers.empty() &&
+                                     !params.filter_subsolvers().empty() &&
+                                     name_filter.Keep("ls_constraint_up");
+  if (!params.use_lns_only() &&
+      (pure_ls_constraint_up || params.num_workers() >= 2 ||
+       params.interleave_search()) &&
+      name_filter.Keep("ls_constraint_up")) {
+    const int num_ls_workers =
+        pure_ls_constraint_up ? std::max(1, params.num_workers()) : 1;
+    for (int w = 0; w < num_ls_workers; ++w) {
+      const std::string wname = (num_ls_workers == 1)
+                                    ? std::string("ls_constraint_up")
+                                    : absl::StrCat("ls_constraint_up_", w);
+      auto ls_worker = std::make_unique<ls::ConstraintUpSchedulingSubSolver>(
+          wname, shared->model_proto, params,
+          /*split_in_chunks=*/params.interleave_search(), shared->time_limit,
+          shared->response, shared->stat_tables, /*worker_id=*/w,
+          shared->bounds.get());
+      if (!ls_worker->HasScheduling()) break;
+      full_worker_subsolvers.push_back(std::move(ls_worker));
+    }
   }
 
   // Add violation LS workers (handling both finding an initial feasible
@@ -2662,7 +2692,8 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
   }
 
   const std::vector<SatParameters> first_solution_base_params =
-      name_filter.Filter(GetFirstSolutionBaseParams(params));
+      name_filter.Filter(
+          GetFirstSolutionBaseParams(shared->model_proto, params));
 
   int num_ls = 0;
   if (ls_find_first_solution || ls_improve_solutions) {
@@ -2699,8 +2730,9 @@ std::vector<std::unique_ptr<SubSolver>> PortfolioBuilder::MakeSubsolvers(
           ls_name, ls_find_first_solution, ls_improve_solutions,
           shared->model_proto, local_params, states, shared->time_limit,
           shared->response, shared->bounds.get(), shared->clauses.get(),
-          shared->ls_hints, shared->stat_tables, active_constraints,
-          shared->near_feasible, shared->lp_solutions.get()));
+          shared->ls_hints, shared->stat_tables,
+          /*active_constraints=*/nullptr, shared->near_feasible,
+          shared->lp_solutions.get(), shared->automaton_cache));
     }
   };
   add_ls_subsolvers(num_ls_default, "ls", /*linearization_level=*/0);
@@ -3485,6 +3517,17 @@ bool CpModelSolver::Presolve() {
     lrat_proof_status->Log(logger_);
     shared_response_manager_->NotifyPresolveEnd(CpModelProto());
     return false;
+  }
+
+  // Fill missing node expressions on routes constraints created during presolve
+  // (e.g., detected from MTZ formulations).
+  const auto [num_routes, num_dimensions] =
+      MaybeFillMissingRoutesConstraintNodeExpressions(*presolved_model_proto_,
+                                                      *presolved_model_proto_);
+  if (num_dimensions > 0) {
+    SOLVER_LOG(logger_, "Routes: ", num_dimensions,
+               " dimension(s) automatically inferred for ", num_routes,
+               " presolved routes constraint(s).");
   }
 
   SOLVER_LOG(logger_, "");

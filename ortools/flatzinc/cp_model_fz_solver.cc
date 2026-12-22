@@ -39,6 +39,7 @@
 #include "absl/strings/str_join.h"
 #include "absl/types/span.h"
 #include "google/protobuf/arena.h"
+#include "google/protobuf/repeated_field.h"
 #include "ortools/base/iterator_adaptors.h"
 #include "ortools/base/stl_util.h"
 #include "ortools/base/types.h"
@@ -93,6 +94,20 @@ struct SetVariable {
         ", card_var_index: ", card_var_index,
         ", fixed_card: ", fixed_card.value_or(-1), ")");
   }
+};
+
+struct CachedInt64Array {
+  enum class Target : uint8_t {
+    kTableValues,
+    kAutomatonTail,
+    kAutomatonHead,
+    kAutomatonLabel,
+  };
+  // Constraint holding the inline field while seen only once.
+  ConstraintProto* first_ct = nullptr;
+  Target first_target = Target::kTableValues;
+  // Non-negative once promoted to `proto.int64_arrays(array_index)`.
+  int array_index = -1;
 };
 
 // Helper class to convert a flatzinc model to a CpModelProto.
@@ -223,6 +238,12 @@ struct CpModelProtoWithMapping {
   void BuildTableFromDomainIntLinEq(const fz::Constraint& fz_ct,
                                     ConstraintProto* ct);
 
+  // Assigns `values` to `target` on `ct`, promoting any list seen at least
+  // twice into `proto.int64_arrays()` so duplicates share a single copy.
+  void SetOrShareInt64Array(absl::Span<const int64_t> values,
+                            ConstraintProto* ct,
+                            CachedInt64Array::Target target);
+
   void FirstPass(const fz::Constraint& fz_ct);
   void FillConstraint(const fz::Constraint& fz_ct, ConstraintProto* ct);
   void FillReifiedOrImpliedConstraint(const fz::Constraint& fz_ct);
@@ -349,6 +370,13 @@ struct CpModelProtoWithMapping {
   // Set variables.
   absl::flat_hash_map<fz::Variable*, std::shared_ptr<SetVariable>>
       set_variables;
+  // Shared int64 array deduplication for table tuples & automaton transitions.
+  absl::flat_hash_map<absl::Span<const int64_t>, CachedInt64Array>
+      shared_int64_array_cache;
+  std::vector<int64_t> tmp_table_values;
+  std::vector<int64_t> tmp_automaton_tails;
+  std::vector<int64_t> tmp_automaton_heads;
+  std::vector<int64_t> tmp_automaton_labels;
   // Statistics.
   int num_var_op_value_reif_cached = 0;
   int num_var_op_var_reif_cached = 0;
@@ -1240,6 +1268,74 @@ void CpModelProtoWithMapping::FillLinearConstraintWithGivenDomain(
   }
 }
 
+void CpModelProtoWithMapping::SetOrShareInt64Array(
+    absl::Span<const int64_t> values, ConstraintProto* ct,
+    CachedInt64Array::Target target) {
+  if (values.empty()) return;
+
+  const auto get_field = [](ConstraintProto* c, CachedInt64Array::Target t)
+      -> google::protobuf::RepeatedField<int64_t>* {
+    switch (t) {
+      case CachedInt64Array::Target::kTableValues:
+        return c->mutable_table()->mutable_values();
+      case CachedInt64Array::Target::kAutomatonTail:
+        return c->mutable_automaton()->mutable_transition_tail();
+      case CachedInt64Array::Target::kAutomatonHead:
+        return c->mutable_automaton()->mutable_transition_head();
+      case CachedInt64Array::Target::kAutomatonLabel:
+        return c->mutable_automaton()->mutable_transition_label();
+    }
+  };
+  const auto set_index = [](ConstraintProto* c, CachedInt64Array::Target t,
+                            int index) {
+    switch (t) {
+      case CachedInt64Array::Target::kTableValues:
+        c->mutable_table()->set_values_array(index);
+        return;
+      case CachedInt64Array::Target::kAutomatonTail:
+        c->mutable_automaton()->set_transition_tail_array(index);
+        return;
+      case CachedInt64Array::Target::kAutomatonHead:
+        c->mutable_automaton()->set_transition_head_array(index);
+        return;
+      case CachedInt64Array::Target::kAutomatonLabel:
+        c->mutable_automaton()->set_transition_label_array(index);
+        return;
+    }
+  };
+
+  const auto it = shared_int64_array_cache.find(values);
+  if (it == shared_int64_array_cache.end()) {
+    google::protobuf::RepeatedField<int64_t>* const field =
+        get_field(ct, target);
+    DCHECK(field->empty());
+    field->Assign(values.begin(), values.end());
+    shared_int64_array_cache.emplace(
+        absl::MakeConstSpan(*field),
+        CachedInt64Array{.first_ct = ct, .first_target = target});
+    return;
+  }
+
+  int array_index = it->second.array_index;
+  if (array_index == -1) {
+    ConstraintProto* const first_ct = it->second.first_ct;
+    const CachedInt64Array::Target first_target = it->second.first_target;
+    shared_int64_array_cache.erase(it);
+    google::protobuf::RepeatedField<int64_t>* const first_field =
+        get_field(first_ct, first_target);
+    DCHECK(!first_field->empty());
+    array_index = proto.int64_arrays_size();
+    google::protobuf::RepeatedField<int64_t>* const shared =
+        proto.add_int64_arrays()->mutable_values();
+    shared->Swap(first_field);
+    set_index(first_ct, first_target, array_index);
+    shared_int64_array_cache.emplace(
+        absl::MakeConstSpan(*shared),
+        CachedInt64Array{.array_index = array_index});
+  }
+  set_index(ct, target, array_index);
+}
+
 void CpModelProtoWithMapping::BuildTableFromDomainIntLinEq(
     const fz::Constraint& fz_ct, ConstraintProto* ct) {
   const std::vector<int64_t>& coeffs = fz_ct.arguments[0].values;
@@ -1252,6 +1348,7 @@ void CpModelProtoWithMapping::BuildTableFromDomainIntLinEq(
     expr->add_coeffs(1);
   }
 
+  tmp_table_values.clear();
   switch (vars.size()) {
     case 3: {
       const Domain domain0 = ReadDomainFromProto(proto.variables(vars[0]));
@@ -1259,9 +1356,9 @@ void CpModelProtoWithMapping::BuildTableFromDomainIntLinEq(
       for (const int64_t v0 : domain0.Values()) {
         for (const int64_t v1 : domain1.Values()) {
           const int64_t v2 = coeffs[0] * v0 + coeffs[1] * v1 - rhs;
-          ct->mutable_table()->add_values(v0);
-          ct->mutable_table()->add_values(v1);
-          ct->mutable_table()->add_values(v2);
+          tmp_table_values.push_back(v0);
+          tmp_table_values.push_back(v1);
+          tmp_table_values.push_back(v2);
         }
       }
       break;
@@ -1275,10 +1372,10 @@ void CpModelProtoWithMapping::BuildTableFromDomainIntLinEq(
           for (const int64_t v2 : domain2.Values()) {
             const int64_t v3 =
                 coeffs[0] * v0 + coeffs[1] * v1 + coeffs[2] * v2 - rhs;
-            ct->mutable_table()->add_values(v0);
-            ct->mutable_table()->add_values(v1);
-            ct->mutable_table()->add_values(v2);
-            ct->mutable_table()->add_values(v3);
+            tmp_table_values.push_back(v0);
+            tmp_table_values.push_back(v1);
+            tmp_table_values.push_back(v2);
+            tmp_table_values.push_back(v3);
           }
         }
       }
@@ -1287,6 +1384,8 @@ void CpModelProtoWithMapping::BuildTableFromDomainIntLinEq(
     default:
       LOG(FATAL) << "Unsupported size";
   }
+  SetOrShareInt64Array(tmp_table_values, ct,
+                       CachedInt64Array::Target::kTableValues);
 }
 
 void CpModelProtoWithMapping::AlwaysFalseConstraint(const fz::Constraint& fz_ct,
@@ -1608,6 +1707,7 @@ void CpModelProtoWithMapping::IntPowConstraint(const fz::Constraint& fz_ct,
       *ct->mutable_table()->add_exprs() = LookupExpr(fz_ct.arguments[2]);
 
       // We expand into a table.
+      tmp_table_values.clear();
       for (const int64_t v0 : domain0.Values()) {
         for (const int64_t v1 : domain1.Values()) {
           const int64_t v2 = CappedIntPow(v0, v1);
@@ -1615,11 +1715,13 @@ void CpModelProtoWithMapping::IntPowConstraint(const fz::Constraint& fz_ct,
             error_message.append("int_pow overflows");
             return;
           }
-          ct->mutable_table()->add_values(v0);
-          ct->mutable_table()->add_values(v1);
-          ct->mutable_table()->add_values(v2);
+          tmp_table_values.push_back(v0);
+          tmp_table_values.push_back(v1);
+          tmp_table_values.push_back(v2);
         }
       }
+      SetOrShareInt64Array(tmp_table_values, ct,
+                           CachedInt64Array::Target::kTableValues);
     } else {  // Base is fixed.
       const int64_t base = fz_ct.arguments[0].Value();
       const int var1 = LookupVar(fz_ct.arguments[1]);
@@ -1633,15 +1735,18 @@ void CpModelProtoWithMapping::IntPowConstraint(const fz::Constraint& fz_ct,
       *ct->mutable_table()->add_exprs() = LookupExpr(fz_ct.arguments[2]);
 
       // We expand into a table.
+      tmp_table_values.clear();
       for (const int64_t v1 : domain1.Values()) {
         const int64_t v2 = CappedIntPow(base, v1);
         if (AtMinOrMaxInt64(v2)) {
           error_message.append("int_pow overflows");
           return;
         }
-        ct->mutable_table()->add_values(v1);
-        ct->mutable_table()->add_values(v2);
+        tmp_table_values.push_back(v1);
+        tmp_table_values.push_back(v2);
       }
+      SetOrShareInt64Array(tmp_table_values, ct,
+                           CachedInt64Array::Target::kTableValues);
     }
   } else {
     const int64_t exp = fz_ct.arguments[1].Value();
@@ -1764,7 +1869,8 @@ void CpModelProtoWithMapping::OrToolsTableIntConstraint(
       expr->set_offset(v.value);
     }
   }
-  for (const int64_t value : fz_ct.arguments[1].values) arg->add_values(value);
+  SetOrShareInt64Array(fz_ct.arguments[1].values, ct,
+                       CachedInt64Array::Target::kTableValues);
 }
 
 void CpModelProtoWithMapping::OrToolsRegular(const fz::Constraint& fz_ct,
@@ -1784,16 +1890,25 @@ void CpModelProtoWithMapping::OrToolsRegular(const fz::Constraint& fz_ct,
   int count = 0;
   const int num_states = fz_ct.arguments[1].Value();
   const int num_values = fz_ct.arguments[2].Value();
+  tmp_automaton_tails.clear();
+  tmp_automaton_heads.clear();
+  tmp_automaton_labels.clear();
   for (int i = 1; i <= num_states; ++i) {
     for (int j = 1; j <= num_values; ++j) {
       CHECK_LT(count, fz_ct.arguments[3].values.size());
       const int next = fz_ct.arguments[3].values[count++];
       if (next == 0) continue;  // 0 is a failing state.
-      arg->add_transition_tail(i);
-      arg->add_transition_label(j);
-      arg->add_transition_head(next);
+      tmp_automaton_tails.push_back(i);
+      tmp_automaton_labels.push_back(j);
+      tmp_automaton_heads.push_back(next);
     }
   }
+  SetOrShareInt64Array(tmp_automaton_tails, ct,
+                       CachedInt64Array::Target::kAutomatonTail);
+  SetOrShareInt64Array(tmp_automaton_heads, ct,
+                       CachedInt64Array::Target::kAutomatonHead);
+  SetOrShareInt64Array(tmp_automaton_labels, ct,
+                       CachedInt64Array::Target::kAutomatonLabel);
 
   arg->set_starting_state(fz_ct.arguments[4].Value());
   switch (fz_ct.arguments[5].type) {
@@ -4130,6 +4245,10 @@ CpSolverResponse SolveFzWithCpModelProto(const fz::Model& fz_model,
   SOLVER_LOG(logger,
              "  - #var_op_var_imp cached: ", m.num_var_op_var_reif_cached);
   SOLVER_LOG(logger, "  - #full domain encodings: ", m.num_full_encodings);
+  if (m.proto.int64_arrays_size() > 0) {
+    SOLVER_LOG(logger,
+               "  - #shared_int64_arrays: ", m.proto.int64_arrays_size());
+  }
   if (absl::GetFlag(FLAGS_fz_use_light_encoding)) {
     SOLVER_LOG(logger,
                "  - #partial domain encodings: ", m.num_partial_encodings);

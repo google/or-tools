@@ -13,6 +13,8 @@
 
 #include "ortools/sat/opb_reader.h"
 
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -87,6 +89,65 @@ TEST(LoadAndValidateBooleanProblemTest, Weighted) {
   EXPECT_EQ(problem.objective().vars_size(), 1);
   EXPECT_EQ(problem.objective().vars(0), 2);
   EXPECT_EQ(problem.objective().coeffs(0), 32);
+}
+
+TEST(LoadAndValidateBooleanProblemTest, WeightedTopCostStrictAndHardening) {
+  const std::string file =
+      "soft: 10 ;\n"
+      "[10] 1 x1 >= 1 ;\n"
+      "[12] 1 x2 >= 1 ;\n"
+      "[5] 1 x3 >= 1 ;\n";
+  CpModelProto problem;
+  const std::string filename =
+      file::JoinPath(::testing::TempDir(), "weighted_top.wbo");
+  CHECK_OK(file::SetContents(filename, file, file::Defaults()));
+  ASSERT_OK_AND_ASSIGN(const int num_variables,
+                       OpbReader::LoadAndValidate(filename, &problem));
+  EXPECT_TRUE(ValidateCpModel(problem).empty());
+  EXPECT_EQ(num_variables, 3);
+  // Only the weight-5 constraint stays soft and gets a violation variable.
+  EXPECT_EQ(problem.variables_size(), 4);
+  ASSERT_EQ(problem.constraints_size(), 3);
+  EXPECT_EQ(problem.constraints(0).enforcement_literal_size(), 0);
+  EXPECT_EQ(problem.constraints(1).enforcement_literal_size(), 0);
+  EXPECT_EQ(problem.constraints(2).enforcement_literal_size(), 1);
+  ASSERT_TRUE(problem.has_objective());
+  EXPECT_EQ(problem.objective().vars_size(), 1);
+  EXPECT_EQ(problem.objective().vars(0), 3);
+  EXPECT_EQ(problem.objective().coeffs(0), 5);
+  EXPECT_THAT(problem.objective().domain(),
+              testing::ElementsAre(std::numeric_limits<int64_t>::min(), 9));
+}
+
+TEST(LoadAndValidateBooleanProblemTest, WeightedAllConstraintsHardened) {
+  const std::string file =
+      "soft: 1 ;\n"
+      "[1] 1 x1 >= 1 ;\n";
+  CpModelProto problem;
+  const std::string filename =
+      file::JoinPath(::testing::TempDir(), "weighted_all_hard.wbo");
+  CHECK_OK(file::SetContents(filename, file, file::Defaults()));
+  ASSERT_OK_AND_ASSIGN(const int num_variables,
+                       OpbReader::LoadAndValidate(filename, &problem));
+  EXPECT_TRUE(ValidateCpModel(problem).empty());
+  EXPECT_EQ(num_variables, 1);
+  EXPECT_EQ(problem.variables_size(), 1);
+  EXPECT_EQ(problem.constraints(0).enforcement_literal_size(), 0);
+  EXPECT_EQ(problem.objective().vars_size(), 0);
+  EXPECT_THAT(problem.objective().domain(),
+              testing::ElementsAre(std::numeric_limits<int64_t>::min(), 0));
+}
+
+TEST(LoadAndValidateBooleanProblemTest, WeightedNegativeTopCostRejected) {
+  const std::string file =
+      "soft: -1 ;\n"
+      "[1] 1 x1 >= 1 ;\n";
+  CpModelProto problem;
+  const std::string filename =
+      file::JoinPath(::testing::TempDir(), "weighted_neg_top.wbo");
+  CHECK_OK(file::SetContents(filename, file, file::Defaults()));
+  EXPECT_THAT(OpbReader::LoadAndValidate(filename, &problem),
+              StatusIs(absl::StatusCode::kInvalidArgument));
 }
 
 TEST(LoadAndValidateBooleanProblemTest, ZeroCoefficients) {

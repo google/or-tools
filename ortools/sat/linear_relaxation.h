@@ -178,6 +178,12 @@ void AppendCumulativeRelaxationAndCutGenerator(const ConstraintProto& ct,
                                                Model* model,
                                                LinearRelaxation* relaxation);
 
+// Adds static linear relaxation (terminal level and global time-integral
+// bounds) and dynamic cut generators for unexpanded reservoir constraints.
+void AppendReservoirRelaxationAndCutGenerator(const ConstraintProto& ct,
+                                              Model* model,
+                                              LinearRelaxation* relaxation);
+
 // Cut generators.
 void AddIntProdCutGenerator(const ConstraintProto& ct, int linearization_level,
                             Model* m, LinearRelaxation* relaxation);
@@ -237,6 +243,23 @@ void TryToLinearizeConstraint(const CpModelProto& model_proto,
                               int linearization_level, Model* model,
                               LinearRelaxation* relaxation,
                               ActivityBoundHelper* helper = nullptr);
+
+// Per-worker cache of materialized `InferredConstraints` entries populated by
+// `LoadInferredConstraintsForWorker()` and consumed by
+// `ComputeLinearRelaxation()` according to each entry's policy flags.
+struct InferredConstraintsCache {
+  struct CumulativeEntry {
+    AffineExpression capacity;
+    std::vector<IntervalVariable> intervals;
+    std::vector<AffineExpression> demands;
+    bool add_lp_relaxation = false;
+    bool add_cuts = false;
+  };
+  std::vector<CumulativeEntry> cumulatives;
+  // Auxiliary linear equalities linking newly synthesized capacity/duration/end
+  // variables to model variables and alternative literals.
+  std::vector<LinearConstraint> extra_linear_constraints;
+};
 
 // Builds the linear relaxation of a CpModelProto.
 LinearRelaxation ComputeLinearRelaxation(const CpModelProto& model_proto,

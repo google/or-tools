@@ -357,8 +357,13 @@ class ModelCopy {
   int64_t FillNonFixedTermsAndReturnOffset(const T& proto_with_vars_and_coeffs,
                                            int64_t offset = 0);
 
-  FeasibilityStatus CopyAutomaton(const ConstraintProto& ct);
-  FeasibilityStatus CopyTable(const ConstraintProto& ct);
+  FeasibilityStatus CopyAutomaton(const CpModelProto& in_model,
+                                  const ConstraintProto& ct);
+  FeasibilityStatus CopyTable(const CpModelProto& in_model,
+                              const ConstraintProto& ct);
+  // Remaps a shared array index of `in_model` to working_model_, copying the
+  // array on first use.
+  void MapSharedArrayIndex(const CpModelProto& in_model, int* index);
   FeasibilityStatus CopyAllDiff(const ConstraintProto& ct);
   FeasibilityStatus CopyLinMax(const ConstraintProto& ct);
   FeasibilityStatus CopyCircuit(const ConstraintProto& ct);
@@ -466,6 +471,11 @@ class ModelCopy {
   std::vector<std::pair<int, int64_t>> non_fixed_terms_;
   std::vector<int64_t> interval_mapping_;
   int starting_constraint_index_ = 0;
+
+  // Maps the shared array indices of the model being imported by
+  // ImportAndSimplifyConstraints() to their index in working_model_, or -1 if
+  // they were not copied yet. Only referenced arrays are copied, once each.
+  std::vector<int> shared_array_mapping_;
 
   // These contain mapped literals.
   std::vector<int> temp_enforcement_literals_;

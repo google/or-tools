@@ -203,15 +203,11 @@ TEST_P(MipSolutionHintTest, TwoHintTest) {
   second_hint.variable_values = {{x1, 1.0}, {x4, 0.0}, {x6, 1.0}};
   model_parameters.solution_hints.emplace_back(second_hint);
   const Solution second_solution{
-      .primal_solution =
-          PrimalSolution{.variable_values = {{x1, 1.0},
-                                             {x2, 0.0},
-                                             {x3, 1.0},
-                                             {x4, 0.0},
-                                             {x5, 0.0},
-                                             {x6, 1.0}},
-                         .objective_value = 5,
-                         .feasibility_status = SolutionStatus::kFeasible}};
+      .primal_solution = PrimalSolution{
+          .variable_values = {
+              {x1, 1.0}, {x2, 0.0}, {x3, 1.0}, {x4, 0.0}, {x5, 0.0}, {x6, 1.0}},
+          .objective_value = 5,
+          .feasibility_status = SolutionStatus::kFeasible}};
   std::ostringstream log;
   const SolveArguments args = {
       // TwoHintParams() is expected to set (possibly solver-specific)

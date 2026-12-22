@@ -40,12 +40,11 @@ TEST(SecondOrderConeConstraintTest, Accessors) {
   const SecondOrderConeConstraintData data{
       .upper_bound = {.coeffs = SparseCoefficientMap({{x.typed_id(), 1.0}}),
                       .offset = 2.0},
-      .arguments_to_norm = {{.coeffs =
-                                 SparseCoefficientMap({{y.typed_id(), 3.0}}),
-                             .offset = 4.0},
-                            {.coeffs =
-                                 SparseCoefficientMap({{z.typed_id(), 5.0}}),
-                             .offset = 6.0}},
+      .arguments_to_norm = {
+          {.coeffs = SparseCoefficientMap({{y.typed_id(), 3.0}}),
+           .offset = 4.0},
+          {.coeffs = SparseCoefficientMap({{z.typed_id(), 5.0}}),
+           .offset = 6.0}},
       .name = "soc",
   };
   const SecondOrderConeConstraint c(&storage,
@@ -106,12 +105,11 @@ TEST(SecondOrderConeConstraintTest, NonzeroVariables) {
   const SecondOrderConeConstraintData data{
       .upper_bound = {.coeffs = SparseCoefficientMap({{x.typed_id(), 1.0}}),
                       .offset = 2.0},
-      .arguments_to_norm = {{.coeffs =
-                                 SparseCoefficientMap({{y.typed_id(), 3.0}}),
-                             .offset = 4.0},
-                            {.coeffs =
-                                 SparseCoefficientMap({{z.typed_id(), 5.0}}),
-                             .offset = 6.0}},
+      .arguments_to_norm = {
+          {.coeffs = SparseCoefficientMap({{y.typed_id(), 3.0}}),
+           .offset = 4.0},
+          {.coeffs = SparseCoefficientMap({{z.typed_id(), 5.0}}),
+           .offset = 6.0}},
       .name = "soc",
   };
   const SecondOrderConeConstraint c(&storage,
@@ -128,12 +126,11 @@ TEST(SecondOrderConeConstraintTest, ToString) {
   const SecondOrderConeConstraintData data{
       .upper_bound = {.coeffs = SparseCoefficientMap({{x.typed_id(), 1.0}}),
                       .offset = 2.0},
-      .arguments_to_norm = {{.coeffs =
-                                 SparseCoefficientMap({{y.typed_id(), 3.0}}),
-                             .offset = 4.0},
-                            {.coeffs =
-                                 SparseCoefficientMap({{z.typed_id(), 5.0}}),
-                             .offset = 6.0}},
+      .arguments_to_norm = {
+          {.coeffs = SparseCoefficientMap({{y.typed_id(), 3.0}}),
+           .offset = 4.0},
+          {.coeffs = SparseCoefficientMap({{z.typed_id(), 5.0}}),
+           .offset = 6.0}},
       .name = "soc",
   };
   const SecondOrderConeConstraint c(&storage,

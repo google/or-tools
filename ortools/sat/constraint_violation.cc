@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -36,6 +37,7 @@
 #include "ortools/base/stl_util.h"
 #include "ortools/base/types.h"
 #include "ortools/graph/strongly_connected_components.h"
+#include "ortools/sat/automaton.h"
 #include "ortools/sat/circuit.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_utils.h"
@@ -1619,6 +1621,140 @@ CompiledNoOverlap2dWithTwoBoxes<has_enforcement>::UsedVariables(
   return result;
 }
 
+// ----- CompiledAutomatonConstraint -----
+
+CompiledAutomatonConstraint::CompiledAutomatonConstraint(
+    const ConstraintProto& ct_proto, std::shared_ptr<AutomatonLsGraph> graph,
+    int64_t* cost_memory_budget)
+    : CompiledConstraintWithProto(ct_proto),
+      graph_(std::move(graph)),
+      automaton_(*graph_->automaton),
+      layer_value_indices_(automaton_.num_layers) {
+  for (int layer = 0; layer < ct_proto.automaton().exprs_size(); ++layer) {
+    exprs_.emplace_back(ct_proto.automaton().exprs(layer));
+    if (exprs_.back().coeff != 0) {
+      var_layers_.push_back({exprs_.back().var, layer});
+    }
+  }
+  absl::c_sort(var_layers_);
+  if (!automaton_.is_empty && automaton_.num_layers > 0 &&
+      *cost_memory_budget >= 2 * automaton_.total_nodes) {
+    *cost_memory_budget -= 2 * automaton_.total_nodes;
+    forward_costs_.resize(automaton_.total_nodes);
+    backward_costs_.resize(automaton_.total_nodes);
+  }
+}
+
+int32_t CompiledAutomatonConstraint::ValueIndex(int layer,
+                                                int64_t value) const {
+  const std::vector<int64_t>& values = automaton_.layers[layer].values;
+  const auto it = absl::c_lower_bound(values, value);
+  if (it == values.end() || *it != value) return -1;
+  return it - values.begin();
+}
+
+void CompiledAutomatonConstraint::ComputeLayerValueIndices(
+    absl::Span<const int64_t> solution, int var, int64_t old_value) {
+  for (int layer = 0; layer < automaton_.num_layers; ++layer) {
+    const ViewOfAffineLinearExpressionProto& expr = exprs_[layer];
+    const int64_t var_value =
+        expr.coeff == 0 ? 0
+                        : (expr.var == var ? old_value : solution[expr.var]);
+    layer_value_indices_[layer] =
+        ValueIndex(layer, expr.coeff * var_value + expr.offset);
+  }
+}
+
+int64_t CompiledAutomatonConstraint::ComputeForwardCosts(
+    absl::Span<int32_t> forward) const {
+  absl::c_fill(forward, std::numeric_limits<int32_t>::max());
+  forward[0] = 0;
+  for (int layer = 0; layer < automaton_.num_layers; ++layer) {
+    const int32_t tail_offset = automaton_.layer_node_offset[layer];
+    const int32_t head_offset = automaton_.layer_node_offset[layer + 1];
+    const int32_t value_index = layer_value_indices_[layer];
+    for (const CompiledAutomaton::Edge& edge : automaton_.layers[layer].edges) {
+      int32_t& head_cost = forward[head_offset + edge.head];
+      head_cost = std::min(head_cost, forward[tail_offset + edge.tail] +
+                                          (edge.val_idx != value_index));
+    }
+  }
+  return forward[automaton_.layer_node_offset[automaton_.num_layers]];
+}
+
+int64_t CompiledAutomatonConstraint::ComputeViolationWhenEnforced(
+    absl::Span<const int64_t> solution) {
+  costs_are_valid_ = false;
+  // An empty automaton accepts nothing: all the expressions plus one must
+  // change, which is more than for any accepted tuple.
+  if (automaton_.is_empty) return automaton_.num_layers + 1;
+  if (automaton_.num_layers == 0) return 0;
+  ComputeLayerValueIndices(solution, /*var=*/-1, /*old_value=*/0);
+  return ComputeForwardCosts(absl::MakeSpan(graph_->tmp_forward_costs));
+}
+
+void CompiledAutomatonConstraint::PerformMove(
+    int var, int64_t old_value,
+    absl::Span<const int64_t> solution_with_new_value) {
+  CompiledConstraintWithProto::PerformMove(var, old_value,
+                                           solution_with_new_value);
+  // Note that PerformMove() computes the delta, which may have cached the
+  // costs of the solution before the move.
+  costs_are_valid_ = false;
+}
+
+int64_t CompiledAutomatonConstraint::ViolationDeltaWhenEnforced(
+    int var, int64_t old_value,
+    absl::Span<const int64_t> solution_with_new_value) {
+  const auto it = absl::c_lower_bound(var_layers_, std::make_pair(var, 0));
+  const bool single_layer =
+      it != var_layers_.end() && it->first == var &&
+      (it + 1 == var_layers_.end() || (it + 1)->first != var);
+  if (forward_costs_.empty() || !single_layer) {
+    return ComputeViolationWhenEnforced(solution_with_new_value) - violation();
+  }
+
+  // Compute the costs of the current solution (with `old_value` for `var`).
+  if (!costs_are_valid_) {
+    ComputeLayerValueIndices(solution_with_new_value, var, old_value);
+    ComputeForwardCosts(absl::MakeSpan(forward_costs_));
+    absl::c_fill(backward_costs_, std::numeric_limits<int32_t>::max());
+    backward_costs_[automaton_.layer_node_offset[automaton_.num_layers]] = 0;
+    for (int layer = automaton_.num_layers - 1; layer >= 0; --layer) {
+      const int32_t tail_offset = automaton_.layer_node_offset[layer];
+      const int32_t head_offset = automaton_.layer_node_offset[layer + 1];
+      const int32_t value_index = layer_value_indices_[layer];
+      for (const CompiledAutomaton::Edge& edge :
+           automaton_.layers[layer].edges) {
+        int32_t& tail_cost = backward_costs_[tail_offset + edge.tail];
+        tail_cost =
+            std::min(tail_cost, backward_costs_[head_offset + edge.head] +
+                                    (edge.val_idx != value_index));
+      }
+    }
+    costs_are_valid_ = true;
+  }
+
+  // Since `var` only appears at `layer`, the forward costs of the nodes up to
+  // `layer` and the backward costs of the nodes after it do not depend on its
+  // value. So the new violation is the minimum over the paths through an edge
+  // leaving `layer`.
+  const int layer = it->second;
+  const ViewOfAffineLinearExpressionProto& expr = exprs_[layer];
+  const int32_t new_value_index = ValueIndex(
+      layer, expr.coeff * solution_with_new_value[var] + expr.offset);
+  const int32_t tail_offset = automaton_.layer_node_offset[layer];
+  const int32_t head_offset = automaton_.layer_node_offset[layer + 1];
+  int32_t new_violation = std::numeric_limits<int32_t>::max();
+  for (const CompiledAutomaton::Edge& edge : automaton_.layers[layer].edges) {
+    new_violation =
+        std::min(new_violation, forward_costs_[tail_offset + edge.tail] +
+                                    (edge.val_idx != new_value_index) +
+                                    backward_costs_[head_offset + edge.head]);
+  }
+  return new_violation - violation();
+}
+
 // ----- CompiledCircuitConstraint -----
 
 // The violation of a circuit has three parts:
@@ -1876,7 +2012,11 @@ void AddCircuitFlowConstraints(LinearIncrementalEvaluator& linear_evaluator,
 
 LsEvaluator::LsEvaluator(const CpModelProto& cp_model,
                          const SatParameters& params, TimeLimit* time_limit)
-    : cp_model_(cp_model), params_(params), time_limit_(time_limit) {
+    : cp_model_(cp_model),
+      params_(params),
+      owned_automaton_cache_(std::make_unique<SharedAutomatonCache>()),
+      automaton_cache_(owned_automaton_cache_.get()),
+      time_limit_(time_limit) {
   var_to_violation_delta_work_estimate_.resize(cp_model_.variables_size());
   jump_value_optimal_.resize(cp_model_.variables_size(), true);
   num_violated_constraint_per_var_ignoring_objective_.assign(
@@ -1893,8 +2033,15 @@ LsEvaluator::LsEvaluator(
     const CpModelProto& cp_model, const SatParameters& params,
     const std::vector<bool>& ignored_constraints,
     absl::Span<const ConstraintProto> additional_constraints,
-    TimeLimit* time_limit)
-    : cp_model_(cp_model), params_(params), time_limit_(time_limit) {
+    TimeLimit* time_limit, SharedAutomatonCache* automaton_cache)
+    : cp_model_(cp_model),
+      params_(params),
+      owned_automaton_cache_(automaton_cache == nullptr
+                                 ? std::make_unique<SharedAutomatonCache>()
+                                 : nullptr),
+      automaton_cache_(automaton_cache == nullptr ? owned_automaton_cache_.get()
+                                                  : automaton_cache),
+      time_limit_(time_limit) {
   var_to_violation_delta_work_estimate_.resize(cp_model_.variables_size());
   jump_value_optimal_.resize(cp_model_.variables_size(), true);
   num_violated_constraint_per_var_ignoring_objective_.assign(
@@ -2368,6 +2515,21 @@ void LsEvaluator::CompileOneConstraint(const ConstraintProto& ct) {
       }
       break;
     }
+    case ConstraintProto::ConstraintCase::kAutomaton: {
+      const std::shared_ptr<const CompiledAutomaton> automaton =
+          automaton_memo_.GetOrCompile(cp_model_, ct.automaton(),
+                                       automaton_cache_);
+      std::shared_ptr<AutomatonLsGraph>& graph =
+          automaton_graphs_[automaton.get()];
+      if (graph == nullptr) {
+        DeterministicTimer<{.scale = 2.0e-08}> timer(&dtime_,
+                                                     automaton->total_edges);
+        graph = std::make_shared<AutomatonLsGraph>(automaton);
+      }
+      constraints_.emplace_back(new CompiledAutomatonConstraint(
+          ct, graph, &automaton_cost_memory_budget_));
+      break;
+    }
     case ConstraintProto::ConstraintCase::kCircuit:
     case ConstraintProto::ConstraintCase::kRoutes:
       constraints_.emplace_back(new CompiledCircuitConstraint(ct));
@@ -2383,6 +2545,18 @@ void LsEvaluator::CompileConstraintsAndObjective(
     const std::vector<bool>& ignored_constraints,
     absl::Span<const ConstraintProto> additional_constraints) {
   constraints_.clear();
+  automaton_graphs_.clear();
+  automaton_cost_memory_budget_ = 0;
+  for (const Int64ArrayProto& array : cp_model_.int64_arrays()) {
+    automaton_cost_memory_budget_ += array.values_size();
+  }
+  for (const ConstraintProto& ct : cp_model_.constraints()) {
+    if (ct.has_automaton()) {
+      automaton_cost_memory_budget_ += ct.automaton().transition_tail_size() +
+                                       ct.automaton().transition_head_size() +
+                                       ct.automaton().transition_label_size();
+    }
+  }
 
   // The first compiled constraint is always the objective if present.
   if (cp_model_.has_objective()) {

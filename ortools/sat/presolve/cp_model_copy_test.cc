@@ -1338,6 +1338,90 @@ TEST(DenseModelCopyTest, ComputeModelStatsTracksSchedulingAndLinearReductions) {
             EstimateCopyDeterministicTime(initial_stats));
 }
 
+TEST(ModelCopyTest, CopiesReferencedSharedArraysOnce) {
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        values_array: 2
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 1 coeffs: 1 }
+        values_array: 2
+      }
+    }
+    constraints {
+      automaton {
+        final_states: 1
+        exprs { vars: 0 coeffs: 1 }
+        transition_tail_array: 2
+        transition_head_array: 0
+        transition_label: [ 0, 1 ]
+      }
+    }
+    int64_arrays { values: [ 1, 1 ] }
+    int64_arrays { values: [ 5, 6, 7 ] }
+    int64_arrays { values: [ 0, 2 ] }
+  )pb");
+  const CpModelProto delta_model = ParseTestProto(R"pb(
+    constraints {
+      table {
+        exprs { vars: 1 coeffs: 1 }
+        values_array: 0
+      }
+    }
+    int64_arrays { values: [ 3 ] }
+  )pb");
+  CpModelProto new_cp_model;
+  Model model;
+  ModelCopy model_copy(&new_cp_model, &model);
+  EXPECT_EQ(model_copy.ImportVariables(initial_model), kOk);
+  EXPECT_EQ(model_copy.ImportAndSimplifyConstraints(initial_model), kOk);
+  EXPECT_EQ(model_copy.ImportAndSimplifyConstraints(delta_model), kOk);
+  EXPECT_EQ(model_copy.FinishCopy(initial_model), kOk);
+
+  // Arrays are copied in order of first use, and the unused one is dropped.
+  const CpModelProto expected_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 3 ] }
+    variables { domain: [ 0, 3 ] }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        values_array: 0
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 1 coeffs: 1 }
+        values_array: 0
+      }
+    }
+    constraints {
+      automaton {
+        final_states: 1
+        exprs { vars: 0 coeffs: 1 }
+        transition_tail_array: 0
+        transition_head_array: 1
+        transition_label: [ 0, 1 ]
+      }
+    }
+    constraints {
+      table {
+        exprs { vars: 1 coeffs: 1 }
+        values_array: 2
+      }
+    }
+    int64_arrays { values: [ 0, 2 ] }
+    int64_arrays { values: [ 1, 1 ] }
+    int64_arrays { values: [ 3 ] }
+  )pb");
+  EXPECT_THAT(new_cp_model, EqualsProto(expected_model));
+}
+
 TEST(ModelCopyTest, ImportAndSimplifyConstraintsRespectsTimeLimitOnLnsCopy) {
   CpModelProto initial_model;
   for (int v = 0; v < 2; ++v) {

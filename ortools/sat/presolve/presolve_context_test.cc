@@ -4788,6 +4788,186 @@ TEST(PresolveContextTest, ModifyRoutesConstraintAllowsRemovedDimensionVar) {
   EXPECT_TRUE(context.ModelProtoIsCanonical());
 }
 
+TEST(PresolveContextTest,
+     MaybeCompactEmptyConstraintsRecyclesArenaSlotsWithoutGrowingCapacity) {
+  google::protobuf::Arena arena;
+  CpModelProto* working_model =
+      google::protobuf::Arena::Create<CpModelProto>(&arena);
+  for (int i = 0; i < 64; ++i) {
+    IntegerVariableProto* var = working_model->add_variables();
+    var->add_domain(0);
+    var->add_domain(1);
+  }
+
+  Model model;
+  PresolveContext context(&model, working_model, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+
+  constexpr int kNumClauses = 120;
+  auto add_clauses = [&](int count, int offset) {
+    for (int i = 0; i < count; ++i) {
+      context.AddConstraint([i, offset](ConstraintProto* new_ct) {
+        BoolArgumentProto* clause = new_ct->mutable_bool_or();
+        clause->add_literals((i + offset) % 64);
+        clause->add_literals((i + offset + 1) % 64);
+        clause->add_literals((i + offset + 2) % 64);
+      });
+    }
+  };
+  add_clauses(kNumClauses, /*offset=*/0);
+  ASSERT_EQ(context.NumConstraints(), kNumClauses);
+  const int initial_capacity = working_model->constraints().Capacity();
+  ASSERT_GE(initial_capacity, kNumClauses);
+
+  // Repeated clear + compact + add cycles must recycle the Arena-backed
+  // RepeatedPtrField slots without growing its capacity.
+  for (int iter = 1; iter <= 5; ++iter) {
+    for (int c = 0; c < context.NumConstraints(); ++c) {
+      context.ClearConstraint(c);
+    }
+    context.MaybeCompactEmptyConstraints(/*num_to_add=*/kNumClauses);
+    EXPECT_EQ(context.NumConstraints(), 0);
+    add_clauses(kNumClauses, /*offset=*/iter);
+    EXPECT_EQ(context.NumConstraints(), kNumClauses);
+    EXPECT_EQ(working_model->constraints().Capacity(), initial_capacity);
+    EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+  }
+
+  // Clearing a small fraction (< 25%) with no imminent growth should not
+  // trigger compaction.
+  for (int c = 0; c < 10; ++c) {
+    context.ClearConstraint(c);
+  }
+  context.MaybeCompactEmptyConstraints(/*num_to_add=*/0);
+  EXPECT_EQ(context.NumConstraints(), kNumClauses);
+
+  // Clearing a large fraction and requesting a batch that would exceed capacity
+  // must compact while preserving the relative order of surviving constraints.
+  std::vector<int> expected_first_lits;
+  for (int c = 10; c < 30; ++c) {
+    expected_first_lits.push_back(context.Constraint(c).bool_or().literals(0));
+  }
+  for (int c = 30; c < kNumClauses; ++c) {
+    context.ClearConstraint(c);
+  }
+  context.MaybeCompactEmptyConstraints(/*num_to_add=*/90);
+  ASSERT_EQ(context.NumConstraints(), 20);
+  for (int c = 0; c < 20; ++c) {
+    EXPECT_EQ(context.Constraint(c).bool_or().literals(0),
+              expected_first_lits[c]);
+  }
+  add_clauses(90, /*offset=*/10);
+  EXPECT_EQ(context.NumConstraints(), 110);
+  EXPECT_EQ(working_model->constraints().Capacity(), initial_capacity);
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+}
+
+TEST(PresolveContextTest,
+     MaybeCompactEmptyConstraintsPreservesDummiesIntervalsAndSmallDegreeVars) {
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }   # 0: optional interval presence (fixed 0)
+    variables { domain: [ 0, 10 ] }  # 1: active interval start
+    variables { domain: [ 2, 12 ] }  # 2: active interval end
+    variables { domain: [ 0, 1 ] }   # 3: bool in cleared clauses
+    variables { domain: [ 0, 1 ] }   # 4: bool in cleared clauses
+    variables { domain: [ 0, 1 ] }   # 5: affine non-rep bool (linked to 6)
+    variables { domain: [ 0, 1 ] }   # 6: affine rep bool
+    constraints { bool_or { literals: [ 3, 4 ] } }
+    constraints { dummy_constraint { vars: [ 1 ] } }
+    constraints {
+      interval {
+        start {
+          vars: [ 1 ]
+          coeffs: [ 1 ]
+        }
+        size { offset: 2 }
+        end {
+          vars: [ 2 ]
+          coeffs: [ 1 ]
+        }
+      }
+    }
+    constraints {
+      enforcement_literal: [ 0 ]
+      interval {}
+    }
+    constraints { no_overlap { intervals: [ 2, 3 ] } }
+    constraints { bool_or { literals: [ 3, 5 ] } }
+    constraints { bool_or { literals: [ 4, 6 ] } }
+    constraints { bool_or { literals: [ 3, 6 ] } }
+    constraints { bool_or { literals: [ 4, -7 ] } }
+  )pb");
+
+  Model model;
+  PresolveContext context(&model, &working_model, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(context.SetLiteralToFalse(0), kOk);
+  ASSERT_EQ(context.StoreAffineRelation(5, 6, 1, 0), kOk);
+
+  // Force the variable-constraint graph to build before clearing constraints.
+  EXPECT_EQ(context.VarToConstraints(5).size(), 2);
+
+  // Clear >= 50% of constraints (including c5, dropping var 5 to degree 1 with
+  // only kAffineRelationConstraint) without running LazyUpdate() first.
+  context.ClearConstraint(0);
+  context.ClearConstraint(5);
+  context.ClearConstraint(6);
+  context.ClearConstraint(7);
+  context.ClearConstraint(8);
+
+  context.MaybeCompactEmptyConstraints(/*num_to_add=*/0);
+  // Mid-presolve compaction keeps dummy_constraint, both intervals (including
+  // the unperformed stub), and remaps no_overlap intervals without filtering.
+  ASSERT_EQ(context.NumConstraints(), 4);
+  EXPECT_EQ(context.Constraint(0).constraint_case(),
+            ConstraintProto::kDummyConstraint);
+  EXPECT_EQ(context.Constraint(1).constraint_case(),
+            ConstraintProto::kInterval);
+  EXPECT_TRUE(context.Constraint(1).interval().has_start());
+  EXPECT_EQ(context.Constraint(2).constraint_case(),
+            ConstraintProto::kInterval);
+  EXPECT_FALSE(context.Constraint(2).interval().has_start());
+  EXPECT_EQ(context.Constraint(3).constraint_case(),
+            ConstraintProto::kNoOverlap);
+  EXPECT_THAT(context.Constraint(3).no_overlap().intervals(),
+              testing::ElementsAre(1, 2));
+
+  // Var 5 must still be surfaced in VarsWithReducedSmallDegree() after graph
+  // rebuild so ProcessSmallDegreeVariables() removes the unused affine var.
+  EXPECT_THAT(context.VarsWithReducedSmallDegree(), testing::Contains(5));
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+
+  // Finalizing via RemoveEmptyConstraints() drops the dummy constraint and the
+  // unperformed interval stub, filtering the stub out of no_overlap.
+  context.RemoveEmptyConstraints();
+  ASSERT_EQ(context.NumConstraints(), 2);
+  EXPECT_EQ(context.Constraint(0).constraint_case(),
+            ConstraintProto::kInterval);
+  EXPECT_EQ(context.Constraint(1).constraint_case(),
+            ConstraintProto::kNoOverlap);
+  EXPECT_THAT(context.Constraint(1).no_overlap().intervals(),
+              testing::ElementsAre(0));
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+}
+
+TEST(PresolveContextTest, RemoveEmptyConstraintsHandlesOnlyUnperformedStub) {
+  CpModelProto working_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 0 ] }
+    constraints {
+      enforcement_literal: [ 0 ]
+      interval {}
+    }
+    constraints { no_overlap { intervals: [ 0 ] } }
+  )pb");
+
+  Model model;
+  PresolveContext context(&model, &working_model, nullptr);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  context.RemoveEmptyConstraints();
+  EXPECT_EQ(context.NumConstraints(), 0);
+  EXPECT_TRUE(context.ConstraintVariableUsageIsConsistent());
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

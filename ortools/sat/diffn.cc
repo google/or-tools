@@ -614,13 +614,13 @@ NonOverlappingRectanglesEnergyPropagator::GeneralizeExplanation(
     }
     const RectangleInRange& range = conflict.items_for_opp[items[i].index];
     const RectangleInRange item_in_zero_level_range = {
-        .bounding_area =
-            {.x_min = helper_.x_helper().LevelZeroStartMin(range.box_index),
-             .x_max = helper_.x_helper().LevelZeroStartMax(range.box_index) +
-                      range.x_size,
-             .y_min = helper_.y_helper().LevelZeroStartMin(range.box_index),
-             .y_max = helper_.y_helper().LevelZeroStartMax(range.box_index) +
-                      range.y_size},
+        .bounding_area = {
+            .x_min = helper_.x_helper().LevelZeroStartMin(range.box_index),
+            .x_max = helper_.x_helper().LevelZeroStartMax(range.box_index) +
+                     range.x_size,
+            .y_min = helper_.y_helper().LevelZeroStartMin(range.box_index),
+            .y_max = helper_.y_helper().LevelZeroStartMax(range.box_index) +
+                     range.y_size},
         .x_size = range.x_size,
         .y_size = range.y_size};
     // There is no point trying to intersect less the item with the rectangle

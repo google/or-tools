@@ -1759,6 +1759,65 @@ TEST(RouteRelationsHelperTest, SeveralArcsPerLiteral) {
   EXPECT_EQ(helper, nullptr);
 }
 
+TEST(RouteRelationsHelperTest, DuplicatePairDoesNotForceAssociation) {
+  // Two opposite arcs between nodes 0 and 1 carrying relations over the exact
+  // same variable pair {a, b} (with reversed/negated signs) must not force an
+  // association for node 0 or node 1.
+  Model model;
+  const int num_nodes = 2;
+  const std::vector<int> tails = {0, 1};
+  const std::vector<int> heads = {1, 0};
+  const std::vector<Literal> literals = {
+      Literal(model.Add(NewBooleanVariable()), true),
+      Literal(model.Add(NewBooleanVariable()), true)};
+  const IntegerVariable a = model.Add(NewIntegerVariable(0, 100));
+  const IntegerVariable b = model.Add(NewIntegerVariable(0, 100));
+  ConditionalLinear2Bounds repository(&model);
+  repository.Add(literals[0], LinearExpression2::Difference(b, a), 1, 100);
+  repository.Add(literals[1], LinearExpression2::Difference(a, b), 1, 100);
+  repository.Build();
+
+  const RoutingCumulExpressions cumuls = DetectDimensionsAndCumulExpressions(
+      num_nodes, tails, heads, literals, repository);
+  EXPECT_EQ(cumuls.num_dimensions, 0);
+}
+
+TEST(RouteRelationsHelperTest, HighDegreeStarAssociationIsLinear) {
+  // A star centered at node 0 with `kNumLeaves` outgoing arcs and one shared
+  // center variable `vars[0]`. With O(deg^2) scanning this does ~kNumLeaves^2
+  // lookups; with O(deg) partner tracking it is linear.
+  Model model;
+  const int kNumLeaves = 2000;
+  const int num_nodes = kNumLeaves + 1;
+  std::vector<int> tails;
+  std::vector<int> heads;
+  std::vector<Literal> literals;
+  tails.reserve(kNumLeaves);
+  heads.reserve(kNumLeaves);
+  literals.reserve(kNumLeaves);
+  std::vector<IntegerVariable> vars(num_nodes);
+  for (int i = 0; i < num_nodes; ++i) {
+    vars[i] = model.Add(NewIntegerVariable(0, 10000));
+  }
+  ConditionalLinear2Bounds repository(&model);
+  for (int i = 1; i <= kNumLeaves; ++i) {
+    tails.push_back(0);
+    heads.push_back(i);
+    const Literal lit(model.Add(NewBooleanVariable()), true);
+    literals.push_back(lit);
+    repository.Add(lit, LinearExpression2::Difference(vars[i], vars[0]), 1,
+                   10000);
+  }
+  repository.Build();
+
+  const RoutingCumulExpressions cumuls = DetectDimensionsAndCumulExpressions(
+      num_nodes, tails, heads, literals, repository);
+  ASSERT_EQ(cumuls.num_dimensions, 1);
+  for (int i = 0; i < num_nodes; ++i) {
+    EXPECT_EQ(cumuls.GetNodeExpression(i, 0), vars[i]);
+  }
+}
+
 TEST(RouteRelationsHelperTest, InconsistentRelationIsSkipped) {
   // Graph:   0--l0-->1--l1-->2--l3-->3--l4-->4
   //                  |               ^
@@ -2059,6 +2118,151 @@ TEST(MaybeFillMissingRoutesConstraintNodeExpressions,
   EXPECT_EQ(num_routes, 0);
   EXPECT_EQ(num_dimensions, 0);
   EXPECT_THAT(new_cp_model, EqualsProto(initial_model));
+}
+
+TEST(MaybeFillMissingRoutesConstraintNodeExpressions,
+     KeepsValidDimensionWhenAnotherDimensionHasMultipleVarsPerNode) {
+  // 3 nodes (0, 1, 2) with 6 arcs (vars 0..5).
+  // Valid dimension 1: load vars 6, 7, 8 (one per node).
+  // Invalid dimension 2: arrival/departure vars (9, 10) for node 0, (11, 12)
+  // for node 1, (13, 14) for node 2, where incoming arcs touch arrival and
+  // outgoing arcs touch departure (2 vars per node in the same component).
+  const CpModelProto model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    # Load vars: 6 (node 0), 7 (node 1), 8 (node 2).
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    # Arrival/departure vars: (9, 10), (11, 12), (13, 14).
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    constraints {
+      routes {
+        tails: [ 0, 0, 1, 1, 2, 2 ]
+        heads: [ 1, 2, 0, 2, 0, 1 ]
+        literals: [ 0, 1, 2, 3, 4, 5 ]
+      }
+    }
+    # Valid dimension: load transitions on all 6 arcs.
+    constraints {
+      enforcement_literal: 0
+      linear {
+        vars: [ 6, 7 ]
+        coeffs: [ -1, 1 ]
+        domain: [ 1, 100 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 1
+      linear {
+        vars: [ 6, 8 ]
+        coeffs: [ -1, 1 ]
+        domain: [ 1, 100 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 2
+      linear {
+        vars: [ 7, 6 ]
+        coeffs: [ -1, 1 ]
+        domain: [ -100, 0 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 3
+      linear {
+        vars: [ 7, 8 ]
+        coeffs: [ -1, 1 ]
+        domain: [ 1, 100 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 4
+      linear {
+        vars: [ 8, 6 ]
+        coeffs: [ -1, 1 ]
+        domain: [ -100, 0 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 5
+      linear {
+        vars: [ 8, 7 ]
+        coeffs: [ -1, 1 ]
+        domain: [ 1, 100 ]
+      }
+    }
+    # Invalid dimension: arr(head) - dep(tail) >= 1 on all 6 arcs, so each node
+    # has two shared vars (arr on incoming arcs, dep on outgoing arcs).
+    constraints {
+      enforcement_literal: 0
+      linear {
+        vars: [ 10, 11 ]
+        coeffs: [ -1, 1 ]
+        domain: [ 1, 100 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 1
+      linear {
+        vars: [ 10, 13 ]
+        coeffs: [ -1, 1 ]
+        domain: [ 1, 100 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 2
+      linear {
+        vars: [ 12, 9 ]
+        coeffs: [ -1, 1 ]
+        domain: [ 1, 100 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 3
+      linear {
+        vars: [ 12, 13 ]
+        coeffs: [ -1, 1 ]
+        domain: [ 1, 100 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 4
+      linear {
+        vars: [ 14, 9 ]
+        coeffs: [ -1, 1 ]
+        domain: [ 1, 100 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 5
+      linear {
+        vars: [ 14, 11 ]
+        coeffs: [ -1, 1 ]
+        domain: [ 1, 100 ]
+      }
+    }
+  )pb");
+  CpModelProto output = model;
+  const auto [num_routes, num_dimensions] =
+      MaybeFillMissingRoutesConstraintNodeExpressions(model, output);
+  EXPECT_EQ(num_routes, 1);
+  EXPECT_EQ(num_dimensions, 1);
+  ASSERT_EQ(output.constraints(0).routes().dimensions_size(), 1);
+  const auto& exprs = output.constraints(0).routes().dimensions(0).exprs();
+  ASSERT_EQ(exprs.size(), 3);
+  EXPECT_THAT(exprs[0].vars(), ElementsAre(6));
+  EXPECT_THAT(exprs[1].vars(), ElementsAre(7));
+  EXPECT_THAT(exprs[2].vars(), ElementsAre(8));
 }
 
 TEST(ExtractAllSubsetsFromForestTest, Basic) {
@@ -2511,6 +2715,590 @@ TEST(CreateCVRPCutGeneratorTest, InfeasiblePathCuts) {
   // Arcs with ID 2 (1->2) and ID 4 (2->3) should be in the cut.
   EXPECT_THAT(manager.AllConstraints().back().constraint.DebugString(),
               ::testing::StartsWith("0 <= 1*I2 1*I4 <= 1"));
+}
+
+TEST(CreateStronglyConnectedGraphCutGeneratorTest, BlossomCutTouchingNodeZero) {
+  // Classic 6-node 2-matching fractional point: two triangles {0,1,2} and
+  // {3,4,5} with symmetric edge weight 0.55 inside each triangle and three
+  // bridge edges {0,3}, {1,4}, {2,5} with symmetric edge weight 0.9.
+  // Every subtour cut has outgoing flow >= 1, so only a Blossom cut separates
+  // this point, and one of its special edges touches node 0.
+  const int num_nodes = 6;
+  std::vector<int> tails;
+  std::vector<int> heads;
+  std::vector<double> values;
+  const auto add_undirected_edge = [&](int u, int v, double total_lp) {
+    tails.push_back(u);
+    heads.push_back(v);
+    values.push_back(total_lp / 2.0);
+    tails.push_back(v);
+    heads.push_back(u);
+    values.push_back(total_lp / 2.0);
+  };
+  add_undirected_edge(0, 1, 0.55);
+  add_undirected_edge(1, 2, 0.55);
+  add_undirected_edge(2, 0, 0.55);
+  add_undirected_edge(3, 4, 0.55);
+  add_undirected_edge(4, 5, 0.55);
+  add_undirected_edge(5, 3, 0.55);
+  add_undirected_edge(0, 3, 0.9);
+  add_undirected_edge(1, 4, 0.9);
+  add_undirected_edge(2, 5, 0.9);
+
+  Model model;
+  std::vector<Literal> literals;
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(2 * values.size(), 0.0);
+  for (int i = 0; i < values.size(); ++i) {
+    literals.push_back(Literal(model.Add(NewBooleanVariable()), true));
+    const IntegerVariable var =
+        model.Add(NewIntegerVariableFromLiteral(literals.back()));
+    lp_values[var] = values[i];
+    lp_values[NegationOf(var)] = -values[i];
+  }
+
+  CutGenerator generator = CreateStronglyConnectedGraphCutGenerator(
+      num_nodes, tails, heads, literals, &model);
+
+  LinearConstraintManager manager(&model);
+  generator.generate_cuts(&manager);
+
+  // The Blossom cut on {0,1,2} with special edges {0,3}, {1,4}, {2,5} must be
+  // generated and strictly violated by the LP solution.
+  ASSERT_GE(manager.num_cuts(), 1);
+  bool found_violated_blossom = false;
+  for (const auto& info : manager.AllConstraints()) {
+    const double activity = ComputeActivity(info.constraint, lp_values);
+    const double violation =
+        std::max(activity - static_cast<double>(info.constraint.ub.value()),
+                 static_cast<double>(info.constraint.lb.value()) - activity);
+    if (violation > 0.5) {
+      found_violated_blossom = true;
+    }
+  }
+  EXPECT_TRUE(found_violated_blossom);
+}
+
+TEST(CreateCVRPCutGeneratorTest, TryAllSubsetsPropagatesShortestPathBound) {
+  // 7 nodes: depot 0, component {1,2,3} with high LP values, and component
+  // {4,5,6} where {5,6} cannot be served by 1 route (time windows force 2
+  // routes) and has incoming/outgoing flow 2.0 (not violated), while {4,5,6}
+  // has size 3 (> routing_cut_subset_size_for_shortest_paths_bound = 2) and
+  // incoming/outgoing flow 1.5 (violated only if shortest_path_lb = 2
+  // propagates from {5,6} to {4,5,6} even when start >= subset.size()).
+  const int num_nodes = 7;
+  std::vector<int> tails;
+  std::vector<int> heads;
+  std::vector<double> values;
+  const auto add_arc = [&](int u, int v, double lp) {
+    tails.push_back(u);
+    heads.push_back(v);
+    values.push_back(lp);
+  };
+  // High-weight arcs inside {1,2,3} so it merges early at low subset_data
+  // indices.
+  add_arc(1, 2, 1.0);
+  add_arc(2, 3, 1.0);
+  add_arc(0, 1, 1.0);
+  add_arc(3, 0, 1.0);
+  // Subset {5,6}: incoming/outgoing flow is 2.0 (not violated for rhs = 2).
+  // Superset {4,5,6}: incoming/outgoing flow is 1.5 (violated for rhs = 2).
+  add_arc(5, 6, 0.99);
+  add_arc(4, 5, 0.8);
+  add_arc(4, 6, 0.2);
+  add_arc(5, 4, 0.5);
+  add_arc(6, 4, 0.5);
+  add_arc(5, 0, 0.5);
+  add_arc(6, 0, 0.5);
+  add_arc(4, 0, 0.5);
+  add_arc(0, 4, 0.5);
+  add_arc(0, 5, 0.5);
+  add_arc(0, 6, 0.5);
+
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_routing_cut_subset_size_for_shortest_paths_bound(2);
+  params->set_routing_cut_subset_size_for_tight_binary_relation_bound(0);
+  params->set_routing_cut_subset_size_for_binary_relation_bound(0);
+  params->set_routing_cut_subset_size_for_exact_binary_relation_bound(0);
+
+  std::vector<Literal> literals;
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(2 * values.size() + 32, 0.0);
+  for (int i = 0; i < values.size(); ++i) {
+    literals.push_back(Literal(model.Add(NewBooleanVariable()), true));
+    const IntegerVariable var =
+        model.Add(NewIntegerVariableFromLiteral(literals.back()));
+    lp_values[var] = values[i];
+    lp_values[NegationOf(var)] = -values[i];
+  }
+
+  // Time windows: nodes 5 and 6 both have [0, 1], and every non-depot arc
+  // increments time by 2, so no path can visit both 5 and 6 in one route.
+  std::vector<IntegerVariable> times;
+  std::vector<AffineExpression> flat_node_dim_expressions;
+  for (int i = 0; i < num_nodes; ++i) {
+    const IntegerVariable t = (i == 5 || i == 6)
+                                  ? model.Add(NewIntegerVariable(0, 1))
+                                  : model.Add(NewIntegerVariable(0, 10));
+    times.push_back(t);
+    flat_node_dim_expressions.push_back(AffineExpression(t));
+  }
+  auto* repository = model.GetOrCreate<ConditionalLinear2Bounds>();
+  for (int i = 0; i < tails.size(); ++i) {
+    if (tails[i] == 0 || heads[i] == 0) continue;
+    repository->Add(literals[i],
+                    LinearExpression2(times[heads[i]], times[tails[i]], 1, -1),
+                    2, 100);
+  }
+  repository->Build();
+
+  CutGenerator generator = CreateCVRPCutGenerator(
+      num_nodes, tails, heads, literals, flat_node_dim_expressions, &model);
+
+  LinearConstraintManager manager(&model);
+  generator.generate_cuts(&manager);
+
+  // {4,5,6} has outgoing flow 1.5 (arcs 4->0, 5->0, 6->0), so a cut with
+  // rhs >= 2 must be generated once shortest_path_lb = 2 propagates from {5,6}.
+  bool found_rhs_two_cut = false;
+  for (const auto& info : manager.AllConstraints()) {
+    if (info.constraint.lb >= IntegerValue(2)) {
+      found_rhs_two_cut = true;
+    }
+  }
+  EXPECT_TRUE(found_rhs_two_cut);
+}
+
+TEST(MinOutgoingFlowHelperTest, BoundaryArcsWithMultipleOutsideIncomingArcs) {
+  Model model;
+  const int num_nodes = 5;
+  std::vector<int> tails;
+  std::vector<int> heads;
+  std::vector<Literal> literals;
+  absl::flat_hash_map<std::pair<int, int>, Literal> literal_by_arc;
+  for (int i = 0; i < num_nodes; ++i) {
+    for (int j = 0; j < num_nodes; ++j) {
+      if (i == j) continue;
+      tails.push_back(i);
+      heads.push_back(j);
+      const Literal lit(model.Add(NewBooleanVariable()), true);
+      literals.push_back(lit);
+      literal_by_arc[{i, j}] = lit;
+    }
+  }
+  const int max_capacity = 25;
+  const std::vector<int> demands = {0, 15, 15, 15, 5};
+  std::vector<IntegerVariable> loads;
+  loads.push_back(model.Add(NewIntegerVariable(0, 0)));
+  for (int n = 1; n < num_nodes; ++n) {
+    // Variable domain is [0, max_capacity], NOT [demands[n], max_capacity].
+    // The lower bound demands[n] is enforced via incoming arcs from outside
+    // (both depot 0 and outside node 4).
+    loads.push_back(model.Add(NewIntegerVariable(0, max_capacity)));
+  }
+  auto* repository = model.GetOrCreate<ConditionalLinear2Bounds>();
+  for (const auto& [arc, literal] : literal_by_arc) {
+    const auto& [tail, head] = arc;
+    if (head == 0) continue;
+    repository->Add(literal, LinearExpression2(loads[head], loads[tail], 1, -1),
+                    demands[head], 1000);
+  }
+  repository->Build();
+  const RoutingCumulExpressions cumuls = DetectDimensionsAndCumulExpressions(
+      num_nodes, tails, heads, literals, *repository);
+  std::unique_ptr<RouteRelationsHelper> route_relations_helper =
+      RouteRelationsHelper::Create(num_nodes, tails, heads, literals,
+                                   cumuls.flat_node_dim_expressions,
+                                   *repository, &model);
+  ASSERT_NE(route_relations_helper, nullptr);
+  FilterFalseArcsAtLevelZero(*route_relations_helper, tails, heads, literals,
+                             model);
+
+  MinOutgoingFlowHelper helper(num_nodes, tails, heads, literals, &model);
+  BestBoundHelper best_bound;
+  // Subset {1, 2, 3} has two outside nodes (0 and 4), so incoming arcs from
+  // outside into each node in {1, 2, 3} are NOT unique. Each node has demand 15
+  // and capacity 25, so no two nodes can share a vehicle: min flow must be 3.
+  const int min_flow = helper.ComputeDimensionBasedMinOutgoingFlow(
+      {1, 2, 3}, *route_relations_helper, &best_bound);
+  EXPECT_EQ(min_flow, 3);
+}
+
+TEST(RouteRelationsHelperTest, PathExistsDetectsInfeasibleTwoHopPath) {
+  Model model;
+  const int num_nodes = 4;
+  // Path 1 -> 2 -> 3 where 1->2 has offset 60 and 2->3 has offset 60,
+  // while variables have domain [0, 100].
+  const std::vector<int> tails = {0, 1, 2, 3};
+  const std::vector<int> heads = {1, 2, 3, 0};
+  std::vector<Literal> literals;
+  for (int i = 0; i < tails.size(); ++i) {
+    literals.push_back(Literal(model.Add(NewBooleanVariable()), true));
+  }
+  const IntegerVariable t0 = model.Add(NewIntegerVariable(0, 0));
+  const IntegerVariable t1 = model.Add(NewIntegerVariable(0, 100));
+  const IntegerVariable t2 = model.Add(NewIntegerVariable(0, 100));
+  const IntegerVariable t3 = model.Add(NewIntegerVariable(0, 100));
+  ConditionalLinear2Bounds repository(&model);
+  repository.Add(literals[0], LinearExpression2::Difference(t1, t0), 10, 100);
+  repository.Add(literals[1], LinearExpression2::Difference(t2, t1), 60, 100);
+  repository.Add(literals[2], LinearExpression2::Difference(t3, t2), 60, 100);
+  repository.Build();
+
+  const RoutingCumulExpressions cumuls = DetectDimensionsAndCumulExpressions(
+      num_nodes, tails, heads, literals, repository);
+  std::unique_ptr<RouteRelationsHelper> helper = RouteRelationsHelper::Create(
+      num_nodes, tails, heads, literals, cumuls.flat_node_dim_expressions,
+      repository, &model);
+  ASSERT_NE(helper, nullptr);
+  EXPECT_TRUE(helper->PathExists(1, 2));
+  EXPECT_TRUE(helper->PathExists(2, 3));
+  // 1 -> 2 -> 3 requires t3 - t1 >= 120 > 100 - 0, so no path from 1 to 3.
+  EXPECT_FALSE(helper->PathExists(1, 3));
+}
+
+TEST(RouteRelationsHelperTest,
+     GiantTourExtraDepotDoesNotFalselyPruneShortestPath) {
+  // 4-node giant tour where node 0 and node 2 are depots (no cumul variable)
+  // and nodes 1 and 3 are customers with loads in [15, 20]. Even though a
+  // single vehicle cannot visit 1 and 3 together, a path 1 -> 2 -> 3 resets
+  // load at depot 2 without visiting node 0, so PathExists(1, 3) must remain
+  // true.
+  Model model;
+  const int num_nodes = 4;
+  const std::vector<int> tails = {0, 1, 2, 3, 1};
+  const std::vector<int> heads = {1, 2, 3, 0, 3};
+  std::vector<Literal> literals;
+  for (int i = 0; i < tails.size(); ++i) {
+    literals.push_back(Literal(model.Add(NewBooleanVariable()), true));
+  }
+  const IntegerVariable u1 = model.Add(NewIntegerVariable(15, 20));
+  const IntegerVariable u3 = model.Add(NewIntegerVariable(15, 20));
+  ConditionalLinear2Bounds repository(&model);
+  repository.Add(literals[4], LinearExpression2::Difference(u3, u1), 15, 100);
+  repository.Build();
+
+  const std::vector<AffineExpression> exprs = {
+      AffineExpression(IntegerValue(0)),
+      AffineExpression(u1),
+      AffineExpression(IntegerValue(0)),
+      AffineExpression(u3),
+  };
+  std::unique_ptr<RouteRelationsHelper> helper = RouteRelationsHelper::Create(
+      num_nodes, tails, heads, literals, exprs, repository, &model);
+  ASSERT_NE(helper, nullptr);
+  EXPECT_TRUE(helper->PathExists(1, 3));
+}
+
+TEST(StronglyConnectedGraphCutGeneratorTest, GeneratesInfeasiblePathCut) {
+  // 4-node kCircuit with a time/load dimension where path 1 -> 2 -> 3 is
+  // infeasible (60 + 60 > 100) and LP assigns value 1.0 to arcs 1->2 and 2->3.
+  Model model;
+  const int num_nodes = 4;
+  const std::vector<int> tails = {0, 0, 1, 1, 2, 2, 3, 3};
+  const std::vector<int> heads = {1, 2, 2, 3, 3, 0, 0, 1};
+  std::vector<Literal> literals;
+  std::vector<IntegerVariable> arc_vars;
+  for (int i = 0; i < tails.size(); ++i) {
+    const BooleanVariable b = model.Add(NewBooleanVariable());
+    literals.push_back(Literal(b, true));
+    const IntegerVariable iv = model.Add(NewIntegerVariable(0, 1));
+    model.GetOrCreate<IntegerEncoder>()->AssociateToIntegerEqualValue(
+        Literal(b, true), iv, IntegerValue(1));
+    arc_vars.push_back(iv);
+  }
+  const IntegerVariable t0 = model.Add(NewIntegerVariable(0, 0));
+  const IntegerVariable t1 = model.Add(NewIntegerVariable(0, 100));
+  const IntegerVariable t2 = model.Add(NewIntegerVariable(0, 100));
+  const IntegerVariable t3 = model.Add(NewIntegerVariable(0, 100));
+  const std::vector<IntegerVariable> vars = {t0, t1, t2, t3};
+  auto* repository = model.GetOrCreate<ConditionalLinear2Bounds>();
+  for (int i = 0; i < tails.size(); ++i) {
+    if (heads[i] == 0) continue;
+    const int offset = (tails[i] == 0) ? 10 : 60;
+    repository->Add(
+        literals[i],
+        LinearExpression2::Difference(vars[heads[i]], vars[tails[i]]), offset,
+        1000);
+  }
+  repository->Build();
+
+  model.GetOrCreate<SatParameters>()
+      ->set_routing_cut_max_infeasible_path_length(10);
+  auto* lp_values = model.GetOrCreate<ModelLpValues>();
+  lp_values->resize(model.GetOrCreate<IntegerTrail>()->NumIntegerVariables(),
+                    0.0);
+  // Fractional / integral LP solution using infeasible 2-hop path 1 -> 2 -> 3.
+  (*lp_values)[arc_vars[0]] = 1.0;  // 0->1
+  (*lp_values)[arc_vars[2]] = 1.0;  // 1->2
+  (*lp_values)[arc_vars[4]] = 1.0;  // 2->3
+  (*lp_values)[arc_vars[6]] = 1.0;  // 3->0
+
+  CutGenerator generator = CreateStronglyConnectedGraphCutGenerator(
+      num_nodes, tails, heads, literals, &model);
+  LinearConstraintManager manager(&model);
+  generator.generate_cuts(&manager);
+  EXPECT_GT(manager.num_cuts(), 0);
+}
+
+TEST(CreateCVRPCutGeneratorTest, TournamentInfeasiblePathCuts) {
+  // Path 1 -> 2 -> 3 is infeasible (demands 4 + 4 + 4 > capacity 10), with
+  // LP values x_{1,2} = 0.6, x_{2,3} = 0.6, and skip arc x_{1,3} = 0.2.
+  // The cut must be lifted to the Tournament inequality
+  // x_{1,2} + x_{2,3} + x_{1,3} <= 1.
+  const int num_nodes = 4;
+  const std::vector<int> demands = {0, 4, 4, 4};
+  const std::vector<int> tails = {0, 0, 0, 1, 2, 1, 1, 2, 3};
+  const std::vector<int> heads = {1, 2, 3, 2, 3, 3, 0, 0, 0};
+  const std::vector<double> values = {0.9, 0.5, 0.2, 0.6, 0.6,
+                                      0.2, 0.1, 0.6, 0.9};
+
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_routing_cut_subset_size_for_exact_binary_relation_bound(0);
+  params->set_routing_cut_subset_size_for_tight_binary_relation_bound(0);
+  params->set_routing_cut_subset_size_for_binary_relation_bound(0);
+  params->set_routing_cut_subset_size_for_shortest_paths_bound(0);
+  params->set_routing_cut_max_infeasible_path_length(10);
+
+  std::vector<Literal> literals;
+  std::vector<IntegerVariable> arc_vars;
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(2 * values.size() + 32, 0.0);
+  for (int i = 0; i < values.size(); ++i) {
+    literals.push_back(Literal(model.Add(NewBooleanVariable()), true));
+    const IntegerVariable var =
+        model.Add(NewIntegerVariableFromLiteral(literals.back()));
+    arc_vars.push_back(var);
+    lp_values[var] = values[i];
+    lp_values[NegationOf(var)] = -values[i];
+  }
+
+  const int capacity = 10;
+  std::vector<IntegerVariable> loads;
+  std::vector<AffineExpression> flat_node_dim_expressions;
+  for (int i = 0; i < num_nodes; ++i) {
+    const IntegerVariable load =
+        model.Add(NewIntegerVariable(0, capacity - demands[i]));
+    loads.push_back(load);
+    flat_node_dim_expressions.push_back(AffineExpression(load));
+  }
+  auto* repository = model.GetOrCreate<ConditionalLinear2Bounds>();
+  for (int i = 0; i < tails.size(); ++i) {
+    if (tails[i] == 0 || heads[i] == 0) continue;
+    repository->Add(literals[i],
+                    LinearExpression2(loads[heads[i]], loads[tails[i]], 1, -1),
+                    demands[tails[i]], 10000);
+  }
+  repository->Build();
+
+  CutGenerator generator = CreateCVRPCutGenerator(
+      num_nodes, tails, heads, literals, flat_node_dim_expressions, &model);
+
+  LinearConstraintManager manager(&model);
+  generator.generate_cuts(&manager);
+
+  // Expect the lifted tournament cut x_{1,2} + x_{2,3} + x_{1,3} <= 1
+  // (arc indices 3, 4, 5).
+  bool found_tournament_cut = false;
+  for (const auto& info : manager.AllConstraints()) {
+    const LinearConstraint& ct = info.constraint;
+    if (ct.ub == IntegerValue(1) && ct.num_terms == 3) {
+      std::vector<IntegerVariable> vars(ct.VarsAsSpan().begin(),
+                                        ct.VarsAsSpan().end());
+      std::sort(vars.begin(), vars.end());
+      if (vars ==
+          std::vector<IntegerVariable>{arc_vars[3], arc_vars[4], arc_vars[5]}) {
+        found_tournament_cut = true;
+      }
+    }
+  }
+  EXPECT_TRUE(found_tournament_cut);
+}
+
+TEST(CreateCVRPCutGeneratorTest, GeneralizedLargeMultistarCut) {
+  // 5-node CVRP (depot 0, customers 1..4) with capacity Q = 10 and demands
+  // [0, 4, 4, 5, 5]. LP solution: 1-2 = 1.0, 1-3 = 0.5, 1-4 = 0.5, 2-3 = 0.5,
+  // 2-4 = 0.5, 0-3 = 1.0, 0-4 = 1.0 (split equally in both directions).
+  // For S = {1, 2}, D(S) = 8 <= Q so the Rounded Capacity Inequality is
+  // satisfied (x(delta(S)) = 2.0 >= 2), while the Generalized Large Multistar
+  // inequality:
+  //   10 * (x_{0,1}+x_{1,0}+x_{0,2}+x_{2,0})
+  // + 5 * (x_{1,3}+x_{3,1}+x_{1,4}+x_{4,1}+x_{2,3}+x_{3,2}+x_{2,4}+x_{4,2})
+  // >= 16
+  // has LHS = 5 * 2.0 = 10 < 16 and is strictly violated.
+  const int num_nodes = 5;
+  const std::vector<int> demands = {0, 4, 4, 5, 5};
+  const int capacity = 10;
+  std::vector<int> tails;
+  std::vector<int> heads;
+  std::vector<double> values;
+  const auto add_edge = [&](int u, int v, double total_lp) {
+    tails.push_back(u);
+    heads.push_back(v);
+    values.push_back(total_lp / 2.0);
+    tails.push_back(v);
+    heads.push_back(u);
+    values.push_back(total_lp / 2.0);
+  };
+  add_edge(1, 2, 1.0);
+  add_edge(3, 4, 1.0);
+  add_edge(1, 3, 0.5);
+  add_edge(1, 4, 0.5);
+  add_edge(2, 3, 0.5);
+  add_edge(2, 4, 0.5);
+  add_edge(0, 3, 2.0);
+  add_edge(0, 4, 2.0);
+  add_edge(0, 1, 0.0);
+  add_edge(0, 2, 0.0);
+
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_routing_cut_subset_size_for_exact_binary_relation_bound(0);
+  params->set_routing_cut_subset_size_for_tight_binary_relation_bound(0);
+  params->set_routing_cut_subset_size_for_binary_relation_bound(0);
+  params->set_routing_cut_subset_size_for_shortest_paths_bound(0);
+  params->set_routing_cut_max_infeasible_path_length(0);
+
+  std::vector<Literal> literals;
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(2 * values.size() + 32, 0.0);
+  for (int i = 0; i < values.size(); ++i) {
+    literals.push_back(Literal(model.Add(NewBooleanVariable()), true));
+    const IntegerVariable var =
+        model.Add(NewIntegerVariableFromLiteral(literals.back()));
+    lp_values[var] = values[i];
+    lp_values[NegationOf(var)] = -values[i];
+  }
+
+  std::vector<IntegerVariable> loads;
+  std::vector<AffineExpression> flat_node_dim_expressions;
+  for (int i = 0; i < num_nodes; ++i) {
+    const IntegerVariable load =
+        model.Add(NewIntegerVariable(0, capacity - demands[i]));
+    loads.push_back(load);
+    flat_node_dim_expressions.push_back(AffineExpression(load));
+  }
+  auto* repository = model.GetOrCreate<ConditionalLinear2Bounds>();
+  for (int i = 0; i < tails.size(); ++i) {
+    if (tails[i] == 0 || heads[i] == 0) continue;
+    repository->Add(literals[i],
+                    LinearExpression2(loads[heads[i]], loads[tails[i]], 1, -1),
+                    demands[tails[i]], 10000);
+  }
+  repository->Build();
+
+  CutGenerator generator = CreateCVRPCutGenerator(
+      num_nodes, tails, heads, literals, flat_node_dim_expressions, &model);
+
+  LinearConstraintManager manager(&model);
+  generator.generate_cuts(&manager);
+
+  // A GLM cut with non-unit coefficients (10 on depot arcs, 5 on customer arcs)
+  // and strict LP violation must be generated.
+  bool found_glm_cut = false;
+  for (const auto& info : manager.AllConstraints()) {
+    const LinearConstraint& ct = info.constraint;
+    const double activity = ComputeActivity(ct, lp_values);
+    const double violation =
+        std::max(activity - static_cast<double>(ct.ub.value()),
+                 static_cast<double>(ct.lb.value()) - activity);
+    if (violation > 1.0 && ComputeInfinityNorm(ct) > 1) {
+      found_glm_cut = true;
+    }
+  }
+  EXPECT_TRUE(found_glm_cut);
+}
+
+TEST(CreateCVRPCutGeneratorTest, GreedyTwoPathCut) {
+  // 5-node VRPTW (depot 0, customers 1..4) where customers 1 and 2 have
+  // incompatible time windows [0, 1] with travel time 2, so {1, 2} requires 2
+  // vehicles. In the LP solution:
+  //   0->1 (0.5), 0->2 (0.5), 0->3 (0.5), 0->4 (0.5),
+  //   1->3 (0.7), 3->1 (0.2), 2->4 (0.7), 4->2 (0.2),
+  //   1->2 (0.3), 2->1 (0.2), 3->0 (0.8), 4->0 (0.8), 3->4 (0.2), 4->3 (0.2).
+  // Kruskal merges {1, 3} (0.7) and {2, 4} (0.7) first, never testing {1, 2},
+  // while {1, 2} has outgoing flow 1->3 (0.7) + 2->4 (0.7) = 1.4 < 2.0.
+  // Greedy 2-path separation grows {1, 2} (flow 1.4) and adds the rhs >= 2 cut.
+  const int num_nodes = 5;
+  std::vector<int> tails;
+  std::vector<int> heads;
+  std::vector<double> values;
+  const auto add_arc = [&](int u, int v, double lp) {
+    tails.push_back(u);
+    heads.push_back(v);
+    values.push_back(lp);
+  };
+  add_arc(0, 1, 0.5);
+  add_arc(0, 2, 0.5);
+  add_arc(0, 3, 0.5);
+  add_arc(0, 4, 0.5);
+  add_arc(1, 3, 0.7);
+  add_arc(3, 1, 0.3);
+  add_arc(2, 4, 0.7);
+  add_arc(4, 2, 0.3);
+  add_arc(1, 2, 0.3);
+  add_arc(2, 1, 0.2);
+  add_arc(3, 0, 0.7);
+  add_arc(4, 0, 0.8);
+  add_arc(1, 0, 0.0);
+  add_arc(2, 0, 0.0);
+
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_routing_cut_subset_size_for_shortest_paths_bound(3);
+  params->set_routing_cut_subset_size_for_tight_binary_relation_bound(0);
+  params->set_routing_cut_subset_size_for_binary_relation_bound(0);
+  params->set_routing_cut_subset_size_for_exact_binary_relation_bound(0);
+  params->set_routing_cut_max_infeasible_path_length(0);
+
+  std::vector<Literal> literals;
+  auto& lp_values = *model.GetOrCreate<ModelLpValues>();
+  lp_values.resize(2 * values.size() + 32, 0.0);
+  for (int i = 0; i < values.size(); ++i) {
+    literals.push_back(Literal(model.Add(NewBooleanVariable()), true));
+    const IntegerVariable var =
+        model.Add(NewIntegerVariableFromLiteral(literals.back()));
+    lp_values[var] = values[i];
+    lp_values[NegationOf(var)] = -values[i];
+  }
+
+  std::vector<IntegerVariable> times;
+  std::vector<AffineExpression> flat_node_dim_expressions;
+  for (int i = 0; i < num_nodes; ++i) {
+    const IntegerVariable t = (i == 1 || i == 2)
+                                  ? model.Add(NewIntegerVariable(0, 3))
+                                  : model.Add(NewIntegerVariable(0, 10));
+    times.push_back(t);
+    flat_node_dim_expressions.push_back(AffineExpression(t));
+  }
+  auto* repository = model.GetOrCreate<ConditionalLinear2Bounds>();
+  for (int i = 0; i < tails.size(); ++i) {
+    if (tails[i] == 0 || heads[i] == 0) continue;
+    const int offset =
+        ((tails[i] == 1 && heads[i] == 2) || (tails[i] == 2 && heads[i] == 1))
+            ? 5
+            : 1;
+    repository->Add(literals[i],
+                    LinearExpression2(times[heads[i]], times[tails[i]], 1, -1),
+                    offset, 100);
+  }
+  repository->Build();
+
+  CutGenerator generator = CreateCVRPCutGenerator(
+      num_nodes, tails, heads, literals, flat_node_dim_expressions, &model);
+
+  LinearConstraintManager manager(&model);
+  generator.generate_cuts(&manager);
+
+  bool found_two_path_cut = false;
+  for (const auto& info : manager.AllConstraints()) {
+    if (info.constraint.lb >= IntegerValue(2)) {
+      found_two_path_cut = true;
+    }
+  }
+  EXPECT_TRUE(found_two_path_cut);
 }
 
 }  // namespace

@@ -1886,6 +1886,145 @@ TEST(RoutingLnsGeneratorsTest, ShawHandlesNegativeAndSparseCircuitNodeIds) {
   EXPECT_TRUE(nh.is_generated);
   EXPECT_TRUE(nh.is_reduced);
 }
+
+TEST(ReservoirLnsGeneratorsTest, TimeWindowRelaxesContiguousSlice) {
+  // 6 events with times t0..t5 sorted in incumbent solution [0, 2, 4, 6, 8, 10]
+  // and variable demands d0..d5, plus makespan objective var 12.
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 1, 5 ] }
+    variables { domain: [ -5, -1 ] }
+    variables { domain: [ 1, 5 ] }
+    variables { domain: [ -5, -1 ] }
+    variables { domain: [ 1, 5 ] }
+    variables { domain: [ -5, -1 ] }
+    variables { domain: [ 0, 20 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 5
+        time_exprs { vars: 0 coeffs: 1 }
+        time_exprs { vars: 1 coeffs: 1 }
+        time_exprs { vars: 2 coeffs: 1 }
+        time_exprs { vars: 3 coeffs: 1 }
+        time_exprs { vars: 4 coeffs: 1 }
+        time_exprs { vars: 5 coeffs: 1 }
+        level_changes { vars: 6 coeffs: 1 }
+        level_changes { vars: 7 coeffs: 1 }
+        level_changes { vars: 8 coeffs: 1 }
+        level_changes { vars: 9 coeffs: 1 }
+        level_changes { vars: 10 coeffs: 1 }
+        level_changes { vars: 11 coeffs: 1 }
+      }
+    }
+    objective {
+      vars: [ 12 ]
+      coeffs: [ 1 ]
+    }
+  )pb");
+  const CpSolverResponse initial_solution = ParseTestProto(R"pb(
+    solution: [ 0, 2, 4, 6, 8, 10, 3, -3, 3, -3, 3, -3, 10 ]
+  )pb");
+
+  Model model;
+  SharedBoundsManager shared_bounds_manager(proto);
+  SatParameters params;
+  ModelSharedTimeLimit time_limit(&model);
+  auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+  shared_response_manager->InitializeObjective(proto);
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit, &shared_bounds_manager);
+
+  random_engine_t random;
+  NeighborhoodGenerator::SolveData data;
+  data.difficulty = 0.34;  // floor(0.34 * 6) = 2 relaxed events.
+
+  ReservoirTimeWindowNeighborhoodGenerator gen(&helper, "res_tw");
+  const Neighborhood nh = gen.Generate(initial_solution, data, random);
+  EXPECT_TRUE(nh.is_generated);
+  EXPECT_TRUE(nh.is_reduced);
+  EXPECT_TRUE(nh.is_simple);
+
+  // Exactly 2 contiguous events relaxed, 4 fixed, objective var 12 stays free.
+  std::vector<int> relaxed_events;
+  for (int e = 0; e < 6; ++e) {
+    const auto& tdom = nh.delta.variables(e).domain();
+    const auto& ddom = nh.delta.variables(6 + e).domain();
+    const bool t_fixed = (tdom.size() == 2 && tdom[0] == tdom[1]);
+    const bool d_fixed = (ddom.size() == 2 && ddom[0] == ddom[1]);
+    EXPECT_EQ(t_fixed, d_fixed);
+    if (!t_fixed) {
+      relaxed_events.push_back(e);
+    } else {
+      EXPECT_EQ(tdom[0], initial_solution.solution(e));
+      EXPECT_EQ(ddom[0], initial_solution.solution(6 + e));
+    }
+  }
+  ASSERT_EQ(relaxed_events.size(), 2);
+  EXPECT_EQ(relaxed_events[1], relaxed_events[0] + 1);
+  EXPECT_NE(nh.delta.variables(12).domain(0), nh.delta.variables(12).domain(1));
+}
+
+TEST(ReservoirLnsGeneratorsTest, TimeWindowHandlesOptionalAndSharedVariables) {
+  const CpModelProto proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 20 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 20 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 10
+        time_exprs { vars: 0 coeffs: 1 }
+        time_exprs { vars: 0 coeffs: 1 offset: 2 }
+        time_exprs { vars: 2 coeffs: 1 }
+        time_exprs { vars: 3 coeffs: 1 }
+        level_changes { offset: 5 }
+        level_changes { offset: -5 }
+        level_changes { offset: 5 }
+        level_changes { offset: -5 }
+        active_literals: [ 5, 5, 4, 5 ]
+      }
+    }
+    objective {
+      vars: [ 6 ]
+      coeffs: [ 1 ]
+    }
+  )pb");
+  const CpSolverResponse initial_solution = ParseTestProto(R"pb(
+    solution: [ 1, 0, 10, 15, 0, 1, 15 ]
+  )pb");
+
+  Model model;
+  SharedBoundsManager shared_bounds_manager(proto);
+  SatParameters params;
+  ModelSharedTimeLimit time_limit(&model);
+  auto* shared_response_manager = model.GetOrCreate<SharedResponseManager>();
+  shared_response_manager->InitializeObjective(proto);
+  NeighborhoodGeneratorHelper helper(&proto, &params, shared_response_manager,
+                                     &time_limit, &shared_bounds_manager);
+
+  random_engine_t random;
+  NeighborhoodGenerator::SolveData data;
+  data.difficulty = 0.25;
+
+  ReservoirTimeWindowNeighborhoodGenerator gen(&helper, "res_tw");
+  const Neighborhood nh = gen.Generate(initial_solution, data, random);
+  EXPECT_TRUE(nh.is_generated);
+  EXPECT_TRUE(nh.is_reduced);
+  if (nh.delta.variables(4).domain(0) == nh.delta.variables(4).domain(1)) {
+    EXPECT_EQ(nh.delta.variables(4).domain(0), 0);
+    EXPECT_NE(nh.delta.variables(2).domain(0), nh.delta.variables(2).domain(1));
+  }
+}
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

@@ -275,6 +275,7 @@ CopyStatus ModelCopy::ImportAndSimplifyConstraints(
                                                  in_model.constraints_size());
     interval_mapping_.assign(in_model.constraints().size(), -1);
   }
+  shared_array_mapping_.assign(in_model.int64_arrays_size(), -1);
   boolean_product_encoding_.clear();
 
   if (first_copy && lrat_proof_handler_ != nullptr) {
@@ -417,10 +418,12 @@ CopyStatus ModelCopy::ImportAndSimplifyConstraints(
         if (CopyElement(ct).unsat()) return CreateUnsatModel(c, ct);
         break;
       case ConstraintProto::kTable:
-        if (CopyTable(ct).unsat()) return CreateUnsatModel(c, ct);
+        if (CopyTable(in_model, ct).unsat()) return CreateUnsatModel(c, ct);
         break;
       case ConstraintProto::kAutomaton:
-        if (CopyAutomaton(ct).unsat()) return CreateUnsatModel(c, ct);
+        if (CopyAutomaton(in_model, ct).unsat()) {
+          return CreateUnsatModel(c, ct);
+        }
         break;
       case ConstraintProto::kAllDiff:
         if (CopyAllDiff(ct).unsat()) return CreateUnsatModel(c, ct);
@@ -1181,7 +1184,17 @@ FeasibilityStatus ModelCopy::CopyElement(const ConstraintProto& ct) {
   return kOk;
 }
 
-FeasibilityStatus ModelCopy::CopyAutomaton(const ConstraintProto& ct) {
+void ModelCopy::MapSharedArrayIndex(const CpModelProto& in_model, int* index) {
+  int& image = shared_array_mapping_[*index];
+  if (image == -1) {
+    image = working_model_->int64_arrays_size();
+    *working_model_->add_int64_arrays() = in_model.int64_arrays(*index);
+  }
+  *index = image;
+}
+
+FeasibilityStatus ModelCopy::CopyAutomaton(const CpModelProto& in_model,
+                                           const ConstraintProto& ct) {
   ConstraintProto* new_ct = working_model_->add_constraints();
   new_ct->mutable_automaton()->set_starting_state(
       ct.automaton().starting_state());
@@ -1193,6 +1206,20 @@ FeasibilityStatus ModelCopy::CopyAutomaton(const ConstraintProto& ct) {
       ct.automaton().transition_head();
   *new_ct->mutable_automaton()->mutable_transition_label() =
       ct.automaton().transition_label();
+  if (ct.automaton().has_transition_tail_array()) {
+    new_ct->mutable_automaton()->set_transition_tail_array(
+        ct.automaton().transition_tail_array());
+  }
+  if (ct.automaton().has_transition_head_array()) {
+    new_ct->mutable_automaton()->set_transition_head_array(
+        ct.automaton().transition_head_array());
+  }
+  if (ct.automaton().has_transition_label_array()) {
+    new_ct->mutable_automaton()->set_transition_label_array(
+        ct.automaton().transition_label_array());
+  }
+  ApplyToAllSharedArrayIndices(
+      [&](int* index) { MapSharedArrayIndex(in_model, index); }, new_ct);
   for (const LinearExpressionProto& expr : ct.automaton().exprs()) {
     CopyLinearExpression(expr, new_ct->mutable_automaton()->add_exprs());
   }
@@ -1205,8 +1232,14 @@ FeasibilityStatus ModelCopy::CopyAutomaton(const ConstraintProto& ct) {
   return kOk;
 }
 
-FeasibilityStatus ModelCopy::CopyTable(const ConstraintProto& ct) {
+FeasibilityStatus ModelCopy::CopyTable(const CpModelProto& in_model,
+                                       const ConstraintProto& ct) {
   ConstraintProto* new_ct = working_model_->add_constraints();
+  if (ct.table().has_values_array()) {
+    new_ct->mutable_table()->set_values_array(ct.table().values_array());
+    ApplyToAllSharedArrayIndices(
+        [&](int* index) { MapSharedArrayIndex(in_model, index); }, new_ct);
+  }
   if (ct.table().vars().empty() && !ct.table().exprs().empty()) {
     // New format, just copy and remap variables.
     FinishEnforcementCopy(new_ct);
@@ -1879,6 +1912,7 @@ void ModelCopy::CopyFloatingPointObjective(
 
 UnsatStatus ModelCopy::CreateUnsatModel(int c, const ConstraintProto& ct) {
   working_model_->mutable_constraints()->Clear();
+  working_model_->mutable_int64_arrays()->Clear();
   working_model_->add_constraints()->mutable_bool_or();
 
   std::string proto_string;
@@ -2333,6 +2367,11 @@ ModelStats ComputeModelStats(const CpModelProto& model_proto) {
   }
   if (model_proto.has_objective()) {
     stats.num_linear_terms += model_proto.objective().vars_size();
+  }
+  // Shared arrays are copied once, whatever their number of references. Their
+  // copy cost is similar to the one of inline table values.
+  for (const Int64ArrayProto& array : model_proto.int64_arrays()) {
+    stats.num_table_values += array.values_size();
   }
   if (model_proto.has_floating_point_objective()) {
     stats.num_linear_terms +=

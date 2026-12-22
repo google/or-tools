@@ -468,7 +468,6 @@ if(BUILD_SAMPLES)
   foreach(SAMPLES IN ITEMS
       algorithms
       graph
-      glop
       constraint_solver
       routing
       linear_solver

@@ -17,7 +17,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
+#include <numeric>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -45,6 +48,8 @@
 #include "ortools/sat/sat_trail.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/logging.h"
+#include "ortools/util/saturated_arithmetic.h"
+#include "ortools/util/sort.h"
 #include "ortools/util/strong_integers.h"
 
 namespace operations_research {
@@ -177,6 +182,432 @@ bool ModelHasSchedulingConstraints(const CpModelProto& cp_model_proto) {
     if (ct.constraint_case() == ConstraintProto::kCumulative) return true;
   }
   return false;
+}
+
+bool ModelHasReservoirConstraints(const CpModelProto& cp_model_proto) {
+  for (const ConstraintProto& ct : cp_model_proto.constraints()) {
+    if (ct.constraint_case() == ConstraintProto::kReservoir &&
+        !ct.reservoir().time_exprs().empty()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Chronological, level-aware search heuristic for unexpanded reservoir
+// constraints. At each decision, it computes the cumulative level profile of
+// currently fixed present events and schedules the earliest unfixed event whose
+// placement keeps the reservoir level within [min_level, max_level] (breaking
+// ties by earliest deadline and proximity to the midpoint of the capacity
+// range).
+class ReservoirSearchHeuristicHelper {
+ public:
+  ReservoirSearchHeuristicHelper(const CpModelProto& cp_model_proto,
+                                 Model* model)
+      : assignment_(model->GetOrCreate<Trail>()->Assignment()),
+        watcher_(model->GetOrCreate<GenericLiteralWatcher>()),
+        integer_trail_(model->GetOrCreate<IntegerTrail>()),
+        random_(model->GetOrCreate<ModelRandomGenerator>()),
+        randomization_size_(
+            std::max<int64_t>(1, model->GetOrCreate<SatParameters>()
+                                     ->search_random_variable_pool_size())) {
+    const auto* mapping = model->Get<CpModelMapping>();
+    if (mapping == nullptr) return;
+
+    for (const ConstraintProto& ct : cp_model_proto.constraints()) {
+      if (ct.constraint_case() != ConstraintProto::kReservoir) continue;
+      const ReservoirConstraintProto& proto = ct.reservoir();
+      const int size = proto.time_exprs_size();
+      if (size == 0) continue;
+
+      ReservoirData data;
+      data.enforcement_literals = mapping->Literals(ct.enforcement_literal());
+      data.min_level = proto.min_level();
+      data.max_level = proto.max_level();
+      data.has_lb = data.min_level > kMinIntegerValue.value();
+      data.has_ub = data.max_level < kMaxIntegerValue.value();
+      data.has_finite_range = data.has_lb && data.has_ub;
+      if (data.has_finite_range) {
+        data.mid_level = std::midpoint(data.min_level, data.max_level);
+      } else if (data.has_ub) {
+        data.mid_level = data.max_level;
+      } else if (data.has_lb) {
+        data.mid_level = data.min_level;
+      }
+      data.events.reserve(size);
+      for (int i = 0; i < size; ++i) {
+        Event ev;
+        ev.time = mapping->Affine(proto.time_exprs(i));
+        ev.delta = mapping->Affine(proto.level_changes(i));
+        if (!proto.active_literals().empty()) {
+          const Literal lit = mapping->Literal(proto.active_literals(i));
+          if (!assignment_.LiteralIsTrue(lit)) {
+            ev.presence = lit.Index();
+          }
+        }
+        data.events.push_back(ev);
+      }
+      data.unfixed_events.reserve(size);
+      data.fixed_points.reserve(size);
+      data.prefix_levels.reserve(size + 1);
+      reservoirs_.push_back(std::move(data));
+    }
+  }
+
+  BooleanOrIntegerLiteral NextDecision() {
+    if (reservoirs_.empty()) return BooleanOrIntegerLiteral();
+
+    const bool backtrack_since_last_call = !rev_is_in_dive_;
+    watcher_->SetUntilNextBacktrack(&rev_is_in_dive_);
+    if (backtrack_since_last_call) {
+      for (ReservoirData& r : reservoirs_) {
+        r.initialized = false;
+      }
+    }
+
+    for (ReservoirData& r : reservoirs_) {
+      bool enforced = true;
+      for (const Literal lit : r.enforcement_literals) {
+        if (!assignment_.LiteralIsTrue(lit)) {
+          enforced = false;
+          break;
+        }
+      }
+      if (!enforced) continue;
+
+      if (!r.initialized) {
+        RebuildState(&r);
+      } else {
+        UpdateStateInDive(&r);
+      }
+      if (r.unfixed_events.empty()) continue;
+
+      const int pool_limit = static_cast<int>(
+          std::min<int64_t>(randomization_size_, r.unfixed_events.size()));
+      std::vector<Candidate> top_decisions;
+      top_decisions.reserve(pool_limit);
+      for (const int e : r.unfixed_events) {
+        const Event& ev = r.events[e];
+        const bool is_optional =
+            ev.presence != kNoLiteralIndex &&
+            !assignment_.LiteralIsAssigned(Literal(ev.presence));
+        const IntegerValue t_lb = is_optional
+                                      ? integer_trail_->ConditionalLowerBound(
+                                            Literal(ev.presence), ev.time)
+                                      : integer_trail_->LowerBound(ev.time);
+        const IntegerValue t_ub = is_optional
+                                      ? integer_trail_->ConditionalUpperBound(
+                                            Literal(ev.presence), ev.time)
+                                      : integer_trail_->UpperBound(ev.time);
+        const IntegerValue d_lb = integer_trail_->LowerBound(ev.delta);
+        const IntegerValue d_ub = integer_trail_->UpperBound(ev.delta);
+        const bool time_is_fixed = !is_optional && t_lb == t_ub;
+
+        const int idx = PrefixIndexAt(r, t_lb);
+        auto [feas_lb, feas_ub] = FeasibleDemandBounds(
+            r, r.prefix_levels[idx], d_lb.value(), d_ub.value());
+        IntegerValue t_ok = t_lb;
+        int ok_idx = idx;
+
+        // If infeasible across [t_lb, +inf), binary search for the earliest
+        // fixed profile timestamp <= t_ub where the suffix becomes feasible
+        // (feas_ub - feas_lb is monotonically non-decreasing in index).
+        if (feas_lb > feas_ub && !time_is_fixed) {
+          int lo = idx + 1;
+          int hi = static_cast<int>(r.prefix_levels.size());
+          while (lo < hi) {
+            const int mid = lo + (hi - lo) / 2;
+            const auto [mid_lb, mid_ub] = FeasibleDemandBounds(
+                r, r.prefix_levels[mid], d_lb.value(), d_ub.value());
+            if (mid_lb <= mid_ub) {
+              hi = mid;
+            } else {
+              lo = mid + 1;
+            }
+          }
+          if (lo < static_cast<int>(r.prefix_levels.size()) &&
+              r.prefix_levels[lo].time <= t_ub) {
+            ok_idx = lo;
+            t_ok = r.prefix_levels[lo].time;
+            std::tie(feas_lb, feas_ub) = FeasibleDemandBounds(
+                r, r.prefix_levels[lo], d_lb.value(), d_ub.value());
+          }
+        }
+
+        const bool feasible = feas_lb <= feas_ub;
+        const int64_t cur_level = r.prefix_levels[ok_idx].level;
+        int64_t d_est = 0;
+        if (feasible) {
+          int64_t target = r.mid_level;
+          if (!AddIntoOverflow(-cur_level, &target)) {
+            d_est = std::clamp(target, feas_lb, feas_ub);
+          } else {
+            d_est = feas_lb;
+          }
+        } else if (d_lb == d_ub || d_lb > 0) {
+          d_est = d_lb.value();
+        } else if (d_ub < 0) {
+          d_est = d_ub.value();
+        }
+
+        int64_t next_level = cur_level;
+        const bool overflow = AddIntoOverflow(d_est, &next_level);
+        uint64_t dist_to_mid = 0;
+        if (!overflow && r.has_finite_range) {
+          dist_to_mid = next_level >= r.mid_level
+                            ? static_cast<uint64_t>(next_level) -
+                                  static_cast<uint64_t>(r.mid_level)
+                            : static_cast<uint64_t>(r.mid_level) -
+                                  static_cast<uint64_t>(next_level);
+        }
+
+        Candidate cand;
+        cand.infeasible = !feasible;
+        cand.not_time_fixed = !time_is_fixed;
+        cand.t_ok = t_ok;
+        cand.t_ub = t_ub;
+        cand.dist_to_mid = dist_to_mid;
+        cand.noise =
+            randomization_size_ > 1 ? absl::Uniform(*random_, 0.0, 1.0) : 0.0;
+        cand.event = e;
+        cand.cur_level = cur_level;
+        cand.feas_lb = feas_lb;
+        cand.feas_ub = feas_ub;
+
+        if (static_cast<int>(top_decisions.size()) < pool_limit) {
+          top_decisions.push_back(cand);
+          std::push_heap(top_decisions.begin(), top_decisions.end());
+        } else if (cand < top_decisions.front()) {
+          std::pop_heap(top_decisions.begin(), top_decisions.end());
+          top_decisions.back() = cand;
+          std::push_heap(top_decisions.begin(), top_decisions.end());
+        }
+      }
+
+      if (top_decisions.empty()) continue;
+      const Candidate best =
+          top_decisions.size() == 1
+              ? top_decisions.front()
+              : top_decisions[absl::Uniform(
+                    *random_, 0, static_cast<int>(top_decisions.size()))];
+      const Event& ev = r.events[best.event];
+      if (ev.presence != kNoLiteralIndex &&
+          !assignment_.LiteralIsAssigned(Literal(ev.presence))) {
+        return BooleanOrIntegerLiteral(best.infeasible
+                                           ? Literal(ev.presence).Negated()
+                                           : Literal(ev.presence));
+      }
+      if (!integer_trail_->IsFixed(ev.time)) {
+        const IntegerValue t_lb = integer_trail_->LowerBound(ev.time);
+        if (best.t_ok > t_lb) {
+          return BooleanOrIntegerLiteral(ev.time.GreaterOrEqual(best.t_ok));
+        }
+        return BooleanOrIntegerLiteral(ev.time.LowerOrEqual(t_lb));
+      }
+      if (!integer_trail_->IsFixed(ev.delta)) {
+        const IntegerValue d_lb = integer_trail_->LowerBound(ev.delta);
+        const IntegerValue d_ub = integer_trail_->UpperBound(ev.delta);
+        const int64_t lo =
+            best.feas_lb <= best.feas_ub ? best.feas_lb : d_lb.value();
+        const int64_t hi =
+            best.feas_lb <= best.feas_ub ? best.feas_ub : d_ub.value();
+        int64_t target = r.mid_level;
+        if (AddIntoOverflow(-best.cur_level, &target)) {
+          target = lo;
+        }
+        int64_t chosen = std::clamp(target, lo, hi);
+        if (randomization_size_ > 1 && lo < hi &&
+            absl::Bernoulli(*random_, 0.5)) {
+          chosen = absl::Uniform(absl::IntervalClosed, *random_, lo, hi);
+        }
+        const IntegerValue clamped(chosen);
+        if (clamped >= d_ub) {
+          return BooleanOrIntegerLiteral(ev.delta.GreaterOrEqual(d_ub));
+        }
+        return BooleanOrIntegerLiteral(ev.delta.LowerOrEqual(clamped));
+      }
+    }
+    return BooleanOrIntegerLiteral();
+  }
+
+ private:
+  struct Event {
+    AffineExpression time;
+    AffineExpression delta;
+    LiteralIndex presence = kNoLiteralIndex;
+  };
+
+  struct FixedPoint {
+    IntegerValue time;
+    int64_t delta;
+    bool operator<(const FixedPoint& other) const { return time < other.time; }
+  };
+
+  struct PrefixEntry {
+    IntegerValue time;
+    int64_t level;
+    int64_t suffix_min;
+    int64_t suffix_max;
+  };
+
+  struct ReservoirData {
+    std::vector<Literal> enforcement_literals;
+    int64_t min_level = 0;
+    int64_t max_level = 0;
+    int64_t mid_level = 0;
+    bool has_lb = false;
+    bool has_ub = false;
+    bool has_finite_range = false;
+    bool initialized = false;
+    std::vector<Event> events;
+    std::vector<int> unfixed_events;
+    std::vector<FixedPoint> fixed_points;
+    std::vector<PrefixEntry> prefix_levels;
+  };
+
+  struct Candidate {
+    bool infeasible = true;
+    bool not_time_fixed = true;
+    IntegerValue t_ok = kMaxIntegerValue;
+    IntegerValue t_ub = kMaxIntegerValue;
+    uint64_t dist_to_mid = 0;
+    double noise = 0.0;
+    int event = -1;
+    int64_t cur_level = 0;
+    int64_t feas_lb = 0;
+    int64_t feas_ub = 0;
+
+    bool operator<(const Candidate& other) const {
+      return std::tie(infeasible, not_time_fixed, t_ok, t_ub, dist_to_mid,
+                      noise) < std::tie(other.infeasible, other.not_time_fixed,
+                                        other.t_ok, other.t_ub,
+                                        other.dist_to_mid, other.noise);
+    }
+  };
+
+  bool IsAbsent(const Event& ev) const {
+    return ev.presence != kNoLiteralIndex &&
+           assignment_.LiteralIsFalse(Literal(ev.presence));
+  }
+
+  bool IsPresent(const Event& ev) const {
+    return ev.presence == kNoLiteralIndex ||
+           assignment_.LiteralIsTrue(Literal(ev.presence));
+  }
+
+  void RebuildPrefixLevels(ReservoirData* r) const {
+    r->prefix_levels.clear();
+    r->prefix_levels.push_back({kMinIntegerValue, 0, 0, 0});
+    for (const FixedPoint& fp : r->fixed_points) {
+      if (fp.time == r->prefix_levels.back().time) {
+        r->prefix_levels.back().level += fp.delta;
+      } else {
+        const int64_t next = r->prefix_levels.back().level + fp.delta;
+        r->prefix_levels.push_back({fp.time, next, next, next});
+      }
+    }
+    int64_t s_min = r->prefix_levels.back().level;
+    int64_t s_max = s_min;
+    for (int i = static_cast<int>(r->prefix_levels.size()) - 1; i >= 0; --i) {
+      s_min = std::min(s_min, r->prefix_levels[i].level);
+      s_max = std::max(s_max, r->prefix_levels[i].level);
+      r->prefix_levels[i].suffix_min = s_min;
+      r->prefix_levels[i].suffix_max = s_max;
+    }
+  }
+
+  void RebuildState(ReservoirData* r) const {
+    r->unfixed_events.clear();
+    r->fixed_points.clear();
+    for (int e = 0; e < static_cast<int>(r->events.size()); ++e) {
+      const Event& ev = r->events[e];
+      if (IsAbsent(ev)) continue;
+      if (IsPresent(ev) && integer_trail_->IsFixed(ev.time) &&
+          integer_trail_->IsFixed(ev.delta)) {
+        const int64_t d = integer_trail_->LowerBound(ev.delta).value();
+        if (d != 0) {
+          r->fixed_points.push_back({integer_trail_->LowerBound(ev.time), d});
+        }
+      } else {
+        r->unfixed_events.push_back(e);
+      }
+    }
+    std::sort(r->fixed_points.begin(), r->fixed_points.end());
+    RebuildPrefixLevels(r);
+    r->initialized = true;
+  }
+
+  void UpdateStateInDive(ReservoirData* r) const {
+    bool added_fixed = false;
+    int new_size = 0;
+    for (const int e : r->unfixed_events) {
+      const Event& ev = r->events[e];
+      if (IsAbsent(ev)) continue;
+      if (IsPresent(ev) && integer_trail_->IsFixed(ev.time) &&
+          integer_trail_->IsFixed(ev.delta)) {
+        const int64_t d = integer_trail_->LowerBound(ev.delta).value();
+        if (d != 0) {
+          r->fixed_points.push_back({integer_trail_->LowerBound(ev.time), d});
+          added_fixed = true;
+        }
+        continue;
+      }
+      r->unfixed_events[new_size++] = e;
+    }
+    r->unfixed_events.resize(new_size);
+    if (added_fixed) {
+      IncrementalSort(r->fixed_points.begin(), r->fixed_points.end());
+      RebuildPrefixLevels(r);
+    }
+  }
+
+  int PrefixIndexAt(const ReservoirData& r, IntegerValue t) const {
+    const auto it =
+        std::upper_bound(r.prefix_levels.begin(), r.prefix_levels.end(), t,
+                         [](IntegerValue value, const PrefixEntry& entry) {
+                           return value < entry.time;
+                         });
+    DCHECK(it != r.prefix_levels.begin());
+    return static_cast<int>(std::prev(it) - r.prefix_levels.begin());
+  }
+
+  // Returns [feas_lb, feas_ub] of demand values at `entry` that keep the entire
+  // suffix [entry.time, +inf) within [r.min_level, r.max_level].
+  std::pair<int64_t, int64_t> FeasibleDemandBounds(const ReservoirData& r,
+                                                   const PrefixEntry& entry,
+                                                   int64_t d_lb,
+                                                   int64_t d_ub) const {
+    int64_t feas_lb = d_lb;
+    int64_t feas_ub = d_ub;
+    if (r.has_lb) {
+      int64_t req_lb = r.min_level;
+      if (!AddIntoOverflow(-entry.suffix_min, &req_lb)) {
+        feas_lb = std::max(feas_lb, req_lb);
+      }
+    }
+    if (r.has_ub) {
+      int64_t req_ub = r.max_level;
+      if (!AddIntoOverflow(-entry.suffix_max, &req_ub)) {
+        feas_ub = std::min(feas_ub, req_ub);
+      }
+    }
+    return {feas_lb, feas_ub};
+  }
+
+  const VariablesAssignment& assignment_;
+  GenericLiteralWatcher* watcher_;
+  IntegerTrail* integer_trail_;
+  ModelRandomGenerator* random_;
+  const int64_t randomization_size_;
+  bool rev_is_in_dive_ = false;
+  std::vector<ReservoirData> reservoirs_;
+};
+
+std::function<BooleanOrIntegerLiteral()> ReservoirSearchHeuristic(
+    const CpModelProto& cp_model_proto, Model* model) {
+  auto* helper = model->TakeOwnership(
+      new ReservoirSearchHeuristicHelper(cp_model_proto, model));
+  return [helper]() { return helper->NextDecision(); };
 }
 
 void AddExtraSchedulingPropagators(SatParameters& new_params) {
@@ -360,8 +791,8 @@ std::function<BooleanOrIntegerLiteral()> ConstructUserSearchStrategy(
 // TODO(user): Implement a routing search strategy.
 std::function<BooleanOrIntegerLiteral()> ConstructHeuristicSearchStrategy(
     const CpModelProto& cp_model_proto, Model* model) {
+  std::vector<std::function<BooleanOrIntegerLiteral()>> heuristics;
   if (ModelHasSchedulingConstraints(cp_model_proto)) {
-    std::vector<std::function<BooleanOrIntegerLiteral()>> heuristics;
     const auto& params = *model->GetOrCreate<SatParameters>();
     bool possible_new_constraints = false;
     if (params.use_dynamic_precedence_in_disjunctive()) {
@@ -383,9 +814,12 @@ std::function<BooleanOrIntegerLiteral()> ConstructHeuristicSearchStrategy(
     }
 
     heuristics.push_back(SchedulingSearchHeuristic(model));
-    return SequentialSearch(std::move(heuristics));
   }
-  return nullptr;
+  if (ModelHasReservoirConstraints(cp_model_proto)) {
+    heuristics.push_back(ReservoirSearchHeuristic(cp_model_proto, model));
+  }
+  if (heuristics.empty()) return nullptr;
+  return SequentialSearch(std::move(heuristics));
 }
 
 std::function<BooleanOrIntegerLiteral()>
@@ -663,27 +1097,6 @@ absl::flat_hash_map<std::string, SatParameters> GetNamedParameters(
     }
     new_params.set_linearization_level(2);
     strategies["objective_shaving_max_lp"] = new_params;
-  }
-
-  {
-    SatParameters new_params = base_params;
-    new_params.set_cp_model_presolve(true);
-    new_params.set_cp_model_probing_level(0);
-    new_params.set_symmetry_level(0);
-    new_params.set_share_objective_bounds(false);
-    new_params.set_share_level_zero_bounds(false);
-    new_params.set_no_overlap_2d_boolean_relations_limit(40);
-
-    strategies["variables_shaving"] = new_params;
-
-    new_params.set_linearization_level(0);
-    strategies["variables_shaving_no_lp"] = new_params;
-
-    if (base_params.use_dual_scheduling_heuristics()) {
-      AddExtraSchedulingPropagators(new_params);
-    }
-    new_params.set_linearization_level(2);
-    strategies["variables_shaving_max_lp"] = new_params;
   }
 
   {
@@ -1042,17 +1455,6 @@ std::vector<SatParameters> GetFullWorkerParameters(
       continue;
     }
 
-    // TODO(user): Enable probing_search in deterministic mode.
-    // Currently it timeouts on small problems as the deterministic time limit
-    // never hits the sharding limit.
-    if (params.use_probing_search() && params.interleave_search()) continue;
-
-    // TODO(user): Enable shaving search in interleave mode.
-    // Currently it does not respect ^C, and has no per chunk time limit.
-    if ((params.use_objective_shaving_search()) && params.interleave_search()) {
-      continue;
-    }
-
     // In the corner case of empty variables, let's not schedule the probing as
     // it currently just loops forever instead of returning right away.
     if (params.use_probing_search() && cp_model.variables().empty()) continue;
@@ -1065,15 +1467,6 @@ std::vector<SatParameters> GetFullWorkerParameters(
       }
 
       if (name == "less_encoding") continue;
-
-      // Disable subsolvers that do not implement the deterministic mode.
-      //
-      // TODO(user): Enable lb_tree_search in deterministic mode.
-      if (params.interleave_search() &&
-          (params.optimize_with_lb_tree_search() ||
-           params.use_objective_lb_search())) {
-        continue;
-      }
     } else {
       // Remove subsolvers that require an objective.
       if (params.optimize_with_lb_tree_search()) continue;
@@ -1199,7 +1592,7 @@ std::vector<SatParameters> GetFullWorkerParameters(
 }
 
 std::vector<SatParameters> GetFirstSolutionBaseParams(
-    const SatParameters& base_params) {
+    const CpModelProto& cp_model, const SatParameters& base_params) {
   std::vector<SatParameters> result;
 
   const auto get_base = [&result, &base_params]() {
@@ -1210,6 +1603,16 @@ std::vector<SatParameters> GetFirstSolutionBaseParams(
     new_params.set_random_seed(CombineSeed(base_seed, result.size()));
     return new_params;
   };
+
+  if (ModelHasReservoirConstraints(cp_model)) {
+    SatParameters new_params = get_base();
+    new_params.set_name("fs_reservoir_no_lp");
+    new_params.set_linearization_level(0);
+    new_params.set_search_branching(SatParameters::FIXED_SEARCH);
+    new_params.set_search_random_variable_pool_size(5);
+    new_params.set_use_phase_saving(false);
+    result.push_back(new_params);
+  }
 
   // Random search.
   for (int i = 0; i < 2; ++i) {

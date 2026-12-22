@@ -253,6 +253,10 @@ class OpbReader {
       }
     }
 
+    if (top_cost_.has_value() && *top_cost_ < 0) {
+      return "objective error: top cost cannot be negative";
+    }
+
     // Normalize and validate objective.
     if (objective_.empty()) return "";  // No objective.
 
@@ -350,7 +354,10 @@ class OpbReader {
         LOG(FATAL) << "Unsupported operation: " << constraint.type;
       }
 
-      if (constraint.soft_cost != kint64max) {
+      const bool is_soft =
+          constraint.soft_cost != kint64max &&
+          (!top_cost_.has_value() || constraint.soft_cost < *top_cost_);
+      if (is_soft) {
         const int violation_var_index = model->variables_size();
         IntegerVariableProto* violation_var = model->add_variables();
         violation_var->add_domain(0);
@@ -373,10 +380,12 @@ class OpbReader {
       }
     }
 
+    // Per the WBO specification, valid assignments must have total violated
+    // soft-constraint cost strictly less than `top_cost_`.
     if (top_cost_.has_value()) {
       CpObjectiveProto* obj = model->mutable_objective();
       obj->add_domain(kint64min);
-      obj->add_domain(top_cost_.value());
+      obj->add_domain(*top_cost_ - 1);
     }
   }
 

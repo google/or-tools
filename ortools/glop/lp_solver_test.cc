@@ -1180,10 +1180,9 @@ INSTANTIATE_TEST_SUITE_P(
                 // respectively.
                 .lp_model = ("min: 1 x1 + 0 x2;"
                              "c1: 1 x1 + 1 x2 = 0;"),
-                .expected_minimization_primal_rays =
-                    {
-                        {-1.0, 1.0},
-                    },
+                .expected_minimization_primal_rays = {
+                    {-1.0, 1.0},
+                },
             },
             // Test that when using scaling we properly produce a ray. In this
             // test the RevisedSimplex will received a scaled problem for which
@@ -1193,11 +1192,10 @@ INSTANTIATE_TEST_SUITE_P(
                 .name = "primal_scaling",
                 .lp_model = ("min: 1 x1 + 0.125 x2;"
                              "c1: -2 <= 1 x1 - 0.125 x2 <= 2;"),
-                .expected_minimization_primal_rays =
-                    {
-                        {-1.0, -8.0},
-                        {-1.0 / 8.0, -1.0},
-                    },
+                .expected_minimization_primal_rays = {
+                    {-1.0, -8.0},
+                    {-1.0 / 8.0, -1.0},
+                },
             }),
         testing::Values(TestAlgorithm::kPrimalSimplex,
                         TestAlgorithm::kDualSimplex),
@@ -1477,10 +1475,9 @@ INSTANTIATE_TEST_SUITE_P(
                 // ray that improves the objective is y = (1, -1) and for the
                 // min dual it is y = (-1, 1).
                 //
-                .expected_minimization_dual_rays =
-                    {
-                        {.constraints = {1.0, -1.0}, .bounds = {0.0, 0.0}},
-                    },
+                .expected_minimization_dual_rays = {
+                    {.constraints = {1.0, -1.0}, .bounds = {0.0, 0.0}},
+                },
             },
             LPSolverDualRayTestModel{
                 .name = "bounds_variables_and_constraints",
@@ -1503,10 +1500,9 @@ INSTANTIATE_TEST_SUITE_P(
                 // -1 and r = (1, 1). If we change the primal to max (and the
                 // dual to min) the cost-improving unboundedness direction is
                 // multiplied by -1.
-                .expected_minimization_dual_rays =
-                    {
-                        {.constraints = {-1.0}, .bounds = {1.0, 1.0}},
-                    },
+                .expected_minimization_dual_rays = {
+                    {.constraints = {-1.0}, .bounds = {1.0, 1.0}},
+                },
             },
             // Test that when using scaling we properly produce a ray. In this
             // test the RevisedSimplex will received a scaled problem for which
@@ -1521,12 +1517,10 @@ INSTANTIATE_TEST_SUITE_P(
                              "x2 >= 0;"
                              "c1: 0.125 <= 0.125 x1 + 0.125 x2 <= 2;"
                              "c2: -1 <= -2 x1 - 2 x2 <= 2;"),
-                .expected_minimization_dual_rays =
-                    {
-                        {.constraints = {1.0, 1.0 / 16.0},
-                         .bounds = {0.0, 0.0}},
-                        {.constraints = {16.0, 1.0}, .bounds = {0.0, 0.0}},
-                    },
+                .expected_minimization_dual_rays = {
+                    {.constraints = {1.0, 1.0 / 16.0}, .bounds = {0.0, 0.0}},
+                    {.constraints = {16.0, 1.0}, .bounds = {0.0, 0.0}},
+                },
             },
             LPSolverDualRayTestModel{
                 .name = "random_with_different_primal_dual_simplex_rays",
@@ -1557,18 +1551,15 @@ INSTANTIATE_TEST_SUITE_P(
                              "x3 <= 9;"
                              "c1: 0 x1 <= -1;"
                              "c2: -6 <= 8 x2 - 1 x3 <= -4;"),
-                .expected_minimization_dual_rays =
-                    {
-                        // Dual-simplex rays (only on constraint).
-                        {.constraints = {-1.0, 0.0}, .bounds = {0.0, 0.0, 0.0}},
-                        {.constraints = {0.0, -1.0},
-                         .bounds = {0.0, 8.0, -1.0}},
-                        // Primal-simplex rays (always both constraints).
-                        {.constraints = {-1.0, -1.0 / 8.0},
-                         .bounds = {0.0, 1.0, -1.0 / 8.0}},
-                        {.constraints = {-1.0, -1.0},
-                         .bounds = {0.0, 8.0, -1.0}},
-                    },
+                .expected_minimization_dual_rays = {
+                    // Dual-simplex rays (only on constraint).
+                    {.constraints = {-1.0, 0.0}, .bounds = {0.0, 0.0, 0.0}},
+                    {.constraints = {0.0, -1.0}, .bounds = {0.0, 8.0, -1.0}},
+                    // Primal-simplex rays (always both constraints).
+                    {.constraints = {-1.0, -1.0 / 8.0},
+                     .bounds = {0.0, 1.0, -1.0 / 8.0}},
+                    {.constraints = {-1.0, -1.0}, .bounds = {0.0, 8.0, -1.0}},
+                },
             }),
         testing::Values(TestAlgorithm::kPrimalSimplex,
                         TestAlgorithm::kDualSimplex),

@@ -37,6 +37,7 @@
 #include "google/protobuf/arena.h"
 #include "google/protobuf/repeated_ptr_field.h"
 #include "ortools/base/base_export.h"
+#include "ortools/sat/automaton.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/lrat_proof_handler.h"
@@ -123,6 +124,7 @@ class LazyConstraintVariableGraph {
   void IncreaseNumVars(int num_vars) {
     DCHECK_GE(num_vars, var_to_constraints_.size());
     var_with_reduced_small_degree_.Resize(num_vars);
+    vars_to_check_small_degree_.Resize(num_vars);
     var_to_constraints_.resize(num_vars);
     var_to_num_linear1_.resize(num_vars);
     var_was_removed_.resize(num_vars);
@@ -159,6 +161,15 @@ class LazyConstraintVariableGraph {
       UpdateConstraintVariableUsage(c);
     }
     to_update_.ClearAndResize(new_size);
+    if (!vars_to_check_small_degree_.PositionsSetAtLeastOnce().empty()) {
+      for (const int v :
+           vars_to_check_small_degree_.PositionsSetAtLeastOnce()) {
+        if (!var_was_removed_[v] && var_to_constraints_[v].size() <= 3) {
+          var_with_reduced_small_degree_.Set(v);
+        }
+      }
+      vars_to_check_small_degree_.ResetAllToFalse();
+    }
   }
 
   // Variable <-> constraint graph.
@@ -264,6 +275,7 @@ class LazyConstraintVariableGraph {
     interval_usage_.clear();
     constraint_to_linear1_var_.clear();
     var_with_reduced_small_degree_.ResetAllToFalse();
+    vars_to_check_small_degree_.ResetAllToFalse();
     var_to_constraints_.clear();
     var_to_num_linear1_.clear();
     var_was_removed_.clear();
@@ -273,8 +285,21 @@ class LazyConstraintVariableGraph {
   // Clears constraint-indexed graph structures after constraint compaction
   // while preserving variable-sized vectors (`var_was_removed_` and negative
   // special-constraint markers in `var_to_constraints_`), so `LazyUpdate()` can
-  // rebuild constraint edges lazily if queried afterwards.
-  void ResetConstraintIndices() {
+  // rebuild constraint edges lazily if queried afterwards. When
+  // `preserve_small_degree_vars` is true (mid-presolve compaction), preserves
+  // `var_with_reduced_small_degree_` and defers checking variables from
+  // pending dirty constraints until the next `LazyUpdate()`.
+  void ResetConstraintIndices(bool preserve_small_degree_vars = false) {
+    if (preserve_small_degree_vars) {
+      for (const int c : to_update_.PositionsSetAtLeastOnce()) {
+        for (const int v : constraint_to_vars_[c]) {
+          vars_to_check_small_degree_.Set(v);
+        }
+      }
+    } else {
+      var_with_reduced_small_degree_.ResetAllToFalse();
+      vars_to_check_small_degree_.ResetAllToFalse();
+    }
     to_update_.ClearAndResize(0);
     constraint_to_vars_.clear();
     constraint_to_type_.clear();
@@ -283,10 +308,16 @@ class LazyConstraintVariableGraph {
     constraint_to_intervals_.clear();
     interval_usage_.clear();
     constraint_to_linear1_var_.clear();
-    var_with_reduced_small_degree_.ResetAllToFalse();
     std::fill(var_to_num_linear1_.begin(), var_to_num_linear1_.end(), 0);
     for (absl::flat_hash_set<int>& ref_map : var_to_constraints_) {
-      absl::erase_if(ref_map, [](int c) { return c >= 0; });
+      if (ref_map.empty()) continue;
+      const bool in_objective = ref_map.contains(kObjectiveConstraint);
+      const bool in_affine = ref_map.contains(kAffineRelationConstraint);
+      const bool in_assumptions = ref_map.contains(kAssumptionsConstraint);
+      ref_map.clear();
+      if (in_objective) ref_map.insert(kObjectiveConstraint);
+      if (in_affine) ref_map.insert(kAffineRelationConstraint);
+      if (in_assumptions) ref_map.insert(kAssumptionsConstraint);
     }
   }
 
@@ -344,8 +375,13 @@ class LazyConstraintVariableGraph {
   std::vector<bool> var_was_removed_;
 
   // Each time the constraint <-> variable graph is updated, we update this.
-  // A variable is added here iff its usage decreased and is now one or two.
+  // A variable is added here iff its usage decreased and is now at most three.
   SparseBitset<int> var_with_reduced_small_degree_;
+
+  // Variables whose incident constraints were dirty when
+  // `ResetConstraintIndices(/*preserve_small_degree_vars=*/true)` ran, so the
+  // next `LazyUpdate()` can mark any that now have degree <= 3.
+  SparseBitset<int> vars_to_check_small_degree_;
 
   bool assumptions_registered_ = false;
 };
@@ -1081,6 +1117,10 @@ class PresolveContext {
   // this isn't a perfect proxy for the efficacy of the presolve.
   int64_t num_presolve_operations() const { return num_presolve_operations_; }
 
+  const absl::flat_hash_map<std::string, int>& stats_by_rule_name() const {
+    return stats_by_rule_name_;
+  }
+
   // Queue of variables whose domains (or half-encodings / affine
   // representatives) were modified since the last clear/reset. Returns a
   // reference to the underlying vector so index-based loops remain valid when
@@ -1523,6 +1563,7 @@ class PresolveContext {
   SharedResponseManager* shared_response_manager() const {
     return shared_response_manager_;
   }
+  SharedAutomatonCache* automaton_cache() const { return automaton_cache_; }
   SolverLogger* logger() const { return logger_; }
   const SatParameters& params() const { return params_; }
   TimeLimit* time_limit() const { return time_limit_; }
@@ -1530,6 +1571,27 @@ class PresolveContext {
 
   // CpModelProto const accessors.
   const CpModelProto& WorkingModel() const { return *working_model_; }
+
+  // Returns the index of an entry of the working model int64_arrays() with the
+  // given content, appending a new one if there is none. Shared arrays are
+  // immutable during presolve: a rewrite of a constraint that references one
+  // must store its result elsewhere, for instance in the array returned by
+  // this function, which deduplicates identical rewrites.
+  int GetOrAddSharedArray(absl::Span<const int64_t> values);
+
+  // Removes the shared arrays that no constraint references anymore. Since
+  // arrays are never modified, rewritten ones accumulate until this is called.
+  void RemoveUnusedSharedArrays();
+
+  // Returns the compiled layered DAG of an automaton constraint of the working
+  // model, computed once per distinct automaton (see AutomatonMemo and
+  // SharedAutomatonCache).
+  std::shared_ptr<const CompiledAutomaton> GetCompiledAutomaton(
+      const AutomatonConstraintProto& proto) {
+    return automaton_memo_.GetOrCompile(*working_model_, proto,
+                                        automaton_cache_);
+  }
+
   int NumConstraints() const { return working_model_->constraints().size(); }
   int NumVariables() const { return working_model_->variables().size(); }
   const ConstraintProto& Constraint(int c) const {
@@ -1547,9 +1609,11 @@ class PresolveContext {
   int AddConstraint(absl::FunctionRef<void(ConstraintProto*)> callback) {
     const int c = working_model_->constraints_size();
     working_model_->add_constraints();
+    ++num_empty_constraints_;
     ModifyConstraint(c, callback);
     return c;
   }
+
   int AddEnforcedConstraint(absl::Span<const int> enforcement_literals,
                             absl::FunctionRef<void(ConstraintProto*)> callback);
   int AddEnforcedConstraint(const ConstraintProto& ct,
@@ -1577,6 +1641,10 @@ class PresolveContext {
                                      ClearedConstraintStatus) = default;
   };
   ClearedConstraintStatus ClearConstraint(int c) {
+    if (Constraint(c).constraint_case() !=
+        ConstraintProto::CONSTRAINT_NOT_SET) {
+      ++num_empty_constraints_;
+    }
     MutableConstraintInternal(c)->Clear();
     graph_.MarkForLazyUpdate(c);
     canonicalization_.ClearDirty(c);
@@ -1620,6 +1688,16 @@ class PresolveContext {
   // and emptied NoOverlap/NoOverlap2D constraints, remapping interval indices
   // and updating the constraint-variable graph and canonicalization state.
   void RemoveEmptyConstraints();
+
+  // Mid-presolve compaction of cleared (`CONSTRAINT_NOT_SET`) slots when empty
+  // slots are abundant or adding `num_to_add` constraints would otherwise grow
+  // the `RepeatedPtrField` backing array (or cross its fixed array-bounds
+  // limit). Preserves relative constraint order, dummy constraints, and all
+  // interval constraints (remapping interval references), while keeping
+  // cleared `ConstraintProto` slots in the repeated field's pool for reuse.
+  //
+  // Callers must not hold constraint indices across this call.
+  void MaybeCompactEmptyConstraints(int64_t num_to_add = 0);
 
   // TODO(user): Remove MutableWorkingModelSymmetry().
   SymmetryProto* MutableWorkingModelSymmetry() {
@@ -1704,6 +1782,11 @@ class PresolveContext {
            ct.enforcement_literal().empty();
   }
 
+  // Compacts `working_model_->constraints()` in place while preserving relative
+  // order. When `finalize` is true, also drops dummy constraints, unperformed
+  // or duplicate intervals, and emptied NoOverlap/NoOverlap2D constraints.
+  void CompactConstraintsInternal(bool finalize);
+
   // Helper to add an affine relation x = c.y + o to the given repository.
   // Returns true if the relation was added to `repo`, or false if `x` and `y`
   // were already related in `repo` (or neither representative was allowed).
@@ -1776,6 +1859,7 @@ class PresolveContext {
   // applicable, during the pure SAT presolve.
   LratProofHandler* const lrat_proof_handler_ = nullptr;
   SharedResponseManager* const shared_response_manager_ = nullptr;
+  SharedAutomatonCache* const automaton_cache_ = nullptr;
 
   SolverLogger* logger_;
   const SatParameters& params_;
@@ -1784,6 +1868,14 @@ class PresolveContext {
 
   // The model we are modifying during presolve.
   CpModelProto* working_model_ = nullptr;
+
+  // Maps the content of the first num_indexed_shared_arrays_ entries of
+  // working_model_->int64_arrays() to their index. The keys point into the
+  // (immutable) arrays themselves.
+  absl::flat_hash_map<absl::Span<const int64_t>, int> shared_array_to_index_;
+  int num_indexed_shared_arrays_ = 0;
+  // Cleared when the shared arrays are remapped.
+  AutomatonMemo automaton_memo_;
 
   // Constraint-side lazy canonicalization state.
   ConstraintCanonicalizationState canonicalization_;
@@ -1847,6 +1939,10 @@ class PresolveContext {
   // `sufficient_assumptions_for_infeasibility` can be mapped back accurately.
   std::vector<int> original_assumptions_;
   bool model_is_expanded_ = false;
+
+  // Number of constraints in `working_model_` with
+  // `constraint_case() == CONSTRAINT_NOT_SET`.
+  int num_empty_constraints_ = 0;
 
   CanonicalizationChecker canonical_checker_;
 };

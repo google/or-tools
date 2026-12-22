@@ -837,6 +837,180 @@ void ApplyToAllLinearExpressions(
   }
 }
 
+void ApplyToAllSharedArrayIndices(absl::FunctionRef<void(int*)> f,
+                                  ConstraintProto* ct) {
+  const auto apply = [&f](int index, auto setter) {
+    f(&index);
+    setter(index);
+  };
+  switch (ct->constraint_case()) {
+    case ConstraintProto::ConstraintCase::kTable: {
+      TableConstraintProto* table = ct->mutable_table();
+      if (table->has_values_array()) {
+        apply(table->values_array(),
+              [table](int i) { table->set_values_array(i); });
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kAutomaton: {
+      AutomatonConstraintProto* automaton = ct->mutable_automaton();
+      if (automaton->has_transition_tail_array()) {
+        apply(automaton->transition_tail_array(),
+              [automaton](int i) { automaton->set_transition_tail_array(i); });
+      }
+      if (automaton->has_transition_head_array()) {
+        apply(automaton->transition_head_array(),
+              [automaton](int i) { automaton->set_transition_head_array(i); });
+      }
+      if (automaton->has_transition_label_array()) {
+        apply(automaton->transition_label_array(),
+              [automaton](int i) { automaton->set_transition_label_array(i); });
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+absl::Span<const int64_t> GetTableValues(const CpModelProto& model,
+                                         const TableConstraintProto& table) {
+  if (table.has_values_array()) {
+    return model.int64_arrays(table.values_array()).values();
+  }
+  return table.values();
+}
+
+absl::Span<const int64_t> GetAutomatonTransitionTails(
+    const CpModelProto& model, const AutomatonConstraintProto& automaton) {
+  if (automaton.has_transition_tail_array()) {
+    return model.int64_arrays(automaton.transition_tail_array()).values();
+  }
+  return automaton.transition_tail();
+}
+
+absl::Span<const int64_t> GetAutomatonTransitionHeads(
+    const CpModelProto& model, const AutomatonConstraintProto& automaton) {
+  if (automaton.has_transition_head_array()) {
+    return model.int64_arrays(automaton.transition_head_array()).values();
+  }
+  return automaton.transition_head();
+}
+
+absl::Span<const int64_t> GetAutomatonTransitionLabels(
+    const CpModelProto& model, const AutomatonConstraintProto& automaton) {
+  if (automaton.has_transition_label_array()) {
+    return model.int64_arrays(automaton.transition_label_array()).values();
+  }
+  return automaton.transition_label();
+}
+
+void RemoveUnusedSharedArrays(CpModelProto* model) {
+  const int num_arrays = model->int64_arrays_size();
+  if (num_arrays == 0) return;
+
+  // Mark the used arrays, then compact them while preserving their order.
+  std::vector<int> mapping(num_arrays, -1);
+  for (ConstraintProto& ct : *model->mutable_constraints()) {
+    ApplyToAllSharedArrayIndices(
+        [&mapping](int* index) { mapping[*index] = 0; }, &ct);
+  }
+  int new_size = 0;
+  for (int i = 0; i < num_arrays; ++i) {
+    if (mapping[i] == -1) continue;
+    mapping[i] = new_size;
+    model->mutable_int64_arrays()->SwapElements(i, new_size);
+    ++new_size;
+  }
+  if (new_size == num_arrays) return;
+  model->mutable_int64_arrays()->DeleteSubrange(new_size,
+                                                num_arrays - new_size);
+  for (ConstraintProto& ct : *model->mutable_constraints()) {
+    ApplyToAllSharedArrayIndices(
+        [&mapping](int* index) { *index = mapping[*index]; }, &ct);
+  }
+}
+
+namespace {
+
+// Calls f(inline_field, set_shared_index) for each list of `ct` that can be
+// stored in CpModelProto.int64_arrays but is currently stored inline.
+template <typename F>
+void ForEachShareableInlineArray(ConstraintProto* ct, const F& f) {
+  switch (ct->constraint_case()) {
+    case ConstraintProto::ConstraintCase::kTable: {
+      TableConstraintProto* table = ct->mutable_table();
+      if (!table->has_values_array()) {
+        f(table->mutable_values(),
+          [table](int i) { table->set_values_array(i); });
+      }
+      break;
+    }
+    case ConstraintProto::ConstraintCase::kAutomaton: {
+      AutomatonConstraintProto* automaton = ct->mutable_automaton();
+      if (!automaton->has_transition_tail_array()) {
+        f(automaton->mutable_transition_tail(),
+          [automaton](int i) { automaton->set_transition_tail_array(i); });
+      }
+      if (!automaton->has_transition_head_array()) {
+        f(automaton->mutable_transition_head(),
+          [automaton](int i) { automaton->set_transition_head_array(i); });
+      }
+      if (!automaton->has_transition_label_array()) {
+        f(automaton->mutable_transition_label(),
+          [automaton](int i) { automaton->set_transition_label_array(i); });
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+}  // namespace
+
+void ShareDuplicateArrays(CpModelProto* model) {
+  // First pass: assign to each non-empty inline list (in a fixed traversal
+  // order) the id of the first list with the same content, and count the
+  // number of lists per id. Nothing is modified, so the spans stay valid.
+  absl::flat_hash_map<absl::Span<const int64_t>, int> content_to_id;
+  std::vector<int> occurrence_to_id;
+  std::vector<int> id_to_count;
+  for (ConstraintProto& ct : *model->mutable_constraints()) {
+    ForEachShareableInlineArray(
+        &ct,
+        [&](google::protobuf::RepeatedField<int64_t>* field, auto /*setter*/) {
+          if (field->empty()) return;
+          const auto [it, inserted] = content_to_id.insert(
+              {absl::MakeConstSpan(*field), id_to_count.size()});
+          if (inserted) id_to_count.push_back(0);
+          ++id_to_count[it->second];
+          occurrence_to_id.push_back(it->second);
+        });
+  }
+  content_to_id.clear();
+
+  // Second pass, with the same traversal order: move the lists appearing at
+  // least twice. The first occurrence of an id is always visited first and is
+  // still intact when we copy it to its new shared array.
+  std::vector<int> id_to_array(id_to_count.size(), -1);
+  int occurrence = 0;
+  for (ConstraintProto& ct : *model->mutable_constraints()) {
+    ForEachShareableInlineArray(
+        &ct, [&](google::protobuf::RepeatedField<int64_t>* field, auto setter) {
+          if (field->empty()) return;
+          const int id = occurrence_to_id[occurrence++];
+          if (id_to_count[id] < 2) return;
+          if (id_to_array[id] == -1) {
+            id_to_array[id] = model->int64_arrays_size();
+            model->add_int64_arrays()->mutable_values()->Swap(field);
+          }
+          field->Clear();
+          setter(id_to_array[id]);
+        });
+  }
+}
+
 std::vector<int> UsedVariables(const ConstraintProto& ct) {
   std::vector<int> result;
   GetReferencesUsedByConstraint(ct, &result, &result);
@@ -1174,6 +1348,9 @@ uint64_t FingerprintModel(const CpModelProto& model, uint64_t seed) {
           }
         }
         fp = FingerprintRepeatedField(ct.table().values(), fp);
+        if (ct.table().has_values_array()) {
+          fp = FingerprintSingleField(ct.table().values_array(), fp);
+        }
         fp = FingerprintSingleField(ct.table().negated(), fp);
         break;
       case ConstraintProto::ConstraintCase::kAutomaton:
@@ -1182,6 +1359,18 @@ uint64_t FingerprintModel(const CpModelProto& model, uint64_t seed) {
         fp = FingerprintRepeatedField(ct.automaton().transition_tail(), fp);
         fp = FingerprintRepeatedField(ct.automaton().transition_head(), fp);
         fp = FingerprintRepeatedField(ct.automaton().transition_label(), fp);
+        if (ct.automaton().has_transition_tail_array()) {
+          fp = FingerprintSingleField(ct.automaton().transition_tail_array(),
+                                      fp);
+        }
+        if (ct.automaton().has_transition_head_array()) {
+          fp = FingerprintSingleField(ct.automaton().transition_head_array(),
+                                      fp);
+        }
+        if (ct.automaton().has_transition_label_array()) {
+          fp = FingerprintSingleField(ct.automaton().transition_label_array(),
+                                      fp);
+        }
         if (!ct.automaton().vars().empty()) {
           fp = FingerprintRepeatedField(ct.automaton().vars(), fp);
         } else {
@@ -1228,6 +1417,10 @@ uint64_t FingerprintModel(const CpModelProto& model, uint64_t seed) {
     fp = FingerprintSingleField(model.floating_point_objective().offset(), fp);
     fp =
         FingerprintSingleField(model.floating_point_objective().maximize(), fp);
+  }
+
+  for (const Int64ArrayProto& array : model.int64_arrays()) {
+    fp = FingerprintRepeatedField(array.values(), fp);
   }
 
   if (model.has_solution_hint()) {

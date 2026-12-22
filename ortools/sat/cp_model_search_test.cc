@@ -479,6 +479,202 @@ TEST(GetFullWorkerParametersTest, SatisfactionModelDiversifiesSharedTreeLp) {
   EXPECT_EQ(shared_tree_with_lp, 2);
 }
 
+TEST(ReservoirSearchHeuristicTest, ChokedFixedReservoirZeroConflicts) {
+  // 20 producers (+5) and 20 consumers (-5) in a choked [0, 5] reservoir.
+  // Level-aware chronological search alternates producers and consumers with
+  // zero conflicts instead of overflowing by placing all producers first.
+  CpModelProto model_proto;
+  auto* reservoir = model_proto.add_constraints()->mutable_reservoir();
+  reservoir->set_min_level(0);
+  reservoir->set_max_level(5);
+  const int kPairs = 20;
+  for (int i = 0; i < kPairs; ++i) {
+    IntegerVariableProto* p_var = model_proto.add_variables();
+    p_var->add_domain(i);
+    p_var->add_domain(100);
+    auto* t = reservoir->add_time_exprs();
+    t->add_vars(2 * i);
+    t->add_coeffs(1);
+    reservoir->add_level_changes()->set_offset(5);
+
+    IntegerVariableProto* c_var = model_proto.add_variables();
+    c_var->add_domain(i);
+    c_var->add_domain(100);
+    auto* tc = reservoir->add_time_exprs();
+    tc->add_vars(2 * i + 1);
+    tc->add_coeffs(1);
+    reservoir->add_level_changes()->set_offset(-5);
+  }
+
+  SatParameters params;
+  params.set_cp_model_presolve(false);
+  params.set_expand_reservoir_constraints(false);
+  params.set_search_branching(SatParameters::FIXED_SEARCH);
+  params.set_num_workers(1);
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.num_conflicts(), 0);
+}
+
+TEST(ReservoirSearchHeuristicTest, OptionalAndVariableDemandFixedSearch) {
+  CpModelProto model_proto;
+  // 4 mandatory variable-demand producers and 4 optional fixed consumers.
+  auto* reservoir = model_proto.add_constraints()->mutable_reservoir();
+  reservoir->set_min_level(0);
+  reservoir->set_max_level(6);
+  for (int i = 0; i < 4; ++i) {
+    const int t_idx = model_proto.variables_size();
+    model_proto.add_variables()->add_domain(0);
+    model_proto.mutable_variables(t_idx)->add_domain(20);
+    const int d_idx = model_proto.variables_size();
+    model_proto.add_variables()->add_domain(2);
+    model_proto.mutable_variables(d_idx)->add_domain(5);
+    const int a_idx = model_proto.variables_size();
+    model_proto.add_variables()->add_domain(1);
+    model_proto.mutable_variables(a_idx)->add_domain(1);
+
+    auto* te = reservoir->add_time_exprs();
+    te->add_vars(t_idx);
+    te->add_coeffs(1);
+    auto* de = reservoir->add_level_changes();
+    de->add_vars(d_idx);
+    de->add_coeffs(1);
+    reservoir->add_active_literals(a_idx);
+  }
+  for (int i = 0; i < 4; ++i) {
+    const int t_idx = model_proto.variables_size();
+    model_proto.add_variables()->add_domain(0);
+    model_proto.mutable_variables(t_idx)->add_domain(20);
+    const int a_idx = model_proto.variables_size();
+    model_proto.add_variables()->add_domain(0);
+    model_proto.mutable_variables(a_idx)->add_domain(1);
+
+    auto* te = reservoir->add_time_exprs();
+    te->add_vars(t_idx);
+    te->add_coeffs(1);
+    reservoir->add_level_changes()->set_offset(-3);
+    reservoir->add_active_literals(a_idx);
+  }
+
+  SatParameters params;
+  params.set_expand_reservoir_constraints(false);
+  params.set_search_branching(SatParameters::FIXED_SEARCH);
+  params.set_search_random_variable_pool_size(3);
+  params.set_num_workers(1);
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+}
+
+TEST(ReservoirSearchHeuristicTest, SuffixPeakAwareJumpAvoidsConflict) {
+  // Fixed profile: t=0 (+3), t=5 (+2 -> peak 5 == max_level), t=10 (-4 -> 1).
+  // An unfixed producer (+3) with domain [0, 20] is feasible at t=0 locally
+  // (3 + 3 = 6 > 5) and would also violate the t=5 peak even if level(0) were
+  // lower; jumping directly to t >= 10 finds the feasible solution with zero
+  // conflicts.
+  CpModelProto model_proto;
+  auto* reservoir = model_proto.add_constraints()->mutable_reservoir();
+  reservoir->set_min_level(0);
+  reservoir->set_max_level(5);
+  reservoir->add_time_exprs()->set_offset(0);
+  reservoir->add_level_changes()->set_offset(1);
+  reservoir->add_time_exprs()->set_offset(5);
+  reservoir->add_level_changes()->set_offset(4);
+  reservoir->add_time_exprs()->set_offset(10);
+  reservoir->add_level_changes()->set_offset(-4);
+
+  auto* t_var = model_proto.add_variables();
+  t_var->add_domain(0);
+  t_var->add_domain(20);
+  auto* te = reservoir->add_time_exprs();
+  te->add_vars(0);
+  te->add_coeffs(1);
+  reservoir->add_level_changes()->set_offset(3);
+
+  SatParameters params;
+  params.set_cp_model_presolve(false);
+  params.set_expand_reservoir_constraints(false);
+  params.set_search_branching(SatParameters::FIXED_SEARCH);
+  params.set_num_workers(1);
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.num_conflicts(), 0);
+  EXPECT_GE(response.solution(0), 10);
+}
+
+TEST(GetFirstSolutionBaseParamsTest, IncludesReservoirWorkerOnlyForReservoirs) {
+  SatParameters base_params;
+  {
+    CpModelProto empty_model;
+    const std::vector<SatParameters> fs =
+        GetFirstSolutionBaseParams(empty_model, base_params);
+    for (const SatParameters& p : fs) {
+      EXPECT_NE(p.name(), "fs_reservoir_no_lp");
+    }
+  }
+  {
+    CpModelProto reservoir_model;
+    auto* r = reservoir_model.add_constraints()->mutable_reservoir();
+    r->set_min_level(0);
+    r->set_max_level(5);
+    r->add_time_exprs()->set_offset(0);
+    r->add_level_changes()->set_offset(1);
+    const std::vector<SatParameters> fs =
+        GetFirstSolutionBaseParams(reservoir_model, base_params);
+    ASSERT_FALSE(fs.empty());
+    EXPECT_EQ(fs.front().name(), "fs_reservoir_no_lp");
+    EXPECT_EQ(fs.front().search_branching(), SatParameters::FIXED_SEARCH);
+    EXPECT_EQ(fs.front().linearization_level(), 0);
+  }
+}
+
+TEST(ReservoirSearchHeuristicTest,
+     ExtremeLevelBoundsAndHugePoolSizeAndMultiReservoirBacktrack) {
+  // Exercise extreme min/max levels near kint64max/2, a huge
+  // search_random_variable_pool_size, and two reservoirs where backtracking on
+  // the second reservoir must invalidate its cached state.
+  CpModelProto model_proto;
+  // Two time variables per reservoir + one variable demand.
+  for (int i = 0; i < 4; ++i) {
+    auto* v = model_proto.add_variables();
+    v->add_domain(0);
+    v->add_domain(3);
+  }
+  auto* d = model_proto.add_variables();
+  d->add_domain(1);
+  d->add_domain(2);
+
+  auto* r0 = model_proto.add_constraints()->mutable_reservoir();
+  r0->set_min_level(-4'000'000'000'000'000'000LL);
+  r0->set_max_level(4'000'000'000'000'000'000LL);
+  r0->add_time_exprs()->add_vars(0);
+  r0->mutable_time_exprs(0)->add_coeffs(1);
+  r0->add_level_changes()->add_vars(4);
+  r0->mutable_level_changes(0)->add_coeffs(1);
+  r0->add_time_exprs()->add_vars(1);
+  r0->mutable_time_exprs(1)->add_coeffs(1);
+  r0->add_level_changes()->set_offset(-1);
+
+  auto* r1 = model_proto.add_constraints()->mutable_reservoir();
+  r1->set_min_level(0);
+  r1->set_max_level(1);
+  r1->add_time_exprs()->add_vars(2);
+  r1->mutable_time_exprs(0)->add_coeffs(1);
+  r1->add_level_changes()->set_offset(1);
+  r1->add_time_exprs()->add_vars(3);
+  r1->mutable_time_exprs(1)->add_coeffs(1);
+  r1->add_level_changes()->set_offset(-1);
+
+  SatParameters params;
+  params.set_cp_model_presolve(false);
+  params.set_expand_reservoir_constraints(false);
+  params.set_search_branching(SatParameters::FIXED_SEARCH);
+  params.set_search_random_variable_pool_size(1'000'000'000LL);
+  params.set_num_workers(1);
+  params.set_enumerate_all_solutions(true);
+  const CpSolverResponse response = SolveWithParameters(model_proto, params);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

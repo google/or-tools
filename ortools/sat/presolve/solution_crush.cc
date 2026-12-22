@@ -877,12 +877,22 @@ void SolutionCrush::SetLinMaxExpandedVars(
 }
 
 void SolutionCrush::SetAutomatonExpandedVars(
-    const AutomatonConstraintProto& automaton,
+    const AutomatonConstraintProto& automaton, absl::Span<const int64_t> tails,
+    absl::Span<const int64_t> heads, absl::Span<const int64_t> labels,
     absl::Span<const StateVar> state_vars,
     absl::Span<const TransitionVar> transition_vars) {
   if (proto_ != nullptr) {
     auto* step = proto_->add_steps()->mutable_set_automaton_expanded_vars();
-    *step->mutable_automaton() = automaton;
+    // Record the transitions inline, since the recorded steps do not keep the
+    // shared arrays of the model.
+    AutomatonConstraintProto* recorded = step->mutable_automaton();
+    *recorded = automaton;
+    recorded->clear_transition_tail_array();
+    recorded->clear_transition_head_array();
+    recorded->clear_transition_label_array();
+    recorded->mutable_transition_tail()->Assign(tails.begin(), tails.end());
+    recorded->mutable_transition_head()->Assign(heads.begin(), heads.end());
+    recorded->mutable_transition_label()->Assign(labels.begin(), labels.end());
     for (const auto& [var, time, state] : state_vars) {
       auto* state_var = step->add_state_vars();
       state_var->set_var(var);
@@ -900,9 +910,8 @@ void SolutionCrush::SetAutomatonExpandedVars(
   }
   if (!solution_is_loaded_) return;
   absl::flat_hash_map<std::pair<int64_t, int64_t>, int64_t> transitions;
-  for (int i = 0; i < automaton.transition_tail_size(); ++i) {
-    transitions[{automaton.transition_tail(i), automaton.transition_label(i)}] =
-        automaton.transition_head(i);
+  for (int i = 0; i < tails.size(); ++i) {
+    transitions[{tails[i], labels[i]}] = heads[i];
   }
 
   std::vector<int64_t> label_values;
@@ -1355,7 +1364,10 @@ void SolutionCrush::ApplySolutionCrushStep(
         transition_vars.push_back({var.var(), var.time(), var.transition_tail(),
                                    var.transition_label()});
       }
-      SetAutomatonExpandedVars(step.automaton(), state_vars, transition_vars);
+      const AutomatonConstraintProto& automaton = step.automaton();
+      SetAutomatonExpandedVars(
+          automaton, automaton.transition_tail(), automaton.transition_head(),
+          automaton.transition_label(), state_vars, transition_vars);
       break;
     }
     case SolutionCrushStep::kSetTableExpandedVars: {

@@ -286,10 +286,12 @@ class SolutionCrush {
   };
 
   // Sets the value of `state_vars` and `transition_vars` if all the variables
-  // in `automaton` have a value.
+  // in `automaton` have a value. The transitions of `automaton` are given by
+  // `tails`, `heads` and `labels`, since they can be stored outside of it.
   void SetAutomatonExpandedVars(
       const AutomatonConstraintProto& automaton,
-      absl::Span<const StateVar> state_vars,
+      absl::Span<const int64_t> tails, absl::Span<const int64_t> heads,
+      absl::Span<const int64_t> labels, absl::Span<const StateVar> state_vars,
       absl::Span<const TransitionVar> transition_vars);
 
   // Represents `lit` = "for all i, the value of the i-th column var of a table

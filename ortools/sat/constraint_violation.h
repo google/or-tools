@@ -28,6 +28,7 @@
 #include "absl/types/span.h"
 #include "ortools/base/stl_util.h"
 #include "ortools/port/proto_utils.h"
+#include "ortools/sat/automaton.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/diffn_util.h"
 #include "ortools/sat/sat_parameters.pb.h"
@@ -335,15 +336,20 @@ class CompiledConstraintWithProto : public CompiledConstraint {
 // because there is no violation here that the solution will be feasible. It is
 // important to check feasibility once this is used. Note that in practice, we
 // can be lucky, and feasible on a subset of hard constraints is enough.
+struct AutomatonLsGraph;
+
 class LsEvaluator {
  public:
   // The cp_model must outlive this class.
   LsEvaluator(const CpModelProto& cp_model, const SatParameters& params,
               TimeLimit* time_limit);
+  // If not null, `automaton_cache` is used to share compiled automata with
+  // other evaluators and with the automaton propagators.
   LsEvaluator(const CpModelProto& cp_model, const SatParameters& params,
               const std::vector<bool>& ignored_constraints,
               absl::Span<const ConstraintProto> additional_constraints,
-              TimeLimit* time_limit);
+              TimeLimit* time_limit,
+              SharedAutomatonCache* automaton_cache = nullptr);
 
   // Intersects the domain of the objective with [lb..ub].
   // Sets reduced to true if a reduction of the domain took place.
@@ -477,6 +483,17 @@ class LsEvaluator {
   CpModelProto expanded_constraints_;
   LinearIncrementalEvaluator linear_evaluator_;
   std::vector<std::unique_ptr<CompiledConstraint>> constraints_;
+  // The compiled automata, shared by constraints with the same automaton, and
+  // the remaining number of costs these constraints may cache. The budget is
+  // the total size of the transition lists of the model, so the caches use at
+  // most as much memory as the model itself.
+  std::unique_ptr<SharedAutomatonCache> owned_automaton_cache_;
+  SharedAutomatonCache* automaton_cache_ = nullptr;
+  AutomatonMemo automaton_memo_;
+  absl::flat_hash_map<const CompiledAutomaton*,
+                      std::shared_ptr<AutomatonLsGraph>>
+      automaton_graphs_;
+  int64_t automaton_cost_memory_budget_ = 0;
   CompactVectorVector<int> var_to_constraints_;
   std::vector<uint64_t> var_to_violation_delta_work_estimate_;
   CompactVectorVector<int> constraint_to_vars_;
@@ -614,6 +631,81 @@ struct ViewOfAffineLinearExpressionProto {
   int var = 0;
   int64_t coeff = 0;
   int64_t offset = 0;
+};
+
+// The compiled layered DAG of an automaton (see CompileAutomaton()) used by
+// CompiledAutomatonConstraint. It is shared by all the constraints with the
+// same automaton.
+struct AutomatonLsGraph {
+  explicit AutomatonLsGraph(
+      std::shared_ptr<const CompiledAutomaton> compiled_automaton)
+      : automaton(std::move(compiled_automaton)),
+        tmp_forward_costs(automaton->total_nodes) {}
+
+  const std::shared_ptr<const CompiledAutomaton> automaton;
+  // Scratch buffer for the forward costs, shared by all constraints.
+  std::vector<int32_t> tmp_forward_costs;
+};
+
+// The violation of an automaton constraint is the minimum number of
+// expressions to change to obtain an accepted tuple, i.e. the Hamming distance
+// to the closest root -> sink path of its compiled automaton (num_exprs + 1 if
+// the automaton accepts nothing).
+//
+// It is computed in O(num_nodes + num_edges) by dynamic programming. Since
+// every node of a compiled automaton is on a root -> sink path, all costs are
+// finite. To compute the violation delta of a variable that appears at a single
+// level faster, the forward (root -> node) and backward (node -> sink) costs of
+// the current solution are cached, but only if the memory budget allows it,
+// since many constraints can share the same large automaton.
+class CompiledAutomatonConstraint : public CompiledConstraintWithProto {
+ public:
+  // `cost_memory_budget` is the remaining number of cached costs allowed. It is
+  // decreased by 2 * num_nodes if this constraint caches its costs.
+  CompiledAutomatonConstraint(const ConstraintProto& ct_proto,
+                              std::shared_ptr<AutomatonLsGraph> graph,
+                              int64_t* cost_memory_budget);
+  ~CompiledAutomatonConstraint() override = default;
+
+  void PerformMove(int var, int64_t old_value,
+                   absl::Span<const int64_t> solution_with_new_value) override;
+
+  int64_t ComputeViolationWhenEnforced(
+      absl::Span<const int64_t> solution) override;
+
+ protected:
+  void UpdateStateWhenUnenforced(absl::Span<const int64_t> solution) override {
+    costs_are_valid_ = false;
+  }
+
+  int64_t ViolationDeltaWhenEnforced(
+      int var, int64_t old_value,
+      absl::Span<const int64_t> solution_with_new_value) override;
+
+ private:
+  // Returns the index of `value` in the values of `layer`, or -1.
+  int32_t ValueIndex(int layer, int64_t value) const;
+
+  // Fills layer_value_indices_ with the value indices of the expressions,
+  // using `old_value` for `var` (if var >= 0).
+  void ComputeLayerValueIndices(absl::Span<const int64_t> solution, int var,
+                                int64_t old_value);
+
+  // Computes the forward costs from layer_value_indices_ in `forward` and
+  // returns the violation. The compiled automaton must be non-empty with at
+  // least one layer.
+  int64_t ComputeForwardCosts(absl::Span<int32_t> forward) const;
+
+  const std::shared_ptr<AutomatonLsGraph> graph_;
+  const CompiledAutomaton& automaton_;
+  std::vector<ViewOfAffineLinearExpressionProto> exprs_;
+  // Sorted (var, layer) pairs.
+  std::vector<std::pair<int, int>> var_layers_;
+  std::vector<int32_t> layer_value_indices_;
+  // Empty if the costs are not cached.
+  std::vector<int32_t> forward_costs_;
+  std::vector<int32_t> backward_costs_;
+  bool costs_are_valid_ = false;
 };
 
 // Special constraint for no overlap between two intervals.

@@ -14,6 +14,7 @@
 #ifndef ORTOOLS_SAT_SCHEDULING_CUTS_H_
 #define ORTOOLS_SAT_SCHEDULING_CUTS_H_
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -25,6 +26,7 @@
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/model.h"
+#include "ortools/sat/sat_literal.h"
 #include "ortools/sat/scheduling_helpers.h"
 #include "ortools/sat/util.h"
 
@@ -101,6 +103,28 @@ CutGenerator CreateNoOverlapPrecedenceCutGenerator(
 CutGenerator CreateNoOverlapCompletionTimeCutGenerator(
     SchedulingConstraintHelper* helper, Model* model);
 
+// Time-table cuts for the reservoir constraint using level-zero bounds.
+// For each level-zero time breakpoint t, bounds the optimistic lower bound of
+// sum_{e: t_e <= t} z_e * d_e <= max_level (and symmetrically >= min_level).
+CutGenerator CreateReservoirTimeTableCutGenerator(
+    absl::Span<const AffineExpression> times,
+    absl::Span<const AffineExpression> deltas,
+    absl::Span<const Literal> presences, int64_t min_level, int64_t max_level,
+    Model* model);
+
+// Sub-window integral (area) cuts for the reservoir constraint.
+// For any integer window [a, b] of width W = b - a + 1:
+//   min_level * W <= sum_e z_e * d_e * clamp(b + 1 - t_e, 0, W)
+//                 <= max_level * W.
+// Uses exact piecewise-linear envelopes over each event's level-zero time
+// domain combined with McCormick relaxations for variable demands and optional
+// events.
+CutGenerator CreateReservoirIntegralCutGenerator(
+    absl::Span<const AffineExpression> times,
+    absl::Span<const AffineExpression> deltas,
+    absl::Span<const Literal> presences, int64_t min_level, int64_t max_level,
+    Model* model);
+
 // Internal methods and data structures, useful for testing.
 
 // Stores the event for a task (interval, demand).
@@ -114,12 +138,18 @@ struct CompletionTimeEvent {
   // 0..events.size()-1 by CtExhaustiveHelper::Init).
   int task_index;
 
-  // Cache of the bounds of the interval.
+  // Cache of the bounds of the interval (note `start_min`/`end_min` may be
+  // tightened by cluster precedences or lifting; `orig_*` and
+  // `untrimmed_size_min` retain pre-tightening/pre-trimming values for
+  // cut-tag attribution and transitive precedence shift calculations).
   IntegerValue start_min;
   IntegerValue start_max;
   IntegerValue end_min;
   IntegerValue end_max;
+  IntegerValue orig_start_min;
+  IntegerValue orig_end_min;
   IntegerValue size_min;
+  IntegerValue untrimmed_size_min;
 
   // Start and end affine expressions and lp value of the end of the interval.
   AffineExpression start;
@@ -149,6 +179,13 @@ struct CompletionTimeEvent {
   // strictly contained in the current time window.
   bool lifted = false;
 
+  // Indicates if lifting used end_min > start_min + size_min to get a stronger
+  // residual size/energy.
+  bool lifted_plus = false;
+
+  // Indicates if the event bounds were tightened using precedences.
+  bool use_precedences = false;
+
   std::string DebugString() const;
 };
 
@@ -157,18 +194,27 @@ class CtExhaustiveHelper {
   CtExhaustiveHelper() = default;
 
   int max_task_index() const { return max_task_index_; }
+  // For each `task_index`, `predecessors_[task_index]` is sorted by
+  // predecessor task index and `predecessor_min_delays_[task_index]` stores
+  // the parallel longest-path non-negative minimum delay `d` satisfying
+  // `end(pred) + d <= start(succ)` at root level.
   const CompactVectorVector<int>& predecessors() const { return predecessors_; }
+  const CompactVectorVector<int, IntegerValue>& predecessor_min_delays() const {
+    return predecessor_min_delays_;
+  }
+  bool IsPredecessor(int pred_task, int succ_task) const;
+  IntegerValue MinDelay(int pred_task, int succ_task) const;
 
   // Temporary data.
   std::vector<std::pair<IntegerValue, IntegerValue>> profile_;
   std::vector<std::pair<IntegerValue, IntegerValue>> new_profile_;
+  std::vector<IntegerValue> assigned_starts_;
   std::vector<IntegerValue> assigned_ends_;
   std::vector<int> task_to_index_;
   DagTopologicalSortIterator valid_permutation_iterator_;
   std::vector<CompletionTimeEvent*> residual_events_;
 
-  // Collect precedences, set max_task_index.
-  // TODO(user): Do some transitive closure.
+  // Collect precedences and transitive longest-path delays; set max_task_index.
   void Init(absl::Span<std::unique_ptr<CompletionTimeEvent>> events,
             Model* model);
 
@@ -181,6 +227,7 @@ class CtExhaustiveHelper {
       absl::Span<std::unique_ptr<CompletionTimeEvent>> events, Model* model);
 
   CompactVectorVector<int> predecessors_;
+  CompactVectorVector<int, IntegerValue> predecessor_min_delays_;
   int max_task_index_ = 0;
   std::vector<bool> visited_;
 };
@@ -227,6 +274,25 @@ void CopyAndTrimEventAfterAndAppendIfPositiveEnergy(
     const CompletionTimeEvent* old_event, IntegerValue time,
     const VariablesAssignment& assignment,
     std::vector<CompletionTimeEvent>& events);
+
+// Generates Queyranne-Schulz completion-time cuts strengthened with:
+// - `_lifted` / `_lifted_plus`: end_min-based residual duration trimming when
+//   tasks cross a candidate window start.
+// - `_jackson`: Jackson's preemptive fluid release-date backlog bound over
+//   distinct `start_min` buckets.
+// - `_prec_tighten`: root-level transitive delay and disjunctive/energetic
+//   precedence tightening plus effective-LP ordering.
+// - `_prec_chains`: TaskChain capacity subset-sum tightening across
+//   non-overlapping/precedence-linked residual tasks.
+// - `_prec_transfer`: multi-hop weight transfer `e_u <= e_v - shift(u, v)`
+//   along violated prefix precedences.
+void GenerateCompletionTimeCutsWithEnergy(
+    absl::string_view cut_name,
+    const util_intops::StrongVector<IntegerVariable, double>& lp_values,
+    absl::Span<std::unique_ptr<CompletionTimeEvent>> events,
+    IntegerValue capacity_max, const CtExhaustiveHelper& helper, Model* model,
+    TopNCuts& top_n_cuts,
+    std::vector<CompletionTimeEvent>& residual_event_storage);
 
 // Splits the list of events into connected components. Two intervals are
 // connected if they overlap. It expects the events to have the start_min and

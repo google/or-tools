@@ -15,6 +15,7 @@
 #define ORTOOLS_SAT_TIMETABLE_H_
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "absl/types/span.h"
@@ -53,7 +54,8 @@ void AddReservoirConstraint(absl::Span<const Literal> enforcement_literals,
 // Note that we take for the definition of the function at time t to be the sum
 // of all deltas with time <= t. But because we check for the capacity over the
 // full horizon, we could have taken < t with no behavior change.
-class ReservoirTimeTabling : public PropagatorInterface {
+class ReservoirTimeTabling : public PropagatorInterface,
+                             public LazyReasonInterface {
  public:
   ~ReservoirTimeTabling() override;
   ReservoirTimeTabling(absl::Span<const Literal> enforcement_literals,
@@ -63,6 +65,9 @@ class ReservoirTimeTabling : public PropagatorInterface {
                        IntegerValue capacity, Model* model);
 
   bool Propagate() final;
+
+  std::string LazyReasonName() const final { return "ReservoirTimeTabling"; }
+  void Explain(int id, IntegerLiteral to_explain, IntegerReason* reason) final;
 
  private:
   // The rectangles will be ordered by start, and the end of each rectangle
@@ -81,19 +86,49 @@ class ReservoirTimeTabling : public PropagatorInterface {
     /* const */ IntegerValue height = IntegerValue(0);
   };
 
-  // Builds the profile and increases the lower bound of the capacity
-  // variable accordingly.
+  enum class LazyPushKind : uint8_t {
+    kIncreaseTimeMin,
+    kDecreaseTimeMax,
+    kDecreaseDeltaMax,
+  };
+
+  struct LazyPushInfo {
+    IntegerValue time_point;
+    // Safe lower bound on (actual_height - required_height) at push time.
+    IntegerValue slack;
+    int event;
+    int decision_level = 0;
+    int bool_trail_index = 0;
+    int cache_lit_start = -1;
+    int cache_lit_size = 0;
+    int cache_int_start = 0;
+    int cache_int_size = 0;
+    LazyPushKind kind;
+  };
+
+  // Builds the profile and checks for conflicts.
   bool BuildProfile();
 
-  // Explanation of the profile minimum value at time t, eventually ignoring the
-  // given event.
-  void FillReasonForProfileAtGivenTime(IntegerValue t,
-                                       int event_to_ignore = -1);
+  // Explains why the profile lower bound at time `t` (ignoring
+  // `event_to_ignore`) reaches at least the height required at push time,
+  // using only bounds and literals true before `source_index` and spending up
+  // to `slack` to drop or relax unnecessary reason terms.
+  void FillReasonForProfileAtGivenTime(
+      IntegerValue t, int event_to_ignore, IntegerValue slack,
+      GlobalTrailIndex source_index, std::vector<Literal>* literal_reason,
+      std::vector<IntegerLiteral>* integer_reason);
 
-  // Tries to tighten the min/max time of the given event depending on the sign
-  // of the delta associated with this event.
+  // Enqueues `i_lit` with a lazy reason backed by `lazy_push_infos_`.
+  bool EnqueueLazy(IntegerLiteral i_lit, LazyPushInfo info);
+
+  // Tries to tighten the min/max time or presence of the given event depending
+  // on the sign of the delta associated with this event.
   bool TryToIncreaseMin(int event);
   bool TryToDecreaseMax(int event);
+
+  // Tries to tighten the upper bound of a present event's variable demand using
+  // the suffix maximum profile at or after ub(time).
+  bool TryToDecreaseDeltaMax(int event);
 
   // Input.
   std::vector<Literal> enforcement_literals_;
@@ -103,23 +138,49 @@ class ReservoirTimeTabling : public PropagatorInterface {
   IntegerValue capacity_;
 
   // Model class.
+  const Trail& trail_;
   const VariablesAssignment& assignment_;
-  const IntegerTrail& integer_trail_;
+  IntegerTrail& integer_trail_;
+  RevIntRepository* rev_int_repository_;
   SharedStatistics* shared_stats_;
   EnforcementHelper& enforcement_helper_;
   EnforcementId enforcement_id_;
 
+  // Reversible storage for lazy push descriptors and append-only per-restart
+  // cache of computed explanations (cleared whenever num_lazy_pushes_ == 0).
+  int num_lazy_pushes_ = 0;
+  std::vector<LazyPushInfo> lazy_push_infos_;
+  std::vector<Literal> cached_reason_lits_;
+  std::vector<IntegerLiteral> cached_reason_ints_;
+
   // Temporary data.
-  FixedCapacityVector<Literal> literal_reason_;
-  FixedCapacityVector<IntegerLiteral> integer_reason_;
+  struct EventTimePoint {
+    IntegerValue time;
+    IntegerValue delta;
+    int event;
+    bool operator<(const EventTimePoint& other) const {
+      return time < other.time;
+    }
+  };
+  std::vector<Literal> literal_reason_;
+  std::vector<IntegerLiteral> integer_reason_;
+  std::vector<EventTimePoint> sorted_events_;
+  std::vector<int> event_to_profile_index_;
   FixedCapacityVector<ProfileRectangle> profile_;
+  // suffix_max_index_[k] is the index r >= k (with r < profile_.size() - 1)
+  // maximizing profile_[r].height (breaking ties toward larger r).
+  FixedCapacityVector<int> suffix_max_index_;
+  IntegerValue max_profile_height_ = IntegerValue(0);
 
   // Counters.
   int64_t num_calls_ = 0;
   int64_t num_explanations_ = 0;
+  int64_t num_cached_explanations_ = 0;
   int64_t num_conflicts_ = 0;
   int64_t num_time_increases_ = 0;
   int64_t num_time_decreases_ = 0;
+  int64_t num_delta_decreases_ = 0;
+  int64_t num_presence_pushes_ = 0;
 };
 
 // A strongly quadratic version of Time Tabling filtering. This propagator

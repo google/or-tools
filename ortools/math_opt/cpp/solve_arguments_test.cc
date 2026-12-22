@@ -33,11 +33,10 @@ TEST(CheckModelStorageTest, CorrectModelAndCallback) {
 
   const SolveArguments args = {
       .model_parameters = ModelSolveParameters::OnlySomePrimalVariables({x}),
-      .callback_registration =
-          {
-              .events = {CallbackEvent::kMipSolution},
-              .mip_solution_filter = MakeKeepKeysFilter({x}),
-          },
+      .callback_registration = {
+          .events = {CallbackEvent::kMipSolution},
+          .mip_solution_filter = MakeKeepKeysFilter({x}),
+      },
       .callback = [](const CallbackData&) { return CallbackResult{}; },
   };
 
@@ -63,11 +62,10 @@ TEST(CheckModelStorageTest, WrongModelInCallbackRegistration) {
   const Variable x = model.AddVariable("x");
 
   const SolveArguments args = {
-      .callback_registration =
-          {
-              .events = {CallbackEvent::kMipSolution},
-              .mip_solution_filter = MakeKeepKeysFilter({x}),
-          },
+      .callback_registration = {
+          .events = {CallbackEvent::kMipSolution},
+          .mip_solution_filter = MakeKeepKeysFilter({x}),
+      },
       .callback = [](const CallbackData&) { return CallbackResult{}; },
   };
 

@@ -18,14 +18,11 @@
 #include <string>
 #include <vector>
 
-#include "absl/container/flat_hash_set.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
-#include "absl/strings/str_join.h"
 #include "absl/types/span.h"
 #include "google/protobuf/wrappers.pb.h"
 #include "ortools/base/types.h"
-#include "ortools/graph/connected_components.h"
 #include "ortools/sat/cp_model.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/sat_parameters.pb.h"
@@ -467,82 +464,6 @@ void CreateObjective(
   }
 }
 
-// This is a relaxation of the problem where we only consider the main tasks,
-// and not the alternate copies.
-void AddCumulativeRelaxation(
-    const JsspInputProblem& problem,
-    absl::Span<const std::vector<JobTaskData>> job_to_tasks,
-    IntervalVar makespan_interval, CpModelBuilder& cp_model,
-    const JobshopModelOptions& options) {
-  const int num_jobs = problem.jobs_size();
-  const int num_machines = problem.machines_size();
-
-  // Connect two machines if a task has alternatives on these machines.
-  DenseConnectedComponentsFinder finder;
-  finder.SetNumberOfNodes(num_machines);
-  int num_tasks = 0;
-  for (int j = 0; j < num_jobs; ++j) {
-    const Job& job = problem.jobs(j);
-    const int num_tasks_in_job = job.tasks_size();
-    num_tasks += num_tasks_in_job;
-    for (int t = 0; t < num_tasks_in_job; ++t) {
-      const Task& task = job.tasks(t);
-      for (int a = 1; a < task.machine_size(); ++a) {
-        finder.AddEdge(task.machine(0), task.machine(a));
-      }
-    }
-  }
-
-  // Construct the set of machine components.
-  const std::vector<int> machine_to_component = finder.GetComponentIds();
-  CHECK_EQ(machine_to_component.size(), num_machines);
-  std::vector<std::vector<int>> component_to_machines(
-      finder.GetNumberOfComponents());
-  for (int m = 0; m < num_machines; ++m) {
-    component_to_machines[machine_to_component[m]].push_back(m);
-  }
-  LOG(INFO) << "Found " << component_to_machines.size()
-            << " connected machine component";
-
-  for (const std::vector<int>& machines : component_to_machines) {
-    const absl::flat_hash_set<int> machine_set(machines.begin(),
-                                               machines.end());
-    std::vector<IntervalVar> connected_intervals;
-    for (int j = 0; j < num_jobs; ++j) {
-      const Job& job = problem.jobs(j);
-      const int num_tasks_in_job = job.tasks_size();
-      for (int t = 0; t < num_tasks_in_job; ++t) {
-        const Task& task = job.tasks(t);
-        for (const int m : task.machine()) {
-          if (machine_set.contains(m)) {
-            connected_intervals.push_back(job_to_tasks[j][t].interval);
-            break;
-          }
-        }
-      }
-    }
-
-    // Ignore trivial cases with at most one interval, or all intervals, or only
-    // one machine.
-    if (connected_intervals.size() <= 1 || machines.size() <= 1 ||
-        machines.size() == num_tasks) {
-      continue;
-    }
-
-    LOG(INFO) << "Interesting machine connected component: ["
-              << absl::StrJoin(machines, ", ") << "] with "
-              << connected_intervals.size() << " intervals";
-
-    CumulativeConstraint cumul = cp_model.AddCumulative(machines.size());
-    for (const IntervalVar& interval : connected_intervals) {
-      cumul.AddDemand(interval, 1);
-    }
-    if (options.use_interval_makespan) {
-      cumul.AddDemand(makespan_interval, machines.size());
-    }
-  }
-}
-
 // This redundant linear constraints states that the sum of durations of all
 // tasks is a lower bound of the makespan * number of machines.
 void AddMakespanRedundantConstraints(
@@ -656,15 +577,6 @@ JobshopModelMapping CreateJobshopModel(const JsspInputProblem& problem,
   // Machine constraints.
   CreateMachines(problem, job_task_to_alternatives, makespan_interval, cp_model,
                  options);
-
-  // Try to detect connected components of alternative machines.
-  // If this is happens, we can add a cumulative constraint as a relaxation of
-  // all no_ovelap constraints on the set of alternative machines.
-  if (options.use_cumulative_relaxation &&
-      problem.makespan_cost_per_time_unit() != 0) {
-    AddCumulativeRelaxation(problem, job_to_tasks, makespan_interval, cp_model,
-                            options);
-  }
 
   // This redundant makespan constraint is here mostly to improve the LP
   // relaxation.

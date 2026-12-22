@@ -34,6 +34,13 @@ namespace sat {
 // and sorting the remaining tuples.
 void NormalizeTable(PresolveContext* context, ConstraintProto* ct);
 
+// Replaces the flattened tuples of `table` by `values`. Shared arrays are
+// immutable during presolve, so if the tuples were stored in a shared array,
+// the new ones are stored in a (deduplicated) shared array too. Otherwise they
+// are stored inline.
+void SetTableValues(absl::Span<const int64_t> values, PresolveContext* context,
+                    TableConstraintProto* table);
+
 // Returns true if `ct.table()` has fixed, scaled, offset, or duplicate-variable
 // expressions (or an unnormalized empty-tuples representation) requiring a
 // `NormalizeTable()` pass before expansion.

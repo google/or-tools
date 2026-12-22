@@ -198,6 +198,123 @@ class SchedulingConstraintHelper : public PropagatorInterface {
     return integer_trail_->LevelZeroUpperBound(ends_[t]);
   }
 
+  struct TaskBounds {
+    IntegerValue smin;
+    IntegerValue smax;
+    IntegerValue dmin;
+    IntegerValue emin;
+    IntegerValue emax;
+  };
+
+  // Recomputes single-step derived interval bounds strictly before
+  // `source_index`. For any non-conflicting task these match
+  // `UpdateCachedValues()`, and each bound is guaranteed to have a valid
+  // single-step explanation in `AddGenericReasonBefore()`.
+  TaskBounds GetTaskBoundsBefore(int t, GlobalTrailIndex source_index) const {
+    const IntegerValue smin_raw =
+        integer_trail_->LowerBoundBefore(starts_[t], source_index);
+    const IntegerValue smax_raw =
+        integer_trail_->UpperBoundBefore(starts_[t], source_index);
+    const IntegerValue emin_raw =
+        integer_trail_->LowerBoundBefore(ends_[t], source_index);
+    const IntegerValue emax_raw =
+        integer_trail_->UpperBoundBefore(ends_[t], source_index);
+    const IntegerValue dmin_raw =
+        std::max(IntegerValue(0),
+                 integer_trail_->LowerBoundBefore(sizes_[t], source_index));
+    const IntegerValue dmax_raw =
+        integer_trail_->UpperBoundBefore(sizes_[t], source_index);
+    return {
+        .smin = std::max(smin_raw, emin_raw - dmax_raw),
+        .smax = std::min(smax_raw, emax_raw - dmin_raw),
+        .dmin = std::max(dmin_raw, emin_raw - smax_raw),
+        .emin = std::max(emin_raw, smin_raw + dmin_raw),
+        .emax = std::min(emax_raw, smax_raw + dmax_raw),
+    };
+  }
+
+  void AddEnforcementReason(std::vector<Literal>* out) const {
+    enforcement_helper_.AddEnforcementReason(enforcement_id_, out);
+  }
+
+  void AddGenericReasonBefore(const AffineExpression& a,
+                              IntegerValue upper_bound,
+                              const AffineExpression& b,
+                              const AffineExpression& c,
+                              GlobalTrailIndex source_index,
+                              std::vector<IntegerLiteral>* out) const {
+    if (integer_trail_->UpperBoundBefore(a, source_index) <= upper_bound) {
+      if (a.var != kNoIntegerVariable) {
+        out->push_back(a.LowerOrEqual(upper_bound));
+      }
+      return;
+    }
+    CHECK_NE(a.var, kNoIntegerVariable);
+    const IntegerValue ub_b = integer_trail_->UpperBoundBefore(b, source_index);
+    const IntegerValue ub_c = integer_trail_->UpperBoundBefore(c, source_index);
+    CHECK_GE(upper_bound - ub_b - ub_c, 0);
+    if (b.var == kNoIntegerVariable && c.var == kNoIntegerVariable) return;
+    if (b.var == kNoIntegerVariable) {
+      out->push_back(c.LowerOrEqual(upper_bound - b.constant));
+    } else if (c.var == kNoIntegerVariable) {
+      out->push_back(b.LowerOrEqual(upper_bound - c.constant));
+    } else {
+      out->push_back(b.LowerOrEqual(ub_b));
+      out->push_back(c.LowerOrEqual(ub_c));
+    }
+  }
+
+  AffineExpression NegatedSizeOrZeroBefore(
+      int t, GlobalTrailIndex source_index) const {
+    if (integer_trail_->LowerBoundBefore(sizes_[t], source_index) <= 0) {
+      return AffineExpression(0);
+    }
+    return sizes_[t].Negated();
+  }
+
+  void AddSizeMinReasonBefore(int t, IntegerValue lower_bound,
+                              GlobalTrailIndex source_index,
+                              std::vector<IntegerLiteral>* out) const {
+    if (lower_bound <= 0) return;
+    AddGenericReasonBefore(sizes_[t].Negated(), -lower_bound, minus_ends_[t],
+                           starts_[t], source_index, out);
+  }
+
+  void AddStartMinReasonBefore(int t, IntegerValue lower_bound,
+                               GlobalTrailIndex source_index,
+                               std::vector<IntegerLiteral>* out) const {
+    AddGenericReasonBefore(minus_starts_[t], -lower_bound, minus_ends_[t],
+                           sizes_[t], source_index, out);
+  }
+
+  void AddStartMaxReasonBefore(int t, IntegerValue upper_bound,
+                               GlobalTrailIndex source_index,
+                               std::vector<IntegerLiteral>* out) const {
+    AddGenericReasonBefore(starts_[t], upper_bound, ends_[t],
+                           NegatedSizeOrZeroBefore(t, source_index),
+                           source_index, out);
+  }
+
+  void AddEndMinReasonBefore(int t, IntegerValue lower_bound,
+                             GlobalTrailIndex source_index,
+                             std::vector<IntegerLiteral>* out) const {
+    AddGenericReasonBefore(minus_ends_[t], -lower_bound, minus_starts_[t],
+                           NegatedSizeOrZeroBefore(t, source_index),
+                           source_index, out);
+  }
+
+  void AddEnergyAfterReasonBefore(int t, const TaskBounds& bounds,
+                                  IntegerValue energy_min, IntegerValue time,
+                                  GlobalTrailIndex source_index,
+                                  std::vector<IntegerLiteral>* out) const {
+    if (bounds.smin >= time) {
+      AddStartMinReasonBefore(t, time, source_index, out);
+    } else {
+      AddEndMinReasonBefore(t, time + energy_min, source_index, out);
+    }
+    AddSizeMinReasonBefore(t, energy_min, source_index, out);
+  }
+
   // In the presence of tasks with a variable size, we do not necessarily
   // have start_min + size_min = end_min, we can instead have a situation
   // like:
@@ -354,6 +471,8 @@ class SchedulingConstraintHelper : public PropagatorInterface {
   [[nodiscard]] bool IncreaseStartMin(int t, IntegerValue value);
   [[nodiscard]] bool IncreaseEndMin(int t, IntegerValue value);
   [[nodiscard]] bool DecreaseEndMax(int t, IntegerValue value);
+  [[nodiscard]] bool DecreaseEndMaxWithLazyReason(
+      int t, IntegerValue value, int id, LazyReasonInterface* explainer);
   [[nodiscard]] bool PushLiteral(Literal l);
   [[nodiscard]] bool PushTaskAbsence(int t);
   [[nodiscard]] bool PushTaskPresence(int t);
@@ -365,6 +484,12 @@ class SchedulingConstraintHelper : public PropagatorInterface {
   // This function does the correct thing if t_before or t_after are optional
   // and their presence is unknown. Returns false on conflict.
   [[nodiscard]] bool PushTaskOrderWhenPresent(int t_before, int t_after);
+
+  // Returns true if `PushTaskOrderWhenPresent(t_before, t_after)` would do
+  // nothing and not use the current reason (a task is absent, or the order is
+  // not yet forced because one task presence is unknown and the order is not
+  // in conflict). Callers can skip building an expensive reason.
+  bool TaskOrderPushIsNoOp(int t_before, int t_after) const;
 
   absl::Span<const AffineExpression> Starts() const { return starts_; }
   absl::Span<const AffineExpression> Ends() const { return ends_; }
@@ -426,9 +551,24 @@ class SchedulingConstraintHelper : public PropagatorInterface {
     extra_explanation_callback_ = std::move(extra_explanation_callback);
   }
 
+  // Lazy reasons assume this helper's task list is static and does not require
+  // an extra explanation callback (unlike 2D NoOverlap2D in diffn.cc, which
+  // mutates the helper with ResetFromSubset() and attaches a Y-overlap
+  // callback).
+  bool SupportsLazyReason() const {
+    return extra_explanation_callback_ == nullptr && !was_reset_from_subset_;
+  }
+
   // TODO(user): Change the propagation loop code so that we don't stop
   // pushing in the middle of the propagation as more advanced propagators do
   // not handle this correctly.
+  IntegerTrail* integer_trail() const { return integer_trail_; }
+  const Trail* trail() const { return trail_; }
+  absl::Span<const Literal> literal_reason() const { return literal_reason_; }
+  absl::Span<const IntegerLiteral> integer_reason() const {
+    return integer_reason_;
+  }
+
   bool InPropagationLoop() const { return integer_trail_->InPropagationLoop(); }
 
   int CurrentDecisionLevel() const {
@@ -579,6 +719,7 @@ class SchedulingConstraintHelper : public PropagatorInterface {
   std::function<void(absl::Span<const int> items, std::vector<Literal>*,
                      std::vector<IntegerLiteral>*)>
       extra_explanation_callback_ = nullptr;
+  bool was_reset_from_subset_ = false;
 
   SparseBitset<int> used_items_for_reason_;
 

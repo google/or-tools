@@ -103,8 +103,8 @@ TEST_P(InfeasibleSubsystemTest, IntegerVariableWithInfeasibleBounds) {
       IsOkAndHolds(IsInfeasible(
           /*expected_is_minimal=*/true,
           ModelSubset{
-              .variable_bounds = {{x, ModelSubset::Bounds{.lower = true,
-                                                          .upper = true}}},
+              .variable_bounds = {
+                  {x, ModelSubset::Bounds{.lower = true, .upper = true}}},
               .variable_integrality = {x}})));
 }
 
@@ -208,8 +208,8 @@ TEST_P(InfeasibleSubsystemTest, InconsistentVariableBoundsAndLinearConstraint) {
       IsOkAndHolds(IsInfeasible(
           /*expected_is_minimal=*/true,
           ModelSubset{
-              .variable_bounds = {{x, ModelSubset::Bounds{.lower = false,
-                                                          .upper = true}}},
+              .variable_bounds = {
+                  {x, ModelSubset::Bounds{.lower = false, .upper = true}}},
               .linear_constraints = {
                   {c, ModelSubset::Bounds{.lower = true, .upper = false}}}})));
 }
@@ -297,8 +297,8 @@ TEST_P(InfeasibleSubsystemTest,
       IsOkAndHolds(IsInfeasible(
           /*expected_is_minimal=*/true,
           ModelSubset{
-              .variable_bounds = {{x, ModelSubset::Bounds{.lower = true,
-                                                          .upper = true}}},
+              .variable_bounds = {
+                  {x, ModelSubset::Bounds{.lower = true, .upper = true}}},
               .quadratic_constraints = {
                   {c, ModelSubset::Bounds{.lower = true, .upper = false}}}})));
 }
@@ -324,8 +324,8 @@ TEST_P(InfeasibleSubsystemTest, InconsistentSecondOrderConeConstraint) {
       IsOkAndHolds(IsInfeasible(
           /*expected_is_minimal=*/true,
           ModelSubset{
-              .variable_bounds = {{x, ModelSubset::Bounds{.lower = true,
-                                                          .upper = false}}},
+              .variable_bounds = {
+                  {x, ModelSubset::Bounds{.lower = true, .upper = false}}},
               .second_order_cone_constraints = {c}})));
 }
 
@@ -351,8 +351,8 @@ TEST_P(InfeasibleSubsystemTest,
       IsOkAndHolds(IsInfeasible(
           /*expected_is_minimal=*/true,
           ModelSubset{
-              .variable_bounds = {{x, ModelSubset::Bounds{.lower = true,
-                                                          .upper = false}}},
+              .variable_bounds = {
+                  {x, ModelSubset::Bounds{.lower = true, .upper = false}}},
               .second_order_cone_constraints = {c}})));
 }
 
@@ -378,8 +378,8 @@ TEST_P(InfeasibleSubsystemTest,
       IsOkAndHolds(IsInfeasible(
           /*expected_is_minimal=*/true,
           ModelSubset{
-              .variable_bounds = {{x, ModelSubset::Bounds{.lower = false,
-                                                          .upper = true}}},
+              .variable_bounds = {
+                  {x, ModelSubset::Bounds{.lower = false, .upper = true}}},
               .second_order_cone_constraints = {c}})));
 }
 
@@ -404,9 +404,9 @@ TEST_P(InfeasibleSubsystemTest, InconsistentSos1Constraint) {
       IsOkAndHolds(IsInfeasible(
           /*expected_is_minimal=*/true,
           ModelSubset{
-              .variable_bounds =
-                  {{x, ModelSubset::Bounds{.lower = true, .upper = false}},
-                   {y, ModelSubset::Bounds{.lower = true, .upper = false}}},
+              .variable_bounds = {
+                  {x, ModelSubset::Bounds{.lower = true, .upper = false}},
+                  {y, ModelSubset::Bounds{.lower = true, .upper = false}}},
               .sos1_constraints = {c}})));
 }
 
@@ -450,9 +450,9 @@ TEST_P(InfeasibleSubsystemTest, InconsistentSos2Constraint) {
       IsOkAndHolds(IsInfeasible(
           /*expected_is_minimal=*/true,
           ModelSubset{
-              .variable_bounds =
-                  {{x, ModelSubset::Bounds{.lower = true, .upper = false}},
-                   {z, ModelSubset::Bounds{.lower = true, .upper = false}}},
+              .variable_bounds = {
+                  {x, ModelSubset::Bounds{.lower = true, .upper = false}},
+                  {z, ModelSubset::Bounds{.lower = true, .upper = false}}},
               .sos2_constraints = {c}})));
 }
 
@@ -495,8 +495,8 @@ TEST_P(InfeasibleSubsystemTest, InconsistentIndicatorConstraint) {
       IsOkAndHolds(IsInfeasible(
           /*expected_is_minimal=*/true,
           ModelSubset{
-              .variable_bounds = {{x, ModelSubset::Bounds{.lower = true,
-                                                          .upper = false}}},
+              .variable_bounds = {
+                  {x, ModelSubset::Bounds{.lower = true, .upper = false}}},
               .variable_integrality = {x},
               .indicator_constraints = {c}})));
 }

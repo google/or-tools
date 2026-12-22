@@ -34,6 +34,7 @@
 #include "ortools/sat/scheduling_helpers.h"
 #include "ortools/sat/synchronization.h"
 #include "ortools/sat/util.h"
+#include "ortools/util/bitset.h"
 #include "ortools/util/scheduling.h"
 #include "ortools/util/time_limit.h"
 
@@ -289,17 +290,40 @@ class CombinedDisjunctive : public PropagatorInterface {
   std::vector<IntegerValue> end_mins_;
 };
 
-class DisjunctiveNotLast : public PropagatorInterface {
+class DisjunctiveNotLast : public PropagatorInterface,
+                           public LazyReasonInterface,
+                           public ReversibleInterface {
  public:
   DisjunctiveNotLast(bool time_direction, SchedulingConstraintHelper* helper,
                      Model* model = nullptr)
       : time_direction_(time_direction),
         helper_(helper),
-        stats_("DisjunctiveNotLast", model) {}
+        stats_("DisjunctiveNotLast", model) {
+    helper_->integer_trail()->RegisterReversibleClass(this);
+  }
 
   bool Propagate() final;
+  void SetLevel(int level) final;
+  std::string LazyReasonName() const final { return "DisjunctiveNotLast"; }
+  void Explain(int id, IntegerLiteral to_explain, IntegerReason* reason) final;
 
  private:
+  struct ReasonInfo {
+    int t;
+    IntegerValue smax_t;
+    IntegerValue smax_bound;
+    IntegerValue window_start;
+    IntegerValue largest_ct_start_max;
+    int decision_level;
+    int bool_trail_index;
+    int prec_tasks_start = 0;
+    int prec_tasks_size = 0;
+    int prec_lits_start = 0;
+    int prec_lits_size = 0;
+    int prec_bounds_start = 0;
+    int prec_bounds_size = 0;
+  };
+
   bool PropagateSubwindow(TaskSet& task_set,
                           absl::Span<TaskTime> task_by_increasing_shifted_smin,
                           absl::Span<TaskTime> task_by_increasing_end_max);
@@ -309,6 +333,19 @@ class DisjunctiveNotLast : public PropagatorInterface {
   const bool time_direction_;
   SchedulingConstraintHelper* helper_;
   PropagationStatistics stats_;
+
+  std::vector<ReasonInfo> saved_reasons_;
+  std::vector<int> saved_prec_tasks_;
+  std::vector<Literal> saved_prec_lits_;
+  std::vector<IntegerLiteral> saved_prec_bounds_;
+  struct SavedSizes {
+    int num_reasons = 0;
+    int num_prec_tasks = 0;
+    int num_prec_lits = 0;
+    int num_prec_bounds = 0;
+  };
+  std::vector<SavedSizes> level_to_saved_sizes_;
+  SparseBitset<int> tmp_prec_tasks_;
 };
 
 class DisjunctiveEdgeFinding : public PropagatorInterface {

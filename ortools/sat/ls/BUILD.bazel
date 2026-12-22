@@ -1,0 +1,548 @@
+# Copyright 2010-2025 Google LLC
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Constraint-up Local Search and First-Solution Heuristics for CP-SAT.
+
+load("//bazel:or_cc_rules.bzl", "or_cc_binary", "or_cc_library", "or_cc_test")
+
+package(default_visibility = ["//ortools/sat:__subpackages__"])
+
+or_cc_library(
+    name = "temporal_dag",
+    srcs = ["temporal_dag.cc"],
+    hdrs = ["temporal_dag.h"],
+    deps = [
+        "//ortools/base:types",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "temporal_dag_test",
+    size = "small",
+    srcs = ["temporal_dag_test.cc"],
+    deps = [
+        ":temporal_dag",
+        "//ortools/base:gmock_main",
+        "//ortools/base:types",
+        "@abseil-cpp//absl/random",
+        "@abseil-cpp//absl/random:distributions",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_library(
+    name = "functional_dag",
+    srcs = ["functional_dag.cc"],
+    hdrs = ["functional_dag.h"],
+    deps = [
+        "//ortools/base:types",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_utils",
+        "//ortools/sat:util",
+        "//ortools/util:saturated_arithmetic",
+        "//ortools/util:sorted_interval_list",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "functional_dag_test",
+    size = "small",
+    srcs = ["functional_dag_test.cc"],
+    deps = [
+        ":functional_dag",
+        "//ortools/base:gmock_main",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/sat:cp_model_utils",
+    ],
+)
+
+or_cc_library(
+    name = "residual_evaluator",
+    srcs = ["residual_evaluator.cc"],
+    hdrs = ["residual_evaluator.h"],
+    deps = [
+        ":functional_dag",
+        "//ortools/base:types",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/sat:cp_model_utils",
+        "//ortools/sat:util",
+        "//ortools/util:saturated_arithmetic",
+        "//ortools/util:sorted_interval_list",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "residual_evaluator_test",
+    size = "small",
+    srcs = ["residual_evaluator_test.cc"],
+    deps = [
+        ":residual_evaluator",
+        "//ortools/base:gmock_main",
+        "//ortools/base:types",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_utils",
+        "@abseil-cpp//absl/random",
+        "@abseil-cpp//absl/random:distributions",
+    ],
+)
+
+or_cc_library(
+    name = "step_profile",
+    srcs = ["step_profile.cc"],
+    hdrs = ["step_profile.h"],
+    deps = [
+        "//ortools/base:types",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/log:check",
+    ],
+)
+
+or_cc_test(
+    name = "step_profile_test",
+    size = "small",
+    srcs = ["step_profile_test.cc"],
+    deps = [
+        ":step_profile",
+        "//ortools/base:gmock_main",
+        "//ortools/base:types",
+        "@abseil-cpp//absl/random",
+        "@abseil-cpp//absl/random:distributions",
+    ],
+)
+
+or_cc_library(
+    name = "chain_timing",
+    srcs = ["chain_timing.cc"],
+    hdrs = ["chain_timing.h"],
+    deps = ["@abseil-cpp//absl/log:check"],
+)
+
+or_cc_test(
+    name = "chain_timing_test",
+    size = "small",
+    srcs = ["chain_timing_test.cc"],
+    deps = [
+        ":chain_timing",
+        ":time_placement",
+        "//ortools/base:gmock_main",
+        "@abseil-cpp//absl/random:distributions",
+    ],
+)
+
+or_cc_library(
+    name = "temporal_network",
+    srcs = ["temporal_network.cc"],
+    hdrs = ["temporal_network.h"],
+    deps = [
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "temporal_network_test",
+    size = "small",
+    srcs = ["temporal_network_test.cc"],
+    deps = [
+        ":temporal_network",
+        "//ortools/base:gmock_main",
+        "@abseil-cpp//absl/random",
+    ],
+)
+
+or_cc_library(
+    name = "time_placement",
+    srcs = ["time_placement.cc"],
+    hdrs = ["time_placement.h"],
+    deps = [
+        "//ortools/graph:min_cost_flow",
+        "//ortools/util:saturated_arithmetic",
+        "@abseil-cpp//absl/log:check",
+    ],
+)
+
+or_cc_test(
+    name = "time_placement_test",
+    size = "small",
+    srcs = ["time_placement_test.cc"],
+    deps = [
+        ":time_placement",
+        "//ortools/base:gmock_main",
+        "@abseil-cpp//absl/random",
+        "@abseil-cpp//absl/random:bit_gen_ref",
+        "@abseil-cpp//absl/random:distributions",
+    ],
+)
+
+or_cc_library(
+    name = "scheduling_index",
+    srcs = ["scheduling_index.cc"],
+    hdrs = ["scheduling_index.h"],
+    deps = [
+        ":functional_dag",
+        "//ortools/base:stl_util",
+        "//ortools/base:types",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_utils",
+        "//ortools/util:saturated_arithmetic",
+        "//ortools/util:sorted_interval_list",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "scheduling_index_test",
+    size = "small",
+    srcs = ["scheduling_index_test.cc"],
+    deps = [
+        ":scheduling_index",
+        "//ortools/base:gmock_main",
+        "//ortools/base:types",
+        "//ortools/sat:cp_model",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_checker",
+        "@abseil-cpp//absl/algorithm:container",
+    ],
+)
+
+or_cc_library(
+    name = "scheduling_heuristics",
+    srcs = ["scheduling_heuristics.cc"],
+    hdrs = ["scheduling_heuristics.h"],
+    deps = [
+        ":scheduling_index",
+        ":step_profile",
+        ":temporal_dag",
+        ":temporal_network",
+        ":time_placement",
+        "//ortools/base:types",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/sat:cp_model_utils",
+        "//ortools/util:deterministic_time",
+        "//ortools/util:sorted_interval_list",
+        "//ortools/util:time_limit",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/random:bit_gen_ref",
+        "@abseil-cpp//absl/random:distributions",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "scheduling_heuristics_test",
+    size = "small",
+    srcs = ["scheduling_heuristics_test.cc"],
+    deps = [
+        ":scheduling_heuristics",
+        ":scheduling_index",
+        "//ortools/base:gmock_main",
+        "//ortools/sat:cp_model",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/util:time_limit",
+        "@abseil-cpp//absl/random",
+    ],
+)
+
+or_cc_library(
+    name = "scheduling_search",
+    srcs = ["scheduling_search.cc"],
+    hdrs = ["scheduling_search.h"],
+    deps = [
+        ":residual_evaluator",
+        ":scheduling_heuristics",
+        ":scheduling_index",
+        ":step_profile",
+        ":temporal_dag",
+        "//ortools/base:types",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/sat:cp_model_utils",
+        "//ortools/util:deterministic_time",
+        "//ortools/util:time_limit",
+        "@abseil-cpp//absl/algorithm:container",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/numeric:bits",
+        "@abseil-cpp//absl/random:bit_gen_ref",
+        "@abseil-cpp//absl/random:distributions",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "scheduling_search_test",
+    size = "small",
+    srcs = ["scheduling_search_test.cc"],
+    deps = [
+        ":scheduling_index",
+        ":scheduling_search",
+        "//ortools/base:gmock_main",
+        "//ortools/sat:cp_model",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/util:time_limit",
+    ],
+)
+
+or_cc_library(
+    name = "scheduling_subsolver",
+    srcs = ["scheduling_subsolver.cc"],
+    hdrs = ["scheduling_subsolver.h"],
+    deps = [
+        ":routing_index",
+        ":routing_search",
+        ":scheduling_index",
+        ":scheduling_search",
+        "//ortools/base:types",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/sat:sat_parameters_cc_proto",
+        "//ortools/sat:stat_tables",
+        "//ortools/sat:subsolver",
+        "//ortools/sat:synchronization",
+        "//ortools/util:time_limit",
+        "@abseil-cpp//absl/base:core_headers",
+        "@abseil-cpp//absl/log",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/synchronization",
+    ],
+)
+
+or_cc_test(
+    name = "scheduling_subsolver_test",
+    size = "small",
+    srcs = ["scheduling_subsolver_test.cc"],
+    deps = [
+        ":scheduling_subsolver",
+        "//ortools/base:gmock_main",
+        "//ortools/sat:cp_model",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/sat:cp_model_solver",
+        "//ortools/sat:sat_parameters_cc_proto",
+    ],
+)
+
+or_cc_library(
+    name = "route_state",
+    srcs = ["route_state.cc"],
+    hdrs = ["route_state.h"],
+    deps = [
+        "//ortools/base:types",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "route_state_test",
+    size = "small",
+    srcs = ["route_state_test.cc"],
+    deps = [
+        ":route_state",
+        "//ortools/base:gmock_main",
+    ],
+)
+
+or_cc_library(
+    name = "routing_index",
+    srcs = ["routing_index.cc"],
+    hdrs = ["routing_index.h"],
+    deps = [
+        ":chain_timing",
+        ":functional_dag",
+        ":residual_evaluator",
+        ":route_state",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_utils",
+        "//ortools/util:saturated_arithmetic",
+        "//ortools/util:sorted_interval_list",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "routing_index_test",
+    size = "small",
+    srcs = ["routing_index_test.cc"],
+    deps = [
+        ":routing_index",
+        "//ortools/base:gmock_main",
+        "//ortools/sat:cp_model",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_checker",
+    ],
+)
+
+or_cc_library(
+    name = "routing_filters",
+    srcs = ["routing_filters.cc"],
+    hdrs = ["routing_filters.h"],
+    deps = [
+        ":functional_dag",
+        ":residual_evaluator",
+        ":route_state",
+        ":routing_index",
+        "//ortools/sat:cp_model_utils",
+        "//ortools/util:saturated_arithmetic",
+        "//ortools/util:sorted_interval_list",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "routing_filters_test",
+    size = "small",
+    srcs = ["routing_filters_test.cc"],
+    deps = [
+        ":route_state",
+        ":routing_filters",
+        ":routing_index",
+        "//ortools/base:gmock_main",
+        "//ortools/sat:cp_model",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_checker",
+    ],
+)
+
+or_cc_library(
+    name = "routing_heuristics",
+    srcs = ["routing_heuristics.cc"],
+    hdrs = ["routing_heuristics.h"],
+    deps = [
+        ":route_state",
+        ":routing_filters",
+        ":routing_index",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/sat:cp_model_utils",
+        "//ortools/util:saturated_arithmetic",
+        "//ortools/util:time_limit",
+        "@abseil-cpp//absl/random:bit_gen_ref",
+        "@abseil-cpp//absl/random:distributions",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "routing_heuristics_test",
+    size = "small",
+    srcs = ["routing_heuristics_test.cc"],
+    deps = [
+        ":routing_heuristics",
+        ":routing_index",
+        "//ortools/base:gmock_main",
+        "//ortools/sat:cp_model",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/util:time_limit",
+    ],
+)
+
+or_cc_library(
+    name = "routing_search",
+    srcs = ["routing_search.cc"],
+    hdrs = ["routing_search.h"],
+    deps = [
+        ":route_state",
+        ":routing_filters",
+        ":routing_heuristics",
+        ":routing_index",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/sat:cp_model_utils",
+        "//ortools/util:deterministic_time",
+        "//ortools/util:time_limit",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/log:check",
+        "@abseil-cpp//absl/random:bit_gen_ref",
+        "@abseil-cpp//absl/random:distributions",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+or_cc_test(
+    name = "routing_search_test",
+    size = "small",
+    srcs = ["routing_search_test.cc"],
+    deps = [
+        ":routing_index",
+        ":routing_search",
+        "//ortools/base:gmock_main",
+        "//ortools/sat:cp_model",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/util:time_limit",
+    ],
+)
+
+or_cc_binary(
+    name = "ls_runner",
+    srcs = ["ls_runner.cc"],
+    deps = [
+        ":routing_heuristics",
+        ":routing_index",
+        ":routing_search",
+        ":scheduling_heuristics",
+        ":scheduling_index",
+        ":scheduling_search",
+        "//ortools/base",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:cp_model_checker",
+        "//ortools/sat:cp_model_utils",
+        "//ortools/sat:model",
+        "//ortools/sat:sat_parameters_cc_proto",
+        "//ortools/sat/presolve:cp_model_copy",
+        "//ortools/sat/presolve:cp_model_postsolve",
+        "//ortools/sat/presolve:cp_model_presolve",
+        "//ortools/sat/presolve:presolve_context",
+        "//ortools/util:file_util",
+        "//ortools/util:logging",
+        "//ortools/util:time_limit",
+        "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/flags:flag",
+        "@abseil-cpp//absl/log",
+        "@abseil-cpp//absl/random",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/time",
+        "@protobuf",
+    ],
+)

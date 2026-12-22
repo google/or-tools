@@ -1,0 +1,381 @@
+# Copyright 2010-2025 Google LLC
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@rules_java//java:java_binary.bzl", "java_binary")
+load("//bazel:run_binary_test.bzl", "run_binary_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# Testing code samples.
+java_binary(
+    name = "SimpleRoutingProgram",
+    srcs = ["SimpleRoutingProgram.java"],
+    main_class = "com.google.ortools.routing.samples.SimpleRoutingProgram",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "SimpleRoutingProgramTest",
+    binary = ":SimpleRoutingProgram",
+)
+
+java_binary(
+    name = "Tsp",
+    srcs = ["Tsp.java"],
+    main_class = "com.google.ortools.routing.samples.Tsp",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "TspTest",
+    binary = ":Tsp",
+)
+
+java_binary(
+    name = "TspCircuitBoard",
+    srcs = ["TspCircuitBoard.java"],
+    main_class = "com.google.ortools.routing.samples.TspCircuitBoard",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "TspCircuitBoardTest",
+    binary = ":TspCircuitBoard",
+)
+
+java_binary(
+    name = "TspCities",
+    srcs = ["TspCities.java"],
+    main_class = "com.google.ortools.routing.samples.TspCities",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "TspCitiesTest",
+    binary = ":TspCities",
+)
+
+java_binary(
+    name = "TspDistanceMatrix",
+    srcs = ["TspDistanceMatrix.java"],
+    main_class = "com.google.ortools.routing.samples.TspDistanceMatrix",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "TspDistanceMatrixTest",
+    binary = ":TspDistanceMatrix",
+)
+
+java_binary(
+    name = "Vrp",
+    srcs = ["Vrp.java"],
+    main_class = "com.google.ortools.routing.samples.Vrp",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "VrpTest",
+    binary = ":Vrp",
+)
+
+java_binary(
+    name = "VrpBreaks",
+    srcs = ["VrpBreaks.java"],
+    main_class = "com.google.ortools.routing.samples.VrpBreaks",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "VrpBreaksTest",
+    binary = ":VrpBreaks",
+)
+
+java_binary(
+    name = "VrpCapacity",
+    srcs = ["VrpCapacity.java"],
+    main_class = "com.google.ortools.routing.samples.VrpCapacity",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+        "@maven//:com_google_protobuf_protobuf_java",
+    ],
+)
+
+run_binary_test(
+    name = "VrpCapacityTest",
+    binary = ":VrpCapacity",
+)
+
+java_binary(
+    name = "VrpDropNodes",
+    srcs = ["VrpDropNodes.java"],
+    main_class = "com.google.ortools.routing.samples.VrpDropNodes",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+        "@maven//:com_google_protobuf_protobuf_java",
+    ],
+)
+
+run_binary_test(
+    name = "VrpDropNodesTest",
+    binary = ":VrpDropNodes",
+)
+
+java_binary(
+    name = "VrpGlobalSpan",
+    srcs = ["VrpGlobalSpan.java"],
+    main_class = "com.google.ortools.routing.samples.VrpGlobalSpan",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "VrpGlobalSpanTest",
+    binary = ":VrpGlobalSpan",
+)
+
+java_binary(
+    name = "VrpInitialRoutes",
+    srcs = ["VrpInitialRoutes.java"],
+    main_class = "com.google.ortools.routing.samples.VrpInitialRoutes",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "VrpInitialRoutesTest",
+    binary = ":VrpInitialRoutes",
+)
+
+java_binary(
+    name = "VrpPickupDelivery",
+    srcs = ["VrpPickupDelivery.java"],
+    main_class = "com.google.ortools.routing.samples.VrpPickupDelivery",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "VrpPickupDeliveryTest",
+    binary = ":VrpPickupDelivery",
+)
+
+java_binary(
+    name = "VrpPickupDeliveryFifo",
+    srcs = ["VrpPickupDeliveryFifo.java"],
+    main_class = "com.google.ortools.routing.samples.VrpPickupDeliveryFifo",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "VrpPickupDeliveryFifoTest",
+    binary = ":VrpPickupDeliveryFifo",
+)
+
+java_binary(
+    name = "VrpPickupDeliveryLifo",
+    srcs = ["VrpPickupDeliveryLifo.java"],
+    main_class = "com.google.ortools.routing.samples.VrpPickupDeliveryLifo",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "VrpPickupDeliveryLifoTest",
+    binary = ":VrpPickupDeliveryLifo",
+)
+
+java_binary(
+    name = "VrpResources",
+    srcs = ["VrpResources.java"],
+    main_class = "com.google.ortools.routing.samples.VrpResources",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "VrpResourcesTest",
+    binary = ":VrpResources",
+)
+
+java_binary(
+    name = "VrpSolutionCallback",
+    srcs = ["VrpSolutionCallback.java"],
+    main_class = "com.google.ortools.routing.samples.VrpSolutionCallback",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+        "@maven//:com_google_protobuf_protobuf_java",
+    ],
+)
+
+run_binary_test(
+    name = "VrpSolutionCallbackTest",
+    binary = ":VrpSolutionCallback",
+)
+
+java_binary(
+    name = "VrpStartsEnds",
+    srcs = ["VrpStartsEnds.java"],
+    main_class = "com.google.ortools.routing.samples.VrpStartsEnds",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "VrpStartsEndsTest",
+    binary = ":VrpStartsEnds",
+)
+
+java_binary(
+    name = "VrpTimeWindows",
+    srcs = ["VrpTimeWindows.java"],
+    main_class = "com.google.ortools.routing.samples.VrpTimeWindows",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "VrpTimeWindowsTest",
+    binary = ":VrpTimeWindows",
+)
+
+java_binary(
+    name = "VrpWithTimeLimit",
+    srcs = ["VrpWithTimeLimit.java"],
+    main_class = "com.google.ortools.routing.samples.VrpWithTimeLimit",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+        "@maven//:com_google_protobuf_protobuf_java",
+    ],
+)
+
+run_binary_test(
+    name = "VrpWithTimeLimitTest",
+    binary = ":VrpWithTimeLimit",
+)
+
+java_binary(
+    name = "CapacitatedVehicleRoutingProblemWithTimeWindows",
+    srcs = ["CapacitatedVehicleRoutingProblemWithTimeWindows.java"],
+    main_class = "com.google.ortools.routing.samples.CapacitatedVehicleRoutingProblemWithTimeWindows",
+    deps = [
+        "//ortools/constraint_solver/java:constraint_solver_swig",
+        "//ortools/java/com/google/ortools:Loader",
+        "//ortools/routing:enums_java_proto",
+        "//ortools/routing:parameters_java_proto",
+        "//ortools/routing/java:routing_swig",
+    ],
+)
+
+run_binary_test(
+    name = "CapacitatedVehicleRoutingProblemWithTimeWindowsTest",
+    binary = ":CapacitatedVehicleRoutingProblemWithTimeWindows",
+)

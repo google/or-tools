@@ -300,6 +300,8 @@ ortools_cxx_library(
     ${PROJECT_SOURCE_DIR}/ortools/sat/2d_try_edge_propagator.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/all_different.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/all_different.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/automaton.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/automaton.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/c_api/cp_solver_c.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/c_api/cp_solver_c.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/circuit.cc
@@ -308,6 +310,20 @@ ortools_cxx_library(
     ${PROJECT_SOURCE_DIR}/ortools/sat/clause.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/combine_solutions.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/combine_solutions.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/constraint_encodings.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/constraint_encodings.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_cumulative.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_cumulative.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_linear_ordering.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_linear_ordering.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_no_overlap.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_no_overlap.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_no_overlap_2d.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_no_overlap_2d.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_routes.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_routes.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/encoding_utils.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/encoding_utils.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_violation.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_violation.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/container.h
@@ -375,6 +391,8 @@ ortools_cxx_library(
     ${PROJECT_SOURCE_DIR}/ortools/sat/implied_bounds.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/implied_bounds.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/inclusion.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/inferred_constraints.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/inferred_constraints.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/integer.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/integer.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/integer_base.cc
@@ -407,6 +425,38 @@ ortools_cxx_library(
     ${PROJECT_SOURCE_DIR}/ortools/sat/lrat_checker.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/lrat_proof_handler.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/lrat_proof_handler.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/chain_timing.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/chain_timing.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/functional_dag.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/functional_dag.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/residual_evaluator.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/residual_evaluator.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/route_state.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/route_state.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/routing_filters.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/routing_filters.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/routing_heuristics.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/routing_heuristics.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/routing_index.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/routing_index.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/routing_search.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/routing_search.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/scheduling_heuristics.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/scheduling_heuristics.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/scheduling_index.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/scheduling_index.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/scheduling_search.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/scheduling_search.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/scheduling_subsolver.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/scheduling_subsolver.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/step_profile.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/step_profile.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/temporal_dag.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/temporal_dag.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/temporal_network.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/temporal_network.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/time_placement.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/ls/time_placement.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/max_hs.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/max_hs.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/mip_model_wrapper.cc
@@ -433,8 +483,6 @@ ortools_cxx_library(
     ${PROJECT_SOURCE_DIR}/ortools/sat/presolve/cp_model_canonical_checker.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/presolve/cp_model_copy.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/presolve/cp_model_copy.h
-    ${PROJECT_SOURCE_DIR}/ortools/sat/presolve/cp_model_detect_routes.cc
-    ${PROJECT_SOURCE_DIR}/ortools/sat/presolve/cp_model_detect_routes.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/presolve/cp_model_expand.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/presolve/cp_model_expand.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/presolve/cp_model_postsolve.cc
@@ -697,7 +745,6 @@ ortools_cxx_library(
     absl::strings
     absl::synchronization
     absl::time
-    absl::type_traits
     absl::vlog_is_on
     protobuf::libprotobuf
     re2::re2
@@ -1104,6 +1151,21 @@ if(NOT EMSCRIPTEN)
 endif()
 
 ortools_cxx_binary(
+  NAME sat_ls_ls_runner
+  SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/ls_runner.cc
+  LINK_LIBRARIES
+    absl::flags
+    absl::flat_hash_map
+    absl::log
+    absl::random_random
+    absl::strings
+    absl::time
+    ortools::ortools_core
+    protobuf::libprotobuf
+  NO_INSTALL
+)
+
+ortools_cxx_binary(
   NAME sat_lrat_checker_main
   SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/lrat_checker_main.cc
   LINK_LIBRARIES
@@ -1113,6 +1175,7 @@ ortools_cxx_binary(
     absl::log
     absl::log_flags
     absl::span
+    absl::status
     absl::string_view
     absl::strings
     ortools::ortools_core
@@ -3392,6 +3455,183 @@ if(BUILD_CXX_TESTING)
   )
 
   ortools_cxx_test(
+    NAME sat_constraint_encodings_constraint_encodings_differential_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/constraint_encodings_differential_test.cc
+    LINK_LIBRARIES
+      absl::flags
+      absl::log
+      absl::strings
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_constraint_encodings_detect_cumulative_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_cumulative_test.cc
+    LINK_LIBRARIES
+      absl::span
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_constraint_encodings_detect_linear_ordering_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_linear_ordering_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_constraint_encodings_detect_no_overlap_2d_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_no_overlap_2d_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_constraint_encodings_detect_no_overlap_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_no_overlap_test.cc
+    LINK_LIBRARIES
+      absl::algorithm_container
+      absl::span
+      base_gmock_main
+      base_parse_test_proto
+  )
+
+  ortools_cxx_test(
+    NAME sat_constraint_encodings_detect_routes_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/detect_routes_test.cc
+    LINK_LIBRARIES
+      base_gmock_main
+      base_parse_test_proto
+  )
+
+  ortools_cxx_test(
+    NAME sat_constraint_encodings_scheduling_and_routing_presolve_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_encodings/scheduling_and_routing_presolve_test.cc
+    LINK_LIBRARIES
+      absl::algorithm_container
+      absl::flat_hash_set
+      absl::random_random
+      absl::strings
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_chain_timing_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/chain_timing_test.cc
+    LINK_LIBRARIES
+      absl::random_distributions
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_functional_dag_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/functional_dag_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_residual_evaluator_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/residual_evaluator_test.cc
+    LINK_LIBRARIES
+      absl::random_distributions
+      absl::random_random
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_route_state_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/route_state_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_routing_filters_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/routing_filters_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_routing_heuristics_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/routing_heuristics_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_routing_index_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/routing_index_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_routing_search_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/routing_search_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_scheduling_heuristics_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/scheduling_heuristics_test.cc
+    LINK_LIBRARIES
+      absl::random_random
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_scheduling_index_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/scheduling_index_test.cc
+    LINK_LIBRARIES
+      absl::algorithm_container
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_scheduling_search_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/scheduling_search_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_scheduling_subsolver_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/scheduling_subsolver_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_step_profile_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/step_profile_test.cc
+    LINK_LIBRARIES
+      absl::random_distributions
+      absl::random_random
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_temporal_dag_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/temporal_dag_test.cc
+    LINK_LIBRARIES
+      absl::random_distributions
+      absl::random_random
+      absl::span
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_temporal_network_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/temporal_network_test.cc
+    LINK_LIBRARIES
+      absl::random_random
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_ls_time_placement_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/ls/time_placement_test.cc
+    LINK_LIBRARIES
+      absl::random_bit_gen_ref
+      absl::random_distributions
+      absl::random_random
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
     NAME sat_presolve_2d_rectangle_presolve_test
     SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/presolve/2d_rectangle_presolve_test.cc
     LINK_LIBRARIES
@@ -3427,14 +3667,6 @@ if(BUILD_CXX_TESTING)
   ortools_cxx_test(
     NAME sat_presolve_cp_model_copy_test
     SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/presolve/cp_model_copy_test.cc
-    LINK_LIBRARIES
-      base_gmock_main
-      base_parse_test_proto
-  )
-
-  ortools_cxx_test(
-    NAME sat_presolve_cp_model_detect_routes_test
-    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/presolve/cp_model_detect_routes_test.cc
     LINK_LIBRARIES
       base_gmock_main
       base_parse_test_proto
@@ -3603,6 +3835,15 @@ if(BUILD_CXX_TESTING)
   )
 
   ortools_cxx_test(
+    NAME sat_automaton_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/automaton_test.cc
+    LINK_LIBRARIES
+      absl::algorithm_container
+      absl::random_random
+      base_gmock_main
+  )
+
+  ortools_cxx_test(
     NAME sat_circuit_test
     SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/circuit_test.cc
     LINK_LIBRARIES
@@ -3637,6 +3878,7 @@ if(BUILD_CXX_TESTING)
     NAME sat_constraint_violation_test
     SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/constraint_violation_test.cc
     LINK_LIBRARIES
+      absl::random_random
       absl::span
       base_gmock_main
       base_parse_test_proto
@@ -3912,6 +4154,12 @@ if(BUILD_CXX_TESTING)
   )
 
   ortools_cxx_test(
+    NAME sat_inferred_constraints_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/inferred_constraints_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
     NAME sat_integer_base_test
     SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/integer_base_test.cc
     LINK_LIBRARIES
@@ -4027,6 +4275,10 @@ if(BUILD_CXX_TESTING)
     NAME sat_linear_relaxation_test
     SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/linear_relaxation_test.cc
     LINK_LIBRARIES
+      absl::algorithm_container
+      absl::check
+      absl::flat_hash_map
+      absl::random_random
       absl::span
       base_gmock_main
       base_parse_test_proto
@@ -4187,6 +4439,8 @@ if(BUILD_CXX_TESTING)
     LINK_LIBRARIES
       absl::check
       absl::span
+      absl::status
+      absl::status_matchers
       absl::string_view
       absl::strings
       base_gmock_main
@@ -4256,6 +4510,12 @@ if(BUILD_CXX_TESTING)
   ortools_cxx_test(
     NAME sat_shaving_search_test
     SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/shaving_search_test.cc
+    LINK_LIBRARIES base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_shaving_solver_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/shaving_solver_test.cc
     LINK_LIBRARIES base_gmock_main
   )
 

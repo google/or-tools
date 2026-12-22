@@ -167,6 +167,7 @@ class LbTreeSearch {
     std::vector<Literal> decisions;
     IntegerValue objective_lb = IntegerValue(0);
     int new_base_level = 0;
+    bool found_optimal = false;
   };
   DiveResult Dive(
       int base_level, const std::function<void()>& feasible_solution_observer,
@@ -288,8 +289,10 @@ class LbTreeSearch {
   // objective_var_ as objective.
   LinearProgrammingConstraint* lp_constraint_ = nullptr;
 
-  // We temporarily cache the shared_response_ objective lb here.
-  IntegerValue current_objective_lb_;
+  // We temporarily cache the shared_response_ objective lb here. Kept
+  // monotonic across FullRestart() within a chunk when deferred
+  // synchronization is enabled.
+  IntegerValue current_objective_lb_ = kMinIntegerValue;
 
   // Memory for all the nodes.
   int num_nodes_in_tree_ = 0;

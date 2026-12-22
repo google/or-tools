@@ -109,6 +109,7 @@ std::string ValidateParameters(const SatParameters& params) {
 
   TEST_POSITIVE(at_most_one_max_expansion_size);
   TEST_POSITIVE(max_alldiff_domain_size);
+  TEST_NON_NEGATIVE(max_automaton_size_for_expansion);
 
   TEST_NOT_NAN(max_time_in_seconds);
   TEST_NOT_NAN(max_deterministic_time);

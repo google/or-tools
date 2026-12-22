@@ -47,6 +47,10 @@ def _create_swig_action(ctx, swig_includes, swig_src):
     swig_args = ctx.actions.args()
     swig_args.add("-c++")
     swig_args.add("-java")
+    if ctx.target_platform_has_constraint(
+        ctx.attr._linux_constraint[platform_common.ConstraintValueInfo],
+    ):
+        swig_args.add("-DSWIGWORDSIZE64")
     swig_args.add("-package", ctx.attr.package)
     swig_args.add("-outdir", java_files_dir.path)
     if ctx.attr.swig_opt:
@@ -136,6 +140,9 @@ A list of one <code>swig</code> source.
         "_jdk": attr.label(
             default = Label("@bazel_tools//tools/jdk:current_java_runtime"),
             providers = [java_common.JavaRuntimeInfo],
+        ),
+        "_linux_constraint": attr.label(
+            default = Label("@platforms//os:linux"),
         ),
         "_swig": attr.label(
             default = Label("@swig//:swig"),

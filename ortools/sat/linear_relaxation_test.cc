@@ -13,14 +13,24 @@
 
 #include "ortools/sat/linear_relaxation.h"
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "absl/algorithm/container.h"
+#include "absl/container/flat_hash_map.h"
+#include "absl/log/check.h"
+#include "absl/random/random.h"
 #include "absl/types/span.h"
 #include "gtest/gtest.h"
 #include "ortools/base/parse_test_proto.h"
+#include "ortools/glop/lp_solver.h"
+#include "ortools/lp_data/lp_data.h"
+#include "ortools/lp_data/lp_types.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_loader.h"
 #include "ortools/sat/cp_model_mapping.h"
@@ -1690,6 +1700,70 @@ TEST(ComputeLinearRelaxationTest, InfersShiftedAllDiffCutGenerator) {
 }
 
 TEST(ComputeLinearRelaxationTest,
+     InfersAllDiffAndNoOverlapIndependentlyOfOtherType) {
+  // Model containing an explicit kNoOverlap (on vars 0..2) plus pairwise x != y
+  // differences on vars 3..5: kNoOverlap must NOT suppress inferred all_diff.
+  CpModelProto cp_model;
+  for (int i = 0; i < 6; ++i) {
+    IntegerVariableProto* var = cp_model.add_variables();
+    var->add_domain(0);
+    var->add_domain(20);
+  }
+  std::vector<int> intervals;
+  for (int i = 0; i < 3; ++i) {
+    intervals.push_back(cp_model.constraints_size());
+    IntervalConstraintProto* iv =
+        cp_model.add_constraints()->mutable_interval();
+    iv->mutable_start()->add_vars(i);
+    iv->mutable_start()->add_coeffs(1);
+    iv->mutable_size()->set_offset(5);
+    iv->mutable_end()->add_vars(i);
+    iv->mutable_end()->add_coeffs(1);
+    iv->mutable_end()->set_offset(5);
+  }
+  NoOverlapConstraintProto* no_overlap =
+      cp_model.add_constraints()->mutable_no_overlap();
+  for (const int idx : intervals) no_overlap->add_intervals(idx);
+
+  for (int i = 3; i < 6; ++i) {
+    for (int j = i + 1; j < 6; ++j) {
+      LinearConstraintProto* lin = cp_model.add_constraints()->mutable_linear();
+      lin->add_vars(i);
+      lin->add_vars(j);
+      lin->add_coeffs(1);
+      lin->add_coeffs(-1);
+      lin->add_domain(-20);
+      lin->add_domain(-1);
+      lin->add_domain(1);
+      lin->add_domain(20);
+    }
+  }
+
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_linearization_level(2);
+  LoadVariables(cp_model, true, &model);
+  for (int i = 0; i < 3; ++i) {
+    LoadConstraint(cp_model, cp_model.constraints(i), &model);
+  }
+  const LinearRelaxation relaxation = ComputeLinearRelaxation(cp_model, &model);
+  bool has_all_diff_cut = false;
+  for (const CutGenerator& gen : relaxation.cut_generators) {
+    if (gen.vars.size() == 3) {
+      bool all_in_3_5 = true;
+      const auto* mapping = model.Get<CpModelMapping>();
+      for (const IntegerVariable v : gen.vars) {
+        if (v != mapping->Integer(3) && v != mapping->Integer(4) &&
+            v != mapping->Integer(5)) {
+          all_in_3_5 = false;
+        }
+      }
+      if (all_in_3_5) has_all_diff_cut = true;
+    }
+  }
+  EXPECT_TRUE(has_all_diff_cut);
+}
+
+TEST(ComputeLinearRelaxationTest,
      MultiEnforcedBoolAndSingleConstraintWithSingleAmo) {
   const CpModelProto cp_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 1 ] }
@@ -1709,7 +1783,7 @@ TEST(ComputeLinearRelaxationTest,
   model.GetOrCreate<SatParameters>()->set_linearization_level(2);
   LoadVariables(cp_model, true, &model);
   for (const ConstraintProto& ct : cp_model.constraints()) {
-    LoadConstraint(ct, &model);
+    LoadConstraint(cp_model, ct, &model);
   }
 
   const LinearRelaxation relaxation = ComputeLinearRelaxation(cp_model, &model);
@@ -1742,7 +1816,7 @@ TEST(ComputeLinearRelaxationTest,
   model.GetOrCreate<SatParameters>()->set_linearization_level(2);
   LoadVariables(cp_model, true, &model);
   for (const ConstraintProto& ct : cp_model.constraints()) {
-    LoadConstraint(ct, &model);
+    LoadConstraint(cp_model, ct, &model);
   }
 
   const LinearRelaxation relaxation = ComputeLinearRelaxation(cp_model, &model);
@@ -1751,6 +1825,49 @@ TEST(ComputeLinearRelaxationTest,
             "2*I0 2*I1 2*I2 1*I3 1*I4 1*I5 1*I6 <= 6");
   EXPECT_EQ(relaxation.linear_constraints[1].DebugString(), "1*I3 1*I4 <= 1");
   EXPECT_EQ(relaxation.linear_constraints[2].DebugString(), "1*I5 1*I6 <= 1");
+}
+
+TEST(ComputeLinearRelaxationTest, InferredConstraintsAddsCutGeneratorsOnly) {
+  auto run = [](int linearization_level, int cut_level) {
+    const CpModelProto cp_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 20 ] }
+      variables { domain: [ 0, 20 ] }
+      variables { domain: [ 0, 20 ] }
+    )pb");
+    Model model;
+    SatParameters* params = model.GetOrCreate<SatParameters>();
+    params->set_linearization_level(linearization_level);
+    params->set_cut_level(cut_level);
+    LoadVariables(cp_model, true, &model);
+    auto* mapping = model.GetOrCreate<CpModelMapping>();
+    auto* repo = model.GetOrCreate<IntervalsRepository>();
+    auto* cache = model.GetOrCreate<InferredConstraintsCache>();
+    std::vector<IntervalVariable> ivs;
+    for (int i = 0; i < 3; ++i) {
+      const AffineExpression s(mapping->Integer(i));
+      const AffineExpression sz{IntegerValue(5)};
+      const AffineExpression e(mapping->Integer(i), IntegerValue(1),
+                               IntegerValue(5));
+      ivs.push_back(repo->CreateInterval(s, e, sz, kNoLiteralIndex, false));
+    }
+    std::vector<AffineExpression> demands(ivs.size(),
+                                          AffineExpression(IntegerValue(1)));
+    cache->cumulatives.push_back({.capacity = AffineExpression(IntegerValue(2)),
+                                  .intervals = std::move(ivs),
+                                  .demands = std::move(demands),
+                                  .add_lp_relaxation = false,
+                                  .add_cuts = true});
+    return ComputeLinearRelaxation(cp_model, &model);
+  };
+
+  EXPECT_EQ(
+      run(/*linearization_level=*/1, /*cut_level=*/1).cut_generators.size(), 0);
+  EXPECT_EQ(
+      run(/*linearization_level=*/2, /*cut_level=*/0).cut_generators.size(), 0);
+  const LinearRelaxation rel = run(/*linearization_level=*/2, /*cut_level=*/1);
+  EXPECT_GT(rel.cut_generators.size(), 0);
+  // Only cut generators are added; no basic cumulative LP relaxation rows.
+  EXPECT_TRUE(rel.linear_constraints.empty());
 }
 
 TEST(ComputeLinearRelaxationTest, MultiEnforcedBoolAndDeduplicatesLiterals) {
@@ -1770,7 +1887,7 @@ TEST(ComputeLinearRelaxationTest, MultiEnforcedBoolAndDeduplicatesLiterals) {
   model.GetOrCreate<SatParameters>()->set_linearization_level(2);
   LoadVariables(cp_model, true, &model);
   for (const ConstraintProto& ct : cp_model.constraints()) {
-    LoadConstraint(ct, &model);
+    LoadConstraint(cp_model, ct, &model);
   }
 
   const LinearRelaxation relaxation = ComputeLinearRelaxation(cp_model, &model);
@@ -1780,6 +1897,432 @@ TEST(ComputeLinearRelaxationTest, MultiEnforcedBoolAndDeduplicatesLiterals) {
   EXPECT_EQ(relaxation.linear_constraints[1].DebugString(), "1*I2 1*I3 <= 1");
 }
 
+// Adds `num_copies` new variables, each equal to an existing variable (in a
+// round robin fashion), so that the linear relaxation has enough columns for
+// the flow relaxation of the automaton constraints to fit in its budget.
+void AddVariableCopiesToEnlargeTheLp(int num_copies, CpModelProto* model) {
+  const int num_vars = model->variables_size();
+  for (int i = 0; i < num_copies; ++i) {
+    const int original = i % num_vars;
+    const int copy = model->variables_size();
+    *model->add_variables() = model->variables(original);
+    LinearConstraintProto* lin = model->add_constraints()->mutable_linear();
+    lin->add_vars(copy);
+    lin->add_coeffs(1);
+    lin->add_vars(original);
+    lin->add_coeffs(-1);
+    lin->add_domain(0);
+    lin->add_domain(0);
+  }
+}
+
+// Builds the linear relaxation of `cp_model` at the given level and returns the
+// minimum of its objective over this relaxation, computed with glop.
+double SolveLinearRelaxationWithGlop(const CpModelProto& cp_model,
+                                     int linearization_level) {
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_linearization_level(
+      linearization_level);
+  LoadVariables(cp_model, /*view_all_booleans_as_integers=*/true, &model);
+  for (const ConstraintProto& ct : cp_model.constraints()) {
+    LoadConstraint(cp_model, ct, &model);
+  }
+  const LinearRelaxation relaxation = ComputeLinearRelaxation(cp_model, &model);
+
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  glop::LinearProgram lp;
+  absl::flat_hash_map<IntegerVariable, glop::ColIndex> var_to_col;
+  const auto get_col = [&](IntegerVariable var) {
+    const auto [it, inserted] = var_to_col.insert({var, glop::ColIndex(0)});
+    if (inserted) {
+      it->second = lp.CreateNewVariable();
+      lp.SetVariableBounds(
+          it->second,
+          static_cast<double>(integer_trail->LowerBound(var).value()),
+          static_cast<double>(integer_trail->UpperBound(var).value()));
+    }
+    return it->second;
+  };
+  const auto to_double = [](IntegerValue bound) {
+    if (bound <= kMinIntegerValue) return -glop::kInfinity;
+    if (bound >= kMaxIntegerValue) return glop::kInfinity;
+    return static_cast<double>(bound.value());
+  };
+  for (const LinearConstraint& ct : relaxation.linear_constraints) {
+    const glop::RowIndex row = lp.CreateNewConstraint();
+    lp.SetConstraintBounds(row, to_double(ct.lb), to_double(ct.ub));
+    for (int i = 0; i < ct.num_terms; ++i) {
+      IntegerVariable var = ct.vars[i];
+      IntegerValue coeff = ct.coeffs[i];
+      if (!VariableIsPositive(var)) {
+        var = NegationOf(var);
+        coeff = -coeff;
+      }
+      lp.SetCoefficient(row, get_col(var), static_cast<double>(coeff.value()));
+    }
+  }
+  auto* mapping = model.GetOrCreate<CpModelMapping>();
+  for (int i = 0; i < cp_model.objective().vars_size(); ++i) {
+    lp.SetObjectiveCoefficient(
+        get_col(mapping->Integer(cp_model.objective().vars(i))),
+        static_cast<double>(cp_model.objective().coeffs(i)));
+  }
+  glop::LPSolver solver;
+  CHECK_EQ(solver.Solve(lp).problem_status(), glop::ProblemStatus::OPTIMAL);
+  return solver.GetObjectiveValue();
+}
+
+TEST(AutomatonFlowRelaxationTest, ImprovesTheBound) {
+  // Minimizes the sum of 2 * n Booleans whose consecutive pairs are (0, 1) or
+  // (1, 0): the optimum is n, but each variable alone can be 0.
+  const int n = 4;
+  CpModelProto model;
+  for (int i = 0; i < 2 * n; ++i) {
+    auto* v = model.add_variables();
+    v->add_domain(0);
+    v->add_domain(1);
+    model.mutable_objective()->add_vars(i);
+    model.mutable_objective()->add_coeffs(1);
+  }
+  AutomatonConstraintProto* automaton =
+      model.add_constraints()->mutable_automaton();
+  automaton->set_starting_state(0);
+  automaton->add_final_states(0);
+  for (const auto [tail, label, head] :
+       {std::array<int, 3>{0, 0, 1}, {0, 1, 2}, {1, 1, 0}, {2, 0, 0}}) {
+    automaton->add_transition_tail(tail);
+    automaton->add_transition_label(label);
+    automaton->add_transition_head(head);
+  }
+  for (int i = 0; i < 2 * n; ++i) {
+    auto* e = automaton->add_exprs();
+    e->add_vars(i);
+    e->add_coeffs(1);
+  }
+  // The compiled layered DAG has 4 edges per pair of variables.
+  AddVariableCopiesToEnlargeTheLp(4 * n, &model);
+  EXPECT_NEAR(SolveLinearRelaxationWithGlop(model, 2), n, 1e-6);
+  EXPECT_NEAR(SolveLinearRelaxationWithGlop(model, 1), 0.0, 1e-6);
+}
+
+TEST(AutomatonFlowRelaxationTest, GivesTheConvexHullOfRandomAutomata) {
+  absl::BitGen rng;
+  for (int trial = 0; trial < 50; ++trial) {
+    // A random cyclic automaton on variables in [0, 2] with affine
+    // expressions. Note that the convex hull property needs distinct
+    // variables per step.
+    const int num_steps = absl::Uniform(rng, 1, 5);
+    const int num_vars = num_steps;
+    CpModelProto model;
+    for (int i = 0; i < num_vars; ++i) {
+      auto* v = model.add_variables();
+      v->add_domain(0);
+      v->add_domain(2);
+      model.mutable_objective()->add_vars(i);
+      model.mutable_objective()->add_coeffs(absl::Uniform(rng, -5, 6));
+    }
+    AutomatonConstraintProto* automaton =
+        model.add_constraints()->mutable_automaton();
+    for (int k = 0; k < num_steps; ++k) {
+      auto* e = automaton->add_exprs();
+      e->add_vars(k);
+      e->add_coeffs(absl::Bernoulli(rng, 0.5) ? 1 : -1);
+      e->set_offset(absl::Uniform(rng, 0, 3));
+    }
+    const int num_states = absl::Uniform(rng, 1, 5);
+    automaton->set_starting_state(0);
+    for (int s = 0; s < num_states; ++s) {
+      if (absl::Bernoulli(rng, 0.5)) automaton->add_final_states(s);
+      for (int64_t label = -2; label <= 4; ++label) {
+        if (!absl::Bernoulli(rng, 0.5)) continue;
+        automaton->add_transition_tail(s);
+        automaton->add_transition_head(absl::Uniform(rng, 0, num_states));
+        automaton->add_transition_label(label);
+      }
+    }
+
+    // Brute force optimum.
+    std::optional<int64_t> optimum;
+    std::vector<int64_t> values(num_vars, 0);
+    std::function<void(int)> rec = [&](int var) {
+      if (var == num_vars) {
+        int64_t state = 0;
+        for (int k = 0; k < num_steps; ++k) {
+          const LinearExpressionProto& expr = automaton->exprs(k);
+          const int64_t value =
+              expr.coeffs(0) * values[expr.vars(0)] + expr.offset();
+          int64_t next = -1;
+          for (int t = 0; t < automaton->transition_tail_size(); ++t) {
+            if (automaton->transition_tail(t) == state &&
+                automaton->transition_label(t) == value) {
+              next = automaton->transition_head(t);
+            }
+          }
+          if (next == -1) return;
+          state = next;
+        }
+        if (!absl::c_linear_search(automaton->final_states(), state)) return;
+        int64_t objective = 0;
+        for (int i = 0; i < num_vars; ++i) {
+          objective += model.objective().coeffs(i) * values[i];
+        }
+        if (!optimum.has_value() || objective < *optimum) optimum = objective;
+        return;
+      }
+      for (int64_t v = 0; v <= 2; ++v) {
+        values[var] = v;
+        rec(var + 1);
+      }
+    };
+    rec(0);
+    if (!optimum.has_value()) continue;
+    // There are at most num_transitions edges per layer.
+    AddVariableCopiesToEnlargeTheLp(
+        num_steps * automaton->transition_tail_size(), &model);
+    EXPECT_NEAR(SolveLinearRelaxationWithGlop(model, 2), *optimum, 1e-6)
+        << model.DebugString();
+  }
+}
+
+TEST(ComputeLinearRelaxationTest, ReservoirMandatoryFixedGlobalIntegral) {
+  // Two mandatory fixed events: (+10 at t0 in [0, 5]), (-10 at t1 in [0, 5]),
+  // level in [0, 10].
+  // Global integral over [0, 5] (W = 6):
+  //   0 <= 10*(6 - t0) - 10*(6 - t1) <= 60  <=>  0 <= -10*t0 + 10*t1 <= 60.
+  const CpModelProto cp_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 5 ] }
+    variables { domain: [ 0, 5 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 10
+        time_exprs { vars: 0 coeffs: 1 }
+        time_exprs { vars: 1 coeffs: 1 }
+        level_changes { offset: 10 }
+        level_changes { offset: -10 }
+      }
+    }
+  )pb");
+
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_linearization_level(2);
+  LoadVariables(cp_model, true, &model);
+  for (const ConstraintProto& ct : cp_model.constraints()) {
+    LoadConstraint(cp_model, ct, &model);
+  }
+
+  const LinearRelaxation relaxation = ComputeLinearRelaxation(cp_model, &model);
+  ASSERT_EQ(relaxation.linear_constraints.size(), 1);
+  EXPECT_EQ(relaxation.linear_constraints[0].DebugString(),
+            "0 <= -10*I0 10*I1 <= 60");
+  EXPECT_EQ(relaxation.cut_generators.size(), 2);
+}
+
+TEST(ComputeLinearRelaxationTest,
+     ReservoirVariableDemandAddsTerminalAndIntegral) {
+  // Two mandatory variable-demand events: d0 in [1, 10] at t0 in [0, 4],
+  // d1 in [-10, -1] at t1 in [0, 4], level in [0, 5].
+  const CpModelProto cp_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 4 ] }
+    variables { domain: [ 0, 4 ] }
+    variables { domain: [ 1, 10 ] }
+    variables { domain: [ -10, -1 ] }
+    constraints {
+      reservoir {
+        min_level: 0
+        max_level: 5
+        time_exprs { vars: 0 coeffs: 1 }
+        time_exprs { vars: 1 coeffs: 1 }
+        level_changes { vars: 2 coeffs: 1 }
+        level_changes { vars: 3 coeffs: 1 }
+      }
+    }
+  )pb");
+
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_linearization_level(2);
+  LoadVariables(cp_model, true, &model);
+  for (const ConstraintProto& ct : cp_model.constraints()) {
+    LoadConstraint(cp_model, ct, &model);
+  }
+
+  const LinearRelaxation relaxation = ComputeLinearRelaxation(cp_model, &model);
+  // Terminal level constraint: 0 <= d0 + d1 <= 5, plus two one-sided McCormick
+  // global integral constraints.
+  ASSERT_EQ(relaxation.linear_constraints.size(), 3);
+  EXPECT_EQ(relaxation.linear_constraints[0].DebugString(),
+            "0 <= 1*I2 1*I3 <= 5");
+  EXPECT_EQ(relaxation.cut_generators.size(), 2);
+}
+
+TEST(ComputeLinearRelaxationTest,
+     ReservoirGlobalIntegralRejectsSentinelCollisionBounds) {
+  // Witness where offset_ == kMaxIntegerValue shifts finite ub = 0 onto
+  // kMinIntegerValue (`-infinity` sentinel).
+  const int64_t b = 1844674407370955159LL;
+  CpModelProto cp_model;
+  // var 0: t0 in [b - 6, b - 5]
+  auto* v0 = cp_model.add_variables();
+  v0->add_domain(b - 6);
+  v0->add_domain(b - 5);
+  // var 1: t2 in [b - 5, b]
+  auto* v1 = cp_model.add_variables();
+  v1->add_domain(b - 5);
+  v1->add_domain(b);
+  // var 2: z2 in [0, 1]
+  auto* v2 = cp_model.add_variables();
+  v2->add_domain(0);
+  v2->add_domain(1);
+  // var 3: always-true literal
+  auto* v3 = cp_model.add_variables();
+  v3->add_domain(1);
+  v3->add_domain(1);
+
+  auto* res = cp_model.add_constraints()->mutable_reservoir();
+  res->set_min_level(-6);
+  res->set_max_level(0);
+  // Event 0: mandatory +5 at t0
+  res->add_time_exprs()->add_vars(0);
+  res->mutable_time_exprs(0)->add_coeffs(1);
+  res->add_level_changes()->set_offset(5);
+  res->add_active_literals(3);
+  // Event 1: mandatory +1 at fixed t1 = b - 5
+  res->add_time_exprs()->set_offset(b - 5);
+  res->add_level_changes()->set_offset(1);
+  res->add_active_literals(3);
+  // Event 2: optional -6 at t2, active z2
+  res->add_time_exprs()->add_vars(1);
+  res->mutable_time_exprs(2)->add_coeffs(1);
+  res->add_level_changes()->set_offset(-6);
+  res->add_active_literals(2);
+
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_linearization_level(2);
+  LoadVariables(cp_model, true, &model);
+  for (const ConstraintProto& ct : cp_model.constraints()) {
+    LoadConstraint(cp_model, ct, &model);
+  }
+
+  const LinearRelaxation relaxation = ComputeLinearRelaxation(cp_model, &model);
+  for (const LinearConstraint& lc : relaxation.linear_constraints) {
+    EXPECT_FALSE(lc.lb == kMinIntegerValue && lc.ub == kMinIntegerValue);
+    EXPECT_FALSE(lc.lb == kMaxIntegerValue && lc.ub == kMaxIntegerValue);
+    if (lc.lb != kMinIntegerValue) {
+      EXPECT_GT(lc.lb, kMinIntegerValue);
+      EXPECT_LT(lc.lb, kMaxIntegerValue);
+    }
+    if (lc.ub != kMaxIntegerValue) {
+      EXPECT_GT(lc.ub, kMinIntegerValue);
+      EXPECT_LT(lc.ub, kMaxIntegerValue);
+    }
+  }
+}
+
+TEST(ComputeLinearRelaxationTest, SkipRedundantRoutesDimensionConstraints) {
+  // Model with routes dimension variables only used in routes and arc-enforced
+  // MTZ constraints.
+  const CpModelProto redundant_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }    # 0: 0->1
+    variables { domain: [ 0, 1 ] }    # 1: 1->2
+    variables { domain: [ 0, 1 ] }    # 2: 2->0
+    variables { domain: [ 0, 1 ] }    # 3: 0->2
+    variables { domain: [ 0, 1 ] }    # 4: 2->1
+    variables { domain: [ 0, 1 ] }    # 5: 1->0
+    variables { domain: [ 0, 100 ] }  # 6: dim[1]
+    variables { domain: [ 0, 100 ] }  # 7: dim[2]
+    constraints {
+      routes {
+        tails: [ 0, 1, 2, 0, 2, 1 ]
+        heads: [ 1, 2, 0, 2, 1, 0 ]
+        literals: [ 0, 1, 2, 3, 4, 5 ]
+        dimensions {
+          exprs {}
+          exprs {
+            vars: [ 6 ]
+            coeffs: [ 1 ]
+          }
+          exprs {
+            vars: [ 7 ]
+            coeffs: [ 1 ]
+          }
+        }
+      }
+    }
+    constraints {
+      enforcement_literal: [ 1 ]
+      linear {
+        vars: [ 6, 7 ]
+        coeffs: [ -1, 1 ]
+        domain: [ 10, 100 ]
+      }
+    }
+    constraints {
+      enforcement_literal: [ 4 ]
+      linear {
+        vars: [ 7, 6 ]
+        coeffs: [ -1, 1 ]
+        domain: [ 10, 100 ]
+      }
+    }
+  )pb");
+
+  // Note: the routes constraint itself emits degree linear constraints (at
+  // least one incoming/outgoing + depot balance). Count baseline rows without
+  // the enforced linear2 constraints.
+  int baseline_rows = 0;
+  {
+    CpModelProto routes_only = redundant_model;
+    routes_only.mutable_constraints()->RemoveLast();
+    routes_only.mutable_constraints()->RemoveLast();
+    Model model;
+    model.GetOrCreate<SatParameters>()->set_linearization_level(2);
+    LoadVariables(routes_only, true, &model);
+    baseline_rows =
+        ComputeLinearRelaxation(routes_only, &model).linear_constraints.size();
+  }
+
+  {
+    Model model;
+    model.GetOrCreate<SatParameters>()->set_linearization_level(2);
+    LoadVariables(redundant_model, true, &model);
+    const LinearRelaxation relaxation =
+        ComputeLinearRelaxation(redundant_model, &model);
+    // The enforced linear2 constraints on the routes dimension should NOT be
+    // linearized.
+    EXPECT_EQ(relaxation.linear_constraints.size(), baseline_rows);
+  }
+
+  // If a dimension variable appears in the objective, it is not redundant and
+  // should be linearized.
+  CpModelProto non_redundant_model = redundant_model;
+  non_redundant_model.mutable_objective()->add_vars(6);
+  non_redundant_model.mutable_objective()->add_coeffs(1);
+
+  {
+    Model model;
+    model.GetOrCreate<SatParameters>()->set_linearization_level(2);
+    LoadVariables(non_redundant_model, true, &model);
+    const LinearRelaxation relaxation =
+        ComputeLinearRelaxation(non_redundant_model, &model);
+    // The enforced linear2 constraints are not redundant and should be
+    // linearized into big-M rows.
+    EXPECT_GT(relaxation.linear_constraints.size(), baseline_rows);
+  }
+
+  // If an enforced constraint has same-sign coefficients (e.g. var6 + var7 <=
+  // 50), it is not a difference transition and must NOT be skipped.
+  CpModelProto sum_model = redundant_model;
+  sum_model.mutable_constraints(1)->mutable_linear()->set_coeffs(0, 1);
+  sum_model.mutable_constraints(1)->mutable_linear()->set_coeffs(1, 1);
+  {
+    Model model;
+    model.GetOrCreate<SatParameters>()->set_linearization_level(2);
+    LoadVariables(sum_model, true, &model);
+    const LinearRelaxation relaxation =
+        ComputeLinearRelaxation(sum_model, &model);
+    EXPECT_GT(relaxation.linear_constraints.size(), baseline_rows);
+  }
+}
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

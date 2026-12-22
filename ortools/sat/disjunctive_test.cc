@@ -42,6 +42,7 @@
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_trail.h"
+#include "ortools/sat/scheduling_helpers.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/strong_integers.h"
 
@@ -576,6 +577,228 @@ TEST(DisjunctiveTest, NegativeMaxSizeDoesNotCreatePrecedenceLiterals) {
   };
   AddDisjunctive(/*enforcement_literals=*/{}, intervals, &model);
   EXPECT_EQ(model.GetOrCreate<SatSolver>()->NumVariables(), 0);
+}
+
+TEST(DisjunctiveTest, DisjunctiveNotLastUsesLazyReason) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  const std::vector<IntervalVariable> intervals = {
+      model.Add(NewInterval(2, 8, 3)),
+      model.Add(NewInterval(2, 8, 3)),
+      model.Add(NewInterval(0, 11, 4)),
+  };
+  SchedulingConstraintHelper* helper =
+      model.GetOrCreate<IntervalsRepository>()->GetOrCreateHelper(
+          /*enforcement_literals=*/{}, intervals);
+  DisjunctiveNotLast not_last(/*time_direction=*/true, helper, &model);
+
+  const Literal decision(model.Add(NewBooleanVariable()), true);
+  ASSERT_TRUE(sat_solver->Propagate());
+  ASSERT_NE(sat_solver->EnqueueDecisionAndBackjumpOnConflict(decision),
+            kUnsatTrailIndex);
+  ASSERT_TRUE(sat_solver->Propagate());
+  ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+
+  EXPECT_EQ(integer_trail->NumLazyReasons(), 0);
+  EXPECT_TRUE(not_last.Propagate());
+  EXPECT_LE(helper->EndMax(2), 5);
+  EXPECT_GT(integer_trail->NumLazyReasons(), 0);
+
+  // Trigger a conflict using the lazy reason and verify backtracking clears it.
+  EXPECT_FALSE(integer_trail->Enqueue(
+      helper->Starts()[2].GreaterOrEqual(IntegerValue(2)), {}, {}));
+  sat_solver->Backtrack(0);
+  EXPECT_EQ(integer_trail->NumLazyReasons(), 0);
+}
+
+TEST(DisjunctiveTest, DisjunctiveNotLastLazyReasonPrecedencePolarity) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  auto* intervals_repo = model.GetOrCreate<IntervalsRepository>();
+
+  // Give `t` an unlinked Start/End pair so UpdateCachedValues() tightens
+  // StartMax(t) = 15 while Start(t) <= 19 on the IntegerTrail. When `lit` is
+  // true, ct1 must precede t (End(ct1) <= Start(t)), tightening StartMax(ct1)
+  // to 17 (so ct1 is not pushed before t). Together with ct2 and ct3
+  // (StartMax = 11), NotLast pushes EndMax(t) <= 11 using a lazy reason that
+  // records `lit.Negated()` in `saved_prec_lits_`.
+  const Literal lit(model.Add(NewBooleanVariable()), true);
+  const IntervalVariable ct1 = model.Add(NewInterval(3, 23, 2));
+  const IntervalVariable ct2 = model.Add(NewInterval(2, 17, 6));
+  const IntervalVariable ct3 = model.Add(NewInterval(2, 17, 6));
+  const IntegerVariable t_start = model.Add(NewIntegerVariable(0, 19));
+  const IntegerVariable t_end = model.Add(NewIntegerVariable(4, 19));
+  const IntervalVariable t = intervals_repo->CreateInterval(
+      AffineExpression(t_start), AffineExpression(t_end), AffineExpression(4),
+      kNoLiteralIndex, /*add_linear_relation=*/false);
+
+  AddConditionalAffinePrecedence({lit}, intervals_repo->End(ct1),
+                                 AffineExpression(t_start), &model);
+  SchedulingConstraintHelper* helper =
+      intervals_repo->GetOrCreateHelper({}, {ct1, ct2, ct3, t});
+  DisjunctiveNotLast not_last(/*time_direction=*/true, helper, &model);
+
+  ASSERT_TRUE(sat_solver->Propagate());
+  ASSERT_NE(sat_solver->EnqueueDecisionAndBackjumpOnConflict(lit),
+            kUnsatTrailIndex);
+  ASSERT_TRUE(sat_solver->Propagate());
+  ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+  EXPECT_TRUE(not_last.Propagate());
+
+  EXPECT_LE(integer_trail->UpperBound(t_end), 11);
+  EXPECT_GT(integer_trail->NumLazyReasons(), 0);
+
+  // ReasonFor() must contain `lit.Negated()` (literal at false), not `lit`.
+  const std::vector<Literal> reason =
+      integer_trail->ReasonFor(AffineExpression(t_end).LowerOrEqual(11));
+  bool has_negated_lit = false;
+  for (const Literal l : reason) {
+    EXPECT_NE(l, lit);
+    if (l == lit.Negated()) has_negated_lit = true;
+  }
+  EXPECT_TRUE(has_negated_lit);
+
+  sat_solver->Backtrack(0);
+  EXPECT_EQ(integer_trail->NumLazyReasons(), 0);
+}
+
+TEST(DisjunctiveTest, DisjunctiveNotLastLazyReasonWithEnforcedConstraint) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  auto* intervals_repo = model.GetOrCreate<IntervalsRepository>();
+
+  const Literal enf(model.Add(NewBooleanVariable()), true);
+  const std::vector<IntervalVariable> intervals = {
+      model.Add(NewInterval(4, 10, 3)),
+      model.Add(NewInterval(4, 10, 3)),
+      model.Add(NewInterval(4, 13, 4)),
+  };
+  SchedulingConstraintHelper* helper =
+      intervals_repo->GetOrCreateHelper({enf}, intervals);
+  auto* not_last =
+      new DisjunctiveNotLast(/*time_direction=*/true, helper, &model);
+  helper->Register(not_last, /*priority=*/3);
+  model.TakeOwnership(not_last);
+
+  ASSERT_TRUE(sat_solver->Propagate());
+  // Enforcing the constraint causes a conflict via DisjunctiveNotLast; the
+  // learned clause must include `enf` so `enf` is fixed to false.
+  EXPECT_EQ(sat_solver->EnqueueDecisionAndBackjumpOnConflict(enf), 0);
+  EXPECT_TRUE(sat_solver->Assignment().LiteralIsFalse(enf));
+  EXPECT_EQ(integer_trail->NumLazyReasons(), 0);
+}
+
+TEST(DisjunctiveTest, DisjunctiveNotLastLazyReasonWithOptionalTarget) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  auto* intervals_repo = model.GetOrCreate<IntervalsRepository>();
+
+  const Literal p_t(model.Add(NewBooleanVariable()), true);
+  const IntervalVariable t = model.Add(NewOptionalInterval(0, 13, 4, p_t));
+  const std::vector<IntervalVariable> intervals = {
+      model.Add(NewInterval(4, 10, 3)),
+      model.Add(NewInterval(4, 10, 3)),
+      t,
+  };
+  SchedulingConstraintHelper* helper =
+      intervals_repo->GetOrCreateHelper({}, intervals);
+  DisjunctiveNotLast not_last(/*time_direction=*/true, helper, &model);
+
+  ASSERT_TRUE(sat_solver->Propagate());
+  ASSERT_NE(sat_solver->EnqueueDecisionAndBackjumpOnConflict(p_t),
+            kUnsatTrailIndex);
+  ASSERT_TRUE(sat_solver->Propagate());
+  ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+  EXPECT_TRUE(not_last.Propagate());
+
+  const AffineExpression t_end = intervals_repo->End(t);
+  EXPECT_LE(integer_trail->UpperBound(t_end), 7);
+  EXPECT_GT(integer_trail->NumLazyReasons(), 0);
+
+  // The lazy reason for End(t) <= 7 must include PresenceLiteral(t) (`!p_t`).
+  const std::vector<Literal> reason =
+      integer_trail->ReasonFor(t_end.LowerOrEqual(7));
+  bool has_presence_lit = false;
+  for (const Literal l : reason) {
+    if (l == p_t.Negated()) has_presence_lit = true;
+  }
+  EXPECT_TRUE(has_presence_lit);
+
+  sat_solver->Backtrack(0);
+  EXPECT_EQ(integer_trail->NumLazyReasons(), 0);
+}
+
+TEST(DisjunctiveTest,
+     DisjunctiveNotLastLazyReasonWithUnbackedCachedBoundsAndPrePushTrail) {
+  Model model;
+  auto* sat_solver = model.GetOrCreate<SatSolver>();
+  auto* integer_trail = model.GetOrCreate<IntegerTrail>();
+  auto* encoder = model.GetOrCreate<IntegerEncoder>();
+
+  // Create tasks with separate start/end/size variables and no LinearPropagator
+  // linking them so SchedulingConstraintHelper::UpdateCachedValues() tightens
+  // StartMax and SizeMin beyond the raw IntegerTrail bounds.
+  // ct0: start in [0, 100], end in [8, 20], size = 5 => StartMax=15, smin=3.
+  const IntegerVariable s0 = model.Add(NewIntegerVariable(0, 100));
+  const IntegerVariable e0 = model.Add(NewIntegerVariable(8, 20));
+  // ct1: start in [3, 15], end in [7, 19], size = 4 => StartMax=15, smin=3.
+  const IntegerVariable s1 = model.Add(NewIntegerVariable(3, 15));
+  const IntegerVariable e1 = model.Add(NewIntegerVariable(7, 19));
+  // ct2: start in [0, 10], end in [14, 15], size in [1, 10] => dmin=4,
+  // StartMax=10, ShiftedStartMin=10.
+  const IntegerVariable s2 = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable e2 = model.Add(NewIntegerVariable(14, 15));
+  const IntegerVariable d2 = model.Add(NewIntegerVariable(1, 10));
+  // t: start in [0, 100], end in [4, 25], size = 4.
+  // Deciding `e3 <= 19` tightens StartMax(3) = 15 (via e3 - 4), and NotLast
+  // then pushes `e3 <= 15`. The lazy reason must look strictly before the
+  // `e3 <= 15` trail entry so it cites `e3 <= 19` rather than `e3 <= 15`.
+  const IntegerVariable s3 = model.Add(NewIntegerVariable(0, 100));
+  const IntegerVariable e3 = model.Add(NewIntegerVariable(4, 25));
+  const Literal e3_le_19 = encoder->GetOrCreateAssociatedLiteral(
+      IntegerLiteral::LowerOrEqual(e3, 19));
+
+  SchedulingConstraintHelper helper(
+      {AffineExpression(s0), AffineExpression(s1), AffineExpression(s2),
+       AffineExpression(s3)},
+      {AffineExpression(e0), AffineExpression(e1), AffineExpression(e2),
+       AffineExpression(e3)},
+      {AffineExpression(5), AffineExpression(4), AffineExpression(d2),
+       AffineExpression(4)},
+      {kNoLiteralIndex, kNoLiteralIndex, kNoLiteralIndex, kNoLiteralIndex},
+      &model);
+  DisjunctiveNotLast not_last(/*time_direction=*/true, &helper, &model);
+
+  ASSERT_TRUE(sat_solver->Propagate());
+  ASSERT_NE(sat_solver->EnqueueDecisionAndBackjumpOnConflict(e3_le_19),
+            kUnsatTrailIndex);
+  ASSERT_TRUE(sat_solver->Propagate());
+  helper.RecomputeCache(3);
+  ASSERT_TRUE(helper.SynchronizeAndSetTimeDirection(true));
+  ASSERT_EQ(helper.EndMax(3), 19);
+  ASSERT_EQ(helper.StartMax(3), 15);
+
+  EXPECT_TRUE(not_last.Propagate());
+  EXPECT_LE(helper.EndMax(3), 15);
+  EXPECT_GT(integer_trail->NumLazyReasons(), 0);
+
+  // ReasonFor(e3 <= 15) must include `!e3_le_19` (proving LowerBoundBefore did
+  // not circularly read the pushed `e3 <= 15` entry).
+  const std::vector<Literal> reason =
+      integer_trail->ReasonFor(AffineExpression(e3).LowerOrEqual(15));
+  bool has_e3_le_19 = false;
+  for (const Literal l : reason) {
+    if (l == e3_le_19.Negated()) has_e3_le_19 = true;
+  }
+  EXPECT_TRUE(has_e3_le_19);
+  EXPECT_FALSE(integer_trail->Enqueue(
+      AffineExpression(e3).GreaterOrEqual(IntegerValue(16)), {}, {}));
+  sat_solver->Backtrack(0);
+  EXPECT_EQ(integer_trail->NumLazyReasons(), 0);
 }
 
 }  // namespace

@@ -508,9 +508,9 @@ class Generator {
   }
 
   void GenerateOneofs(const google::protobuf::Descriptor& msg) {
-    for (int i = 0; i < msg.oneof_decl_count(); ++i) {
+    for (int i = 0; i < msg.real_oneof_decl_count(); ++i) {
       const google::protobuf::OneofDescriptor& oneof =
-          *ABSL_DIE_IF_NULL(msg.oneof_decl(i));
+          *ABSL_DIE_IF_NULL(msg.real_oneof_decl(i));
       absl::SubstituteAndAppend(&out_,
                                 R"(
     .def("clear_$0", []($1 self) { self->clear_$0(); }))",
