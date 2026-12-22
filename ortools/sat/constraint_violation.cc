@@ -331,7 +331,7 @@ void LinearIncrementalEvaluator::UpdateScoreOnWeightUpdate(
     const Domain& rhs = domains_[c];
     const int64_t rhs_min = rhs.Min();
     const int64_t rhs_max = rhs.Max();
-    const bool is_simple = rhs.NumIntervals() == 2;
+    const bool is_simple = rhs.NumIntervals() == 1;
     const auto violation = [&rhs, rhs_min, rhs_max, is_simple](int64_t v) {
       if (v >= rhs_max) {
         return v - rhs_max;
@@ -1038,7 +1038,7 @@ void LinearIncrementalEvaluator::PrecomputeCompactView(
 
 bool LinearIncrementalEvaluator::ViolationChangeIsConvex(int var) const {
   for (const int c : VarToConstraints(var)) {
-    if (domains_[c].NumIntervals() > 2) return false;
+    if (domains_[c].NumIntervals() > 1) return false;
   }
   return true;
 }

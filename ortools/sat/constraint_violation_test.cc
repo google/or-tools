@@ -14,6 +14,7 @@
 #include "ortools/sat/constraint_violation.h"
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "absl/types/span.h"
@@ -119,6 +120,45 @@ TEST(LinearEvaluatorTest, EmptyConstraintDoNotCrash) {
   evaluator.ComputeInitialActivities(solution);
   evaluator.UpdateScoreOnWeightUpdate(1, jump_deltas,
                                       absl::MakeSpan(jump_scores));
+}
+
+TEST(LinearEvaluatorTest, MultiIntervalDomainScoreUpdateMatchesDistance) {
+  for (const Domain& rhs : {Domain(0, 4), Domain::FromValues({0, 4}),
+                            Domain::FromValues({0, 2, 4})}) {
+    LinearIncrementalEvaluator evaluator;
+    const int c = evaluator.NewConstraint(rhs);
+    evaluator.AddTerm(c, /*var=*/0, /*coeff=*/1);
+    evaluator.PrecomputeCompactView(/*var_max_variation=*/{4});
+    for (int old_val = 0; old_val <= 4; ++old_val) {
+      evaluator.ComputeInitialActivities({old_val});
+      for (int new_val = 0; new_val <= 4; ++new_val) {
+        std::vector<double> score_change(1, 0.0);
+        evaluator.UpdateScoreOnWeightUpdate(c, {new_val - old_val},
+                                            absl::MakeSpan(score_change));
+        const int64_t expected_diff =
+            rhs.Distance(new_val) - rhs.Distance(old_val);
+        EXPECT_DOUBLE_EQ(score_change[0], static_cast<double>(expected_diff))
+            << "rhs=" << rhs << " old_val=" << old_val
+            << " new_val=" << new_val;
+      }
+    }
+  }
+}
+
+TEST(LinearEvaluatorTest, ViolationChangeIsConvexOnlyForSingleInterval) {
+  for (const auto& [rhs, expected_convex] :
+       std::vector<std::pair<Domain, bool>>{
+           {Domain(0, 4), true},
+           {Domain::FromValues({0, 4}), false},
+           {Domain::FromValues({0, 2, 4}), false},
+       }) {
+    LinearIncrementalEvaluator evaluator;
+    const int c = evaluator.NewConstraint(rhs);
+    evaluator.AddTerm(c, /*var=*/0, /*coeff=*/1);
+    evaluator.PrecomputeCompactView(/*var_max_variation=*/{4});
+    EXPECT_EQ(evaluator.ViolationChangeIsConvex(0), expected_convex)
+        << "rhs=" << rhs;
+  }
 }
 
 TEST(ConstraintViolationTest, BasicExactlyOneExampleNonViolated) {
