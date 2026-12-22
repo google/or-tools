@@ -15,13 +15,6 @@ if(NOT BUILD_EXAMPLES)
   return()
 endif()
 
-if(BUILD_JAVA_EXAMPLES)
-  file(GLOB JAVA_SRCS "*.java")
-  foreach(FILE_NAME IN LISTS JAVA_SRCS)
-    add_java_example(FILE_NAME ${FILE_NAME})
-  endforeach()
-endif()
-
 if(BUILD_DOTNET_EXAMPLES)
   file(GLOB DOTNET_SRCS "*.cs")
   list(FILTER DOTNET_SRCS EXCLUDE REGEX ".*/coins_grid.cs") # too long

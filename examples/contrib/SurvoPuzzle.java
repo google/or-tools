@@ -13,7 +13,6 @@
 package com.google.ortools.contrib;
 
 import com.google.ortools.Loader;
-import com.google.ortools.constraintsolver.*;
 import com.google.ortools.constraintsolver.DecisionBuilder;
 import com.google.ortools.constraintsolver.IntVar;
 import com.google.ortools.constraintsolver.Solver;
