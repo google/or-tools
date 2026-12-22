@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
-    - uses: jidicula/clang-format-action@v4.18.0
+    - uses: jidicula/clang-format-action@v4.19.0
       with:
         exclude-regex: '\.tab\.hh$'
 ###############################################################################
