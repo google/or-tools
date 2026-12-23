@@ -461,18 +461,19 @@ OrthogonalPackingInfeasibilityDetector::CheckFeasibilityWithDualFunction2(
     return OrthogonalPackingResult();
   }
   std::vector<IntegerValue> sizes_x_rescaled;
+  std::optional<RoundingDualFeasibleFunctionPowerOfTwo> rescaling_dff;
   if (x_bb_size >= std::numeric_limits<uint16_t>::max()) {
     // To do fast division we want our sizes to fit in a uint16_t. The simplest
     // way of doing that is to just first apply this DFF with the right
     // power-of-two value of the parameter.
     const int log2_k =
         absl::bit_width(static_cast<uint64_t>(x_bb_size.value() + 1)) - 16 + 1;
-    const RoundingDualFeasibleFunctionPowerOfTwo dff(x_bb_size, log2_k);
+    rescaling_dff.emplace(x_bb_size, log2_k);
     sizes_x_rescaled.resize(sizes_x.size());
     for (int i = 0; i < sizes_x.size(); i++) {
-      sizes_x_rescaled[i] = dff(sizes_x[i]);
+      sizes_x_rescaled[i] = (*rescaling_dff)(sizes_x[i]);
     }
-    x_bb_size = dff(x_bb_size);
+    x_bb_size = (*rescaling_dff)(x_bb_size);
     CHECK_LT(x_bb_size, std::numeric_limits<uint16_t>::max());
     sizes_x = sizes_x_rescaled;
   }
@@ -550,6 +551,11 @@ OrthogonalPackingInfeasibilityDetector::CheckFeasibilityWithDualFunction2(
       // correspond to smaller items.
       DCHECK_EQ(composed_dff(item.size_x), composed_dff(sizes_x[item.index]));
       DCHECK_LE(item.size_x, sizes_x[item.index]);
+
+      if (rescaling_dff.has_value()) {
+        // Convert back to the units of the original sizes.
+        item.size_x = rescaling_dff->LowestInverse(item.size_x);
+      }
 
       item.size_y = sizes_y[item.index];
     }

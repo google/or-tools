@@ -480,6 +480,50 @@ TEST(OrthogonalPacking, InvertDFF) {
                                             ItemIs(2, 8, 5), ItemIs(3, 8, 5)));
 }
 
+// Sizes that do not fit in a uint16_t are rescaled before applying f_2. The
+// sizes in the conflict must still use the original units.
+TEST(OrthogonalPacking, InvertDFFWithLargeSizes) {
+  absl::BitGen random;
+  SharedStatistics stats;
+  OrthogonalPackingInfeasibilityDetector opp_solver(random, &stats);
+  const OrthogonalPackingOptions options{.use_pairwise = false,
+                                         .use_dff_f0 = false,
+                                         .use_dff_f2 = true,
+                                         .brute_force_threshold = 0};
+  // Each of the three rows must have one large item, so at most three of the
+  // four small ones fit.
+  const std::vector<IntegerValue> large_sizes = {560000, 560000, 560000, 255000,
+                                                 255000, 255000, 255000};
+  const std::vector<IntegerValue> ones(large_sizes.size(), 1);
+  for (const bool swap_x_and_y : {false, true}) {
+    std::vector<IntegerValue> sizes_x = large_sizes;
+    std::vector<IntegerValue> sizes_y = ones;
+    std::pair<IntegerValue, IntegerValue> bb_sizes = {1000000, 3};
+    if (swap_x_and_y) {
+      std::swap(sizes_x, sizes_y);
+      std::swap(bb_sizes.first, bb_sizes.second);
+    }
+    const auto result =
+        opp_solver.TestFeasibility(sizes_x, sizes_y, bb_sizes, options);
+    ASSERT_TRUE(result.GetResult() == DetectorStatus::INFEASIBLE);
+
+    std::vector<IntegerValue> conflict_sizes_x;
+    std::vector<IntegerValue> conflict_sizes_y;
+    for (const auto& item : result.GetItemsParticipatingOnConflict()) {
+      EXPECT_LE(item.size_x, sizes_x[item.index]);
+      EXPECT_LE(item.size_y, sizes_y[item.index]);
+      conflict_sizes_x.push_back(item.size_x);
+      conflict_sizes_y.push_back(item.size_y);
+    }
+    EXPECT_TRUE(opp_solver
+                    .TestFeasibility(conflict_sizes_x, conflict_sizes_y,
+                                     bb_sizes, options)
+                    .GetResult() == DetectorStatus::INFEASIBLE)
+        << "conflict sizes: " << absl::StrJoin(conflict_sizes_x, ",") << " x "
+        << absl::StrJoin(conflict_sizes_y, ",");
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
