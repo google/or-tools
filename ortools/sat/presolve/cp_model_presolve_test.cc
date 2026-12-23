@@ -4069,6 +4069,43 @@ TEST(PresolveCpModelTest, ExpandObjectiveInfeasible) {
             CpSolverStatus::INFEASIBLE);
 }
 
+TEST(PresolveCpModelTest, ExpandTableWithZeroPresolveIterations) {
+  // Minimizing 2x - y gives (0, 1) without the table and (0, 0) with it.
+  // The complete hint (1, 1) is feasible but suboptimal.
+  const CpModelProto model_with_hint = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        values: [ 0, 0, 1, 1 ]
+      }
+    }
+    objective {
+      vars: [ 0, 1 ]
+      coeffs: [ 2, -1 ]
+    }
+    solution_hint {
+      vars: [ 0, 1 ]
+      values: [ 1, 1 ]
+    }
+  )pb");
+
+  SatParameters params;
+  params.set_num_workers(1);
+  params.set_max_presolve_iterations(0);
+  for (const bool with_hint : {false, true}) {
+    SCOPED_TRACE(with_hint);
+    CpModelProto model = model_with_hint;
+    if (!with_hint) model.clear_solution_hint();
+    const CpSolverResponse response = SolveWithParameters(model, params);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), 0.0);
+    EXPECT_THAT(response.solution(), testing::ElementsAre(0, 0));
+  }
+}
+
 TEST(PresolveCpModelTest, ExpandObjectiveWithLimitedPresolve) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 2 ] }

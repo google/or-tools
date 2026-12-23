@@ -9241,6 +9241,13 @@ CpSolverStatus CpModelPresolver::Presolve() {
     return CpSolverStatus::UNKNOWN;
   }
 
+  // The solver still needs constraints such as tables to be expanded when
+  // the presolve loop is skipped.
+  if (context_->params().max_presolve_iterations() <= 0 &&
+      ExpandCpModelAndCanonicalizeConstraints().unsat()) {
+    return InfeasibleStatus();
+  }
+
   if (MergeNoOverlapConstraints().unsat()) return InfeasibleStatus();
   if (MergeNoOverlap2DConstraints().unsat()) return InfeasibleStatus();
 
