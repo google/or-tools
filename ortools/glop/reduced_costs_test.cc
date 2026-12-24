@@ -20,6 +20,8 @@
 #include "absl/random/random.h"
 #include "gtest/gtest.h"
 #include "ortools/glop/basis_representation.h"
+#include "ortools/glop/parameters.pb.h"
+#include "ortools/glop/primal_edge_norms.h"
 #include "ortools/glop/variables_info.h"
 #include "ortools/lp_data/lp_types.h"
 #include "ortools/lp_data/sparse.h"
@@ -105,6 +107,68 @@ TEST(ReducedCostsTest, CostPerturbation) {
         ASSERT_LT(perturbations[col], 0.0);
       }
     }
+  }
+}
+
+TEST(PrimalPricesTest, ZeroColumnSquaredNormsAndPricing) {
+  // Columns:
+  //   0: empty column, objective -1.0
+  //   1: empty column, objective -2.0
+  //   2: non-zero column [2.0, 0.0]^T (squared norm 4.0), objective -1.0
+  //   3: underflow-to-zero column [1e-200, 0.0]^T, objective -0.5
+  //   4, 5: identity slack columns (basic)
+  SparseMatrix matrix({
+      {0.0, 0.0, 2.0, 1e-200, 1.0, 0.0},
+      {0.0, 0.0, 0.0, 0.0, 0.0, 1.0},
+  });
+  matrix.CleanUp();
+  const ColIndex kNumCols(6);
+  CompactSparseMatrix compact_matrix(matrix);
+
+  const DenseRow objective = {-1.0, -2.0, -1.0, -0.5, 0.0, 0.0};
+  const DenseRow lower_bound(kNumCols, 0.0);
+  const DenseRow upper_bound(kNumCols, 5.0);
+  RowToColMapping basis = {ColIndex(4), ColIndex(5)};
+
+  VariablesInfo variables_info(compact_matrix);
+  variables_info.LoadBoundsAndReturnTrueIfUnchanged(lower_bound, upper_bound);
+  variables_info.InitializeToDefaultStatus();
+  variables_info.UpdateToBasicStatus(ColIndex(4));
+  variables_info.UpdateToBasicStatus(ColIndex(5));
+
+  BasisFactorization basis_factorization(&compact_matrix, &basis);
+  ASSERT_TRUE(basis_factorization.Initialize().ok());
+
+  for (const GlopParameters::PricingRule rule :
+       {GlopParameters::DANTZIG, GlopParameters::DEVEX,
+        GlopParameters::STEEPEST_EDGE}) {
+    SCOPED_TRACE(GlopParameters::PricingRule_Name(rule));
+    absl::BitGen random;
+    PrimalEdgeNorms primal_edge_norms(compact_matrix, variables_info,
+                                      basis_factorization);
+    primal_edge_norms.SetPricingRule(rule);
+    ReducedCosts reduced_costs(compact_matrix, objective, basis, variables_info,
+                               basis_factorization, random);
+    PrimalPrices primal_prices(random, variables_info, &primal_edge_norms,
+                               &reduced_costs);
+
+    const DenseRow::ConstView squared_norms =
+        primal_edge_norms.GetSquaredNorms();
+    EXPECT_DOUBLE_EQ(squared_norms[ColIndex(0)], 1.0);
+    EXPECT_DOUBLE_EQ(squared_norms[ColIndex(1)], 1.0);
+    EXPECT_DOUBLE_EQ(squared_norms[ColIndex(2)],
+                     rule == GlopParameters::STEEPEST_EDGE ? 5.0 : 4.0);
+    EXPECT_DOUBLE_EQ(squared_norms[ColIndex(3)], 1.0);
+
+    // Column 1 has reduced cost -2.0 (price 4.0 / 1.0 = 4.0), strictly higher
+    // than column 0 (price 1.0 / 1.0 = 1.0), column 2 (1.0 / 4.0 or 1.0 / 5.0),
+    // and column 3 (0.25 / 1.0).
+    EXPECT_EQ(primal_prices.GetBestEnteringColumn(), ColIndex(1));
+
+    primal_prices.RecomputePriceAt(ColIndex(0));
+    primal_prices.RecomputePriceAt(ColIndex(1));
+    primal_prices.RecomputePriceAt(ColIndex(3));
+    EXPECT_EQ(primal_prices.GetBestEnteringColumn(), ColIndex(1));
   }
 }
 

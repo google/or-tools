@@ -205,6 +205,74 @@ TEST(LPSolverTest, NoConstraints) {
               testing::ContainerEq(DenseRow{0, 0, 0, 0, 0, 0, 0, 0, 0, 0}));
 }
 
+TEST(LPSolverTest, ZeroColumnWithoutPreprocessing) {
+  for (const GlopParameters::PricingRule rule :
+       {GlopParameters::DANTZIG, GlopParameters::DEVEX,
+        GlopParameters::STEEPEST_EDGE}) {
+    SCOPED_TRACE(GlopParameters::PricingRule_Name(rule));
+    GlopParameters parameters;
+    parameters.set_use_preprocessing(false);
+    parameters.set_feasibility_rule(rule);
+    parameters.set_optimization_rule(rule);
+
+    // Single variable in no constraints with finite bounds.
+    {
+      LinearProgram lp;
+      const ColIndex x = lp.CreateNewVariable();
+      lp.SetVariableBounds(x, 0.0, 5.0);
+      lp.SetObjectiveCoefficient(x, -1.0);
+      lp.CleanUp();
+
+      LPSolver solver;
+      solver.SetParameters(parameters);
+      EXPECT_THAT(solver.Solve(lp), SolveStatusWith<SolveStatus::Optimal>(_));
+      EXPECT_DOUBLE_EQ(solver.GetObjectiveValue(), -5.0);
+      EXPECT_DOUBLE_EQ(solver.variable_values()[x], 5.0);
+    }
+
+    // Unbounded variable in no constraints.
+    {
+      LinearProgram lp;
+      const ColIndex x = lp.CreateNewVariable();
+      lp.SetVariableBounds(x, 0.0, kInfinity);
+      lp.SetObjectiveCoefficient(x, -1.0);
+      lp.CleanUp();
+
+      LPSolver solver;
+      solver.SetParameters(parameters);
+      EXPECT_THAT(solver.Solve(lp),
+                  SolveStatusWith<SolveStatus::PrimalUnbounded>(_));
+    }
+
+    // Mix of constrained and unconstrained (zero-column) variables requiring
+    // both primal phase I and phase II.
+    {
+      LinearProgram lp;
+      const ColIndex x0 = lp.CreateNewVariable();
+      const ColIndex x1 = lp.CreateNewVariable();
+      const ColIndex x2 = lp.CreateNewVariable();
+      lp.SetVariableBounds(x0, 0.0, 5.0);
+      lp.SetObjectiveCoefficient(x0, -1.0);
+      lp.SetVariableBounds(x1, -2.0, 3.0);
+      lp.SetObjectiveCoefficient(x1, 2.0);
+      lp.SetVariableBounds(x2, 0.0, 10.0);
+      lp.SetObjectiveCoefficient(x2, 1.0);
+      const RowIndex c0 = lp.CreateNewConstraint();
+      lp.SetConstraintBounds(c0, 2.0, 10.0);
+      lp.SetCoefficient(c0, x2, 1.0);
+      lp.CleanUp();
+
+      LPSolver solver;
+      solver.SetParameters(parameters);
+      EXPECT_THAT(solver.Solve(lp), SolveStatusWith<SolveStatus::Optimal>(_));
+      EXPECT_DOUBLE_EQ(solver.GetObjectiveValue(), -7.0);
+      EXPECT_DOUBLE_EQ(solver.variable_values()[x0], 5.0);
+      EXPECT_DOUBLE_EQ(solver.variable_values()[x1], -2.0);
+      EXPECT_DOUBLE_EQ(solver.variable_values()[x2], 2.0);
+    }
+  }
+}
+
 // Tests that the LP Solver returns ProblemStatus::OPTIMAL when the problem has
 // no columns, the left-hand sides of constraints are <= 0 and the right-hand
 // sides are >= 0.

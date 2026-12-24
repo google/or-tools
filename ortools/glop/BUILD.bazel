@@ -216,6 +216,8 @@ or_cc_test(
     copts = SAFE_FP_CODE,
     deps = [
         ":basis_representation",
+        ":parameters_cc_proto",
+        ":primal_edge_norms",
         ":reduced_costs",
         ":variables_info",
         "//ortools/base:gmock_main",
