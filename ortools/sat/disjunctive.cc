@@ -1761,27 +1761,20 @@ bool DisjunctiveEdgeFinding::PropagateSubwindow(
   // When computing the end-min of the sorted tasks, we will compute it for:
   // - All the non-gray tasks
   // - All the non-gray tasks + at most one gray task.
-  //
-  // TODO(user): it should be faster to initialize it all at once rather
-  // than calling AddOrUpdate() n times.
   const int window_size = window.size();
   {
     DeterministicTimer<{.scale = 7.3e-08}> timer(time_limit_, window_size);
     event_size_.clear();
-    theta_tree_.Reset(window_size);
-    for (int event = 0; event < window_size; ++event) {
+    using Builder = internal_scheduling::ThetaLambdaTreeBuilder<IntegerValue>;
+    Builder::Build(&theta_tree_, window_size, [&](int event) {
       const TaskTime task_time = window[event];
       const int task = task_time.task_index;
       const IntegerValue energy_min = helper_->SizeMin(task);
       event_size_.push_back(energy_min);
-      if (is_gray_[task]) {
-        theta_tree_.AddOrUpdateOptionalEvent(event, task_time.time, energy_min);
-      } else {
-        non_gray_task_to_event_[task] = event;
-        theta_tree_.AddOrUpdateEvent(event, task_time.time, energy_min,
-                                     energy_min);
-      }
-    }
+      const bool gray = is_gray_[task];
+      if (!gray) non_gray_task_to_event_[task] = event;
+      return Builder::Event{task_time.time, energy_min, gray};
+    });
   }
 
   // At each iteration we either transform a non-gray task into a gray one or
