@@ -232,6 +232,116 @@ TEST(DisjunctiveConstraintTest, EdgeFindingFromVilimPhd) {
       {{18, 30}, {5, 13}, {5, 13}, {13, 18}}, /*expected_num_enqueues=*/2));
 }
 
+// Run only edge finding so that other propagators cannot mask missed pushes.
+TEST(DisjunctiveEdgeFindingTest, CertifiedWindowSkipsMaterialization) {
+  Model model;
+  auto* intervals = model.GetOrCreate<IntervalsRepository>();
+  // The window ends at 8, so both tasks due at 7 are non-gray. Each
+  // gray task alone fits exactly in the remaining unit of slack.
+  const IntervalVariable gray = model.Add(NewInterval(2, 12, 1));
+  const std::vector<IntervalVariable> tasks = {
+      model.Add(NewInterval(0, 7, 3)), model.Add(NewInterval(1, 7, 3)), gray,
+      model.Add(NewInterval(3, 12, 1))};
+  auto* helper = intervals->GetOrCreateHelper({}, tasks);
+  ASSERT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
+  DisjunctiveEdgeFinding edge_finding(/*time_direction=*/true, helper, &model);
+  // Unchanged bounds alone would also pass with the certificate disabled.
+  // The fallback always fills this scratch vector before building the tree.
+  const auto& window = helper->GetScratchTaskTimeVector1();
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_TRUE(window.empty());
+  EXPECT_EQ(
+      model.GetOrCreate<IntegerTrail>()->LowerBound(intervals->Start(gray)), 2);
+}
+
+TEST(DisjunctiveEdgeFindingTest, GrayBeforeLastNonGray) {
+  Model model;
+  auto* intervals = model.GetOrCreate<IntervalsRepository>();
+  const IntervalVariable gray = model.Add(NewInterval(0, 12, 2));
+  const std::vector<IntervalVariable> tasks = {
+      gray, model.Add(NewInterval(1, 7, 3)), model.Add(NewInterval(1, 7, 3))};
+  auto* helper = intervals->GetOrCreateHelper({}, tasks);
+  ASSERT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
+  DisjunctiveEdgeFinding edge_finding(/*time_direction=*/true, helper, &model);
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_EQ(
+      model.GetOrCreate<IntegerTrail>()->LowerBound(intervals->Start(gray)), 7);
+}
+
+TEST(DisjunctiveEdgeFindingTest, SlackBeforeTurningGray) {
+  Model model;
+  auto* intervals = model.GetOrCreate<IntervalsRepository>();
+  // All three non-gray tasks fit by 8. Once the third turns gray, the
+  // first two have just one unit of slack by 7. The fourth task makes
+  // the initial window end strictly larger than 8.
+  const IntervalVariable third = model.Add(NewInterval(2, 8, 2));
+  const std::vector<IntervalVariable> tasks = {
+      model.Add(NewInterval(0, 7, 3)), model.Add(NewInterval(1, 7, 3)), third,
+      model.Add(NewInterval(3, 12, 1))};
+  auto* helper = intervals->GetOrCreateHelper({}, tasks);
+  ASSERT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
+  DisjunctiveEdgeFinding edge_finding(/*time_direction=*/true, helper, &model);
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_EQ(
+      model.GetOrCreate<IntegerTrail>()->LowerBound(intervals->Start(third)),
+      6);
+}
+
+TEST(DisjunctiveEdgeFindingTest, ShiftedStartBeyondEnvelope) {
+  Model model;
+  auto* intervals = model.GetOrCreate<IntervalsRepository>();
+  // The minimum size fits in the slack, but the end-min is 8. The real
+  // start-min (0), not the shifted start-min (7), can still be pushed.
+  const IntegerVariable start = model.Add(NewIntegerVariable(0, 11));
+  const IntervalVariable variable =
+      model.Add(NewInterval(start, model.Add(NewIntegerVariable(8, 12)),
+                            model.Add(NewIntegerVariable(1, 9))));
+  const std::vector<IntervalVariable> tasks = {
+      model.Add(NewInterval(0, 7, 3)), model.Add(NewInterval(1, 7, 3)),
+      model.Add(NewInterval(2, 12, 1)), variable};
+  auto* helper = intervals->GetOrCreateHelper({}, tasks);
+  ASSERT_TRUE(model.GetOrCreate<SatSolver>()->Propagate());
+  DisjunctiveEdgeFinding edge_finding(/*time_direction=*/true, helper, &model);
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_EQ(model.GetOrCreate<IntegerTrail>()->LowerBound(start), 6);
+}
+
+TEST(DisjunctiveEdgeFindingTest, OptionalTasksActivateTwoWindows) {
+  Model model;
+  auto* intervals = model.GetOrCreate<IntervalsRepository>();
+  auto* solver = model.GetOrCreate<SatSolver>();
+  const Literal present(model.Add(NewBooleanVariable()), true);
+  const IntervalVariable first = model.Add(NewInterval(2, 12, 2));
+  const IntervalVariable second = model.Add(NewInterval(22, 32, 2));
+  const std::vector<IntervalVariable> tasks = {
+      model.Add(NewInterval(0, 7, 3)),
+      model.Add(NewOptionalInterval(1, 7, 3, present)),
+      first,
+      model.Add(NewInterval(20, 27, 3)),
+      model.Add(NewOptionalInterval(21, 27, 3, present)),
+      second};
+  auto* helper = intervals->GetOrCreateHelper({}, tasks);
+  auto* trail = model.GetOrCreate<IntegerTrail>();
+  DisjunctiveEdgeFinding edge_finding(/*time_direction=*/true, helper, &model);
+  ASSERT_TRUE(solver->Propagate());
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_EQ(trail->LowerBound(intervals->Start(first)), 2);
+  EXPECT_EQ(trail->LowerBound(intervals->Start(second)), 22);
+
+  // Both windows now have two present tasks with the same deadline.
+  // The second sweep must not see any events left over from the first.
+  ASSERT_TRUE(solver->EnqueueDecisionIfNotConflicting(present));
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_EQ(trail->LowerBound(intervals->Start(first)), 6);
+  EXPECT_EQ(trail->LowerBound(intervals->Start(second)), 26);
+
+  solver->Backtrack(0);
+  ASSERT_TRUE(solver->EnqueueDecisionIfNotConflicting(present.Negated()));
+  ASSERT_TRUE(edge_finding.Propagate());
+  EXPECT_EQ(trail->LowerBound(intervals->Start(first)), 2);
+  EXPECT_EQ(trail->LowerBound(intervals->Start(second)), 22);
+}
+
 // 0123456789012345678901234567890123456789
 // (-----------              )
 //  (                ----------)

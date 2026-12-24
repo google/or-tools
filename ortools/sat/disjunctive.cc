@@ -14,6 +14,7 @@
 #include "ortools/sat/disjunctive.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -1659,62 +1660,138 @@ bool DisjunctiveNotLast::Push(const TaskSet& task_set, int t,
   return helper_->DecreaseEndMax(t, largest_ct_start_max);
 }
 
+namespace {
+
+// Sufficient condition for the entire edge-finding sweep to do nothing.
+bool CanSkipEdgeFinding(absl::Span<const CachedTaskBounds> window,
+                        const SchedulingConstraintHelper& helper,
+                        IntegerValue window_end_min) {
+  // Consider any iteration of the sweep below. Let i be its last non-gray
+  // task in shifted start-min order (not end-max order). Its non-gray set
+  // is contained in the initially non-gray prefix through i. Its deadline
+  // is at least max(end_max[i], smallest earlier non-gray end-max), since
+  // we stop before there is only one non-gray task left.
+  //
+  // end_min includes ALL initially non-gray tasks through i, even those
+  // later removed or turned gray. It therefore upper-bounds the current
+  // non-gray envelope. optional_end_min also allows at most one initially
+  // gray task, so it bounds the envelope with any one gray task through i.
+  // Comparing this upper bound to the deadline lower bound is conservative:
+  // a failed check requires a sweep, not necessarily a push or conflict.
+  IntegerValue end_min = kMinIntegerValue;
+  IntegerValue optional_end_min = kMinIntegerValue;
+  IntegerValue earliest_deadline = kMaxIntegerValue;
+  IntegerValue min_slack = kMaxIntegerValue;
+  for (const auto [task, presence, shifted_start] : window) {
+    if (helper.IsAbsent(presence)) continue;
+    const IntegerValue size = helper.SizeMin(task);
+
+    // As a candidate after i, this task can only be pushed if its real
+    // start-min is below the non-gray envelope. In that case appending it
+    // costs just its size, unless its shifted start is later. Use the full
+    // algorithm in that case, or if an earlier prefix might lack the slack.
+    const IntegerValue start = helper.StartMin(task);
+    if (start < end_min && (shifted_start > start || size > min_slack)) {
+      return false;
+    }
+
+    const IntegerValue new_end =
+        CapAddI(std::max(end_min, shifted_start), size);
+    const IntegerValue end_max = helper.EndMax(task);
+    if (end_max >= window_end_min || !helper.IsPresent(presence)) {
+      optional_end_min = std::max(optional_end_min, new_end);
+    } else {
+      end_min = new_end;
+      optional_end_min =
+          CapAddI(std::max(optional_end_min, shifted_start), size);
+      const IntegerValue deadline = std::max(end_max, earliest_deadline);
+      if (optional_end_min > deadline) return false;
+      min_slack = std::min(min_slack, CapSubI(deadline, end_min));
+      earliest_deadline = std::min(earliest_deadline, end_max);
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 bool DisjunctiveEdgeFinding::Propagate() {
   if (helper_->FixedSearchFirstSolutionMode()) return true;
   if (!helper_->IsEnforced()) return true;
   stats_.OnPropagate();
-  const int num_tasks = helper_->NumTasks();
   if (!helper_->SynchronizeAndSetTimeDirection(time_direction_)) {
     ++stats_.num_conflicts;
     return false;
   }
-  is_gray_.resize(num_tasks, false);
-  non_gray_task_to_event_.resize(num_tasks);
 
-  FixedCapacityVector<TaskTime>& window = helper_->GetScratchTaskTimeVector1();
-
-  // This only contains non-gray tasks.
-  FixedCapacityVector<TaskTime>& task_by_increasing_end_max =
-      helper_->GetScratchTaskTimeVector2();
-
+  // Keep a view of the window. It may contain absent tasks, which do
+  // not contribute to window_size, window_end or the two deadlines.
+  // Only the full sweep needs a compact window and a list of non-gray tasks.
+  const auto tasks = helper_->TaskByIncreasingShiftedStartMin();
+  FixedCapacityVector<TaskTime>* window = nullptr;
+  FixedCapacityVector<TaskTime>* non_gray = nullptr;
+  std::size_t window_begin = 0;
+  std::size_t window_size = 0;
   IntegerValue window_end = kMinIntegerValue;
-  for (const auto [task, presence_lit, shifted_smin] :
-       helper_->TaskByIncreasingShiftedStartMin()) {
-    if (helper_->IsAbsent(presence_lit)) continue;
+  IntegerValue earliest = kMaxIntegerValue + 1;
+  IntegerValue second_earliest = kMaxIntegerValue + 1;
 
-    // Note that we use the real start min here not the shifted one. This is
-    // because we might be able to push it if it is smaller than window end.
-    if (helper_->StartMin(task) < window_end) {
-      window.push_back({task, shifted_smin});
-      window_end += helper_->SizeMin(task);
-      continue;
+  auto propagate_window = [&](std::size_t end) {
+    // We need at least three tasks, of which at least two are present
+    // with end-max strictly below window_end. Otherwise we cannot do
+    // more than detectable precedences. Count equal deadlines separately.
+    if (window_size < 3 || second_earliest >= window_end) return true;
+    const auto candidates = tasks.subspan(window_begin, end - window_begin);
+    if (CanSkipEdgeFinding(candidates, *helper_, window_end)) {
+      // Charge the same deterministic time as the skipped tree setup.
+      DeterministicTimer<{.scale = 7.3e-08}> timer(time_limit_, window_size);
+      return true;
     }
 
-    // We need at least 3 tasks for the edge-finding to be different from
-    // detectable precedences.
-    if (window.size() > 2 &&
-        !PropagateSubwindow(window_end, absl::MakeSpan(window),
-                            task_by_increasing_end_max)) {
-      ++stats_.num_conflicts;
-      return false;
+    if (window == nullptr) {
+      window = &helper_->GetScratchTaskTimeVector1();
+      non_gray = &helper_->GetScratchTaskTimeVector2();
+      is_gray_.resize(tasks.size());
+      non_gray_task_to_event_.resize(tasks.size());
     }
+    window->clear();
+    for (const auto [task, presence, shifted_start] : candidates) {
+      if (!helper_->IsAbsent(presence)) {
+        window->push_back({task, shifted_start});
+      }
+    }
+    DCHECK_EQ(window->size(), window_size);
+    return PropagateSubwindow(window_end, absl::MakeSpan(*window), *non_gray);
+  };
 
-    // Corner case: The propagation of the previous window might have made the
-    // current task absent even if it wasn't at the loop beginning.
-    if (helper_->IsAbsent(presence_lit)) {
-      window.clear();
+  for (std::size_t i = 0; i < tasks.size(); ++i) {
+    const auto [task, presence, shifted_start] = tasks[i];
+    if (helper_->IsAbsent(presence)) continue;
+
+    // Use the real start-min, not the shifted one. We may be able to
+    // push a start-min that is smaller than the current window end.
+    if (helper_->StartMin(task) >= window_end) {
+      if (!propagate_window(i)) {
+        ++stats_.num_conflicts;
+        return false;
+      }
+      window_size = 0;
       window_end = kMinIntegerValue;
-      continue;
+      earliest = second_earliest = kMaxIntegerValue + 1;
+      // Propagating the previous window may have made this task absent.
+      if (helper_->IsAbsent(presence)) continue;
+      window_begin = i;
+      window_end = shifted_start;
     }
-
-    // Start of the next window.
-    window.clear();
-    window.push_back({task, shifted_smin});
-    window_end = shifted_smin + helper_->SizeMin(task);
+    ++window_size;
+    window_end += helper_->SizeMin(task);
+    if (helper_->IsPresent(presence)) {
+      const IntegerValue end_max = helper_->EndMax(task);
+      second_earliest = std::min(second_earliest, std::max(earliest, end_max));
+      earliest = std::min(earliest, end_max);
+    }
   }
-  if (window.size() > 2 &&
-      !PropagateSubwindow(window_end, absl::MakeSpan(window),
-                          task_by_increasing_end_max)) {
+  if (!propagate_window(tasks.size())) {
     ++stats_.num_conflicts;
     return false;
   }
