@@ -2720,6 +2720,40 @@ LinearRelaxation ComputeLinearRelaxation(const CpModelProto& model_proto,
                                                                 &relaxation);
   }
 
+  if (params.linearization_level() > 0 && !time_limit->LimitReached()) {
+    auto* cache = m->Mutable<InferredConstraintsCache>();
+    if (cache != nullptr && !cache->cumulatives.empty()) {
+      for (LinearConstraint& ct : cache->extra_linear_constraints) {
+        relaxation.linear_constraints.push_back(std::move(ct));
+      }
+      cache->extra_linear_constraints.clear();
+      auto* repository = m->GetOrCreate<IntervalsRepository>();
+      for (const InferredConstraintsCache::CumulativeEntry& entry :
+           cache->cumulatives) {
+        const bool do_lp = entry.add_lp_relaxation;
+        const bool do_cuts = entry.add_cuts &&
+                             params.linearization_level() > 1 &&
+                             params.cut_level() > 0;
+        if (!do_lp && !do_cuts) continue;
+        SchedulingConstraintHelper* helper = repository->GetOrCreateHelper(
+            /*enforcement_literals=*/{}, entry.intervals);
+        if (!helper->SynchronizeAndSetTimeDirection(true)) return relaxation;
+        SchedulingDemandHelper* demands_helper =
+            repository->GetOrCreateDemandHelper(helper, entry.demands);
+        const std::optional<AffineExpression> makespan =
+            DetectMakespanFromPrecedences(*helper, m);
+        if (do_lp) {
+          AddCumulativeRelaxation(entry.capacity, helper, demands_helper,
+                                  makespan, m, &relaxation);
+        }
+        if (do_cuts) {
+          AddCumulativeCutGenerator(entry.capacity, helper, demands_helper,
+                                    makespan, m, &relaxation);
+        }
+      }
+    }
+  }
+
   // TODO(user): I am not sure this is still needed. Investigate and explain why
   // or remove.
   if (!m->GetOrCreate<SatSolver>()->FinishPropagation()) {

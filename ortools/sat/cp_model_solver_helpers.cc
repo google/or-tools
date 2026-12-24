@@ -58,6 +58,7 @@
 #include "ortools/sat/feasibility_pump.h"
 #include "ortools/sat/gate_congruence_closure.h"
 #include "ortools/sat/implied_bounds.h"
+#include "ortools/sat/inferred_constraints.h"
 #include "ortools/sat/integer.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/integer_expr.h"
@@ -1415,6 +1416,11 @@ void LoadCpModel(const CpModelProto& model_proto, Model* model) {
     if (!sat_solver->FinishPropagation()) return unsat();
   }
 
+  LoadInferredConstraintsForWorker(model_proto, model);
+  if (sat_solver->ModelIsUnsat() || !sat_solver->FinishPropagation()) {
+    return unsat();
+  }
+
   // When linearization_level == 0 and no element encoding candidates exist,
   // no remaining pass or search phase reads ImpliedBounds.
   if (parameters.linearization_level() == 0) {
@@ -2351,6 +2357,15 @@ SharedClasses::SharedClasses(const CpModelProto* proto, Model* global_model)
     scheduling_relaxation = nullptr;
   }
 
+  if (!time_limit->LimitReached() && !params.check_lrat_proof() &&
+      !params.output_lrat_proof()) {
+    InferredConstraints detected = DetectInferredConstraints(*proto);
+    if (!detected.empty()) {
+      inferred_constraints =
+          std::make_unique<InferredConstraints>(std::move(detected));
+    }
+  }
+
   if (params.share_level_zero_bounds()) {
     bounds = std::make_unique<SharedBoundsManager>(*proto);
     bounds->set_dump_prefix(absl::GetFlag(FLAGS_cp_model_dump_prefix));
@@ -2437,6 +2452,9 @@ void SharedClasses::RegisterSharedClassesInLocalModel(Model* local_model) {
   }
   if (root_lp_basis != nullptr) {
     local_model->Register<SharedRootLpBasis>(root_lp_basis.get());
+  }
+  if (inferred_constraints != nullptr) {
+    local_model->Register<InferredConstraints>(inferred_constraints.get());
   }
 }
 

@@ -24,6 +24,7 @@
 #include "ortools/base/timer.h"
 #include "ortools/sat/cp_model.pb.h"
 #include "ortools/sat/cp_model_solver_logging.h"
+#include "ortools/sat/inferred_constraints.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/linear_programming_constraint.h"
 #include "ortools/sat/model.h"
@@ -69,6 +70,7 @@ struct SharedClasses {
   std::unique_ptr<SharedClausesManager> clauses;
   std::unique_ptr<SharedLinear2Bounds> linear2_bounds;
   std::unique_ptr<SchedulingRelaxation> scheduling_relaxation;
+  std::unique_ptr<InferredConstraints> inferred_constraints;
   std::unique_ptr<SharedRootLpBasis> root_lp_basis;
 
   // Call local_model->Register() on most of the classes here; this allows us
