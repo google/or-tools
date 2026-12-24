@@ -317,7 +317,7 @@ bool CheckOrToolsArgMaxInt(
     const Constraint& ct, const std::function<int64_t(Variable*)>& evaluator,
     const std::function<std::vector<int64_t>(Variable*)>& set_evaluator) {
   if (ct.arguments.size() < 4) return false;
-  const int rank = evaluator(ct.arguments[1].Var());
+  const int64_t rank = Eval(ct.arguments[1], evaluator);
   const int min_index = ct.arguments[2].Value();
   const int multiplier = ct.arguments[3].Value();
   int index = -1;

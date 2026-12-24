@@ -175,6 +175,16 @@ add_executable(${PROJECT_NAME}::fzn-parser_test ALIAS fzn-parser_test)
 if(BUILD_CXX_TESTING)
   ortools_cxx_test(
     NAME
+      flatzinc_checker_test
+    SOURCES
+      ortools/flatzinc/checker_test.cc
+    LINK_LIBRARIES
+      ${PROJECT_NAMESPACE}::flatzinc
+      GTest::gmock
+      GTest::gtest_main
+  )
+  ortools_cxx_test(
+    NAME
       flatzinc_lexer_test
     SOURCES
       ortools/flatzinc/lexer_test.cc

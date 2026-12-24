@@ -136,6 +136,19 @@ or_cc_library(
     ],
 )
 
+or_cc_test(
+    name = "checker_test",
+    size = "small",
+    srcs = ["checker_test.cc"],
+    deps = [
+        ":checker",
+        ":model",
+        "//ortools/base:gmock_main",
+        "//ortools/util:logging",
+        "@abseil-cpp//absl/container:flat_hash_map",
+    ],
+)
+
 # ---------------------------------------------------------------------------
 # Connection to SAT/CP solver.
 # ---------------------------------------------------------------------------
