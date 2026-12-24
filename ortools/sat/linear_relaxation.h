@@ -238,6 +238,23 @@ void TryToLinearizeConstraint(const CpModelProto& model_proto,
                               LinearRelaxation* relaxation,
                               ActivityBoundHelper* helper = nullptr);
 
+// Per-worker cache of materialized `InferredConstraints` entries populated by
+// `LoadInferredConstraintsForWorker()` and consumed by
+// `ComputeLinearRelaxation()` according to each entry's policy flags.
+struct InferredConstraintsCache {
+  struct CumulativeEntry {
+    AffineExpression capacity;
+    std::vector<IntervalVariable> intervals;
+    std::vector<AffineExpression> demands;
+    bool add_lp_relaxation = false;
+    bool add_cuts = false;
+  };
+  std::vector<CumulativeEntry> cumulatives;
+  // Auxiliary linear equalities linking newly synthesized capacity/duration/end
+  // variables to model variables and alternative literals.
+  std::vector<LinearConstraint> extra_linear_constraints;
+};
+
 // Builds the linear relaxation of a CpModelProto.
 LinearRelaxation ComputeLinearRelaxation(const CpModelProto& model_proto,
                                          Model* m);

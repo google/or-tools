@@ -375,6 +375,8 @@ ortools_cxx_library(
     ${PROJECT_SOURCE_DIR}/ortools/sat/implied_bounds.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/implied_bounds.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/inclusion.h
+    ${PROJECT_SOURCE_DIR}/ortools/sat/inferred_constraints.cc
+    ${PROJECT_SOURCE_DIR}/ortools/sat/inferred_constraints.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/integer.cc
     ${PROJECT_SOURCE_DIR}/ortools/sat/integer.h
     ${PROJECT_SOURCE_DIR}/ortools/sat/integer_base.cc
@@ -697,7 +699,6 @@ ortools_cxx_library(
     absl::strings
     absl::synchronization
     absl::time
-    absl::type_traits
     absl::vlog_is_on
     protobuf::libprotobuf
     re2::re2
@@ -3910,6 +3911,12 @@ if(BUILD_CXX_TESTING)
       absl::random_random
       absl::span
       base_gmock_main
+  )
+
+  ortools_cxx_test(
+    NAME sat_inferred_constraints_test
+    SOURCES ${PROJECT_SOURCE_DIR}/ortools/sat/inferred_constraints_test.cc
+    LINK_LIBRARIES base_gmock_main
   )
 
   ortools_cxx_test(

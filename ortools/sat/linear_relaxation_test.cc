@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "absl/types/span.h"
@@ -1751,6 +1752,49 @@ TEST(ComputeLinearRelaxationTest,
             "2*I0 2*I1 2*I2 1*I3 1*I4 1*I5 1*I6 <= 6");
   EXPECT_EQ(relaxation.linear_constraints[1].DebugString(), "1*I3 1*I4 <= 1");
   EXPECT_EQ(relaxation.linear_constraints[2].DebugString(), "1*I5 1*I6 <= 1");
+}
+
+TEST(ComputeLinearRelaxationTest, InferredConstraintsAddsCutGeneratorsOnly) {
+  auto run = [](int linearization_level, int cut_level) {
+    const CpModelProto cp_model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 20 ] }
+      variables { domain: [ 0, 20 ] }
+      variables { domain: [ 0, 20 ] }
+    )pb");
+    Model model;
+    SatParameters* params = model.GetOrCreate<SatParameters>();
+    params->set_linearization_level(linearization_level);
+    params->set_cut_level(cut_level);
+    LoadVariables(cp_model, true, &model);
+    auto* mapping = model.GetOrCreate<CpModelMapping>();
+    auto* repo = model.GetOrCreate<IntervalsRepository>();
+    auto* cache = model.GetOrCreate<InferredConstraintsCache>();
+    std::vector<IntervalVariable> ivs;
+    for (int i = 0; i < 3; ++i) {
+      const AffineExpression s(mapping->Integer(i));
+      const AffineExpression sz{IntegerValue(5)};
+      const AffineExpression e(mapping->Integer(i), IntegerValue(1),
+                               IntegerValue(5));
+      ivs.push_back(repo->CreateInterval(s, e, sz, kNoLiteralIndex, false));
+    }
+    std::vector<AffineExpression> demands(ivs.size(),
+                                          AffineExpression(IntegerValue(1)));
+    cache->cumulatives.push_back({.capacity = AffineExpression(IntegerValue(2)),
+                                  .intervals = std::move(ivs),
+                                  .demands = std::move(demands),
+                                  .add_lp_relaxation = false,
+                                  .add_cuts = true});
+    return ComputeLinearRelaxation(cp_model, &model);
+  };
+
+  EXPECT_EQ(
+      run(/*linearization_level=*/1, /*cut_level=*/1).cut_generators.size(), 0);
+  EXPECT_EQ(
+      run(/*linearization_level=*/2, /*cut_level=*/0).cut_generators.size(), 0);
+  const LinearRelaxation rel = run(/*linearization_level=*/2, /*cut_level=*/1);
+  EXPECT_GT(rel.cut_generators.size(), 0);
+  // Only cut generators are added; no basic cumulative LP relaxation rows.
+  EXPECT_TRUE(rel.linear_constraints.empty());
 }
 
 TEST(ComputeLinearRelaxationTest, MultiEnforcedBoolAndDeduplicatesLiterals) {
