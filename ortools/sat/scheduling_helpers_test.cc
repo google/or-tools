@@ -13,6 +13,7 @@
 
 #include "ortools/sat/scheduling_helpers.h"
 
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -27,6 +28,66 @@
 namespace operations_research {
 namespace sat {
 namespace {
+
+TEST(SchedulingConstraintHelperTest, ScratchStorageSurvivesSubsetGrowth) {
+  Model model;
+  auto* repo = model.GetOrCreate<IntervalsRepository>();
+  const std::vector<IntervalVariable> tasks = {
+      model.Add(NewInterval(0, 8, 2)), model.Add(NewInterval(1, 9, 2)),
+      model.Add(NewInterval(2, 10, 2))};
+  auto* source = repo->GetOrCreateHelper({}, tasks);
+  SchedulingConstraintHelper subset(3, &model);
+  ASSERT_TRUE(subset.ResetFromSubset(*source, {1}));
+  auto& first = subset.GetScratchTaskTimeVector1();
+  auto& second = subset.GetScratchTaskTimeVector2();
+  auto& set = subset.GetScratchTaskSet();
+  first.push_back({0, IntegerValue(1)});
+  second.push_back({0, IntegerValue(9)});
+  set.push_back({0, IntegerValue(1), IntegerValue(2)});
+  const auto* a = first.data();
+  const auto* b = second.data();
+  const auto* c = set.data();
+  EXPECT_NE(a, b);
+  ASSERT_TRUE(subset.ResetFromSubset(*source, {2, 0, 1}));
+  EXPECT_TRUE(subset.GetScratchTaskTimeVector1().empty());
+  EXPECT_TRUE(subset.GetScratchTaskTimeVector2().empty());
+  EXPECT_TRUE(subset.GetScratchTaskSet().empty());
+  EXPECT_EQ(first.data(), a);
+  EXPECT_EQ(second.data(), b);
+  EXPECT_EQ(set.data(), c);
+  for (int i = 0; i < subset.NumTasks(); ++i) {
+    first.push_back({i, subset.StartMin(i)});
+    second.push_back({i, subset.EndMax(i)});
+    set.push_back({i, subset.StartMin(i), subset.SizeMin(i)});
+  }
+  EXPECT_EQ(first.back().time, 1);
+  EXPECT_EQ(second.back().time, 9);
+  EXPECT_EQ(set.back().size_min, 2);
+}
+
+TEST(SchedulingConstraintHelperTest, ScratchRecoversAfterStorageReplacement) {
+  Model model;
+  auto* repo = model.GetOrCreate<IntervalsRepository>();
+  const std::vector<IntervalVariable> tasks = {
+      model.Add(NewInterval(0, 8, 2)), model.Add(NewInterval(1, 9, 2)),
+      model.Add(NewInterval(2, 10, 2))};
+  auto* helper = repo->GetOrCreateHelper({}, tasks);
+  auto& first = helper->GetScratchTaskTimeVector1();
+  auto& second = helper->GetScratchTaskTimeVector2();
+  first.ClearAndReserve(1);
+  second = std::move(first);
+  const auto* small = second.data();
+  auto& restored = helper->GetScratchTaskTimeVector2();
+  ASSERT_NE(restored.data(), small);
+  auto& moved_from = helper->GetScratchTaskTimeVector1();
+  ASSERT_NE(moved_from.data(), nullptr);
+  for (int i = 0; i < helper->NumTasks(); ++i) {
+    restored.push_back({i, helper->EndMax(i)});
+    moved_from.push_back({i, helper->StartMin(i)});
+  }
+  EXPECT_EQ(restored.back().time, 10);
+  EXPECT_EQ(moved_from.back().time, 2);
+}
 
 TEST(SchedulingConstraintHelperTest, PushConstantBoundWithOptionalIntervals) {
   Model model;
