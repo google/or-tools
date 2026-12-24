@@ -6607,6 +6607,10 @@ FeasibilityStatus CpConstraintPresolver::PresolveNoOverlap(int c) {
     for (int i = 0; i < initial_num_intervals; ++i) {
       const int interval_index = intervals[i];
 
+      // Unperforming a previous duplicate might have made this one absent if
+      // they share the same enforcement literal.
+      if (context_->ConstraintIsInactive(interval_index)) continue;
+
       if (duplicate_intervals.contains(interval_index)) {
         // Once processed, we can always remove further duplicates.
         if (!visited_intervals.insert(interval_index).second) continue;

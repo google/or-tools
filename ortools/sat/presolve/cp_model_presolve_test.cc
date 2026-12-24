@@ -1420,6 +1420,40 @@ TEST(PresolveCpModelTest, NoOverlapDuplicatePossiblyZeroSizedInterval) {
   EXPECT_THAT(presolved_model, testing::EqualsProto(expected_presolved_model));
 }
 
+TEST(PresolveCpModelTest, NoOverlapDuplicateIntervalsWithSameLiteral) {
+  const CpModelProto initial_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 3 ] }
+    constraints {
+      enforcement_literal: 0
+      interval {
+        start { offset: 0 }
+        end { offset: 1 }
+        size { offset: 1 }
+      }
+    }
+    constraints {
+      enforcement_literal: 0
+      interval {
+        start { offset: 5 }
+        end { vars: 1 coeffs: 1 offset: 5 }
+        size { vars: 1 coeffs: 1 }
+      }
+    }
+    constraints { no_overlap { intervals: [ 0, 0, 1, 1 ] } }
+  )pb");
+
+  // The first duplicate forces the literal to false. The second interval is
+  // then absent, so its size must not be restricted.
+  const CpModelProto expected_presolved_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 0 ] }
+    variables { domain: [ 0, 3 ] }
+  )pb");
+
+  const CpModelProto presolved_model = GetReducedDomains(initial_model);
+  EXPECT_THAT(presolved_model, testing::EqualsProto(expected_presolved_model));
+}
+
 TEST(PresolveCpModelTest, NoOverlapDuplicateOptionalPossiblyZeroSizedInterval) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 3 ] }
