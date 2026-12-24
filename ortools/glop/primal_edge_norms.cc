@@ -150,9 +150,11 @@ void PrimalEdgeNorms::ComputeMatrixColumnNorms() {
   SCOPED_TIME_STAT(&stats_);
   deterministic_timer_.Start();
   int64_t num_operations = 0;
-  matrix_column_norms_.resize(compact_matrix_.num_cols(), 0.0);
+  matrix_column_norms_.resize(compact_matrix_.num_cols(), 1.0);
   for (ColIndex col(0); col < compact_matrix_.num_cols(); ++col) {
-    matrix_column_norms_[col] = SquaredNorm(compact_matrix_.column(col));
+    const Fractional squared_norm = SquaredNorm(compact_matrix_.column(col));
+    // A zero column has a unit entering edge (squared norm 1.0).
+    matrix_column_norms_[col] = (squared_norm == 0.0) ? 1.0 : squared_norm;
     num_operations += compact_matrix_.column(col).num_entries().value();
   }
   deterministic_timer_.Stop(num_operations);

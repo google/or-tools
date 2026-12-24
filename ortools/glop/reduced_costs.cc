@@ -531,7 +531,7 @@ void PrimalPrices::RecomputePriceAt(ColIndex col) {
     const DenseRow::ConstView squared_norms =
         primal_edge_norms_->GetSquaredNorms();
     const DenseRow::ConstView reduced_costs = reduced_costs_->GetReducedCosts();
-    DCHECK_NE(0.0, squared_norms[col]);
+    DCHECK_GT(squared_norms[col], 0.0);
     prices_.AddOrUpdate(col, Square(reduced_costs[col]) / squared_norms[col]);
   } else {
     prices_.Remove(col);
@@ -585,6 +585,7 @@ void PrimalPrices::UpdateEnteringCandidates(const ColumnsToUpdate& cols) {
         ((reduced_cost < -tolerance) & can_increase[col]);
     if (is_dual_infeasible) {
       DCHECK(reduced_costs_->IsValidPrimalEnteringCandidate(col));
+      DCHECK_GT(squared_norms[col], 0.0);
       const Fractional price = Square(reduced_cost) / squared_norms[col];
       prices_.AddOrUpdate(col, price);
     } else {

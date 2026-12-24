@@ -95,8 +95,8 @@ class PrimalEdgeNorms {
   // after a Clear().
   const DenseRow& GetDevexWeights();
 
-  // Returns the L2 norms of all the columns of A.
-  // Note that this is currently not cleared by Clear().
+  // Returns the squared L2 norms of all the columns of A (or 1.0 for zero
+  // columns, matching the unit edge squared norm).
   const DenseRow& GetMatrixColumnNorms();
 
   // Compares the current entering edge norm with its precise version (using the
