@@ -552,6 +552,42 @@ TEST(IntegerTrailTest, LiteralAndBoundReason) {
               UnorderedElementsAre(Literal(+2), Literal(+3), Literal(+4)));
 }
 
+// A propagator can report a conflict whose highest level is below the current
+// decision level. The literals of that level are then resolved one by one, so
+// their reasons must be complete.
+TEST(IntegerTrailTest, ReasonForConflictBelowCurrentLevel) {
+  Model model;
+  IntegerTrail* p = model.GetOrCreate<IntegerTrail>();
+  const IntegerVariable x = p->AddIntegerVariable(0, 10);
+
+  Trail* trail = model.GetOrCreate<Trail>();
+  trail->Resize(10);
+
+  // Level 1: +1 => x >= 3 => +2 => x >= 5 => +3.
+  trail->EnqueueSearchDecision(Literal(+1));
+  EXPECT_TRUE(p->Propagate(trail));
+  EXPECT_TRUE(
+      p->Enqueue(IntegerLiteral::GreaterOrEqual(x, 3), {Literal(-1)}, {}));
+  p->EnqueueLiteral(Literal(+2), {}, {IntegerLiteral::GreaterOrEqual(x, 3)});
+  EXPECT_TRUE(
+      p->Enqueue(IntegerLiteral::GreaterOrEqual(x, 5), {Literal(-2)}, {}));
+  p->EnqueueLiteral(Literal(+3), {}, {IntegerLiteral::GreaterOrEqual(x, 5)});
+  EXPECT_TRUE(p->Propagate(trail));
+
+  // Level 2.
+  trail->EnqueueSearchDecision(Literal(+4));
+  EXPECT_TRUE(p->Propagate(trail));
+
+  // Expand a conflict that only involves level 1. The first call sees x >= 5.
+  // The second one must still explain x >= 3 even if x >= 5 implies it, because
+  // x >= 5 was itself deduced from +2.
+  const int64_t conflict_id = 1;
+  EXPECT_THAT(trail->Reason(Literal(+3).Variable(), conflict_id),
+              ElementsAre(Literal(-2)));
+  EXPECT_THAT(trail->Reason(Literal(+2).Variable(), conflict_id),
+              ElementsAre(Literal(-1)));
+}
+
 TEST(IntegerTrailTest, LevelZeroBounds) {
   Model model;
   auto* integer_trail = model.GetOrCreate<IntegerTrail>();
