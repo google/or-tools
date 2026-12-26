@@ -1469,8 +1469,8 @@ void CpModelProtoWithMapping::SetInConstraint(const fz::Constraint& fz_ct,
                           fz_ct.arguments[1].values.end()}),
                       arg);
   } else if (fz_ct.arguments[1].type == fz::Argument::INT_INTERVAL) {
-    FillDomainInProto(fz_ct.arguments[1].values[0],
-                      fz_ct.arguments[1].values[1], arg);
+    FillDomainInProto(
+        Domain(fz_ct.arguments[1].values[0], fz_ct.arguments[1].values[1]), arg);
   } else {
     LOG(FATAL) << "Wrong format";
   }
