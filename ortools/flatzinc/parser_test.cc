@@ -19,7 +19,11 @@
 #include "absl/strings/string_view.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
+#include "ortools/flatzinc/cp_model_fz_solver.h"
 #include "ortools/flatzinc/model.h"
+#include "ortools/sat/cp_model.pb.h"
+#include "ortools/sat/model.h"
+#include "ortools/util/logging.h"
 
 namespace operations_research::fz {
 namespace {
@@ -186,6 +190,35 @@ TEST(ParserTest, SetConstantsEmptySetAndHexOctalLiterals) {
   ASSERT_NE(model.objective(), nullptr);
   EXPECT_TRUE(model.maximize());
   EXPECT_EQ(model.objective()->domain.Value(), 42);
+}
+
+sat::CpSolverResponse Solve(const Model& model) {
+  sat::Model sat_model;
+  SolverLogger logger;
+  return sat::SolveFzWithCpModelProto(model, {}, {}, &sat_model, &logger);
+}
+
+TEST(ParserTest, SetInEmptyInterval) {
+  Model model("SetInEmptyInterval");
+  ASSERT_TRUE(ParseFlatzincString(
+      "var 0..1: x;\n"
+      "constraint set_in(x, 1..0);\n"
+      "solve satisfy;\n",
+      &model));
+  EXPECT_EQ(Solve(model).status(), sat::CpSolverStatus::INFEASIBLE);
+}
+
+TEST(ParserTest, SetInReifEmptyInterval) {
+  Model model("SetInReifEmptyInterval");
+  ASSERT_TRUE(ParseFlatzincString(
+      "var 0..1: x;\n"
+      "var bool: b;\n"
+      "constraint set_in_reif(x, 1..-1, b);\n"
+      "solve maximize b;\n",
+      &model));
+  const sat::CpSolverResponse response = Solve(model);
+  ASSERT_EQ(response.status(), sat::CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 0);
 }
 
 TEST(ParserTest, AnnotationsStringsAndSearchSpecs) {

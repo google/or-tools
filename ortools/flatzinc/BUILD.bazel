@@ -92,9 +92,13 @@ or_cc_test(
     size = "small",
     srcs = ["parser_test.cc"],
     deps = [
+        ":cp_model_fz_solver",
         ":model",
         ":parser_lib",
         "//ortools/base:gmock_main",
+        "//ortools/sat:cp_model_cc_proto",
+        "//ortools/sat:model",
+        "//ortools/util:logging",
         "@abseil-cpp//absl/strings",
     ],
 )
