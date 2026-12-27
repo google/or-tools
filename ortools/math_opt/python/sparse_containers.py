@@ -60,12 +60,24 @@ def to_sparse_int32_vector_proto(
     return result
 
 
+def _check_vector_lengths(
+    proto: sparse_containers_pb2.SparseDoubleVectorProto,
+) -> None:
+    if len(proto.ids) != len(proto.values):
+        raise ValueError(
+            "Expected the same number of ids and values, got"
+            f" {len(proto.ids)} ids and {len(proto.values)} values"
+        )
+
+
 def parse_variable_map(
     proto: sparse_containers_pb2.SparseDoubleVectorProto,
     mod: model.Model,
     validate: bool = True,
 ) -> Dict[variables.Variable, float]:
     """Converts a sparse vector of variables from proto to dict representation."""
+    if validate:
+        _check_vector_lengths(proto)
     result = {}
     for index, var_id in enumerate(proto.ids):
         result[mod.get_variable(var_id, validate=validate)] = proto.values[index]
@@ -78,6 +90,8 @@ def parse_linear_constraint_map(
     validate: bool = True,
 ) -> Dict[linear_constraints.LinearConstraint, float]:
     """Converts a sparse vector of linear constraints from proto to dict representation."""
+    if validate:
+        _check_vector_lengths(proto)
     result = {}
     for index, lin_con_id in enumerate(proto.ids):
         result[mod.get_linear_constraint(lin_con_id, validate=validate)] = proto.values[
@@ -92,6 +106,8 @@ def parse_quadratic_constraint_map(
     validate: bool = True,
 ) -> Dict[quadratic_constraints.QuadraticConstraint, float]:
     """Converts a sparse vector of quadratic constraints from proto to dict representation."""
+    if validate:
+        _check_vector_lengths(proto)
     result = {}
     for index, quad_con_id in enumerate(proto.ids):
         result[mod.get_quadratic_constraint(quad_con_id, validate=validate)] = (
