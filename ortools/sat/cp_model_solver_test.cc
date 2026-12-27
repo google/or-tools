@@ -9311,6 +9311,54 @@ TEST(SolveCpModelTest, ExpandLinMaxInObjectiveRandomizedAdversarial) {
   }
 }
 
+TEST(SolveCpModelTest, NoOverlapDuplicateOptionalIntervalsSameLiteral) {
+  // Two optional intervals sharing enforcement literal `x`, both duplicated in
+  // the same no_overlap. Unperforming the first duplicate sets `x = 0`; the
+  // second duplicate becomes inactive and must not have its size fixed to 0.
+  CpModelProto model_proto;
+  const int x = AddVariable(0, 1, &model_proto);
+  const int s = AddVariable(0, 3, &model_proto);
+
+  const int iv0_idx = model_proto.constraints_size();
+  auto* ct0 = model_proto.add_constraints();
+  ct0->add_enforcement_literal(x);
+  auto* iv0 = ct0->mutable_interval();
+  iv0->mutable_start();
+  iv0->mutable_end()->set_offset(1);
+  iv0->mutable_size()->set_offset(1);
+
+  const int iv1_idx = model_proto.constraints_size();
+  auto* ct1 = model_proto.add_constraints();
+  ct1->add_enforcement_literal(x);
+  auto* iv1 = ct1->mutable_interval();
+  iv1->mutable_start()->set_offset(5);
+  iv1->mutable_end()->add_vars(s);
+  iv1->mutable_end()->add_coeffs(1);
+  iv1->mutable_end()->set_offset(5);
+  iv1->mutable_size()->add_vars(s);
+  iv1->mutable_size()->add_coeffs(1);
+
+  auto* no_overlap = model_proto.add_constraints()->mutable_no_overlap();
+  no_overlap->add_intervals(iv0_idx);
+  no_overlap->add_intervals(iv0_idx);
+  no_overlap->add_intervals(iv1_idx);
+  no_overlap->add_intervals(iv1_idx);
+
+  auto* obj = model_proto.mutable_objective();
+  obj->add_vars(s);
+  obj->add_coeffs(-1);
+
+  for (const bool presolve : {true, false}) {
+    SatParameters params;
+    params.set_num_workers(1);
+    params.set_cp_model_presolve(presolve);
+    const CpSolverResponse response = SolveWithParameters(model_proto, params);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), -3.0) << "presolve=" << presolve;
+    EXPECT_TRUE(SolutionIsFeasible(model_proto, response.solution()));
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
