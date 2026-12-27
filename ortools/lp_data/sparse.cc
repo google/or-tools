@@ -209,6 +209,11 @@ void SparseMatrix::PopulateFromTranspose(const Matrix& input) {
       columns_[transposed_col].SetCoefficient(transposed_row, e.coefficient());
     }
   }
+  // A dirty input (duplicate or zero entries in a column) would otherwise
+  // be transposed verbatim, breaking the clean-result postcondition
+  // checked below; in optimized builds that DCHECK is compiled out, so
+  // the duplicates would silently reach callers. Clean up only then.
+  if (!input.IsCleanedUp()) CleanUp();
   DCHECK(IsCleanedUp());
 }
 
