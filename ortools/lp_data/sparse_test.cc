@@ -117,6 +117,31 @@ TEST(SparseMatrixTest, PopulateFromTranspose) {
   EXPECT_TRUE(result.Equals(matrix, 0));
 }
 
+TEST(SparseMatrixTest, PopulateFromTransposeWithDirtyInput) {
+  // Setting a coefficient twice leaves a dirty column (duplicate entries,
+  // and a zero entry when zeroed) until CleanUp() is called. The transpose
+  // must still be cleaned up, with the last value winning.
+  SparseMatrix matrix;
+  matrix.PopulateFromZero(RowIndex(1), ColIndex(1));
+  matrix.mutable_column(ColIndex(0))->SetCoefficient(RowIndex(0), 1.0);
+  matrix.mutable_column(ColIndex(0))->SetCoefficient(RowIndex(0), 3.0);
+  ASSERT_FALSE(matrix.IsCleanedUp());
+  SparseMatrix transpose;
+  transpose.PopulateFromTranspose(matrix);
+  EXPECT_TRUE(transpose.IsCleanedUp());
+  EXPECT_EQ(transpose.num_entries(), EntryIndex(1));
+  EXPECT_EQ(transpose.LookUpValue(RowIndex(0), ColIndex(0)), 3.0);
+
+  SparseMatrix zeroed;
+  zeroed.PopulateFromZero(RowIndex(1), ColIndex(1));
+  zeroed.mutable_column(ColIndex(0))->SetCoefficient(RowIndex(0), 5.0);
+  zeroed.mutable_column(ColIndex(0))->SetCoefficient(RowIndex(0), 0.0);
+  ASSERT_FALSE(zeroed.IsCleanedUp());
+  transpose.PopulateFromTranspose(zeroed);
+  EXPECT_TRUE(transpose.IsCleanedUp());
+  EXPECT_EQ(transpose.num_entries(), EntryIndex(0));
+}
+
 TEST(SparseMatrixTest, Clear) {
   SparseMatrix matrix{
       {0, 4, 0},  // 0
