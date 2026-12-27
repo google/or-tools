@@ -4009,6 +4009,18 @@ CpSolverResponse SolveFzWithCpModelProto(const fz::Model& fz_model,
 
       // Fill values.
       if (fz_var->domain.is_interval) {
+        if (fz_var->domain.values.empty()) {
+          const std::string error = absl::StrCat(
+              "Unbounded set variable '", fz_var->name, "' is not supported.");
+          SOLVER_LOG(logger, "Model invalid: ", error);
+          if (p.minizinc_io_mode && solution_logger != nullptr) {
+            SOLVER_LOG(solution_logger, "=====MODEL INVALID=====");
+          }
+          CpSolverResponse response;
+          response.set_status(CpSolverStatus::MODEL_INVALID);
+          response.set_solution_info(error);
+          return response;
+        }
         set_var->sorted_values.reserve(fz_var->domain.values[1] -
                                        fz_var->domain.values[0] + 1);
         for (int64_t value = fz_var->domain.values[0];
