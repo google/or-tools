@@ -1824,6 +1824,18 @@ class ModelBuilderObjectiveTest(parameterized.TestCase):
             got_objective_expression, new_objective_expression
         )
 
+    def test_set_variable_objective_clears_old_offset(self):
+        model = mb.Model()
+        x = model.new_num_var(0.0, 10.0, "x")
+        model.minimize(x + 5)
+        self.assertEqual(5.0, model.objective_offset)
+
+        model.maximize(x)
+        self.assertEqual(0.0, model.objective_offset)
+        solver = mb.Solver("glop")
+        self.assertEqual(mb.SolveStatus.OPTIMAL, solver.solve(model))
+        self.assertAlmostEqual(10.0, solver.objective_value)
+
     @parameterized.product(
         expression=_expressions,
         variable_indices=_variable_indices,

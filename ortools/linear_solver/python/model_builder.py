@@ -1076,6 +1076,7 @@ class Model:
         if mbn.is_a_number(linear_expr):
             self.helper.set_objective_offset(linear_expr)
         elif isinstance(linear_expr, Variable):
+            self.helper.set_objective_offset(0.0)
             self.helper.set_var_objective_coefficient(linear_expr.index, 1.0)
         elif isinstance(linear_expr, LinearExpr):
             flat_expr = (
