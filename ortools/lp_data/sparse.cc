@@ -210,9 +210,10 @@ void SparseMatrix::PopulateFromTranspose(const Matrix& input) {
     }
   }
   // A dirty input (duplicate or zero entries in a column) would otherwise
-  // be transposed verbatim, breaking the clean-result postcondition
-  // checked below; in optimized builds that DCHECK is compiled out, so
-  // the duplicates would silently reach callers. Clean up only then.
+  // be transposed verbatim, breaking the clean-result postcondition checked
+  // below; in optimized builds that DCHECK is compiled out, so the duplicates
+  // would silently reach callers. The check costs one O(nnz) scan of the
+  // input per call; CleanUp() itself only runs when the input is dirty.
   if (!input.IsCleanedUp()) CleanUp();
   DCHECK(IsCleanedUp());
 }

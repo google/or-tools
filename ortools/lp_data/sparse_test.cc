@@ -118,20 +118,36 @@ TEST(SparseMatrixTest, PopulateFromTranspose) {
 }
 
 TEST(SparseMatrixTest, PopulateFromTransposeWithDirtyInput) {
-  // Setting a coefficient twice leaves a dirty column (duplicate entries,
-  // and a zero entry when zeroed) until CleanUp() is called. The transpose
-  // must still be cleaned up, with the last value winning.
+  // A column holding duplicate entries, or a zero entry, is dirty until
+  // CleanUp() is called. The transpose must still come out clean, with the
+  // last value of a duplicated row winning, and the input must be untouched.
   SparseMatrix matrix;
-  matrix.PopulateFromZero(RowIndex(1), ColIndex(1));
-  matrix.mutable_column(ColIndex(0))->SetCoefficient(RowIndex(0), 1.0);
-  matrix.mutable_column(ColIndex(0))->SetCoefficient(RowIndex(0), 3.0);
+  matrix.PopulateFromZero(RowIndex(2), ColIndex(2));
+  // Column 0 is clean: two entries in increasing row order.
+  matrix.mutable_column(ColIndex(0))->SetCoefficient(RowIndex(0), 5.0);
+  matrix.mutable_column(ColIndex(0))->SetCoefficient(RowIndex(1), 6.0);
+  // Column 1 is dirty: row 0 is set twice, non-adjacently.
+  matrix.mutable_column(ColIndex(1))->SetCoefficient(RowIndex(0), 1.0);
+  matrix.mutable_column(ColIndex(1))->SetCoefficient(RowIndex(1), 2.0);
+  matrix.mutable_column(ColIndex(1))->SetCoefficient(RowIndex(0), 3.0);
   ASSERT_FALSE(matrix.IsCleanedUp());
+
   SparseMatrix transpose;
   transpose.PopulateFromTranspose(matrix);
-  EXPECT_TRUE(transpose.IsCleanedUp());
-  EXPECT_EQ(transpose.num_entries(), EntryIndex(1));
-  EXPECT_EQ(transpose.LookUpValue(RowIndex(0), ColIndex(0)), 3.0);
 
+  // The transpose is clean, with four distinct coefficients and no duplicate.
+  EXPECT_TRUE(transpose.IsCleanedUp());
+  EXPECT_EQ(transpose.num_entries(), EntryIndex(4));
+  // The last value of the duplicated row wins.
+  EXPECT_EQ(transpose.LookUpValue(RowIndex(1), ColIndex(0)), 3.0);
+  // The clean column survives the transposition unchanged.
+  EXPECT_EQ(transpose.LookUpValue(RowIndex(0), ColIndex(0)), 5.0);
+  EXPECT_EQ(transpose.LookUpValue(RowIndex(0), ColIndex(1)), 6.0);
+  EXPECT_EQ(transpose.LookUpValue(RowIndex(1), ColIndex(1)), 2.0);
+  // The input is only read, never modified.
+  EXPECT_EQ(matrix.num_entries(), EntryIndex(5));
+
+  // A zeroed entry must not survive the transposition.
   SparseMatrix zeroed;
   zeroed.PopulateFromZero(RowIndex(1), ColIndex(1));
   zeroed.mutable_column(ColIndex(0))->SetCoefficient(RowIndex(0), 5.0);
