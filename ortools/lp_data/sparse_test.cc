@@ -120,7 +120,8 @@ TEST(SparseMatrixTest, PopulateFromTranspose) {
 TEST(SparseMatrixTest, PopulateFromTransposeWithDirtyInput) {
   // A column holding duplicate entries, or a zero entry, is dirty until
   // CleanUp() is called. The transpose must still come out clean, with the
-  // last value of a duplicated row winning, and the input must be untouched.
+  // last value of a duplicated row winning.
+  // The input's entries are never modified.
   SparseMatrix matrix;
   matrix.PopulateFromZero(RowIndex(2), ColIndex(2));
   // Column 0 is clean: two entries in increasing row order.
@@ -138,13 +139,16 @@ TEST(SparseMatrixTest, PopulateFromTransposeWithDirtyInput) {
   // The transpose is clean, with four distinct coefficients and no duplicate.
   EXPECT_TRUE(transpose.IsCleanedUp());
   EXPECT_EQ(transpose.num_entries(), EntryIndex(4));
+  // The duplicate was in transpose column 0 and only there.
+  EXPECT_EQ(transpose.column(ColIndex(0)).num_entries(), EntryIndex(2));
+  EXPECT_EQ(transpose.column(ColIndex(1)).num_entries(), EntryIndex(2));
   // The last value of the duplicated row wins.
   EXPECT_EQ(transpose.LookUpValue(RowIndex(1), ColIndex(0)), 3.0);
   // The clean column survives the transposition unchanged.
   EXPECT_EQ(transpose.LookUpValue(RowIndex(0), ColIndex(0)), 5.0);
   EXPECT_EQ(transpose.LookUpValue(RowIndex(0), ColIndex(1)), 6.0);
   EXPECT_EQ(transpose.LookUpValue(RowIndex(1), ColIndex(1)), 2.0);
-  // The input is only read, never modified.
+  // The input's entries are never modified.
   EXPECT_EQ(matrix.num_entries(), EntryIndex(5));
 
   // A zeroed entry must not survive the transposition.
