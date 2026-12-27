@@ -452,6 +452,7 @@ void ModelBuilderHelper::ClearObjective() {
   for (MPVariableProto& var : *model_.mutable_variable()) {
     var.clear_objective_coefficient();
   }
+  model_.clear_objective_offset();
 }
 
 bool ModelBuilderHelper::maximize() const { return model_.maximize(); }

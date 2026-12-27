@@ -2837,6 +2837,17 @@ class ModelBuilderExamplesTest(absltest.TestCase):
         self.assertEqual(s.solve(m), mb.SolveStatus.OPTIMAL)
         self.assertEqual(s.objective_value, 2.0)
 
+    def testSwitchObjectiveToSingleVariableClearsOffset(self):
+        m = mb.Model()
+        x = m.new_num_var(0.0, 10.0, "x")
+        m.minimize(x + 5.0)
+        self.assertEqual(m.objective_offset, 5.0)
+        m.maximize(x)
+        self.assertEqual(m.objective_offset, 0.0)
+        s = mb.Solver("glop")
+        self.assertEqual(s.solve(m), mb.SolveStatus.OPTIMAL)
+        self.assertEqual(s.objective_value, 10.0)
+
 
 if __name__ == "__main__":
     absltest.main()
