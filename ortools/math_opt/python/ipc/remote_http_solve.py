@@ -17,7 +17,13 @@
 import json
 from typing import Optional
 
-import requests
+try:
+    import requests
+except ImportError as e:
+    raise ImportError(
+        "remote_http_solve needs the 'requests' package, which is not a"
+        " dependency of ortools: pip install 'ortools[remote]'"
+    ) from e
 from google.protobuf import json_format
 
 from ortools.math_opt import rpc_pb2
