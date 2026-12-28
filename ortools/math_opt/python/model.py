@@ -191,9 +191,14 @@ class Model:
 
         variable_id = self._elemental.add_element(enums.ElementType.VARIABLE, name)
         result = variables_mod.Variable(self._elemental, variable_id)
-        result.lower_bound = lb
-        result.upper_bound = ub
-        result.integer = is_integer
+        try:
+            result.lower_bound = lb
+            result.upper_bound = ub
+            result.integer = is_integer
+        except Exception:
+            # Don't leave a partially initialized variable in the model.
+            self._elemental.delete_element(enums.ElementType.VARIABLE, variable_id)
+            raise
         return result
 
     def add_integer_variable(
@@ -322,13 +327,20 @@ class Model:
         obj_id = self._elemental.add_element(
             enums.ElementType.AUXILIARY_OBJECTIVE, name
         )
-        self._elemental.set_attr(
-            enums.IntAttr1.AUXILIARY_OBJECTIVE_PRIORITY, (obj_id,), priority
-        )
-        result = objectives.AuxiliaryObjective(self._elemental, obj_id)
-        if expr is not None:
-            result.set_to_linear_expression(expr)
-        result.is_maximize = is_maximize
+        try:
+            self._elemental.set_attr(
+                enums.IntAttr1.AUXILIARY_OBJECTIVE_PRIORITY, (obj_id,), priority
+            )
+            result = objectives.AuxiliaryObjective(self._elemental, obj_id)
+            if expr is not None:
+                result.set_to_linear_expression(expr)
+            result.is_maximize = is_maximize
+        except Exception:
+            # Don't leave a partially initialized objective in the model.
+            self._elemental.delete_element(
+                enums.ElementType.AUXILIARY_OBJECTIVE, obj_id
+            )
+            raise
         return result
 
     def add_maximization_objective(

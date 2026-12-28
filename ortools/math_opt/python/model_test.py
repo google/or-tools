@@ -76,6 +76,27 @@ class ModelTest(compare_proto.MathOptProtoAssertions, parameterized.TestCase):
         self.assertEqual("x", v1.name)
         self.assertEqual(0, v1.id)
 
+    def test_add_variable_invalid_bound_leaves_model_unchanged(self) -> None:
+        mod = model.Model()
+        tracker = mod.add_update_tracker()
+        with self.assertRaises(TypeError):
+            mod.add_variable(lb=None, ub=5.0, name="z")  # pytype: disable=wrong-arg-types
+        self.assertEqual(mod.get_num_variables(), 0)
+        self.assertIsNone(tracker.export_update())
+        # The name is free again.
+        x = mod.add_variable(lb=0.0, ub=5.0, name="z")
+        self.assertEqual(x.upper_bound, 5.0)
+
+    def test_add_auxiliary_objective_failure_leaves_model_unchanged(self) -> None:
+        mod = model.Model(name="m1")
+        other = model.Model(name="m2")
+        y = other.add_variable(name="y")
+        with self.assertRaises(ValueError):
+            mod.add_maximization_objective(y, priority=1, name="aux")
+        with self.assertRaises(TypeError):
+            mod.add_auxiliary_objective(priority=1.5)  # pytype: disable=wrong-arg-types
+        self.assertEmpty(list(mod.auxiliary_objectives()))
+
     def test_update_variable(self) -> None:
         mod = model.Model(name="test_model")
         v1 = mod.add_variable(lb=-1.0, ub=2.5, is_integer=True, name="x")
