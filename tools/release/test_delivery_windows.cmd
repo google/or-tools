@@ -148,7 +148,8 @@ python -m virtualenv %TEMP_DIR%\venv
 echo Creating Python3.%1 venv...DONE | tee.exe -a test.log
 
 echo Installing ortools Python3.%1 venv... | tee.exe -a test.log
-FOR %%i IN (export\*.whl) DO %TEMP_DIR%\venv\Scripts\python -m pip install %%i
+if not exist export\*.whl (echo No wheel found in export\ | tee.exe -a test.log & exit /B 1)
+FOR %%i IN (export\*.whl) DO %TEMP_DIR%\venv\Scripts\python -m pip install %%i || exit /B 1
 echo Installing ortools Python3.%1 venv...DONE | tee.exe -a test.log
 
 echo Testing ortools Python3.%1... | tee.exe -a test.log

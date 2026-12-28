@@ -91,13 +91,13 @@ which.exe openssl || exit 1
 which.exe openssl | tee.exe -a publish.log
 
 REM Install Java GPG
-echo Install Java GPG: ... | tee.exe -a build.log
+echo Install Java GPG: ... | tee.exe -a publish.log
 openssl aes-256-cbc -iter 42 -pass pass:%ORTOOLS_TOKEN% -in tools\release\private-key.gpg.enc -out private-key.gpg -d
 gpg --batch --import private-key.gpg
 del private-key.gpg
-mkdir -p %userprofile%/.m2
-openssl aes-256-cbc -iter 42 -pass pass:%ORTOOLS_TOKEN% -in tools\release\settings.xml.enc -out %userprofile%/.m2/settings.xml -d
-echo Install Java GPG: DONE | tee -a build.log
+if not exist "%userprofile%\.m2" mkdir "%userprofile%\.m2"
+openssl aes-256-cbc -iter 42 -pass pass:%ORTOOLS_TOKEN% -in tools\release\settings.xml.enc -out "%userprofile%\.m2\settings.xml" -d || exit 1
+echo Install Java GPG: DONE | tee.exe -a publish.log
 
 echo Build native java: ... | tee.exe -a publish.log
 cmake -S. -Btemp_java -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DBUILD_SAMPLES=OFF -DBUILD_EXAMPLES=OFF -DBUILD_JAVA=ON -DSKIP_GPG=OFF || exit 1
@@ -105,10 +105,10 @@ cmake --build temp_java --config Release --target java_native_package || exit 1
 echo DONE | tee.exe -a publish.log
 
 echo Publish native Java... | tee.exe -a publish.log
-cmake --build temp_java --config Release --target java_native_deploy -v
+cmake --build temp_java --config Release --target java_native_deploy -v || exit 1
 echo Publish native Java...DONE | tee.exe -a publish.log
 
-echo %BRANCH% %SHA1%>build_java.log
+echo %BRANCH% %SHA1%>publish_java.log
 exit /B 0
 
 :PUBLISH_PYTHON
@@ -117,6 +117,7 @@ which.exe twine || exit 1
 which.exe twine | tee.exe -a publish.log
 
 echo Uploading all Python artifacts... | tee.exe -a publish.log
-FOR %%i IN (*.whl) DO twine upload %%i
+if not exist export\*.whl (echo No wheel found in export\ | tee.exe -a publish.log & exit 1)
+FOR %%i IN (export\*.whl) DO twine upload %%i || exit 1
 echo Uploading all Python artifacts...DONE | tee.exe -a publish.log
 exit /B 0
