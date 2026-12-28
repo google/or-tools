@@ -245,6 +245,7 @@ or_cc_library(
         "//ortools/sat:cp_model_solver",
         "//ortools/sat:sat_parameters_cc_proto",
         "//ortools/util:bitset",
+        "//ortools/util:saturated_arithmetic",
         "//ortools/util:time_limit",
         "@abseil-cpp//absl/log",
         "@abseil-cpp//absl/log:check",

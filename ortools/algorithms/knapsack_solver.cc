@@ -35,6 +35,7 @@
 #include "ortools/sat/cp_model_solver.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/util/bitset.h"
+#include "ortools/util/saturated_arithmetic.h"
 #include "ortools/util/time_limit.h"
 
 namespace operations_research {
@@ -1502,7 +1503,7 @@ int KnapsackSolver::ReduceCapacities(
   for (int i = 0; i < weights.size(); ++i) {
     int64_t max_weight = 0;
     for (int64_t weight : weights[i]) {
-      max_weight += weight;
+      max_weight = CapAdd(max_weight, weight);
     }
     if (max_weight <= capacities[i]) {
       active_capacities[i] = false;

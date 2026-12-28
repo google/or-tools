@@ -260,6 +260,25 @@ class PyWrapAlgorithmsKnapsackSolverTest(absltest.TestCase):
         profit = self.SolveKnapsackProblem(profits, weights, capacities)
         self.assertEqual(optimal_profit, profit)
 
+    def testSolveWeightSumOverflow(self):
+        # The two heavy items can never fit, but their weights add up past
+        # int64 max. That sum must not wrap around and make the capacity look
+        # like it can never be violated.
+        profits = [10, 10, 1]
+        weights = [[2**62, 2**62, 1]]
+        capacities = [5]
+        for use_reduction in (True, False):
+            solver = knapsack_solver.KnapsackSolver(
+                knapsack_solver.SolverType.KNAPSACK_MULTIDIMENSION_BRANCH_AND_BOUND_SOLVER,
+                "solver",
+            )
+            solver.set_use_reduction(use_reduction)
+            solver.init(profits, weights, capacities)
+            self.assertEqual(1, solver.solve())
+            self.assertFalse(solver.best_solution_contains(0))
+            self.assertFalse(solver.best_solution_contains(1))
+            self.assertTrue(solver.best_solution_contains(2))
+
 
 if __name__ == "__main__":
     absltest.main()
