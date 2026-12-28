@@ -463,6 +463,20 @@ class ModelTest(compare_proto.MathOptProtoAssertions, parameterized.TestCase):
         with self.assertRaises(ValueError):
             c2.set_coefficient(x1, 1.0)
 
+    def test_row_and_column_nonzeros_wrong_model(self) -> None:
+        mod1 = model.Model(name="test_model1")
+        x1 = mod1.add_binary_variable(name="x")
+        c1 = mod1.add_linear_constraint(x1 <= 1.0, name="c")
+        mod2 = model.Model(name="test_model2")
+        x2 = mod2.add_binary_variable(name="x")
+        mod2.add_linear_constraint(x2 <= 1.0, name="c")
+        # The ids match an element of mod2, so without a check the answer
+        # would silently describe mod2's objects.
+        with self.assertRaises(ValueError):
+            list(mod2.row_nonzeros(c1))
+        with self.assertRaises(ValueError):
+            list(mod2.column_nonzeros(x1))
+
     @parameterized.named_parameters(
         {"testcase_name": "default", "remove_names": None},
         {"testcase_name": "with_names", "remove_names": False},

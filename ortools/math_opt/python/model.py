@@ -539,6 +539,7 @@ class Model:
         self, lin_con: linear_constraints_mod.LinearConstraint
     ) -> Iterator[variables_mod.Variable]:
         """Yields the variables with nonzero coefficient for this linear constraint."""
+        self.check_compatible(lin_con)
         keys = self._elemental.slice_attr(
             enums.DoubleAttr2.LINEAR_CONSTRAINT_COEFFICIENT, 0, lin_con.id
         )
@@ -549,6 +550,7 @@ class Model:
         self, var: variables_mod.Variable
     ) -> Iterator[linear_constraints_mod.LinearConstraint]:
         """Yields the linear constraints with nonzero coefficient for this variable."""
+        self.check_compatible(var)
         keys = self._elemental.slice_attr(
             enums.DoubleAttr2.LINEAR_CONSTRAINT_COEFFICIENT, 1, var.id
         )
