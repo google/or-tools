@@ -1997,11 +1997,18 @@ class CpSolver:
             self._checked_response
         )
 
-    def status_name(self, status: Optional[cmh.CpSolverStatus] = None) -> str:
+    def status_name(
+        self, status: Optional[Union[cmh.CpSolverStatus, int]] = None
+    ) -> str:
         """Returns the name of the status returned by solve()."""
         if status is None:
             status = self._checked_response.status
-        return status.name
+        # Also accept plain ints, e.g. response_proto.status or the
+        # cp_model_pb2 constants.
+        known = {int(s) for s in cmh.CpSolverStatus.__members__.values()}
+        if int(status) not in known:
+            raise ValueError(f"unknown CP-SAT solver status: {status!r}")
+        return cmh.CpSolverStatus(status).name
 
     def solution_info(self) -> str:
         """Returns some information on the solve process.

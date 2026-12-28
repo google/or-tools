@@ -1275,6 +1275,17 @@ class CpModelTest(absltest.TestCase):
         self.assertEqual(solver.objective_value, 1.0)
         self.assertEqual(solver.status_name(), solver.status_name(status))
 
+    def test_status_name_accepts_ints(self) -> None:
+        model = cp_model.CpModel()
+        model.new_int_var(0, 1, "x")
+        solver = cp_model.CpSolver()
+        solver.solve(model)
+        self.assertEqual("OPTIMAL", solver.status_name(4))
+        self.assertEqual("INFEASIBLE", solver.status_name(int(cp_model.INFEASIBLE)))
+        self.assertEqual("OPTIMAL", solver.status_name(cp_model.OPTIMAL))
+        with self.assertRaises(ValueError):
+            solver.status_name(99)
+
     def test_division(self) -> None:
         model = cp_model.CpModel()
         x = model.new_int_var(0, 10, "x")
