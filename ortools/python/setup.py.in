@@ -50,6 +50,10 @@ setup(
         'typing-extensions >= 4.12',
         'immutabledict >= 3.0.0',
     ],
+    extras_require={
+        # ortools.math_opt.python.ipc.remote_http_solve
+        'remote': ['requests'],
+    },
     package_data={
         '@PYTHON_PROJECT@': ['.libs/*'],
         '': ['*.so', '*.pyd', '*.pyi', 'py.typed'],
