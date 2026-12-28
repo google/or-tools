@@ -166,8 +166,16 @@ cmake -S. -Bbuild -DBUILD_DEPS:BOOL=ON
 and then build with:
 
 ```sh
-cmake --build build
+cmake --build build -j 4
 ```
+
+note: `-j <N>` (or `--parallel <N>`) runs up to N compile jobs at once, which is
+much faster than the single threaded build some generators use by default.
+You can also set the
+[CMAKE_BUILD_PARALLEL_LEVEL](https://cmake.org/cmake/help/latest/envvar/CMAKE_BUILD_PARALLEL_LEVEL.html)
+environment variable instead.
+Avoid `-j` without a number when using Makefiles: `make` then starts an
+unlimited number of jobs, and each compiler process needs its own memory.
 
 Following is a list of available options, for the full list run:
 
