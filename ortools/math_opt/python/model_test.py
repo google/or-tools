@@ -650,6 +650,48 @@ class ModelTest(compare_proto.MathOptProtoAssertions, parameterized.TestCase):
         with self.assertRaises(ValueError):
             mod.remove_update_tracker(t1)
 
+    def test_add_linear_constraint_wrong_model_leaves_model_unchanged(self) -> None:
+        mod = model.Model(name="m1")
+        x = mod.add_binary_variable(name="x")
+        other = model.Model(name="m2")
+        y = other.add_binary_variable(name="y")
+        with self.assertRaises(ValueError):
+            mod.add_linear_constraint(x + y <= 1.0, name="c")
+        self.assertEqual(mod.get_num_linear_constraints(), 0)
+
+    def test_add_quadratic_constraint_wrong_model(self) -> None:
+        mod = model.Model(name="m1")
+        mod.add_binary_variable(name="x")
+        other = model.Model(name="m2")
+        y = other.add_binary_variable(name="y")
+        with self.assertRaises(ValueError):
+            mod.add_quadratic_constraint(y * y <= 1.0)
+        with self.assertRaises(ValueError):
+            mod.add_quadratic_constraint(2.0 * y <= 1.0)
+        self.assertEqual(mod.get_num_quadratic_constraints(), 0)
+
+    def test_add_indicator_constraint_wrong_model(self) -> None:
+        mod = model.Model(name="m1")
+        x = mod.add_binary_variable(name="x")
+        other = model.Model(name="m2")
+        y = other.add_binary_variable(name="y")
+        with self.assertRaises(ValueError):
+            mod.add_indicator_constraint(indicator=y, implied_constraint=x <= 0.5)
+        with self.assertRaises(ValueError):
+            mod.add_indicator_constraint(indicator=x, implied_constraint=y <= 0.5)
+        self.assertEqual(mod.get_num_indicator_constraints(), 0)
+
+    def test_add_indicator_constraint_invalid_args_leaves_model_unchanged(
+        self,
+    ) -> None:
+        mod = model.Model()
+        x = mod.add_binary_variable(name="x")
+        with self.assertRaises(AssertionError):
+            mod.add_indicator_constraint(
+                indicator=x, implied_constraint=x <= 1.0, implied_lb=0.0
+            )
+        self.assertEqual(mod.get_num_indicator_constraints(), 0)
+
 
 class WrongAttributeTest(absltest.TestCase):
     """Test case that verifies that wrong attributes are detected.

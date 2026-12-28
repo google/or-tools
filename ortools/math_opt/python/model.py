@@ -472,6 +472,8 @@ class Model:
         norm_ineq = normalized_inequality.as_normalized_linear_inequality(
             bounded_expr, lb=lb, ub=ub, expr=expr
         )
+        for var in norm_ineq.coefficients:
+            self.check_compatible(var)
         lin_con_id = self._elemental.add_element(
             enums.ElementType.LINEAR_CONSTRAINT, name
         )
@@ -638,6 +640,11 @@ class Model:
         norm_quad = normalized_inequality.as_normalized_quadratic_inequality(
             bounded_expr, lb=lb, ub=ub, expr=expr
         )
+        for var in norm_quad.linear_coefficients:
+            self.check_compatible(var)
+        for key in norm_quad.quadratic_coefficients:
+            self.check_compatible(key.first_var)
+            self.check_compatible(key.second_var)
         quad_con_id = self._elemental.add_element(
             enums.ElementType.QUADRATIC_CONSTRAINT, name
         )
@@ -824,6 +831,13 @@ class Model:
         Returns:
           A reference to the new indicator constraint.
         """
+        implied_inequality = normalized_inequality.as_normalized_linear_inequality(
+            implied_constraint, lb=implied_lb, ub=implied_ub, expr=implied_expr
+        )
+        if indicator is not None:
+            self.check_compatible(indicator)
+        for var in implied_inequality.coefficients:
+            self.check_compatible(var)
         ind_con_id = self._elemental.add_element(
             enums.ElementType.INDICATOR_CONSTRAINT, name
         )
@@ -837,9 +851,6 @@ class Model:
             enums.BoolAttr1.INDICATOR_CONSTRAINT_ACTIVATE_ON_ZERO,
             (ind_con_id,),
             activate_on_zero,
-        )
-        implied_inequality = normalized_inequality.as_normalized_linear_inequality(
-            implied_constraint, lb=implied_lb, ub=implied_ub, expr=implied_expr
         )
         self._elemental.set_attr(
             enums.DoubleAttr1.INDICATOR_CONSTRAINT_LOWER_BOUND,
