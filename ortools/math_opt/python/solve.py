@@ -210,6 +210,7 @@ class IncrementalSolver:
         try:
             self._proto_solver = self._new_proto_solver()
         except StatusNotOk as e:
+            self._model.remove_update_tracker(self._update_tracker)
             raise _status_not_ok_to_exception(e) from None
         self._closed = False
 
@@ -311,6 +312,7 @@ class IncrementalSolver:
             return
         self._closed = True
 
+        self._model.remove_update_tracker(self._update_tracker)
         del self._model
         del self._solver_type
         del self._update_tracker

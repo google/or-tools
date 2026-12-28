@@ -421,6 +421,17 @@ py_library(
     ],
 )
 
+py_test(
+    name = "solve_test",
+    srcs = ["solve_test.py"],
+    deps = [
+        ":model",
+        ":parameters",
+        ":solve",
+        "@pip_deps//absl_py",
+    ],
+)
+
 py_library(
     name = "message_callback",
     srcs = ["message_callback.py"],
