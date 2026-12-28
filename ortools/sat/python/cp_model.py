@@ -1604,10 +1604,12 @@ class CpModel(cmh.CpBaseModel):
                 )
                 self.model_proto.floating_point_objective.maximize = maximize
                 self.model_proto.floating_point_objective.offset = float_obj.offset
+        elif isinstance(obj, NumberTypes):
+            # A floating point constant, as allowed by ObjLinearExprT.
+            self.model_proto.floating_point_objective.maximize = maximize
+            self.model_proto.floating_point_objective.offset = float(obj)
         else:
-            raise TypeError(
-                f"TypeError: {type(obj).__name__!r} is not a valid objective"
-            )
+            raise TypeError(f"{type(obj).__name__!r} is not a valid objective")
 
     def minimize(self, obj: ObjLinearExprT):
         """Sets the objective of the model to minimize(obj)."""

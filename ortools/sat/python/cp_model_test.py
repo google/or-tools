@@ -630,6 +630,20 @@ class CpModelTest(absltest.TestCase):
         self.assertEqual("OPTIMAL", solver.solve(model).name)
         self.assertEqual(5, solver.objective_value)
 
+    def test_float_constant_objective(self) -> None:
+        for value in (2.5, -1.25, np.float64(0.5)):
+            for maximize in (False, True):
+                model = cp_model.CpModel()
+                x = model.new_int_var(-10, 10, "x")
+                model.add(x >= -1)
+                if maximize:
+                    model.maximize(value)
+                else:
+                    model.minimize(value)
+                solver = cp_model.CpSolver()
+                self.assertEqual("OPTIMAL", solver.solve(model).name)
+                self.assertEqual(value, solver.objective_value)
+
     def test_add_true(self) -> None:
         model = cp_model.CpModel()
         x = model.new_int_var(-10, 10, "x")
