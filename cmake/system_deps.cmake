@@ -87,12 +87,6 @@ if(USE_HIGHS)
   endif()
 endif()
 
-if(USE_PDLP)
-  if(NOT BUILD_PDLP)
-    find_package(PDLP REQUIRED)
-  endif()
-endif()
-
 if(USE_SCIP)
   if(NOT BUILD_SCIP AND NOT TARGET SCIP::libscip)
     find_package(SCIP REQUIRED)

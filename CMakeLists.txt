@@ -314,13 +314,6 @@ message(STATUS "Build HiGHS: ${BUILD_HIGHS}")
 ## PDLP
 option(USE_PDLP "Use the PDLP solver" ON)
 message(STATUS "PDLP support: ${USE_PDLP}")
-if(USE_PDLP)
-  CMAKE_DEPENDENT_OPTION(BUILD_PDLP "Build the PDLP dependency Library" ON
-    "NOT BUILD_DEPS" ON)
-else()
-  set(BUILD_PDLP OFF)
-endif()
-message(STATUS "Build PDLP: ${BUILD_PDLP}")
 
 ## SCIP
 # see: https://github.com/scipopt/scip
