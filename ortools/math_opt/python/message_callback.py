@@ -33,7 +33,7 @@ the solve.
 
 import sys
 import threading
-from typing import Callable, List, Sequence, TextIO
+from typing import Callable, List, Optional, Sequence, TextIO
 
 from absl import logging
 
@@ -41,7 +41,7 @@ SolveMessageCallback = Callable[[Sequence[str]], None]
 
 
 def printer_message_callback(
-    *, file: TextIO = sys.stdout, prefix: str = ""
+    *, file: Optional[TextIO] = None, prefix: str = ""
 ) -> SolveMessageCallback:
     """Returns a message callback that prints to a file.
 
@@ -51,7 +51,9 @@ def printer_message_callback(
     For each call to the returned message callback, the output_stream is flushed.
 
     Args:
-      file: The file to print to. It prints to stdout by default.
+      file: The file to print to. By default it prints to the current
+        sys.stdout, looked up each time the callback is called (so that
+        redirections such as contextlib.redirect_stdout() apply).
       prefix: The prefix to print in front of each line.
 
     Returns:
@@ -60,12 +62,13 @@ def printer_message_callback(
     mutex = threading.Lock()
 
     def callback(messages: Sequence[str]) -> None:
+        out = sys.stdout if file is None else file
         with mutex:
             for message in messages:
-                file.write(prefix)
-                file.write(message)
-                file.write("\n")
-            file.flush()
+                out.write(prefix)
+                out.write(message)
+                out.write("\n")
+            out.flush()
 
     return callback
 

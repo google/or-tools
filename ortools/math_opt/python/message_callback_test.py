@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import io
 import os
 
@@ -51,6 +52,15 @@ class PrinterMessageCallbackTest(absltest.TestCase):
         self.assertMultiLineEqual(
             buf.getvalue(), "test> line 1\ntest> line 2\ntest> line 3\n"
         )
+
+    def test_default_file_follows_redirected_stdout(self):
+        # The callback is created before stdout is redirected, as when it is
+        # passed to solve() at module level or in a fixture.
+        cb = message_callback.printer_message_callback(prefix="[solver] ")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cb(["line 1"])
+        self.assertEqual(buf.getvalue(), "[solver] line 1\n")
 
 
 class LogMessagesTest(absltest.TestCase):
