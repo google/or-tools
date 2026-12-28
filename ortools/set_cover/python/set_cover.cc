@@ -350,7 +350,7 @@ void BindModel(py::module& m) {
       .def("compute_row_stats", &SetCoverModel::ComputeRowStats)
       .def("compute_column_stats", &SetCoverModel::ComputeColumnStats)
       .def("compute_row_deciles", &SetCoverModel::ComputeRowDeciles)
-      .def("compute_column_deciles", &SetCoverModel::ComputeRowDeciles);
+      .def("compute_column_deciles", &SetCoverModel::ComputeColumnDeciles);
 
   // TODO(user): wrap IntersectingSubsetsIterator.
 }

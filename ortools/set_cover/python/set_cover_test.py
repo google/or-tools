@@ -120,6 +120,18 @@ class SetCoverTest(absltest.TestCase):
             inv.check_consistency(set_cover.consistency_level.COST_AND_COVERAGE)
         )
 
+    def test_column_and_row_deciles(self):
+        # 20 subsets with 3 elements each: every column has 3 entries and
+        # every row has 20.
+        model = set_cover.SetCoverModel()
+        for _ in range(20):
+            model.add_empty_subset(1.0)
+            for element in range(3):
+                model.add_element_to_last_subset(element)
+        model.create_sparse_row_view()
+        self.assertEqual(set(model.compute_column_deciles()), {3})
+        self.assertEqual(set(model.compute_row_deciles()), {20})
+
     def test_infeasible(self):
         model = set_cover.SetCoverModel()
         model.add_empty_subset(1.0)
