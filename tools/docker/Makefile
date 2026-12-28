@@ -69,7 +69,7 @@ help:
 	@echo -e "\t\t${BOLD}build${RESET}"
 	@echo -e "\t\t${BOLD}test${RESET}"
 	@echo -e "\t\t${BOLD}export${RESET}"
-	@echo -e "\te.g. 'make python_amd64_manylinux_cp39_export'"
+	@echo -e "\te.g. 'make python_amd64_manylinux_cp310_export'"
 	@echo -e "\te.g. 'make python_arm64_musllinux_export'"
 	@echo
 	@echo
