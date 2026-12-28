@@ -4,7 +4,11 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # "/" only covers .github/workflows; the composite actions in
+    # .github/actions/ need to be listed explicitly.
+    directories:
+      - "/"
+      - "/.github/actions/*"
     groups:
       github-actions:
         patterns:
