@@ -1,6 +1,6 @@
 # Python examples
 The following examples showcase how to use OrTools.
-These examples should work for any Python3.7+.
+These examples should work for any Python 3.10+.
 
 We recommend that all projects you create target `Python 3.10` or above,
 as this allows you to keep up-to-date with the latest Python frameworks.

@@ -53,5 +53,5 @@ make run SOURCE=examples/BasicExample/BasicExample.java
 ```sh
 cd examples/BasicExample
 mvn compile -B
-mvn run
+mvn exec:java
 ```
