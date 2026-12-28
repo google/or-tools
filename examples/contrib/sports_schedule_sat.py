@@ -496,7 +496,8 @@ def main():
         description="Solve sports league match play assignment problem"
     )
     parser.add_argument(
-        "-t,--teams",
+        "-t",
+        "--teams",
         type=int,
         dest="num_teams",
         default=10,
@@ -504,14 +505,15 @@ def main():
     )
 
     parser.add_argument(
-        "-d,--days",
+        "-d",
+        "--days",
         type=int,
         dest="num_matchdays",
-        default=2 * 10 - 2,
+        default=None,
         help=(
             "Number of days on which matches are played.  Default is enough days"
-            " such that every team can play every other team, or (number of teams"
-            " - 1)"
+            " such that every team can play every other team twice, or"
+            " 2 * (number of teams - 1)"
         ),
     )
 
@@ -519,7 +521,7 @@ def main():
         "--matches_per_day",
         type=int,
         dest="num_matches_per_day",
-        default=10 - 1,
+        default=None,
         help=(
             "Number of matches played per day.  Default is number of teams"
             " divided by 2.  If greater than the number of teams, then this"
@@ -572,7 +574,10 @@ def main():
 
     args = parser.parse_args()
 
-    # set default for num_matchdays
+    # set defaults for num_matchdays and num_matches_per_day
+    num_matchdays = args.num_matchdays
+    if not num_matchdays:
+        num_matchdays = 2 * args.num_teams - 2
     num_matches_per_day = args.num_matches_per_day
     if not num_matches_per_day:
         num_matches_per_day = args.num_teams // 2
@@ -610,7 +615,7 @@ def main():
     # assign_matches()
     assign_matches(
         args.num_teams,
-        args.num_matchdays,
+        num_matchdays,
         num_matches_per_day,
         args.max_home_stand,
         args.time_limit,
