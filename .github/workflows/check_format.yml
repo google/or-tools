@@ -11,16 +11,34 @@ concurrency:
   group: ${{github.workflow}}-${{github.ref}}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   # Building using the github runner environment directly.
   clang-format:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v7
-    - name: Fetch origin/main
-      run: git fetch origin main
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      with:
+        fetch-depth: 0
     - name: List of changed file(s)
-      run: git diff --name-only FETCH_HEAD
+      # git runs on the runner: inside the linter container it does not
+      # recognize the mounted repository ("Not a git repository").
+      env:
+        BEFORE: ${{github.event.before}}
+      run: |
+        if [ "${GITHUB_REF_NAME}" != "main" ]; then
+          git fetch origin main
+          BASE=FETCH_HEAD
+        elif [ -n "${BEFORE}" ] && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+          BASE="${BEFORE}"
+        else
+          BASE=HEAD~1
+        fi
+        git diff --diff-filter=d --name-only "${BASE}" HEAD > changed_files.txt
+        grep '\.c$\|\.h$\|\.cc$\|\.java$\|\.cs$' changed_files.txt > format_files.txt || true
+        cat format_files.txt
 
     - name: Build clang-format docker
       run: cd .github/workflows && docker build --tag=linter .
@@ -30,4 +48,4 @@ jobs:
       run: docker run --rm --init -v $(pwd):/repo linter:latest clang-format --help
 
     - name: Check current commit
-      run: docker run --rm --init -v $(pwd):/repo -w /repo linter:latest sh -c "git diff --diff-filter=d --name-only FETCH_HEAD | grep '\.c$\|\.h$\|\.cc$\|\.java$\|\.cs$' | xargs clang-format --verbose --style=file --dry-run --Werror "
+      run: docker run --rm --init -v $(pwd):/repo -w /repo linter:latest sh -c "xargs -r clang-format --verbose --style=file --dry-run --Werror < format_files.txt"
