@@ -82,9 +82,9 @@ def solve(
     )
     proto_cb = None
     if cb is not None:
-        proto_cb = lambda x: cb(  # pylint: disable=g-long-lambda
-            callback.parse_callback_data(x, opt_model)
-        ).to_proto()
+        proto_cb = lambda x: _callback_result_to_proto(  # pylint: disable=g-long-lambda
+            cb(callback.parse_callback_data(x, opt_model)), opt_model
+        )
     # Solve
     try:
         proto_result = solver.solve_elemental(
@@ -279,9 +279,9 @@ class IncrementalSolver:
         callback_reg = callback_reg or callback.CallbackRegistration()
         proto_cb = None
         if cb is not None:
-            proto_cb = lambda x: cb(  # pylint: disable=g-long-lambda
-                callback.parse_callback_data(x, self._model)
-            ).to_proto()
+            proto_cb = lambda x: _callback_result_to_proto(  # pylint: disable=g-long-lambda
+                cb(callback.parse_callback_data(x, self._model)), self._model
+            )
         try:
             result_proto = self._proto_solver.solve(
                 params.to_proto(),
@@ -328,6 +328,23 @@ class IncrementalSolver:
     ) -> None:
         """Closes the solver."""
         self.close()
+
+
+def _callback_result_to_proto(
+    result: callback.CallbackResult, opt_model: model.Model
+):
+    """Returns result.to_proto() after checking its variables belong to opt_model.
+
+    The proto only stores variable ids, so a variable from another model would
+    otherwise silently refer to the variable of opt_model with the same id.
+    """
+    for constraint in result.generated_constraints:
+        for var in constraint.terms:
+            opt_model.check_compatible(var)
+    for solution in result.suggested_solutions:
+        for var in solution:
+            opt_model.check_compatible(var)
+    return result.to_proto()
 
 
 def _status_not_ok_to_exception(err: StatusNotOk) -> Exception:

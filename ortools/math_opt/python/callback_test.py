@@ -18,7 +18,8 @@ import math
 from absl.testing import absltest
 
 from ortools.math_opt import callback_pb2, sparse_containers_pb2
-from ortools.math_opt.python import callback, model, sparse_containers
+from ortools.math_opt.python import (callback, model, parameters, solve,
+                                     sparse_containers)
 from ortools.math_opt.python.testing import compare_proto
 
 
@@ -250,6 +251,38 @@ class CallbackResultTest(compare_proto.MathOptProtoAssertions, absltest.TestCase
     def testToProtoEmpty(self) -> None:
         result = callback.CallbackResult()
         self.assert_protos_equiv(result.to_proto(), callback_pb2.CallbackResultProto())
+
+
+
+class CallbackModelCheckTest(absltest.TestCase):
+
+    def test_lazy_constraint_with_variable_from_other_model_raises(self) -> None:
+        mod = model.Model(name="m1")
+        x = mod.add_binary_variable(name="x")
+        mod.maximize(x)
+        other = model.Model(name="m2")
+        y = other.add_binary_variable(name="y")
+
+        calls = []
+
+        def cb(cb_data: callback.CallbackData) -> callback.CallbackResult:
+            calls.append(cb_data.event)
+            result = callback.CallbackResult()
+            if len(calls) == 1:
+                # y has the same id as x, but belongs to another model.
+                result.add_lazy_constraint(y <= 0)
+            return result
+
+        with self.assertRaisesRegex(ValueError, "m2"):
+            solve.solve(
+                mod,
+                parameters.SolverType.GSCIP,
+                callback_reg=callback.CallbackRegistration(
+                    events={callback.Event.MIP_SOLUTION}, add_lazy_constraints=True
+                ),
+                cb=cb,
+            )
+        self.assertLen(calls, 1)
 
 
 if __name__ == "__main__":
