@@ -330,7 +330,7 @@ void SetCoverModel::ResizeNumElements(BaseInt num_elements) {
 
 void SetCoverModel::ReserveNumElementsInSubset(BaseInt num_elements,
                                                BaseInt subset) {
-  ResizeNumSubsets(subset);
+  ResizeNumSubsets(subset + 1);
   columns_[SubsetIndex(subset)].reserve(ColumnEntryIndex(num_elements));
 }
 

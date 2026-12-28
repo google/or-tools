@@ -67,6 +67,14 @@ class SetCoverTest(absltest.TestCase):
         if model.row_view_is_valid and reloaded.row_view_is_valid:
             self.assertEqual(model.rows, reloaded.rows)
 
+    def test_reserve_num_elements_in_new_subset(self):
+        model = set_cover.SetCoverModel()
+        # Reserving in a subset that does not exist yet must create it.
+        model.reserve_num_elements_in_subset(10, 3)
+        self.assertEqual(model.num_subsets, 4)
+        model.add_element_to_subset(0, 3)
+        self.assertEqual(list(model.columns[3]), [0])
+
     def test_save_reload_twice(self):
         model = create_knights_cover_model(3, 3)
         inv = set_cover.SetCoverInvariant(model)
