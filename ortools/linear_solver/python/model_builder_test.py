@@ -1638,6 +1638,24 @@ class ModelBuilderLinearConstraintsTest(parameterized.TestCase):
         self.assertIsInstance(linear_constraints, pd.Index)
         self.assertLen(linear_constraints, constraint_count)
 
+    def test_add_series_without_name(self):
+        model = mb.Model()
+        xs = model.new_num_var_series("x", pd.Index([0, 1]), 0.0, 1.0)
+        cts = model.add(xs.apply(lambda x: x <= 1.0))
+        self.assertEqual(
+            [ct.name for ct in cts], ["linear_constraint#0", "linear_constraint#1"]
+        )
+
+    def test_add_enforced_series_without_name(self):
+        model = mb.Model()
+        xs = model.new_num_var_series("x", pd.Index([0, 1]), 0.0, 1.0)
+        z = model.new_bool_var("z")
+        cts = model.add_enforced(xs.apply(lambda x: x >= 1.0), z, True)
+        self.assertEqual(
+            [ct.name for ct in cts],
+            ["enforced_linear_constraint#0", "enforced_linear_constraint#1"],
+        )
+
     def test_get_linear_constraints_empty(self):
         linear_constraints = mb.Model().get_linear_constraints()
         self.assertIsInstance(linear_constraints, pd.Index)

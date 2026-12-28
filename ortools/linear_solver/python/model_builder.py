@@ -934,7 +934,9 @@ class Model:
                 index=ct.index,
                 data=[
                     _add_linear_constraint_to_helper(
-                        expr, self.__helper, f"{name}[{i}]"
+                        expr,
+                        self.__helper,
+                        f"{name}[{i}]" if name is not None else None,
                     )
                     for (i, expr) in zip(ct.index, ct)
                 ],
@@ -1044,7 +1046,11 @@ class Model:
                 index=ct.index,
                 data=[
                     _add_enforced_linear_constraint_to_helper(
-                        expr, self.__helper, ivar, ivalue, f"{name}[{i}]"
+                        expr,
+                        self.__helper,
+                        ivar,
+                        ivalue,
+                        f"{name}[{i}]" if name is not None else None,
                     )
                     for i, expr, ivar, ivalue in zip(
                         ct.index, ct, ivar_series, ivalue_series
