@@ -30,7 +30,9 @@ runs:
       if: inputs.os == 'linux'
       shell: bash
       run: |
-        wget -q "https://downloads.sourceforge.net/project/swig/swig/swig-4.5.1/swig-4.5.1.tar.gz" && tar xvf swig-4.5.1.tar.gz && rm swig-4.5.1.tar.gz
+        wget -q "https://downloads.sourceforge.net/project/swig/swig/swig-4.5.1/swig-4.5.1.tar.gz"
+        echo "7fec50b27deddab5455a9633780b6341eddfb96215a7619e93a76eb27178f653  swig-4.5.1.tar.gz" | sha256sum -c -
+        tar xvf swig-4.5.1.tar.gz && rm swig-4.5.1.tar.gz
         cd swig-4.5.1 && ./configure --prefix=$HOME/.local && make -j 4 && make install
         rm -rf swig-4.5.1
 
