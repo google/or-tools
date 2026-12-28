@@ -197,8 +197,9 @@ endif()
 
 
 # MiniZinc solver configuration
+# Relative to where cp-sat.msc is installed (see install(FILES) below).
 file(RELATIVE_PATH FZ_REL_INSTALL_BINARY
-  ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/minizinc/solvers
+  ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATAROOTDIR}/minizinc/solvers
   ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/fzn-cp-sat)
 configure_file(
   ortools/flatzinc/cp-sat.msc.in
