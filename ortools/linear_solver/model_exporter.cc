@@ -679,7 +679,10 @@ bool MPModelProtoExporter::ExportModelAsLpFormat(
       if (lb == -kInfinity && ub == kInfinity) {
         absl::StrAppend(output, exported_variable_names_[var_index], " free");
       } else {
-        if (lb != -kInfinity) {
+        if (lb == -kInfinity) {
+          // LP readers default the lower bound to 0, so say -inf explicitly.
+          absl::StrAppend(output, "-inf <= ");
+        } else {
           absl::StrAppend(output, RoundTripDoubleFormat(lb), " <= ");
         }
         absl::StrAppend(output, exported_variable_names_[var_index]);
