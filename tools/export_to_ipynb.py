@@ -132,7 +132,10 @@ for idx, (c_block, s, e) in enumerate(
         )
         # TODO(user): Remove only copyright not all line with '^#'
         filtered_lines = list(filter(lambda l: not l.startswith(r"#"), filtered_lines))
-        filtered_lines = [s.replace(r'"""', "") for s in filtered_lines]
+        # Also drop the prefix of raw docstrings (r"""...).
+        filtered_lines = [
+            re.sub(r'^[rR]"""', "", s).replace(r'"""', "") for s in filtered_lines
+        ]
         filtered_text = "\n".join(filtered_lines)
         nbook["cells"].append(
             v4.new_markdown_cell(source=filtered_text, id="description")
