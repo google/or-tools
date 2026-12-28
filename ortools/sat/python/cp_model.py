@@ -1701,11 +1701,15 @@ class CpModel(cmh.CpBaseModel):
     def add_hint(self, var, value) -> None:
         """Adds 'var == value' as a hint to the solver."""
         if var.index >= 0:
-            self.model_proto.solution_hint.vars.append(var.index)
-            self.model_proto.solution_hint.values.append(int(value))
+            hint_var = var.index
+            hint_value = int(value)
         else:
-            self.model_proto.solution_hint.vars.append(self.negated(var.index))
-            self.model_proto.solution_hint.values.append(int(not value))
+            hint_var = self.negated(var.index)
+            hint_value = int(not value)
+        # Append the value first: it is the part that can fail (e.g. out of
+        # the int64 range), and vars and values must stay the same length.
+        self.model_proto.solution_hint.values.append(hint_value)
+        self.model_proto.solution_hint.vars.append(hint_var)
 
     def clear_hints(self):
         """Removes any solution hint from the model."""

@@ -1960,6 +1960,21 @@ class CpModelTest(absltest.TestCase):
         self.assertTrue(solver.boolean_value(x))
         self.assertFalse(solver.boolean_value(y))
 
+    def test_invalid_hint_leaves_hint_unchanged(self) -> None:
+        model = cp_model.CpModel()
+        x = model.new_int_var(0, 5, "x")
+        y = model.new_int_var(0, 5, "y")
+        with self.assertRaises(ValueError):
+            model.add_hint(x, float("nan"))
+        with self.assertRaises(TypeError):
+            model.add_hint(x, None)
+        with self.assertRaises(TypeError):
+            model.add_hint(x, 2**63)
+        model.add_hint(y, 3)
+        self.assertEqual([1], list(model.proto.solution_hint.vars))
+        self.assertEqual([3], list(model.proto.solution_hint.values))
+        self.assertFalse(model.validate())
+
     def test_assumptions(self) -> None:
         model = cp_model.CpModel()
         x = model.new_bool_var("x")
