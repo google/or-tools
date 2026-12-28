@@ -7,6 +7,8 @@ inputs:
   enable:
     description: "Enable auth (and caching)"
     # By default, secrets are not passed to workflows triggered from forks, including Dependabot.
+    # Steps are also skipped when credentials_json is empty, e.g. on a push to a
+    # fork, where pull_request is not set but the secret is not available.
     default: ${{ !(github.event.pull_request.head.repo.fork || github.actor == 'dependabot[bot]') }}
   set_cmake_sccache_launcher:
     default: false
@@ -16,16 +18,16 @@ runs:
   using: "composite"
   steps:
     - uses: 'google-github-actions/auth@v3'
-      if: inputs.enable == 'true'
+      if: inputs.enable == 'true' && inputs.credentials_json != ''
       with:
         credentials_json: ${{inputs.credentials_json}}
     - name: Install sccache-cache
       uses: mozilla-actions/sccache-action@v0.0.11
-      if: inputs.enable == 'true' && inputs.set_cmake_sccache_launcher == 'true'
+      if: inputs.enable == 'true' && inputs.credentials_json != '' && inputs.set_cmake_sccache_launcher == 'true'
       env:
         SCCACHE_GCS_KEY_PATH: ${{env.GOOGLE_GHA_CREDS_PATH}}
     - name: Set caching env vars for CMake
-      if: inputs.enable == 'true' && inputs.set_cmake_sccache_launcher == 'true'
+      if: inputs.enable == 'true' && inputs.credentials_json != '' && inputs.set_cmake_sccache_launcher == 'true'
       shell: bash
       run: |
         echo "SCCACHE_GHA_ENABLED=true" >> $GITHUB_ENV
@@ -33,7 +35,7 @@ runs:
         echo "SCCACHE_GCS_KEY_PREFIX=cmake" >> $GITHUB_ENV
         echo "SCCACHE_GCS_RW_MODE=READ_WRITE" >> $GITHUB_ENV
     - name: Install HOME .bazel_rc
-      if: inputs.enable == 'true' && inputs.set_home_bazelrc == 'true'
+      if: inputs.enable == 'true' && inputs.credentials_json != '' && inputs.set_home_bazelrc == 'true'
       shell: bash
       run: |
         echo "Installing remote cache in workspace 'user.bazelrc'"
