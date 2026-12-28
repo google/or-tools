@@ -119,6 +119,15 @@ class IndicatorConstraintsTest(absltest.TestCase):
         con = mod_a.add_indicator_constraint()
         self.assertIsInstance(hash(con), int)
 
+    def test_str(self) -> None:
+        mod = model.Model()
+        named = mod.add_indicator_constraint(name="iii")
+        unnamed = mod.add_indicator_constraint()
+        self.assertEqual(str(named), "iii")
+        self.assertEqual(repr(named), "<IndicatorConstraint id: 0, name: 'iii'>")
+        self.assertEqual(str(unnamed), "indicator_constraint_1")
+        self.assertEqual(repr(unnamed), "<IndicatorConstraint id: 1, name: ''>")
+
 
 if __name__ == "__main__":
     absltest.main()

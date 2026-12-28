@@ -132,10 +132,10 @@ class IndicatorConstraint(from_model.FromModel):
 
     def __str__(self):
         """Returns the name, or a string containing the id if the name is empty."""
-        return self.name if self.name else f"linear_constraint_{self.id}"
+        return self.name if self.name else f"indicator_constraint_{self.id}"
 
     def __repr__(self):
-        return f"<LinearConstraint id: {self.id}, name: {self.name!r}>"
+        return f"<IndicatorConstraint id: {self.id}, name: {self.name!r}>"
 
     def __eq__(self, other: Any) -> bool:
         if isinstance(other, IndicatorConstraint):
