@@ -31,7 +31,6 @@
 #include "absl/base/thread_annotations.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
-#include "absl/functional/function_ref.h"
 #include "absl/random/bit_gen_ref.h"
 #include "absl/synchronization/mutex.h"
 #include "absl/types/span.h"
@@ -53,7 +52,7 @@
 #include "ortools/sat/sat_solver.h"
 #include "ortools/sat/sat_trail.h"
 #include "ortools/sat/synchronization.h"
-#include "ortools/sat/util.h"
+#include "ortools/util/bitset.h"
 #include "ortools/util/strong_integers.h"
 #include "ortools/util/time_limit.h"
 
@@ -81,6 +80,31 @@ class ProtoLiteral {
   IntegerValue lb_ = kMaxIntegerValue;
 };
 
+// Fixed-size CountSketch embedding of weighted ProtoLiterals.
+// All bounds on the same variable map to the same bucket using a deterministic,
+// worker-independent hash, with opposite signs for positive and negated
+// variable references.
+class ProtoLiteralSketch {
+ public:
+  static constexpr int kSize = 1024;
+
+  // Adds `weight` in the projected direction of `literal`.
+  void Add(ProtoLiteral literal, float weight);
+
+  // Returns a sketch equal to this sketch minus `origin`.
+  ProtoLiteralSketch DiffFrom(const ProtoLiteralSketch& origin) const;
+
+  // Resets all entries to zero.
+  void Clear() { values_.fill(0.0f); }
+
+  // Returns the cosine similarity between this sketch and `other`, or 0.0 if
+  // either sketch is all zeros.
+  double SimilarityScore(const ProtoLiteralSketch& other) const;
+
+ private:
+  std::array<float, kSize> values_ = {};
+};
+
 // Identifiers for nodes are assigned by the SharedTreeManager, siblings always
 // have consecutive IDs (with the first child always being even, so `id ^ 1`
 // gives the id of the sibling). Children always have NodeIds greater than their
@@ -88,6 +112,10 @@ class ProtoLiteral {
 DEFINE_STRONG_INDEX_TYPE(NodeId);
 static constexpr NodeId kNoNodeId = NodeId(std::numeric_limits<int>::max());
 static constexpr NodeId kRootNodeId = NodeId(1);
+
+DEFINE_STRONG_INDEX_TYPE(WorkerId);
+static constexpr WorkerId kNoWorkerId =
+    WorkerId(std::numeric_limits<int>::max());
 
 // Contains all the relevant information about a node in the search tree in a
 // worker-independent format.
@@ -112,9 +140,6 @@ struct SharedTreeNode {
   // Stores shared lower bounds of variables at this node.
   // Always empty in closed or implied nodes.
   absl::flat_hash_map<int, IntegerValue> var_lower_bounds;
-
-  // The average LBD of clauses learned in this subtree, or 0 if unknown.
-  IncrementalAverage lbd;
 
   // Some convenience functions to make code more readable.
   bool is_root() const { return parent_id == kNoNodeId; }
@@ -170,9 +195,6 @@ class SharedTreeEncoder {
     // Sets the objective bound of this node.
     // This may also update the objective bounds of the ancestors of this node.
     void SetObjectiveLowerBound(IntegerValue objective_lb);
-
-    // Adds a sample to the cumulative mean LBD estimate for this node.
-    void AddLbdSample(double lbd);
 
     // Returns true if literal is a decision or implication of any decision node
     // on the path from the root to this node.
@@ -385,7 +407,11 @@ class SharedTreeManager {
  public:
   struct SubtreeAssignment {
     NodeId leaf_id = kNoNodeId;
+    WorkerId assigned_worker = kNoWorkerId;
+    // Cached similarity between `sketch` and `assigned_worker`'s sketch.
+    double assigned_worker_similarity = 0.0;
     std::vector<ProtoLiteral> phase;
+    ProtoLiteralSketch sketch;
   };
 
   explicit SharedTreeManager(Model* model);
@@ -394,27 +420,28 @@ class SharedTreeManager {
   int NumWorkers() const { return num_workers_; }
   int NumNodes() const ABSL_LOCKS_EXCLUDED(mu_);
 
-  // Syncs the state of the path in `encoder` with the shared search tree.
-  // Replaces the assignment with a new leaf node if the old assignment is
-  // invalid, closed, or if `replace` is true.
-  // The new leaf is the unassigned leaf preferred by `prefer(a, b)` (which
-  // returns true if `a` is preferred to `b`).
-  // Returns false if the problem is infeasible.
-  bool SyncTree(
-      SubtreeAssignment& assignment, SharedTreeEncoder& encoder, bool replace,
-      absl::FunctionRef<bool(const SharedTreeNode&, const SharedTreeNode&)>
-          prefer) ABSL_LOCKS_EXCLUDED(mu_);
+  // Registers a worker and returns its unique WorkerId.
+  WorkerId RegisterWorker() ABSL_LOCKS_EXCLUDED(mu_);
 
-  // As above, but if a new leaf is needed, assigns the leaf with the lowest id.
+  // Syncs the state of the path in `encoder` with the shared search tree.
+  // If `assignment` is invalid or closed, or if `replace` is true, updates
+  // cached similarities for `worker_id`'s queued leaves using `worker_sketch`
+  // and assigns the queued open leaf maximizing the similarity gain over its
+  // assigned worker (breaking ties by raw similarity, then minimum NodeId).
+  // Returns false if the problem is infeasible.
   bool SyncTree(SubtreeAssignment& assignment, SharedTreeEncoder& encoder,
-                bool replace = false) ABSL_LOCKS_EXCLUDED(mu_);
+                WorkerId worker_id, const ProtoLiteralSketch& worker_sketch,
+                bool replace) ABSL_LOCKS_EXCLUDED(mu_);
 
   // Attempts to split the assigned leaf on `decision`.
   // `assignment` will be updated to the new leaf assigned to the worker, and
-  // the opposite branch will be added as an unassigned leaf. Returns true if
-  // the split was accepted.
+  // the opposite branch will be added as a queued leaf assigned to the same
+  // worker with its cached similarity computed against `worker_sketch`.
+  // Returns true if the split was accepted.
   bool TrySplitTree(ProtoLiteral decision, SubtreeAssignment& assignment,
-                    SharedTreeEncoder& encoder) ABSL_LOCKS_EXCLUDED(mu_);
+                    SharedTreeEncoder& encoder,
+                    const ProtoLiteralSketch& worker_sketch)
+      ABSL_LOCKS_EXCLUDED(mu_);
 
   void CloseLratProof();
 
@@ -430,13 +457,14 @@ class SharedTreeManager {
 
   // Stores the nodes in the search tree.
   SharedTreeEncoder tree_ ABSL_GUARDED_BY(mu_);
-  // Stores unassigned leaf nodes, in no particular order.
-  std::vector<SubtreeAssignment> unassigned_leaves_ ABSL_GUARDED_BY(mu_);
+  // Stores queued leaf nodes, in no particular order.
+  std::vector<SubtreeAssignment> queued_leaves_ ABSL_GUARDED_BY(mu_);
   NodeId next_node_id_ ABSL_GUARDED_BY(mu_) = NodeId(2);
+  WorkerId next_worker_id_ ABSL_GUARDED_BY(mu_) = WorkerId(0);
 
   // We limit the total nodes generated to cap the RAM usage and communication
   // overhead. If we exceed this, workers become portfolio workers when no
-  // unassigned leaves are available.
+  // queued leaves are available.
   const int max_nodes_;
 };
 
@@ -451,21 +479,16 @@ class SharedTreeWorker {
 
  private:
   static constexpr int kMaxPhaseSize = 256;
-  // Historical node rewards are decayed by kRewardDecayFactor each update.
-  static constexpr double kRewardDecayFactor = 0.95;
-  // Forget node rewards less than this value to garbage-collect rewards for
-  // nodes that have been closed or split.
-  static constexpr double kRewardDropoutThreshold = 1e-3;
-  // How much to weight exploration in AssignmentPreference.
-  static constexpr double kExplorationFactor = 0.1;
-  // How much to weight affinity in AssignmentPreference.
-  static constexpr double kAffinityFactor = 0.01;
 
-  // Returns a preference score for the given leaf, greater is better.
-  double AssignmentPreference(const SharedTreeNode& leaf) const;
+  // Computes the CountSketch embedding of the worker's permanent and protected
+  // n-ary clauses, weighting each clause by 0.9^length, relative to
+  // `clause_db_origin_`.
+  ProtoLiteralSketch ComputeClauseDbSketch();
 
-  // Adds an LBD sample to the assigned leaf and updates the node reward.
-  void UpdateLeafScore();
+  // Updates `assignment_.sketch` with the CountSketch embedding of the non-root
+  // decisions and shared implications fixed on the path to
+  // `assignment_.leaf_id`.
+  void UpdateLeafSketch();
 
   IntegerValue CurrentObjectiveLowerBound() const {
     if (objective_ == nullptr ||
@@ -541,6 +564,7 @@ class SharedTreeWorker {
   SharedResponseManager* shared_response_;
   TimeLimit* time_limit_;
   SharedTreeManager* manager_;
+  const WorkerId worker_id_;
   CpModelMapping* mapping_;
   SatSolver* sat_solver_;
   Trail* trail_;
@@ -567,9 +591,15 @@ class SharedTreeWorker {
   // Stores the non-implied nodes in the assigned subtree.
   std::vector<SharedTreeEncoder::Node*> assigned_nodes_;
   SharedTreeManager::SubtreeAssignment assignment_;
-  // Stores the average LBD of conflicts for each node assigned to this worker.
-  absl::flat_hash_map<NodeId, double> node_reward_;
-  int64_t update_count_ = 0;
+
+  // Clause DB sketch captured before search starts, used as the origin when
+  // computing `clause_db_sketch_` so worker-specific learned clauses are not
+  // drowned out by shared problem clauses.
+  ProtoLiteralSketch clause_db_origin_;
+  // Displacement from `clause_db_origin_` to the current clause DB sketch
+  // across permanent and protected n-ary clauses.
+  ProtoLiteralSketch clause_db_sketch_;
+  SparseBitset<int> tmp_proto_vars_in_leaf_sketch_;
 
   double next_split_dtime_ = 0;
   double earliest_replacement_dtime_ = 0;

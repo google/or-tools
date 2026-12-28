@@ -79,11 +79,6 @@ class CpConstraintPresolver {
   // Returns all the linear2 in the model or deduced by the presolve.
   BestBinaryRelationBounds& known_linear2() { return known_linear2_; }
 
-  // Returns all the linear2 encoded in the original model.
-  const BestBinaryRelationBounds& known_model_linear2() const {
-    return known_model_linear2_;
-  }
-
   FeasibilityStatus PresolveOneConstraint(int c);
 
   // Regroups terms and substitutes affine relations.
@@ -290,9 +285,13 @@ class CpConstraintPresolver {
   // We reuse an IntegerVariable/IntegerValue based class via
   // GetLinearExpression2FromProto() only visible in the .cc.
   //
-  // We have two versions of this map: one that only considers linear2 that
-  // are encoded as such in the model, and a more general one that considers any
-  // linear2 that was detected by the presolve.
+  // We have two append-only versions of this map: `known_model_linear2_`
+  // records unenforced linear2 constraints seen or added in the model, and
+  // `known_linear2_` also records any linear2 deduced by presolve (e.g., via
+  // probing). Neither map is invalidated when a constraint is later rewritten
+  // or deleted, so `known_model_linear2_` is only safe to rely on when no pass
+  // can delete the relation as redundant with the constraint being simplified
+  // (as in PresolveLinMax()).
   BestBinaryRelationBounds known_linear2_;
   BestBinaryRelationBounds known_model_linear2_;
 

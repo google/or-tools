@@ -1204,16 +1204,22 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
   bool rescale_active_count = false;
   const double tolerance = 1e-6;
   simplified_in_lp_constraints_.clear();
+  if (simplify_constraints) {
+    // Simplify all constraints before scoring so merging into an in-LP
+    // constraint cannot clear a candidate already queued in
+    // new_constraints_by_score. Note that this might add new split constraints
+    // at the end of constraint_infos_, which will be processed by this loop
+    // too.
+    for (ConstraintIndex i(0); i < constraint_infos_.size(); ++i) {
+      SimplifyConstraintAtIndex(i, solution_state);
+    }
+  }
   {
     DeterministicTimer<{.scale = 8.8e-09}> timer(time_limit_);
     uint64_t work_done = 0;
     for (ConstraintIndex i(0); i < constraint_infos_.size(); ++i) {
-      // Inprocessing of the constraint. Note that this might add new
-      // constraints at the end of constraint_infos_, which will be processed
-      // by this loop too.
-      if (simplify_constraints) SimplifyConstraintAtIndex(i, solution_state);
-
       if (constraint_infos_[i].is_in_lp) continue;
+      if (constraint_infos_[i].constraint.num_terms == 0) continue;
 
       // ComputeActivity() often represents the bulk of the time spent in
       // ChangeLP().
@@ -1234,6 +1240,7 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
           constraint_infos_[i].objective_parallelism = 0.0;
         }
 
+        DCHECK_GT(constraint_infos_[i].l2_norm, 0.0);
         const double efficacy = violation / constraint_infos_[i].l2_norm;
         double score =
             efficacy * (1.0 + constraint_infos_[i].objective_parallelism);
@@ -1429,6 +1436,8 @@ bool LinearConstraintManager::ChangeLp(glop::BasisState* solution_state,
         if (constraint_infos_[new_index].is_in_lp) continue;
 
         if (last_added_candidate != kInvalidConstraintIndex) {
+          DCHECK_GT(constraint_infos_[last_added_candidate].l2_norm, 0.0);
+          DCHECK_GT(constraint_infos_[new_index].l2_norm, 0.0);
           const double product = products[j];
           const double current_orthogonality =
               1.0 - (std::abs(product) /

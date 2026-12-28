@@ -3306,16 +3306,7 @@ void SatSolver::CleanClauseDatabaseIfNeeded() {
       DCHECK(!entry.first->empty());  // Should have been deleted !
       entry.second.num_cleanup_rounds_since_last_bumped++;
       if (clauses_propagator_->ClauseIsUsedAsReason(entry.first)) continue;
-
-      if (entry.second.lbd <= parameters_->clause_cleanup_lbd_tier1() &&
-          entry.second.num_cleanup_rounds_since_last_bumped <= 32) {
-        continue;
-      }
-
-      if (entry.second.lbd <= parameters_->clause_cleanup_lbd_tier2() &&
-          entry.second.num_cleanup_rounds_since_last_bumped <= 1) {
-        continue;
-      }
+      if (clauses_propagator_->IsProtected(entry.second)) continue;
 
       // The LBD should always have been updated to be <= size.
       DCHECK_LE(entry.second.lbd, entry.first->size());

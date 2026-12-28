@@ -17,7 +17,6 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,7 +27,6 @@
 #include "absl/algorithm/container.h"
 #include "absl/container/flat_hash_map.h"
 #include "absl/container/flat_hash_set.h"
-#include "absl/functional/function_ref.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
 #include "absl/random/distributions.h"
@@ -81,15 +79,16 @@ int MaxAllowedDiscrepancyPlusDepth(int num_leaves) {
 // This is an upper bound that can be computed without needing a lock on the
 // shared tree.
 int MaxPossibleLeafDepth(const SatParameters& params) {
-  const int num_leaves = params.shared_tree_open_leaves_per_worker() *
-                         params.shared_tree_num_workers();
+  const int num_leaves =
+      static_cast<int>(params.shared_tree_open_leaves_per_worker() *
+                       params.shared_tree_num_workers());
   switch (params.shared_tree_split_strategy()) {
     case SatParameters::SPLIT_STRATEGY_DISCREPANCY:
     case SatParameters::SPLIT_STRATEGY_AUTO:
       return MaxAllowedDiscrepancyPlusDepth(num_leaves) +
              params.shared_tree_balance_tolerance();
     case SatParameters::SPLIT_STRATEGY_BALANCED_TREE:
-      return std::ceil(std::log2(num_leaves)) +
+      return static_cast<int>(std::ceil(std::log2(num_leaves))) +
              params.shared_tree_balance_tolerance();
     default:
       return num_leaves;
@@ -122,9 +121,46 @@ bool NodeIdLess(const SharedTreeEncoder::Node* a,
 
 void ClearAssignment(SharedTreeManager::SubtreeAssignment& assignment) {
   assignment.leaf_id = kNoNodeId;
+  assignment.assigned_worker = kNoWorkerId;
+  assignment.assigned_worker_similarity = 0.0;
   assignment.phase.clear();
+  assignment.sketch.Clear();
 }
 }  // namespace
+
+void ProtoLiteralSketch::Add(ProtoLiteral literal, float weight) {
+  const bool is_positive = RefIsPositive(literal.proto_var());
+  const uint64_t hash = FingerprintSingleField(PositiveRef(literal.proto_var()),
+                                               kDefaultFingerprintSeed);
+  const int index = static_cast<int>(hash % kSize);
+  const float sign = ((hash >> 63) != 0) == is_positive ? 1.0f : -1.0f;
+  values_[index] += sign * weight;
+}
+
+ProtoLiteralSketch ProtoLiteralSketch::DiffFrom(
+    const ProtoLiteralSketch& origin) const {
+  ProtoLiteralSketch diff;
+  for (int i = 0; i < kSize; ++i) {
+    diff.values_[i] = values_[i] - origin.values_[i];
+  }
+  return diff;
+}
+
+double ProtoLiteralSketch::SimilarityScore(
+    const ProtoLiteralSketch& other) const {
+  double dot = 0.0;
+  double norm_a_sq = 0.0;
+  double norm_b_sq = 0.0;
+  for (int i = 0; i < kSize; ++i) {
+    const double ai = values_[i];
+    const double bi = other.values_[i];
+    dot += ai * bi;
+    norm_a_sq += ai * ai;
+    norm_b_sq += bi * bi;
+  }
+  if (norm_a_sq == 0.0 || norm_b_sq == 0.0) return 0.0;
+  return dot / (std::sqrt(norm_a_sq) * std::sqrt(norm_b_sq));
+}
 
 SharedTreeEncoder::Node::Node(SharedTreeEncoder* encoder, NodeId id,
                               ProtoLiteral decision,
@@ -199,10 +235,6 @@ void SharedTreeEncoder::Node::SetObjectiveLowerBound(
   if (shared_.objective_lb >= objective_lb) return;
   shared_.objective_lb = objective_lb;
   encoder_->ProcessNewObjectiveBound(this);
-}
-
-void SharedTreeEncoder::Node::AddLbdSample(double lbd) {
-  shared_.lbd.AddData(lbd);
 }
 
 bool SharedTreeEncoder::Node::LiteralIsTrue(ProtoLiteral literal) {
@@ -517,9 +549,6 @@ void SharedTreeEncoder::UpdateNode(
     node->shared_.objective_lb = other.objective_lb;
     ProcessNewObjectiveBound(node);
   }
-  if (node->shared().lbd.NumRecords() < other.lbd.NumRecords()) {
-    node->shared_.lbd = other.lbd;
-  }
   if (other.var_lower_bounds.empty()) return;
   Node* level_start = node->GetLevelStart();
   SetProofToPropagateImpliedNodes(node);
@@ -827,7 +856,7 @@ SharedTreeManager::SharedTreeManager(Model* model)
       .decision = ProtoLiteral(),
       .objective_lb = shared_response_manager_->GetInnerObjectiveLowerBound(),
   });
-  unassigned_leaves_.push_back({.leaf_id = kRootNodeId});
+  queued_leaves_.push_back({.leaf_id = kRootNodeId});
 }
 
 int SharedTreeManager::NumNodes() const {
@@ -835,18 +864,15 @@ int SharedTreeManager::NumNodes() const {
   return tree_.Size();
 }
 
-bool SharedTreeManager::SyncTree(SubtreeAssignment& assignment,
-                                 SharedTreeEncoder& encoder, bool replace) {
-  return SyncTree(assignment, encoder, replace,
-                  [](const SharedTreeNode& a, const SharedTreeNode& b) {
-                    return a.id < b.id;
-                  });
+WorkerId SharedTreeManager::RegisterWorker() {
+  absl::MutexLock l(mu_);
+  return next_worker_id_++;
 }
 
-bool SharedTreeManager::SyncTree(
-    SubtreeAssignment& assignment, SharedTreeEncoder& encoder, bool replace,
-    absl::FunctionRef<bool(const SharedTreeNode&, const SharedTreeNode&)>
-        prefer) {
+bool SharedTreeManager::SyncTree(SubtreeAssignment& assignment,
+                                 SharedTreeEncoder& encoder, WorkerId worker_id,
+                                 const ProtoLiteralSketch& worker_sketch,
+                                 bool replace) {
   absl::MutexLock mutex_lock(mu_);
   const int num_initially_closed = tree_.ClosedLeaves();
   CHECK_GE(tree_.Size(), 1);
@@ -858,7 +884,7 @@ bool SharedTreeManager::SyncTree(
     shared_response_manager_->LogMessageWithThrottling(
         "Tree",
         absl::StrCat("closed:", tree_.ClosedLeaves(), "/", tree_.TotalLeaves(),
-                     " unassigned:", unassigned_leaves_.size()));
+                     " queued:", queued_leaves_.size()));
   }
   if (tree_.OpenLeaves() == 0) {
     // Ensure the worker imports the empty clause, even if the leaf was invalid.
@@ -876,43 +902,61 @@ bool SharedTreeManager::SyncTree(
         ShortStatus(), new_root_lb, kMaxIntegerValue);
   }
 
-  if (assignment.leaf_id != kNoNodeId) {
-    SharedTreeEncoder::Node* old_leaf = tree_.GetNode(assignment.leaf_id);
-    if (!old_leaf->shared().is_closed()) {
+  const NodeId old_leaf_id = assignment.leaf_id;
+  if (old_leaf_id != kNoNodeId) {
+    SharedTreeEncoder::Node* old_leaf = tree_.GetNode(old_leaf_id);
+    if (!old_leaf->shared().is_closed() && old_leaf->is_leaf()) {
       if (!replace) return true;
-      if (old_leaf->is_leaf()) {
-        VLOG(2) << "Returning leaf to be replaced";
-        unassigned_leaves_.push_back(std::move(assignment));
-      }
+      assignment.assigned_worker = worker_id;
+      queued_leaves_.push_back(std::move(assignment));
     }
   }
-
   ClearAssignment(assignment);
-  encoder.Clear();
-  std::erase_if(unassigned_leaves_, [this](const SubtreeAssignment& a) {
+  std::erase_if(queued_leaves_, [this](const SubtreeAssignment& a) {
     mu_.AssertHeld();
     return tree_.GetNode(a.leaf_id)->shared().is_closed();
   });
-  if (unassigned_leaves_.empty()) return true;
+  if (queued_leaves_.empty()) {
+    encoder.Clear();
+    return true;
+  }
 
-  auto best_it = absl::c_min_element(
-      unassigned_leaves_,
-      [&](const SubtreeAssignment& a, const SubtreeAssignment& b) {
-        mu_.AssertHeld();
-        return prefer(tree_.GetNode(a.leaf_id)->shared(),
-                      tree_.GetNode(b.leaf_id)->shared());
-      });
-  std::swap(*best_it, unassigned_leaves_.back());
-  assignment = std::move(unassigned_leaves_.back());
-  unassigned_leaves_.pop_back();
+  auto best_it = queued_leaves_.begin();
+  std::tuple<double, double, int> best_score;
+  double best_raw = 0.0;
+  for (auto it = queued_leaves_.begin(); it != queued_leaves_.end(); ++it) {
+    const double raw = worker_sketch.SimilarityScore(it->sketch);
+    double gain;
+    if (worker_id != kNoWorkerId && it->assigned_worker == worker_id) {
+      it->assigned_worker_similarity = raw;
+      gain = 0.0;
+    } else {
+      gain = raw - it->assigned_worker_similarity;
+    }
+    const std::tuple score(gain, raw, -it->leaf_id.value());
+    if (it == queued_leaves_.begin() || score > best_score) {
+      best_it = it;
+      best_score = score;
+      best_raw = raw;
+    }
+  }
+  std::swap(*best_it, queued_leaves_.back());
+  assignment = std::move(queued_leaves_.back());
+  queued_leaves_.pop_back();
+  assignment.assigned_worker = worker_id;
+  assignment.assigned_worker_similarity = best_raw;
   DCHECK(tree_.GetNode(assignment.leaf_id)->is_leaf());
-  tree_.SyncNodesOnPath(assignment.leaf_id, encoder);
+  if (assignment.leaf_id != old_leaf_id) {
+    encoder.Clear();
+    tree_.SyncNodesOnPath(assignment.leaf_id, encoder);
+  }
   return true;
 }
 
 bool SharedTreeManager::TrySplitTree(ProtoLiteral decision,
                                      SubtreeAssignment& assignment,
-                                     SharedTreeEncoder& encoder) {
+                                     SharedTreeEncoder& encoder,
+                                     const ProtoLiteralSketch& worker_sketch) {
   if (assignment.leaf_id == kNoNodeId) {
     VLOG(2) << "Invalid parent node";
     return false;
@@ -971,13 +1015,25 @@ bool SharedTreeManager::TrySplitTree(ProtoLiteral decision,
       return false;
     }
   }
-  VLOG_EVERY_N(2, 10) << unassigned_leaves_.size() << " unassigned leaves, "
+  VLOG_EVERY_N(2, 10) << queued_leaves_.size() << " queued leaves, "
                       << tree_.Size() << " subtrees, " << tree_.OpenLeaves()
                       << " open leaves";
   tree_.SplitNode(assignment.leaf_id, decision, next_node_id_);
   encoder.SplitNode(assignment.leaf_id, decision, next_node_id_);
-  unassigned_leaves_.push_back({.leaf_id = next_node_id_ + 1});
+  ProtoLiteralSketch sibling_sketch = assignment.sketch;
+  sibling_sketch.Add(decision.Negated(), 1.0f);
+  const double sibling_similarity =
+      assignment.assigned_worker == kNoWorkerId
+          ? 0.0
+          : worker_sketch.SimilarityScore(sibling_sketch);
+  queued_leaves_.push_back({
+      .leaf_id = next_node_id_ + 1,
+      .assigned_worker = assignment.assigned_worker,
+      .assigned_worker_similarity = sibling_similarity,
+      .sketch = sibling_sketch,
+  });
   assignment.leaf_id = next_node_id_;
+  assignment.sketch.Add(decision, 1.0f);
   next_node_id_ += 2;
   return true;
 }
@@ -1000,6 +1056,7 @@ SharedTreeWorker::SharedTreeWorker(Model* model)
       shared_response_(model->GetOrCreate<SharedResponseManager>()),
       time_limit_(model->GetOrCreate<TimeLimit>()),
       manager_(model->GetOrCreate<SharedTreeManager>()),
+      worker_id_(manager_->RegisterWorker()),
       mapping_(model->GetOrCreate<CpModelMapping>()),
       sat_solver_(model->GetOrCreate<SatSolver>()),
       trail_(model->GetOrCreate<Trail>()),
@@ -1015,7 +1072,9 @@ SharedTreeWorker::SharedTreeWorker(Model* model)
       decision_policy_(model->GetOrCreate<SatDecisionPolicy>()),
       restart_policy_(model->GetOrCreate<RestartPolicy>()),
       reversible_int_repository_(model->GetOrCreate<RevIntRepository>()),
-      tree_(lrat_proof_handler_, mapping_, encoder_) {}
+      tree_(lrat_proof_handler_, mapping_, encoder_) {
+  clause_db_origin_ = ComputeClauseDbSketch();
+}
 
 bool SharedTreeWorker::MaybeProposeSplits() {
   if (assigned_nodes_.empty()) return true;
@@ -1037,7 +1096,9 @@ bool SharedTreeWorker::MaybeProposeSplits() {
     // TODO(user): This should be impossible, investigate.
     if (leaf_node->LiteralIsTrue(*encoded)) continue;
     if (leaf_node->LiteralIsTrue(encoded->Negated())) continue;
-    if (manager_->TrySplitTree(*encoded, assignment_, tree_)) {
+    UpdateLeafSketch();
+    if (manager_->TrySplitTree(*encoded, assignment_, tree_,
+                               clause_db_sketch_)) {
       // Re-enqueuing the assumptions can prove the problem infeasible. This
       // must be reported to the caller: the SAT solver is then UNSAT, possibly
       // at a positive decision level, and must not be propagated again.
@@ -1049,85 +1110,100 @@ bool SharedTreeWorker::MaybeProposeSplits() {
 }
 
 bool SharedTreeWorker::ShouldReplaceSubtree() {
-  if (!FinishedMinRestarts() || time_limit_->GetElapsedDeterministicTime() <
-                                    earliest_replacement_dtime_) {
+  if (LeafIsClosed()) return true;
+  // Gate unassigned workers on `earliest_replacement_dtime_` too: `SyncTree()`
+  // still acquires a queued leaf when `replace` is false, so this only
+  // throttles `ComputeClauseDbSketch()` retries while no leaf is available.
+  if (time_limit_->GetElapsedDeterministicTime() <
+      earliest_replacement_dtime_) {
     return false;
   }
-  if (assigned_nodes_.empty()) return true;
-  // Note: This intentionally returns true when a leaf has no samples.
-  // Without this, a worker could keep a bad subtree indefinitely so long as the
-  // LBD keeps decreasing.
-  return assigned_nodes_.back()->shared().lbd.CurrentAverage() <
-         restart_policy_->LbdAverageSinceReset();
+  return assignment_.leaf_id == kNoNodeId || FinishedMinRestarts();
 }
 
-void SharedTreeWorker::UpdateLeafScore() {
-  if (assignment_.leaf_id == kNoNodeId) return;
-  SharedTreeEncoder::Node* leaf = tree_.GetNode(assignment_.leaf_id);
-  const double lbd = restart_policy_->LbdAverageSinceReset();
-  leaf->AddLbdSample(lbd);
-  const double lbd_delta = leaf->shared().lbd.CurrentAverage() - lbd;
-  for (auto& [id, score] : node_reward_) {
-    score *= kRewardDecayFactor;
+ProtoLiteralSketch SharedTreeWorker::ComputeClauseDbSketch() {
+  CHECK_EQ(trail_->CurrentDecisionLevel(), 0);
+  ProtoLiteralSketch sketch;
+  const VariablesAssignment& assignment = trail_->Assignment();
+  constexpr float kClauseLengthDecay = 0.9f;
+
+  // Note: we deliberately skip binary clauses as they are shared, so do not
+  // contribute to specialization.
+  for (const SatClause* clause : clause_manager_->AllClausesInCreationOrder()) {
+    // We only consider clauses likely to stay in the DB for a long time.
+    if (clause->IsRemoved() ||
+        !clause_manager_->IsPermanentOrProtected(clause) ||
+        clause->IsSatisfied(assignment)) {
+      continue;
+    }
+    const float weight =
+        std::pow(kClauseLengthDecay, static_cast<float>(clause->size()));
+    for (const Literal lit : clause->AsSpan()) {
+      if (assignment.VariableIsAssigned(lit.Variable())) continue;
+      // A clause containing `lit` propagates when `lit.Negated()` is true, so
+      // add `weight` in the direction of `lit.Negated()` (i.e. `-weight`).
+      const std::optional<ProtoLiteral> encoded = tree_.Encode(lit);
+      if (!encoded.has_value()) continue;
+      sketch.Add(*encoded, -weight);
+    }
   }
-  node_reward_[leaf->shared().id] += lbd_delta;
-  ++update_count_;
-  absl::erase_if(node_reward_, [](const auto& entry) {
-    return abs(entry.second) < kRewardDropoutThreshold;
-  });
+
+  return sketch.DiffFrom(clause_db_origin_);
 }
 
-double SharedTreeWorker::AssignmentPreference(
-    const SharedTreeNode& leaf) const {
-  const auto it = node_reward_.find(leaf.id);
-  const double score = (it == node_reward_.end()) ? 0.0 : it->second;
-  // Add a UCB1-like exploration term. Importantly, the denominator is the
-  // number of times the leaf has been selected by any worker.
-  const double exploration_score =
-      sqrt(2 * log(update_count_ + 1) / (leaf.lbd.NumRecords() + 1));
-  // Compute an affinity for this worker and this leaf.
-  // The only parameter that differs between shared_tree workers is random_seed,
-  // so use that to do rendezvous hashing.
-  const double affinity_ratio =
-      FingerprintSingleField(leaf.id.value(), parameters_->random_seed()) /
-      static_cast<double>(std::numeric_limits<uint64_t>::max());
-  return score + kExplorationFactor * exploration_score +
-         kAffinityFactor * affinity_ratio;
+void SharedTreeWorker::UpdateLeafSketch() {
+  assignment_.sketch.Clear();
+  tmp_proto_vars_in_leaf_sketch_.ClearAndResize(2 *
+                                                mapping_->NumProtoVariables());
+  auto add_if_unseen = [&](ProtoLiteral lit) {
+    const int var = lit.proto_var();
+    const int bit_index = 2 * PositiveRef(var) + (RefIsPositive(var) ? 0 : 1);
+    if (tmp_proto_vars_in_leaf_sketch_[bit_index]) return;
+    tmp_proto_vars_in_leaf_sketch_.Set(bit_index);
+    assignment_.sketch.Add(lit, 1.0f);
+  };
+  for (const SharedTreeEncoder::Node* node =
+           tree_.GetNode(assignment_.leaf_id)->GetLevelStart();
+       !node->shared().is_root(); node = node->parent()->GetLevelStart()) {
+    add_if_unseen(node->shared().decision);
+    for (const auto& [var, lb] : node->shared().var_lower_bounds) {
+      add_if_unseen(ProtoLiteral(var, lb));
+    }
+  }
 }
 
 bool SharedTreeWorker::SyncWithSharedTree() {
-  if (time_limit_->GetElapsedDeterministicTime() <
-      parameters_->shared_tree_worker_min_dtime_before_sync()) {
+  const double dtime = time_limit_->GetElapsedDeterministicTime();
+  if (dtime < parameters_->shared_tree_worker_min_dtime_before_sync()) {
     return true;
   }
 
   CHECK_EQ(trail_->CurrentDecisionLevel(), 0);
   const NodeId old_leaf_id = assignment_.leaf_id;
   const bool replace = ShouldReplaceSubtree();
-  if (replace && parameters_->shared_tree_worker_enable_phase_sharing() &&
-      // Only save the phase if we've done a non-trivial amount of work on
-      // this subtree.
-      FinishedMinRestarts() && !LeafIsClosed() &&
-      !decision_policy_->GetBestPartialAssignment().empty()) {
-    assignment_.phase.clear();
-    for (Literal lit : decision_policy_->GetBestPartialAssignment()) {
-      if (assignment_.phase.size() > kMaxPhaseSize) break;
-      // If `lit` was last assigned at the assumption level, it is implied in
-      // the tree, no need to share its phase.
-      if (trail_->Info(lit.Variable()).level <= 1) continue;
-      // Only set the phase for booleans to avoid creating literals on other
-      // workers.
-      auto encoded = tree_.EncodeLiteral(lit);
-      if (!encoded.has_value()) continue;
-      assignment_.phase.push_back(*encoded);
+  if (replace) {
+    if (assignment_.leaf_id != kNoNodeId && !LeafIsClosed()) {
+      if (parameters_->shared_tree_worker_enable_phase_sharing() &&
+          !decision_policy_->GetBestPartialAssignment().empty()) {
+        assignment_.phase.clear();
+        for (Literal lit : decision_policy_->GetBestPartialAssignment()) {
+          if (assignment_.phase.size() > kMaxPhaseSize) break;
+          // If `lit` was last assigned at the assumption level, it is implied
+          // in the tree, no need to share its phase.
+          if (trail_->Info(lit.Variable()).level <= 1) continue;
+          // Only set the phase for booleans to avoid creating literals on other
+          // workers.
+          auto encoded = tree_.EncodeLiteral(lit);
+          if (!encoded.has_value()) continue;
+          assignment_.phase.push_back(*encoded);
+        }
+      }
+      UpdateLeafSketch();
     }
+    clause_db_sketch_ = ComputeClauseDbSketch();
   }
-  if (replace) UpdateLeafScore();
-  if (!manager_->SyncTree(
-          assignment_, tree_, replace,
-          [this](const SharedTreeNode& a, const SharedTreeNode& b) {
-            return AssignmentPreference(a) > AssignmentPreference(b);
-          })) {
+  if (!manager_->SyncTree(assignment_, tree_, worker_id_, clause_db_sketch_,
+                          replace)) {
     sat_solver_->NotifyThatModelIsUnsat();
     return false;
   }
@@ -1136,17 +1212,12 @@ bool SharedTreeWorker::SyncWithSharedTree() {
     // We don't need to track randomized vars once a tree is acquired.
     gtl::STLClearObject(&randomized_vars_);
     if (assignment_.leaf_id != kNoNodeId) {
-      VLOG(2)
-          << parameters_->name() << " acquiring tree #" << num_trees_
-          << " after " << restart_policy_->NumRestarts() << " restarts"
-          << " target: "
-          << tree_.GetNode(assignment_.leaf_id)->shared().lbd.CurrentAverage()
-          << " lbd: " << restart_policy_->LbdAverageSinceReset();
-      next_split_dtime_ = time_limit_->GetElapsedDeterministicTime() +
-                          parameters_->shared_tree_split_min_dtime();
+      VLOG(2) << parameters_->name() << " acquiring tree #" << num_trees_
+              << " after " << restart_policy_->NumRestarts() << " restarts"
+              << " cos: " << assignment_.assigned_worker_similarity;
+      next_split_dtime_ = dtime + parameters_->shared_tree_split_min_dtime();
     }
     restart_policy_->Reset();
-    earliest_replacement_dtime_ = 0;
     if (parameters_->shared_tree_worker_enable_phase_sharing()) {
       VLOG(2) << "Importing phase of length: " << assignment_.phase.size();
       decision_policy_->ClearBestPartialAssignment();
@@ -1162,14 +1233,8 @@ bool SharedTreeWorker::SyncWithSharedTree() {
       decision_policy_->ClearBestPartialAssignment();
     }
   }
-  if (FinishedMinRestarts() && time_limit_->GetElapsedDeterministicTime() >
-                                   earliest_replacement_dtime_) {
-    // If we commit to this subtree, keep it for at least 1s of dtime.
-    // This allows us to replace obviously bad subtrees quickly, and not replace
-    // too frequently overall.
-    earliest_replacement_dtime_ =
-        time_limit_->GetElapsedDeterministicTime() + 3;
-    UpdateLeafScore();
+  if (replace || assignment_.leaf_id != old_leaf_id) {
+    earliest_replacement_dtime_ = dtime + 1.0;
   }
   DCHECK(tree_.CheckInvariants());
   return ResetAndEnqueueAssumptions();

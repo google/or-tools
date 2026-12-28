@@ -130,11 +130,14 @@ class SatCnfReader {
   static absl::Status LoadInternal(absl::string_view filename, Problem* problem,
                                    Options options) {
     SatCnfReader reader(options);
-    int num_lines = 0;
-    ABSL_RETURN_IF_ERROR(ForEachLine(filename, [&](absl::string_view line) {
-      ++num_lines;
-      reader.ProcessNewLine(line, problem);
-    }));
+    int64_t num_lines = 0;
+    // Large SAT/WCNF benchmarks exceed LineReader's default 1 GiB cap.
+    ABSL_RETURN_IF_ERROR(ForEachLine(
+        filename, {.max_total_bytes = int64_t{10} * 1024 * 1024 * 1024},
+        [&](absl::string_view line) {
+          ++num_lines;
+          reader.ProcessNewLine(line, problem);
+        }));
     if (num_lines == 0) {
       return absl::InvalidArgumentError(
           absl::StrCat("File '", filename, "' is empty."));
@@ -170,9 +173,9 @@ class SatCnfReader {
 
     // Some files from the max-sat competition seem to have the wrong number of
     // clauses !? I checked manually, so still parse them with best effort.
-    const int total_seen = reader.num_added_clauses_ +
-                           reader.num_singleton_soft_clauses_ +
-                           reader.num_skipped_soft_clauses_;
+    const int64_t total_seen = reader.num_added_clauses_ +
+                               reader.num_singleton_soft_clauses_ +
+                               reader.num_skipped_soft_clauses_;
     if (reader.num_clauses_ > 0 && reader.num_clauses_ != total_seen) {
       LOG(ERROR) << "Wrong number of clauses ! Expected:" << reader.num_clauses_
                  << " Seen:" << total_seen;
@@ -318,7 +321,7 @@ class SatCnfReader {
   bool interpret_cnf_as_max_sat_;
   const bool wcnf_use_strong_slack_;
 
-  int num_clauses_ = 0;
+  int64_t num_clauses_ = 0;
   int num_variables_ = 0;
   int actual_num_variables_ = 0;
 
@@ -338,9 +341,9 @@ class SatCnfReader {
   int64_t hard_weight_ = 0;
 
   int num_slack_variables_ = 0;
-  int num_skipped_soft_clauses_ = 0;
-  int num_singleton_soft_clauses_ = 0;
-  int num_added_clauses_ = 0;
+  int64_t num_skipped_soft_clauses_ = 0;
+  int64_t num_singleton_soft_clauses_ = 0;
+  int64_t num_added_clauses_ = 0;
 
   std::vector<int> tmp_clause_;
 };

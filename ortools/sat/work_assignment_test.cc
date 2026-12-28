@@ -36,7 +36,6 @@
 #include "ortools/sat/sat_literal.h"
 #include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/synchronization.h"
-#include "ortools/sat/util.h"
 
 namespace operations_research {
 namespace sat {
@@ -426,29 +425,6 @@ TEST(SharedTreeEncoderTest, SetObjectiveLowerBound) {
   EXPECT_EQ(encoder.GetNode(NodeId(1))->shared().objective_lb, 12);
 }
 
-TEST(SharedTreeEncoderTest, SyncNodesOnPathKeepsMostSampledLbd) {
-  // A worker with fewer LBD samples must not overwrite a newer estimate.
-  SharedTreeEncoder manager(nullptr);
-  SharedTreeEncoder worker1(nullptr);
-  SharedTreeEncoder worker2(nullptr);
-  manager.ImportNode({.id = NodeId(1)});
-  manager.SplitNode(NodeId(1), ProtoLiteral(0, 1), NodeId(2));
-  manager.SyncNodesOnPath(NodeId(2), worker1);
-  manager.SyncNodesOnPath(NodeId(2), worker2);
-  worker1.GetNode(NodeId(2))->AddLbdSample(4.0);
-  worker1.GetNode(NodeId(2))->AddLbdSample(2.0);
-  manager.SyncNodesOnPath(NodeId(2), worker1);
-  worker2.GetNode(NodeId(2))->AddLbdSample(10.0);
-
-  manager.SyncNodesOnPath(NodeId(2), worker2);
-
-  const auto expected_lbd = testing::AllOf(
-      testing::Property(&IncrementalAverage::CurrentAverage, 3.0),
-      testing::Property(&IncrementalAverage::NumRecords, 2));
-  EXPECT_THAT(manager.GetNode(NodeId(2))->shared().lbd, expected_lbd);
-  EXPECT_THAT(worker2.GetNode(NodeId(2))->shared().lbd, expected_lbd);
-}
-
 class SharedTreeSolveTest : public testing::TestWithParam<absl::string_view> {
  public:
   SatParameters GetParams() {
@@ -559,9 +535,11 @@ TEST(SharedTreeManagerTest, SharedBranchingTest) {
 
   SharedTreeManager::SubtreeAssignment assignment1;
   SharedTreeManager::SubtreeAssignment assignment2;
-  shared_tree_manager->SyncTree(assignment1, trail1);
-  shared_tree_manager->TrySplitTree({-1, 0}, assignment1, trail1);
-  shared_tree_manager->SyncTree(assignment2, trail2);
+  shared_tree_manager->SyncTree(assignment1, trail1, kNoWorkerId, {},
+                                /*replace=*/false);
+  shared_tree_manager->TrySplitTree({-1, 0}, assignment1, trail1, {});
+  shared_tree_manager->SyncTree(assignment2, trail2, kNoWorkerId, {},
+                                /*replace=*/false);
 
   EXPECT_EQ(trail1.GetLevelStartNodes(assignment1.leaf_id).size(), 2);
   EXPECT_EQ(trail2.GetLevelStartNodes(assignment2.leaf_id).size(), 2);
@@ -592,13 +570,17 @@ TEST(SharedTreeManagerTest, ObjectiveLbSplitTest) {
   SharedTreeEncoder trail2(nullptr);
   SharedTreeManager::SubtreeAssignment assignment1;
   SharedTreeManager::SubtreeAssignment assignment2;
-  shared_tree_manager->SyncTree(assignment1, trail1);
-  shared_tree_manager->TrySplitTree({-1, 0}, assignment1, trail1);
-  shared_tree_manager->SyncTree(assignment2, trail2);
+  shared_tree_manager->SyncTree(assignment1, trail1, kNoWorkerId, {},
+                                /*replace=*/false);
+  shared_tree_manager->TrySplitTree({-1, 0}, assignment1, trail1, {});
+  shared_tree_manager->SyncTree(assignment2, trail2, kNoWorkerId, {},
+                                /*replace=*/false);
   trail1.ImportNode({.id = assignment1.leaf_id, .objective_lb = 2});
   trail2.ImportNode({.id = assignment2.leaf_id, .objective_lb = 1});
-  shared_tree_manager->SyncTree(assignment1, trail1);
-  shared_tree_manager->SyncTree(assignment2, trail2);
+  shared_tree_manager->SyncTree(assignment1, trail1, kNoWorkerId, {},
+                                /*replace=*/false);
+  shared_tree_manager->SyncTree(assignment2, trail2, kNoWorkerId, {},
+                                /*replace=*/false);
   // This call should not be necessary, investigate.
   response_manager->UpdateInnerObjectiveBounds("test", IntegerValue(1),
                                                IntegerValue(100));
@@ -606,7 +588,7 @@ TEST(SharedTreeManagerTest, ObjectiveLbSplitTest) {
   // Reject this split because it is not at the global lower bound.
   const NodeId old_leaf_id = assignment1.leaf_id;
   EXPECT_FALSE(shared_tree_manager->TrySplitTree({int_var.index(), 3},
-                                                 assignment1, trail1));
+                                                 assignment1, trail1, {}));
   EXPECT_EQ(assignment1.leaf_id, old_leaf_id);
 
   EXPECT_EQ(response_manager->GetInnerObjectiveLowerBound(), 1);
@@ -636,24 +618,27 @@ TEST(SharedTreeManagerTest, DiscrepancySplitTestOneLeafPerWorker) {
   SharedTreeEncoder trail2(nullptr);
 
   SharedTreeManager::SubtreeAssignment assignment1;
-  shared_tree_manager->SyncTree(assignment1, trail1);
+  shared_tree_manager->SyncTree(assignment1, trail1, kNoWorkerId, {},
+                                /*replace=*/false);
 
-  EXPECT_TRUE(shared_tree_manager->TrySplitTree({-1, 0}, assignment1, trail1));
+  EXPECT_TRUE(
+      shared_tree_manager->TrySplitTree({-1, 0}, assignment1, trail1, {}));
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 3},
-                                                assignment1, trail1));
+                                                assignment1, trail1, {}));
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 4},
-                                                assignment1, trail1));
+                                                assignment1, trail1, {}));
   EXPECT_FALSE(shared_tree_manager->TrySplitTree({int_var.index(), 5},
-                                                 assignment1, trail1));
+                                                 assignment1, trail1, {}));
   EXPECT_EQ(trail1.GetLevelStartNodes(assignment1.leaf_id).size(), 4);
 
   SharedTreeManager::SubtreeAssignment assignment2;
-  shared_tree_manager->SyncTree(assignment2, trail2);
+  shared_tree_manager->SyncTree(assignment2, trail2, kNoWorkerId, {},
+                                /*replace=*/false);
 
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 3},
-                                                assignment2, trail2));
+                                                assignment2, trail2, {}));
   EXPECT_FALSE(shared_tree_manager->TrySplitTree({int_var.index(), 5},
-                                                 assignment2, trail2));
+                                                 assignment2, trail2, {}));
   EXPECT_EQ(trail2.GetLevelStartNodes(assignment2.leaf_id).size(), 3);
 
   EXPECT_EQ(shared_tree_manager->NumNodes(), 9);
@@ -683,22 +668,25 @@ TEST(SharedTreeManagerTest, DiscrepancySplitTest) {
   SharedTreeEncoder trail2(nullptr);
 
   SharedTreeManager::SubtreeAssignment assignment1;
-  shared_tree_manager->SyncTree(assignment1, trail1);
+  shared_tree_manager->SyncTree(assignment1, trail1, kNoWorkerId, {},
+                                /*replace=*/false);
 
-  EXPECT_TRUE(shared_tree_manager->TrySplitTree({-1, 0}, assignment1, trail1));
+  EXPECT_TRUE(
+      shared_tree_manager->TrySplitTree({-1, 0}, assignment1, trail1, {}));
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 3},
-                                                assignment1, trail1));
+                                                assignment1, trail1, {}));
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 5},
-                                                assignment1, trail1));
+                                                assignment1, trail1, {}));
   EXPECT_EQ(trail1.GetLevelStartNodes(assignment1.leaf_id).size(), 4);
 
   SharedTreeManager::SubtreeAssignment assignment2;
-  shared_tree_manager->SyncTree(assignment2, trail2);
+  shared_tree_manager->SyncTree(assignment2, trail2, kNoWorkerId, {},
+                                /*replace=*/false);
 
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 3},
-                                                assignment2, trail2));
+                                                assignment2, trail2, {}));
   EXPECT_FALSE(shared_tree_manager->TrySplitTree({int_var.index(), 5},
-                                                 assignment2, trail2));
+                                                 assignment2, trail2, {}));
   EXPECT_EQ(trail2.GetLevelStartNodes(assignment2.leaf_id).size(), 3);
 
   EXPECT_EQ(shared_tree_manager->NumNodes(), 9);
@@ -727,27 +715,30 @@ TEST(SharedTreeManagerTest, BalancedSplitTestOneLeafPerWorker) {
   SharedTreeEncoder trail1(nullptr);
   SharedTreeEncoder trail2(nullptr);
   SharedTreeManager::SubtreeAssignment assignment1;
-  shared_tree_manager->SyncTree(assignment1, trail1);
+  shared_tree_manager->SyncTree(assignment1, trail1, kNoWorkerId, {},
+                                /*replace=*/false);
 
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 3},
-                                                assignment1, trail1));
+                                                assignment1, trail1, {}));
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 2},
-                                                assignment1, trail1));
+                                                assignment1, trail1, {}));
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 1},
-                                                assignment1, trail1));
+                                                assignment1, trail1, {}));
   EXPECT_FALSE(shared_tree_manager->TrySplitTree({int_var.index(), 0},
-                                                 assignment1, trail1));
+                                                 assignment1, trail1, {}));
   EXPECT_EQ(trail1.GetLevelStartNodes(assignment1.leaf_id).size(), 4);
 
-  shared_tree_manager->SyncTree(assignment1, trail1);
+  shared_tree_manager->SyncTree(assignment1, trail1, kNoWorkerId, {},
+                                /*replace=*/false);
 
   SharedTreeManager::SubtreeAssignment assignment2;
-  shared_tree_manager->SyncTree(assignment2, trail2);
+  shared_tree_manager->SyncTree(assignment2, trail2, kNoWorkerId, {},
+                                /*replace=*/false);
 
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 5},
-                                                assignment2, trail2));
+                                                assignment2, trail2, {}));
   EXPECT_FALSE(shared_tree_manager->TrySplitTree({int_var.index(), 4},
-                                                 assignment2, trail2));
+                                                 assignment2, trail2, {}));
   EXPECT_EQ(trail2.GetLevelStartNodes(assignment2.leaf_id).size(), 3);
 
   EXPECT_EQ(shared_tree_manager->NumNodes(), 9);
@@ -777,27 +768,29 @@ TEST(SharedTreeManagerTest, BalancedSplitTest) {
   SharedTreeEncoder trail2(nullptr);
 
   SharedTreeManager::SubtreeAssignment assignment1;
-  shared_tree_manager->SyncTree(assignment1, trail1);
+  shared_tree_manager->SyncTree(assignment1, trail1, kNoWorkerId, {},
+                                /*replace=*/false);
 
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 3},
-                                                assignment1, trail1));
+                                                assignment1, trail1, {}));
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 2},
-                                                assignment1, trail1));
+                                                assignment1, trail1, {}));
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 1},
-                                                assignment1, trail1));
+                                                assignment1, trail1, {}));
   EXPECT_FALSE(shared_tree_manager->TrySplitTree({int_var.index(), 0},
-                                                 assignment1, trail1));
+                                                 assignment1, trail1, {}));
   EXPECT_EQ(trail1.GetLevelStartNodes(assignment1.leaf_id).size(), 4);
 
   SharedTreeManager::SubtreeAssignment assignment2;
-  shared_tree_manager->SyncTree(assignment2, trail2);
+  shared_tree_manager->SyncTree(assignment2, trail2, kNoWorkerId, {},
+                                /*replace=*/false);
 
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 6},
-                                                assignment2, trail2));
+                                                assignment2, trail2, {}));
   EXPECT_TRUE(shared_tree_manager->TrySplitTree({int_var.index(), 5},
-                                                assignment2, trail2));
+                                                assignment2, trail2, {}));
   EXPECT_FALSE(shared_tree_manager->TrySplitTree({int_var.index(), 4},
-                                                 assignment2, trail2));
+                                                 assignment2, trail2, {}));
   EXPECT_EQ(trail2.GetLevelStartNodes(assignment2.leaf_id).size(), 4);
 
   EXPECT_EQ(shared_tree_manager->NumNodes(), 11);
@@ -815,20 +808,26 @@ TEST(SharedTreeManagerTest, SyncTreePrunesClosedUnassignedLeaves) {
   SharedTreeEncoder trail2(nullptr);
 
   SharedTreeManager::SubtreeAssignment assignment1;
-  shared_tree_manager->SyncTree(assignment1, trail1);
+  shared_tree_manager->SyncTree(assignment1, trail1, kNoWorkerId, {},
+                                /*replace=*/false);
 
-  EXPECT_TRUE(shared_tree_manager->TrySplitTree({-1, 0}, assignment1, trail1));
-  EXPECT_TRUE(shared_tree_manager->TrySplitTree({1, 0}, assignment1, trail1));
+  EXPECT_TRUE(
+      shared_tree_manager->TrySplitTree({-1, 0}, assignment1, trail1, {}));
+  EXPECT_TRUE(
+      shared_tree_manager->TrySplitTree({1, 0}, assignment1, trail1, {}));
   EXPECT_EQ(trail1.Size(), 5);
 
   SharedTreeManager::SubtreeAssignment assignment2;
-  shared_tree_manager->SyncTree(assignment2, trail2);
+  shared_tree_manager->SyncTree(assignment2, trail2, kNoWorkerId, {},
+                                /*replace=*/false);
 
   trail1.CloseNode(NodeId(2), {});
-  shared_tree_manager->SyncTree(assignment1, trail1);
+  shared_tree_manager->SyncTree(assignment1, trail1, kNoWorkerId, {},
+                                /*replace=*/false);
 
   EXPECT_EQ(assignment1.leaf_id, kNoNodeId);
-  EXPECT_FALSE(shared_tree_manager->TrySplitTree({1, 0}, assignment1, trail1));
+  EXPECT_FALSE(
+      shared_tree_manager->TrySplitTree({1, 0}, assignment1, trail1, {}));
   EXPECT_EQ(trail1.Size(), 1);
   EXPECT_EQ(trail2.Size(), 3);
 
@@ -856,63 +855,166 @@ TEST(SharedTreeManagerTest, ReplaceSubtreeSharesState) {
                            model.GetOrCreate<IntegerEncoder>());
   SharedTreeEncoder trail2(nullptr, model.GetOrCreate<CpModelMapping>(),
                            model.GetOrCreate<IntegerEncoder>());
+  const WorkerId worker1 = shared_tree_manager->RegisterWorker();
   SharedTreeManager::SubtreeAssignment assignment1;
-  shared_tree_manager->SyncTree(assignment1, trail1);
+  shared_tree_manager->SyncTree(assignment1, trail1, worker1, {},
+                                /*replace=*/false);
   assignment1.phase = {ProtoLiteral(3, 1)};
-  shared_tree_manager->TrySplitTree(ProtoLiteral(0, 1), assignment1, trail1);
+  shared_tree_manager->TrySplitTree(ProtoLiteral(0, 1), assignment1, trail1,
+                                    {});
   const NodeId leaf_id1 = assignment1.leaf_id;
   trail1.GetNode(NodeId(2))->AddImplication(ProtoLiteral(2, IntegerValue(1)));
-  trail1.GetNode(leaf_id1)->AddLbdSample(1.0);
-  // Prefer any leaf other than the current one.
-  shared_tree_manager->SyncTree(
-      assignment1, trail1, /*replace=*/true,
-      [leaf_id1](const SharedTreeNode& a, const SharedTreeNode& b) {
-        return a.id != leaf_id1 && b.id == leaf_id1;
-      });
+  // Prefer the sibling leaf (decision ~ProtoLiteral(0, 1)).
+  ProtoLiteralSketch prefer_sibling;
+  prefer_sibling.Add(ProtoLiteral(0, 1).Negated(), 1.0f);
+  shared_tree_manager->SyncTree(assignment1, trail1, worker1, prefer_sibling,
+                                /*replace=*/true);
 
   SharedTreeManager::SubtreeAssignment assignment2;
-  shared_tree_manager->SyncTree(assignment2, trail2);
+  shared_tree_manager->SyncTree(assignment2, trail2, kNoWorkerId, {},
+                                /*replace=*/false);
 
   EXPECT_EQ(trail1.Size(), 3);
   EXPECT_EQ(trail2.Size(), 3);
   EXPECT_THAT(assignment1.phase, testing::IsEmpty());
   EXPECT_EQ(assignment2.leaf_id, leaf_id1);
-  EXPECT_THAT(trail2.GetNode(assignment2.leaf_id)->shared().lbd,
-              testing::AllOf(
-                  testing::Property(&IncrementalAverage::CurrentAverage, 1.0),
-                  testing::Property(&IncrementalAverage::NumRecords, 1)));
   EXPECT_THAT(trail2.GetNode(assignment2.leaf_id)->shared().var_lower_bounds,
               testing::ElementsAre(testing::Pair(2, IntegerValue(1))));
   EXPECT_THAT(assignment2.phase, testing::ElementsAre(ProtoLiteral(3, 1)));
 }
 
-TEST(SharedTreeManagerTest, AssignsPreferredLeaf) {
+TEST(SharedTreeManagerTest, AssignsLeafMaximizingSimilarityGain) {
   Model model;
-  SatParameters params;
-  params.set_num_workers(8);
-  params.set_shared_tree_num_workers(8);
-  model.Add(NewSatParameters(params));
+  model.Add(NewSatParameters("num_workers: 8 shared_tree_num_workers: 8"));
   auto* shared_tree_manager = model.GetOrCreate<SharedTreeManager>();
+  const WorkerId worker1 = shared_tree_manager->RegisterWorker();
+  const WorkerId worker2 = shared_tree_manager->RegisterWorker();
   SharedTreeEncoder trail1(nullptr);
   SharedTreeEncoder trail2(nullptr);
   SharedTreeManager::SubtreeAssignment assignment1;
   SharedTreeManager::SubtreeAssignment assignment2;
-  shared_tree_manager->SyncTree(assignment1, trail1);
-  // Leaves 3, 5 and 7 are left unassigned.
-  EXPECT_TRUE(shared_tree_manager->TrySplitTree(ProtoLiteral(0, 1), assignment1,
-                                                trail1));
-  EXPECT_TRUE(shared_tree_manager->TrySplitTree(ProtoLiteral(1, 1), assignment1,
-                                                trail1));
-  EXPECT_TRUE(shared_tree_manager->TrySplitTree(ProtoLiteral(2, 1), assignment1,
-                                                trail1));
+  ProtoLiteralSketch prefer_leaf_7;
+  prefer_leaf_7.Add(ProtoLiteral(0, 1), 1.0f);
+  prefer_leaf_7.Add(ProtoLiteral(1, 1), 1.0f);
+  prefer_leaf_7.Add(ProtoLiteral(2, 1).Negated(), 1.0f);
+  shared_tree_manager->SyncTree(assignment1, trail1, worker1, prefer_leaf_7,
+                                /*replace=*/true);
+  // Leaves 3 (~0), 5 (0, ~1) and 7 (0, 1, ~2) are queued, assigned to worker1.
+  shared_tree_manager->TrySplitTree(ProtoLiteral(0, 1), assignment1, trail1,
+                                    prefer_leaf_7);
+  shared_tree_manager->TrySplitTree(ProtoLiteral(1, 1), assignment1, trail1,
+                                    prefer_leaf_7);
+  shared_tree_manager->TrySplitTree(ProtoLiteral(2, 1), assignment1, trail1,
+                                    prefer_leaf_7);
+  // worker2 has higher raw similarity to leaf 7 than leaf 5, while worker1
+  // matches leaf 7 strongly (1.0) and leaf 5 weakly (0.0), so leaf 5 gives
+  // higher similarity gain.
+  ProtoLiteralSketch worker2_sketch;
+  worker2_sketch.Add(ProtoLiteral(0, 1), 0.8f);
+  worker2_sketch.Add(ProtoLiteral(1, 1), 0.1f);
+  worker2_sketch.Add(ProtoLiteral(2, 1).Negated(), 1.0f);
 
-  shared_tree_manager->SyncTree(
-      assignment2, trail2, /*replace=*/false,
-      [](const SharedTreeNode& a, const SharedTreeNode& b) {
-        return a.id == NodeId(5) && b.id != NodeId(5);
-      });
+  shared_tree_manager->SyncTree(assignment2, trail2, worker2, worker2_sketch,
+                                /*replace=*/true);
 
   EXPECT_EQ(assignment2.leaf_id, NodeId(5));
+}
+
+TEST(SharedTreeManagerTest, UpdatesCachedSimilaritiesOnOwnerReplace) {
+  Model model;
+  model.Add(NewSatParameters("num_workers: 8 shared_tree_num_workers: 8"));
+  auto* shared_tree_manager = model.GetOrCreate<SharedTreeManager>();
+  const WorkerId worker1 = shared_tree_manager->RegisterWorker();
+  const WorkerId worker2 = shared_tree_manager->RegisterWorker();
+  SharedTreeEncoder trail1(nullptr);
+  SharedTreeEncoder trail2(nullptr);
+  SharedTreeManager::SubtreeAssignment assignment1;
+  SharedTreeManager::SubtreeAssignment assignment2;
+  ProtoLiteralSketch prefer_leaf_7;
+  prefer_leaf_7.Add(ProtoLiteral(0, 1), 1.0f);
+  prefer_leaf_7.Add(ProtoLiteral(1, 1), 1.0f);
+  prefer_leaf_7.Add(ProtoLiteral(2, 1).Negated(), 1.0f);
+  shared_tree_manager->SyncTree(assignment1, trail1, worker1, prefer_leaf_7,
+                                /*replace=*/true);
+  shared_tree_manager->TrySplitTree(ProtoLiteral(0, 1), assignment1, trail1,
+                                    prefer_leaf_7);
+  shared_tree_manager->TrySplitTree(ProtoLiteral(1, 1), assignment1, trail1,
+                                    prefer_leaf_7);
+  shared_tree_manager->TrySplitTree(ProtoLiteral(2, 1), assignment1, trail1,
+                                    prefer_leaf_7);
+  ProtoLiteralSketch worker2_sketch;
+  worker2_sketch.Add(ProtoLiteral(0, 1), 0.8f);
+  worker2_sketch.Add(ProtoLiteral(1, 1), 0.1f);
+  worker2_sketch.Add(ProtoLiteral(2, 1).Negated(), 1.0f);
+
+  // Replacing with an empty sketch refreshes worker1's cached similarities to
+  // 0, so leaf 7 now has the highest gain for worker2.
+  shared_tree_manager->SyncTree(assignment1, trail1, worker1, {},
+                                /*replace=*/true);
+  shared_tree_manager->SyncTree(assignment2, trail2, worker2, worker2_sketch,
+                                /*replace=*/true);
+
+  EXPECT_EQ(assignment2.leaf_id, NodeId(7));
+}
+
+TEST(SharedTreeManagerTest, BreaksGainTiesByRawSimilarity) {
+  Model model;
+  model.Add(NewSatParameters("num_workers: 8 shared_tree_num_workers: 8"));
+  auto* shared_tree_manager = model.GetOrCreate<SharedTreeManager>();
+  const WorkerId worker1 = shared_tree_manager->RegisterWorker();
+  SharedTreeEncoder trail1(nullptr);
+  SharedTreeManager::SubtreeAssignment assignment1;
+  shared_tree_manager->SyncTree(assignment1, trail1, worker1, {},
+                                /*replace=*/true);
+  // All queued leaves (3, 5, 7) are owned by worker1, so all have gain 0 when
+  // worker1 replaces.
+  shared_tree_manager->TrySplitTree(ProtoLiteral(0, 1), assignment1, trail1,
+                                    {});
+  shared_tree_manager->TrySplitTree(ProtoLiteral(1, 1), assignment1, trail1,
+                                    {});
+  shared_tree_manager->TrySplitTree(ProtoLiteral(2, 1), assignment1, trail1,
+                                    {});
+  ProtoLiteralSketch prefer_leaf_7;
+  prefer_leaf_7.Add(ProtoLiteral(0, 1), 1.0f);
+  prefer_leaf_7.Add(ProtoLiteral(1, 1), 1.0f);
+  prefer_leaf_7.Add(ProtoLiteral(2, 1).Negated(), 1.0f);
+
+  shared_tree_manager->SyncTree(assignment1, trail1, worker1, prefer_leaf_7,
+                                /*replace=*/true);
+
+  EXPECT_EQ(assignment1.leaf_id, NodeId(7));
+}
+
+TEST(SharedTreeManagerTest, BreaksSimilarityTiesByMinimumNodeId) {
+  Model model;
+  model.Add(NewSatParameters("num_workers: 8 shared_tree_num_workers: 8"));
+  auto* shared_tree_manager = model.GetOrCreate<SharedTreeManager>();
+  const WorkerId worker1 = shared_tree_manager->RegisterWorker();
+  const WorkerId worker2 = shared_tree_manager->RegisterWorker();
+  const WorkerId worker3 = shared_tree_manager->RegisterWorker();
+  SharedTreeEncoder trail1(nullptr);
+  SharedTreeEncoder trail2(nullptr);
+  SharedTreeEncoder trail3(nullptr);
+  SharedTreeManager::SubtreeAssignment assignment1;
+  SharedTreeManager::SubtreeAssignment assignment2;
+  SharedTreeManager::SubtreeAssignment assignment3;
+  shared_tree_manager->SyncTree(assignment1, trail1, worker1, {},
+                                /*replace=*/true);
+  shared_tree_manager->TrySplitTree(ProtoLiteral(0, 1), assignment1, trail1,
+                                    {});
+  shared_tree_manager->TrySplitTree(ProtoLiteral(1, 1), assignment1, trail1,
+                                    {});
+  shared_tree_manager->TrySplitTree(ProtoLiteral(2, 1), assignment1, trail1,
+                                    {});
+  // Assign leaf 3 so queued leaves are {7, 5} (out of NodeId order), all with
+  // equal gain and raw similarity (0).
+  shared_tree_manager->SyncTree(assignment2, trail2, worker2, {},
+                                /*replace=*/true);
+
+  shared_tree_manager->SyncTree(assignment3, trail3, worker3, {},
+                                /*replace=*/true);
+
+  EXPECT_EQ(assignment3.leaf_id, NodeId(5));
 }
 
 TEST(SharedTreeManagerTest, SyncTreeClosesLratProofWithInvalidLeaf) {
@@ -936,8 +1038,10 @@ TEST(SharedTreeManagerTest, SyncTreeClosesLratProofWithInvalidLeaf) {
   SharedTreeManager::SubtreeAssignment assignment1;
   SharedTreeManager::SubtreeAssignment assignment2;
 
-  shared_tree_manager->SyncTree(assignment1, worker1);
-  shared_tree_manager->TrySplitTree(ProtoLiteral(0, 1), assignment1, worker1);
+  shared_tree_manager->SyncTree(assignment1, worker1, kNoWorkerId, {},
+                                /*replace=*/false);
+  shared_tree_manager->TrySplitTree(ProtoLiteral(0, 1), assignment1, worker1,
+                                    {});
   const ClauseUniquePtr clause2 =
       NewClausePtr({Literal(BooleanVariable(0), false)});
   lrat1->AddProblemClause(clause2.get());
@@ -946,10 +1050,12 @@ TEST(SharedTreeManagerTest, SyncTreeClosesLratProofWithInvalidLeaf) {
       NewClausePtr({Literal(BooleanVariable(0), true)});
   lrat1->AddProblemClause(clause3.get());
   worker1.CloseNode(NodeId(3), {clause3.get()});
-  shared_tree_manager->SyncTree(assignment1, worker1);
+  shared_tree_manager->SyncTree(assignment1, worker1, kNoWorkerId, {},
+                                /*replace=*/false);
 
   EXPECT_EQ(lrat1->Check(), SharedLratProofStatus::VALID);
-  EXPECT_FALSE(shared_tree_manager->SyncTree(assignment2, worker2));
+  EXPECT_FALSE(shared_tree_manager->SyncTree(assignment2, worker2, kNoWorkerId,
+                                             {}, /*replace=*/false));
   EXPECT_EQ(lrat2->Check(), SharedLratProofStatus::VALID);
 }
 
@@ -967,8 +1073,9 @@ TEST(SharedTreeManagerTest, CloseLratProofAfterClosingRoot) {
       model.GetOrCreate<SharedStatistics>());
   SharedTreeEncoder worker(lrat.get());
   SharedTreeManager::SubtreeAssignment assignment;
-  shared_tree_manager->SyncTree(assignment, worker);
-  shared_tree_manager->TrySplitTree(ProtoLiteral(0, 1), assignment, worker);
+  shared_tree_manager->SyncTree(assignment, worker, kNoWorkerId, {},
+                                /*replace=*/false);
+  shared_tree_manager->TrySplitTree(ProtoLiteral(0, 1), assignment, worker, {});
   const ClauseUniquePtr clause2 =
       NewClausePtr({Literal(BooleanVariable(0), false)});
   lrat->AddProblemClause(clause2.get());
@@ -977,12 +1084,39 @@ TEST(SharedTreeManagerTest, CloseLratProofAfterClosingRoot) {
       NewClausePtr({Literal(BooleanVariable(0), true)});
   lrat->AddProblemClause(clause3.get());
   worker.CloseNode(NodeId(3), {clause3.get()});
-  shared_tree_manager->SyncTree(assignment, worker);
+  shared_tree_manager->SyncTree(assignment, worker, kNoWorkerId, {},
+                                /*replace=*/false);
 
   shared_tree_manager->CloseLratProof();
 
   EXPECT_EQ(lrat->Check(), SharedLratProofStatus::VALID);
   EXPECT_EQ(shared_tree_manager->NumNodes(), 1);
+}
+
+TEST(ProtoLiteralSketchTest, SimilarityAndNegationSymmetry) {
+  const ProtoLiteral bool_lit(0, 1);
+  const ProtoLiteral int_lit(1, 3);
+  ProtoLiteralSketch a;
+  a.Add(bool_lit, 2.0f);
+  a.Add(int_lit, 1.5f);
+  // Negated references (including different bounds on the same variable) map
+  // to the same bucket with opposite sign.
+  ProtoLiteralSketch neg;
+  neg.Add(bool_lit.Negated(), 2.0f);
+  neg.Add(ProtoLiteral(1, 7).Negated(), 1.5f);
+  ProtoLiteralSketch cancelled = a;
+  cancelled.Add(bool_lit.Negated(), 2.0f);
+  cancelled.Add(int_lit.Negated(), 1.5f);
+  ProtoLiteralSketch shifted = a;
+  shifted.Add(ProtoLiteral(2, 1), 1.0f);
+  ProtoLiteralSketch expected_delta;
+  expected_delta.Add(ProtoLiteral(2, 1), 1.0f);
+
+  EXPECT_DOUBLE_EQ(a.SimilarityScore({}), 0.0);
+  EXPECT_NEAR(a.SimilarityScore(a), 1.0, 1e-6);
+  EXPECT_NEAR(a.SimilarityScore(neg), -1.0, 1e-6);
+  EXPECT_DOUBLE_EQ(a.SimilarityScore(cancelled), 0.0);
+  EXPECT_NEAR(shifted.DiffFrom(a).SimilarityScore(expected_delta), 1.0, 1e-6);
 }
 
 }  // namespace

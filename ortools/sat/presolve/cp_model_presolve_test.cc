@@ -1454,6 +1454,273 @@ TEST(PresolveCpModelTest, NoOverlapDuplicateOptionalPossiblyZeroSizedInterval) {
   EXPECT_THAT(presolved_model, testing::EqualsProto(expected_presolved_model));
 }
 
+TEST(PresolveCpModelTest, SplitNoOverlapIgnoresStaleRewrittenLinear2) {
+  // x in [12, 15], y in [15, 18], x - y <= -1 overlaps only at (15, 15), so
+  // PresolveToFixPoint() records x - y <= -1 and then rewrites it into Boolean
+  // encoding constraints via PresolveLinear2NeCst().
+  CpModelProto cp_model = ParseTestProto(R"pb(
+    variables { domain: [ 12, 15 ] }
+    variables { domain: [ 15, 18 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+        domain: [ -6, -1 ]
+      }
+    }
+    objective {
+      vars: [ 0, 1 ]
+      coeffs: [ -1, 1 ]
+    }
+  )pb");
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_cp_model_probing_level(0);
+  params->set_keep_all_feasible_solutions_in_presolve(true);
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &cp_model, &mapping_model);
+  std::vector<int> mapping;
+  CpModelPresolver presolver(&context, &mapping);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  context.ReadObjectiveFromProto();
+  ASSERT_EQ(context.CanonicalizeObjective(), kOk);
+  ASSERT_EQ(presolver.PresolveInitialVariableDomains(), kOk);
+  ASSERT_EQ(presolver.PresolveToFixPoint(), kOk);
+
+  ASSERT_EQ(context.DomainOf(0), Domain(12, 15));
+  ASSERT_EQ(context.DomainOf(1), Domain(15, 18));
+  int num_active_before = 0;
+  for (int c = 0; c < context.NumConstraints(); ++c) {
+    const ConstraintProto& ct = context.Constraint(c);
+    if (ct.constraint_case() == ConstraintProto::CONSTRAINT_NOT_SET) continue;
+    ++num_active_before;
+    if (ct.constraint_case() == ConstraintProto::kLinear) {
+      ASSERT_NE(ct.linear().vars_size(), 2);
+    }
+    // Simulate a later pass replacing the rewritten disequality and its
+    // encoding with an equivalent no_overlap([x, x + 1), [y, y + 1)).
+    context.ClearConstraint(c);
+  }
+  ASSERT_GT(num_active_before, 0);
+
+  const auto add_unit_interval = [&](int var) {
+    return context.AddConstraint([var](ConstraintProto* new_ct) {
+      IntervalConstraintProto* interval = new_ct->mutable_interval();
+      interval->mutable_start()->add_vars(var);
+      interval->mutable_start()->add_coeffs(1);
+      interval->mutable_size()->set_offset(1);
+      interval->mutable_end()->add_vars(var);
+      interval->mutable_end()->add_coeffs(1);
+      interval->mutable_end()->set_offset(1);
+    });
+  };
+  const int interval_x = add_unit_interval(0);
+  const int interval_y = add_unit_interval(1);
+  context.AddConstraint([interval_x, interval_y](ConstraintProto* new_ct) {
+    new_ct->mutable_no_overlap()->add_intervals(interval_x);
+    new_ct->mutable_no_overlap()->add_intervals(interval_y);
+  });
+
+  ASSERT_EQ(presolver.SplitNoOverlapAndCumulativeConstraints(), kOk);
+  ASSERT_EQ(context.ConstraintsOfType(ConstraintProto::kNoOverlap).size(), 1);
+  const int no_overlap_ct =
+      context.ConstraintsOfType(ConstraintProto::kNoOverlap)[0];
+  EXPECT_THAT(context.Constraint(no_overlap_ct).no_overlap().intervals(),
+              testing::UnorderedElementsAre(interval_x, interval_y));
+
+  context.WriteVariableDomainsToProto();
+  CpModelProto overlap_model = cp_model;
+  overlap_model.clear_objective();
+  FillDomainInProto(Domain(15), overlap_model.mutable_variables(0));
+  FillDomainInProto(Domain(15), overlap_model.mutable_variables(1));
+  EXPECT_EQ(Solve(overlap_model).status(), CpSolverStatus::INFEASIBLE);
+
+  CpModelProto feasible_model = cp_model;
+  feasible_model.clear_objective();
+  FillDomainInProto(Domain(14), feasible_model.mutable_variables(0));
+  FillDomainInProto(Domain(15), feasible_model.mutable_variables(1));
+  EXPECT_EQ(Solve(feasible_model).status(), CpSolverStatus::OPTIMAL);
+}
+
+TEST(PresolveCpModelTest, SplitNoOverlapIgnoresStaleDeletedLinear2) {
+  // Large domains keep x - y <= -1 as a linear2 through PresolveToFixPoint().
+  // Clearing it in a later pass must still prevent splitting a replacement
+  // no_overlap on the cached relation.
+  CpModelProto cp_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 100 ] }
+    variables { domain: [ 0, 100 ] }
+    constraints {
+      linear {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+        domain: [ -100, -1 ]
+      }
+    }
+    objective {
+      vars: [ 0, 1 ]
+      coeffs: [ -1, 1 ]
+    }
+  )pb");
+  Model model;
+  auto* params = model.GetOrCreate<SatParameters>();
+  params->set_cp_model_probing_level(0);
+  params->set_keep_all_feasible_solutions_in_presolve(true);
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &cp_model, &mapping_model);
+  std::vector<int> mapping;
+  CpModelPresolver presolver(&context, &mapping);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  context.ReadObjectiveFromProto();
+  ASSERT_EQ(context.CanonicalizeObjective(), kOk);
+  ASSERT_EQ(presolver.PresolveInitialVariableDomains(), kOk);
+  ASSERT_EQ(presolver.PresolveToFixPoint(), kOk);
+
+  ASSERT_EQ(context.ConstraintsOfType(ConstraintProto::kLinear).size(), 1);
+  const int linear_ct = context.ConstraintsOfType(ConstraintProto::kLinear)[0];
+  ASSERT_EQ(context.Constraint(linear_ct).linear().vars_size(), 2);
+  context.ClearConstraint(linear_ct);
+
+  const auto add_unit_interval = [&](int var) {
+    return context.AddConstraint([var](ConstraintProto* new_ct) {
+      IntervalConstraintProto* interval = new_ct->mutable_interval();
+      interval->mutable_start()->add_vars(var);
+      interval->mutable_start()->add_coeffs(1);
+      interval->mutable_size()->set_offset(1);
+      interval->mutable_end()->add_vars(var);
+      interval->mutable_end()->add_coeffs(1);
+      interval->mutable_end()->set_offset(1);
+    });
+  };
+  const int interval_x = add_unit_interval(0);
+  const int interval_y = add_unit_interval(1);
+  context.AddConstraint([interval_x, interval_y](ConstraintProto* new_ct) {
+    new_ct->mutable_no_overlap()->add_intervals(interval_x);
+    new_ct->mutable_no_overlap()->add_intervals(interval_y);
+  });
+
+  ASSERT_EQ(presolver.SplitNoOverlapAndCumulativeConstraints(), kOk);
+  ASSERT_EQ(context.ConstraintsOfType(ConstraintProto::kNoOverlap).size(), 1);
+  const int no_overlap_ct =
+      context.ConstraintsOfType(ConstraintProto::kNoOverlap)[0];
+  EXPECT_THAT(context.Constraint(no_overlap_ct).no_overlap().intervals(),
+              testing::UnorderedElementsAre(interval_x, interval_y));
+
+  context.WriteVariableDomainsToProto();
+  CpModelProto overlap_model = cp_model;
+  overlap_model.clear_objective();
+  FillDomainInProto(Domain(15), overlap_model.mutable_variables(0));
+  FillDomainInProto(Domain(15), overlap_model.mutable_variables(1));
+  EXPECT_EQ(Solve(overlap_model).status(), CpSolverStatus::INFEASIBLE);
+}
+
+TEST(PresolveCpModelTest, SplitNoOverlapUsesActiveUnenforcedLinear2Only) {
+  // Distinct start/end variables exercise both canonical variable orders
+  // (start < end and end < start) and unbounded int64 domain endpoints:
+  //   i1 (end v5) <= i0 (start v0): v0 - v5 in [0, kint64max]
+  //   i0 (end v2) <= i2 (start v6): v2 - v6 in [kint64min, 0]
+  //   i0 (end v2) <= i3 (start v9): v2 - v9 in [kint64min, 0]
+  //   b (v10) => i2 (end v8) <= i3 (start v9) (enforced, must not split).
+  // So no_overlap(i0, i1, i2, i3) drops singleton i0 and i1 and keeps {i2, i3}.
+  CpModelProto cp_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 100 ] }  # 0: s0
+    variables { domain: [ 1, 2 ] }    # 1: d0
+    variables { domain: [ 0, 100 ] }  # 2: e0
+    variables { domain: [ 0, 100 ] }  # 3: s1
+    variables { domain: [ 1, 2 ] }    # 4: d1
+    variables { domain: [ 0, 100 ] }  # 5: e1
+    variables { domain: [ 0, 100 ] }  # 6: s2
+    variables { domain: [ 1, 2 ] }    # 7: d2
+    variables { domain: [ 0, 100 ] }  # 8: e2
+    variables { domain: [ 0, 100 ] }  # 9: s3
+    variables { domain: [ 0, 1 ] }    # 10: b
+    constraints {
+      interval {
+        start { vars: 0 coeffs: 1 }
+        size { vars: 1 coeffs: 1 }
+        end { vars: 2 coeffs: 1 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 3 coeffs: 1 }
+        size { vars: 4 coeffs: 1 }
+        end { vars: 5 coeffs: 1 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 6 coeffs: 1 }
+        size { vars: 7 coeffs: 1 }
+        end { vars: 8 coeffs: 1 }
+      }
+    }
+    constraints {
+      interval {
+        start { vars: 9 coeffs: 1 }
+        size { offset: 1 }
+        end { vars: 9 coeffs: 1 offset: 1 }
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 0, 5 ]
+        coeffs: [ 1, -1 ]
+        domain: [ 0, 9223372036854775807 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 2, 6 ]
+        coeffs: [ 1, -1 ]
+        domain: [ -9223372036854775808, 0 ]
+      }
+    }
+    constraints {
+      linear {
+        vars: [ 2, 9 ]
+        coeffs: [ 1, -1 ]
+        domain: [ -9223372036854775808, 0 ]
+      }
+    }
+    constraints {
+      enforcement_literal: 10
+      linear {
+        vars: [ 8, 9 ]
+        coeffs: [ 1, -1 ]
+        domain: [ -100, 0 ]
+      }
+    }
+    constraints { no_overlap { intervals: [ 0, 1, 2, 3 ] } }
+  )pb");
+  Model model;
+  model.GetOrCreate<SatParameters>()->set_cp_model_probing_level(0);
+  CpModelProto mapping_model;
+  PresolveContext context(&model, &cp_model, &mapping_model);
+  std::vector<int> mapping;
+  CpModelPresolver presolver(&context, &mapping);
+  ASSERT_EQ(context.InitializeNewDomains(), kOk);
+  ASSERT_EQ(presolver.SplitNoOverlapAndCumulativeConstraints(), kOk);
+
+  ASSERT_EQ(context.ConstraintsOfType(ConstraintProto::kNoOverlap).size(), 1);
+  const int no_overlap_ct =
+      context.ConstraintsOfType(ConstraintProto::kNoOverlap)[0];
+  EXPECT_THAT(context.Constraint(no_overlap_ct).no_overlap().intervals(),
+              testing::UnorderedElementsAre(2, 3));
+
+  context.WriteVariableDomainsToProto();
+  CpModelProto overlap_model = cp_model;
+  FillDomainInProto(Domain(10), overlap_model.mutable_variables(6));
+  FillDomainInProto(Domain(1), overlap_model.mutable_variables(7));
+  FillDomainInProto(Domain(11), overlap_model.mutable_variables(8));
+  FillDomainInProto(Domain(10), overlap_model.mutable_variables(9));
+  FillDomainInProto(Domain(0), overlap_model.mutable_variables(10));
+  EXPECT_EQ(Solve(overlap_model).status(), CpSolverStatus::INFEASIBLE);
+
+  CpModelProto feasible_model = overlap_model;
+  FillDomainInProto(Domain(9), feasible_model.mutable_variables(9));
+  EXPECT_EQ(Solve(feasible_model).status(), CpSolverStatus::OPTIMAL);
+}
+
 TEST(PresolveCpModelTest, CumulativeWithNoInterval) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 5, 5 ] }

@@ -567,6 +567,68 @@ TEST(LinearConstraintManagerTest, SimplificationRemoveFixedVariable) {
             manager.AllConstraints()[index].constraint.DebugString());
 }
 
+TEST(LinearConstraintManagerTest,
+     ChangeLpSimplificationMergingEarlierCandidateIntoInLpConstraint) {
+  Model model;
+  const IntegerVariable x = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable y = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable z = model.Add(NewIntegerVariable(0, 10));
+  const IntegerVariable w = model.Add(NewIntegerVariable(0, 10));
+  SetLpValue(x, 0.0, &model);
+  SetLpValue(y, 0.0, &model);
+  SetLpValue(z, 2.0, &model);
+  SetLpValue(w, 0.0, &model);
+
+  LinearConstraintManager manager(&model);
+
+  // Constraint 0 (not in LP): x + w <= 8, initially satisfied.
+  {
+    LinearConstraintBuilder ct(kMinIntegerValue, IntegerValue(8));
+    ct.AddTerm(x, IntegerValue(1));
+    ct.AddTerm(w, IntegerValue(1));
+    ASSERT_EQ(manager.Add(ct.Build()), ConstraintIndex(0));
+  }
+  // Constraint 1 (not in LP): z >= 2, initially satisfied.
+  {
+    LinearConstraintBuilder ct(IntegerValue(2), kMaxIntegerValue);
+    ct.AddTerm(z, IntegerValue(1));
+    ASSERT_EQ(manager.Add(ct.Build()), ConstraintIndex(1));
+  }
+  // Constraint 2: x + y + w >= 5, initially violated so only it enters the LP.
+  {
+    LinearConstraintBuilder ct(IntegerValue(5), kMaxIntegerValue);
+    ct.AddTerm(x, IntegerValue(1));
+    ct.AddTerm(y, IntegerValue(1));
+    ct.AddTerm(w, IntegerValue(1));
+    ASSERT_EQ(manager.Add(ct.Build()), ConstraintIndex(2));
+  }
+
+  glop::BasisState state;
+  state.statuses.resize(glop::ColIndex(4));
+  ASSERT_TRUE(manager.ChangeLp(&state));
+  ASSERT_THAT(manager.LpConstraints(), ElementsAre(ConstraintIndex(2)));
+
+  // Fix y = 0 so Constraint 2 simplifies to x + w >= 5 and merges with
+  // Constraint 0 (keeping Constraint 2 in the LP and clearing Constraint 0).
+  ASSERT_TRUE(model.GetOrCreate<IntegerTrail>()->Enqueue(
+      IntegerLiteral::LowerOrEqual(y, IntegerValue(0)), {}, {}));
+  // Make both Constraint 0 (before merge) and Constraint 1 violated so the
+  // orthogonality loop compares them if Constraint 0 is scored before merging.
+  SetLpValue(x, 10.0, &model);
+  SetLpValue(z, 0.0, &model);
+
+  int num_added = -1;
+  EXPECT_TRUE(manager.ChangeLp(&state, &num_added));
+  EXPECT_EQ(num_added, 1);
+  EXPECT_EQ(manager.AllConstraints()[ConstraintIndex(0)].constraint.num_terms,
+            0);
+  EXPECT_THAT(manager.LpConstraints(),
+              UnorderedElementsAre(ConstraintIndex(1), ConstraintIndex(2)));
+  EXPECT_EQ(
+      manager.AllConstraints()[ConstraintIndex(2)].constraint.DebugString(),
+      "5 <= 1*I0 1*I3 <= 8");
+}
+
 TEST(LinearConstraintManagerTest, SimplificationStrenghtenUb) {
   Model model;
   const IntegerVariable x = model.Add(NewIntegerVariable(0, 10));
