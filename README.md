@@ -90,15 +90,16 @@ This software suite has been tested under:
 *   Apple macOS Mojave with Xcode 9.x (64-bit);
 *   Microsoft Windows with Visual Studio 2022 (64-bit).
 
-OR-Tools currently provides Bazel and CMake support. (Makefiles are no longer
-available.)
+OR-Tools currently provides Bazel and CMake support. (The legacy Make-based
+build is deprecated; use CMake or Bazel for new builds.)
 
 For installation instructions (both source and binary), please visit
 https://developers.google.com/optimization/introduction/installing.
 
-### Build from source using Make (legacy)
+### Build from source using Make (deprecated / legacy)
 
-We provide a Make based build.<br>Please check the
+The legacy Make-based build is deprecated and retained only for reference;
+please use CMake or Bazel instead.<br>For reference, see the
 [Make build instructions](makefiles/README.md).
 
 ### Build from source using CMake
