@@ -331,7 +331,7 @@ void BindModel(py::module& m) {
           [](SetCoverModel& model, BaseInt element, BaseInt subset) {
             model.AddElementToSubset(element, subset);
           },
-          arg("subset"), arg("cost"))
+          arg("element"), arg("subset"))
       .def("create_sparse_row_view", &SetCoverModel::CreateSparseRowView)
       .def("sort_elements_in_subsets", &SetCoverModel::SortElementsInSubsets)
       .def("compute_feasibility", &SetCoverModel::ComputeFeasibility)

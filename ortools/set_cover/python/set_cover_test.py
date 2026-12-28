@@ -128,6 +128,15 @@ class SetCoverTest(absltest.TestCase):
         model.add_element_to_last_subset(3)
         self.assertFalse(model.compute_feasibility())
 
+    def test_add_element_to_subset_keywords(self):
+        model = set_cover.SetCoverModel()
+        model.add_empty_subset(1.0)
+        model.add_empty_subset(1.0)
+        model.add_element_to_subset(element=5, subset=1)
+        self.assertEqual(model.num_subsets, 2)
+        self.assertEqual(model.num_elements, 6)
+        self.assertEqual(list(model.columns[1]), [5])
+
     def test_knights_cover_creation(self):
         model = create_knights_cover_model(16, 16)
         self.assertTrue(model.compute_feasibility())
