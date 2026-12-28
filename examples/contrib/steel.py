@@ -13,6 +13,8 @@
 #   limitations under the License.
 
 import argparse
+import datetime
+import sys
 
 from ortools.constraint_solver.python import constraint_solver as cp
 
@@ -31,8 +33,7 @@ def BinPacking(solver, binvars, weights, loadvars):
     constraints forall j: loadvars[j] == sum_i (binvars[i] == j) * weights[i])
     """
     pack = solver.add_pack(binvars, len(binvars))
-    pack.AddWeightedSumEqualVarDimension(weights, loadvars)
-    solver.add(pack)
+    pack.add_weighted_sum_equal_var_dimension(weights, loadvars)
     solver.add_sum_equality(loadvars, sum(weights))
 
 
@@ -62,7 +63,7 @@ def ReadData(filename):
 # ------------------dedicated search for this problem-----------
 
 
-class SteelDecisionBuilder(cp.PyDecisionBuilder):
+class SteelDecisionBuilder(cp.DecisionBuilder):
     """Dedicated Decision Builder for steel mill slab.
 
     Search for the steel mill slab problem with Dynamic Symmetry
@@ -76,7 +77,7 @@ class SteelDecisionBuilder(cp.PyDecisionBuilder):
     """
 
     def __init__(self, x, nb_slabs, weights, losstab, loads):
-        cp.PyDecisionBuilder.__init__(self)
+        cp.DecisionBuilder.__init__(self)
         self.__x = x
         self.__nb_slabs = nb_slabs
         self.__weights = weights
@@ -84,15 +85,15 @@ class SteelDecisionBuilder(cp.PyDecisionBuilder):
         self.__loads = loads
         self.__maxcapa = len(losstab) - 1
 
-    def Next(self, solver):
+    def next(self, solver):
         var, weight = self.NextVar()
         if var:
             v = self.MaxBound()
-            if v + 1 == var.Min():
+            if v + 1 == var.min():
                 # Symmetry breaking. If you need to assign to a new bin,
                 # select the first one.
-                solver.add(var == v + 1)
-                return self.Next(solver)
+                var.set_value(v + 1)
+                return self.next(solver)
             else:
                 # value heuristic (important for difficult problem):
                 #   try first to place the order in the slab that will induce
@@ -100,10 +101,10 @@ class SteelDecisionBuilder(cp.PyDecisionBuilder):
                 loads = self.getLoads()
                 l, v = min(
                     (self.__losstab[loads[i] + weight], i)
-                    for i in range(var.Min(), var.Max() + 1)
-                    if var.Contains(i) and loads[i] + weight <= self.__maxcapa
+                    for i in range(var.min(), var.max() + 1)
+                    if var.contains(i) and loads[i] + weight <= self.__maxcapa
                 )
-                decision = solver.AssignVariabl.value(var, v)
+                decision = solver.assign_variable_value(var, v)
                 return decision
         else:
             return None
@@ -111,23 +112,23 @@ class SteelDecisionBuilder(cp.PyDecisionBuilder):
     def getLoads(self):
         load = [0] * len(self.__loads)
         for w, x in zip(self.__weights, self.__x):
-            if x.Bound():
-                load[x.Min()] += w
+            if x.bound():
+                load[x.min()] += w
         return load
 
     def MaxBound(self):
         """returns the max value bound to a variable, -1 if no variables bound"""
         return max(
             [-1]
-            + [self.__x[o].Min() for o in range(self.__nb_slabs) if self.__x[o].Bound()]
+            + [self.__x[o].min() for o in range(self.__nb_slabs) if self.__x[o].bound()]
         )
 
     def NextVar(self):
         """mindom size heuristic with tie break on the weights of orders"""
         res = [
-            (self.__x[o].Size(), -self.__weights[o], self.__x[o])
+            (self.__x[o].size(), -self.__weights[o], self.__x[o])
             for o in range(self.__nb_slabs)
-            if self.__x[o].Size() > 1
+            if self.__x[o].size() > 1
         ]
         if res:
             res.sort()
@@ -135,7 +136,7 @@ class SteelDecisionBuilder(cp.PyDecisionBuilder):
         else:
             return None, None
 
-    def DebugString(self):
+    def __str__(self):
         return "SteelMillDecisionBuilder(" + str(self.__x) + ")"
 
 
@@ -158,35 +159,38 @@ def main(args):
     BinPacking(solver, x, weights, load_vars)
     # At most two colors per slab.
     for s in range(nb_slabs):
-        solver.add(
-            solver.SumLessOrEqual(
-                [
-                    solver.max([solver.add_is_equal_cst_var(x[c], s) for c in o])
-                    for o in color_orders
-                ],
-                2,
-            )
+        solver.add_sum_less_or_equal(
+            [
+                solver.max([solver.add_is_equal_cst_var(x[c], s) for c in o])
+                for o in color_orders
+            ],
+            2,
         )
 
     # ----------------Objective-------------------------------
 
     objective_var = solver.sum(
         [load_vars[s].index_of(loss) for s in range(nb_slabs)]
-    ).Var()
+    ).var()
     objective = solver.minimize(objective_var, 1)
 
     # ------------start the search and optimization-----------
 
     db = SteelDecisionBuilder(x, nb_slabs, weights, loss, load_vars)
     search_log = solver.search_log(100000, objective_var)
-    global_limit = solver.TimeLimit(args.time_limit)
+    global_limit = solver.limit(
+        datetime.timedelta(milliseconds=args.time_limit),
+        sys.maxsize,
+        sys.maxsize,
+        sys.maxsize,
+    )
     solver.new_search(db, [objective, search_log, global_limit])
     while solver.next_solution():
         print(
             "Objective:",
             objective_var.value(),
             "check:",
-            sum(loss[load_vars[s].Min()] for s in range(nb_slabs)),
+            sum(loss[load_vars[s].min()] for s in range(nb_slabs)),
         )
     solver.end_search()
 

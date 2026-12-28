@@ -31,8 +31,7 @@ def BinPacking(solver, binvars, weights, loadvars):
     constraints forall j: loadvars[j] == sum_i (binvars[i] == j) * weights[i])
     """
     pack = solver.add_pack(binvars, len(loadvars))
-    pack.AddWeightedSumEqualVarDimension(weights, loadvars)
-    solver.add(pack)
+    pack.add_weighted_sum_equal_var_dimension(weights, loadvars)
     solver.add_sum_equality(loadvars, sum(weights))
 
 
