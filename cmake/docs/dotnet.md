@@ -5,9 +5,9 @@
 [linux_dotnet_svg]: ./../../../../actions/workflows/amd64_linux_cmake_dotnet.yml/badge.svg?branch=main
 [linux_dotnet_link]: ./../../../../actions/workflows/amd64_linux_cmake_dotnet.yml
 [arm64_macos_dotnet_svg]: ./../../../../actions/workflows/arm64_macos_cmake_dotnet.yml/badge.svg?branch=main
-[arm64_macos_dotnet_link]: ./../../../../actions/workflows/arm64_macos_cmake__dotnet.yml
+[arm64_macos_dotnet_link]: ./../../../../actions/workflows/arm64_macos_cmake_dotnet.yml
 [amd64_macos_dotnet_svg]: ./../../../../actions/workflows/amd64_macos_cmake_dotnet.yml/badge.svg?branch=main
-[amd64_macos_dotnet_link]: ./../../../../actions/workflows/amd64_macos_cmake__dotnet.yml
+[amd64_macos_dotnet_link]: ./../../../../actions/workflows/amd64_macos_cmake_dotnet.yml
 [windows_dotnet_svg]: ./../../../../actions/workflows/amd64_windows_cmake_dotnet.yml/badge.svg?branch=main
 [windows_dotnet_link]: ./../../../../actions/workflows/amd64_windows_cmake_dotnet.yml
 

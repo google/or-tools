@@ -5,9 +5,9 @@
 [linux_java_svg]: ./../../../../actions/workflows/amd64_linux_cmake_java.yml/badge.svg?branch=main
 [linux_java_link]: ./../../../../actions/workflows/amd64_linux_cmake_java.yml
 [arm64_macos_java_svg]: ./../../../../actions/workflows/arm64_macos_cmake_java.yml/badge.svg?branch=main
-[arm64_macos_java_link]: ./../../../../actions/workflows/arm64_macos_cmake__java.yml
+[arm64_macos_java_link]: ./../../../../actions/workflows/arm64_macos_cmake_java.yml
 [amd64_macos_java_svg]: ./../../../../actions/workflows/amd64_macos_cmake_java.yml/badge.svg?branch=main
-[amd64_macos_java_link]: ./../../../../actions/workflows/amd64_macos_cmake__java.yml
+[amd64_macos_java_link]: ./../../../../actions/workflows/amd64_macos_cmake_java.yml
 [windows_java_svg]: ./../../../../actions/workflows/amd64_windows_cmake_java.yml/badge.svg?branch=main
 [windows_java_link]: ./../../../../actions/workflows/amd64_windows_cmake_java.yml
 

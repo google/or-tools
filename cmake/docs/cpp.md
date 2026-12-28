@@ -5,9 +5,9 @@
 [linux_cpp_svg]: ./../../../../actions/workflows/amd64_linux_cmake_cpp.yml/badge.svg?branch=main
 [linux_cpp_link]: ./../../../../actions/workflows/amd64_linux_cmake_cpp.yml
 [arm64_macos_cpp_svg]: ./../../../../actions/workflows/arm64_macos_cmake_cpp.yml/badge.svg?branch=main
-[arm64_macos_cpp_link]: ./../../../../actions/workflows/arm64_macos_cmake__cpp.yml
+[arm64_macos_cpp_link]: ./../../../../actions/workflows/arm64_macos_cmake_cpp.yml
 [amd64_macos_cpp_svg]: ./../../../../actions/workflows/amd64_macos_cmake_cpp.yml/badge.svg?branch=main
-[amd64_macos_cpp_link]: ./../../../../actions/workflows/amd64_macos_cmake__cpp.yml
+[amd64_macos_cpp_link]: ./../../../../actions/workflows/amd64_macos_cmake_cpp.yml
 [windows_cpp_svg]: ./../../../../actions/workflows/amd64_windows_cmake_cpp.yml/badge.svg?branch=main
 [windows_cpp_link]: ./../../../../actions/workflows/amd64_windows_cmake_cpp.yml
 

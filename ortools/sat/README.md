@@ -63,9 +63,6 @@ Extension:
     Implementation of a Pseudo-Boolean constraint propagator for SAT.
     Pseudo-Boolean constraints are simply another name used in the SAT community
     for linear constraints on Booleans.
-*   [no_cycle.h](/ortools/sat/no_cycle.h):
-    Implementation of a no-cycle constraint on a graph whose arc presences are
-    controlled by Boolean. This is a SAT propagator, not used in CP.
 *   [encoding.h](/ortools/sat/encoding.h): Basic
     algorithm to encode integer variables into a binary representation. This is
     not used by the CP solver, just by the max-SAT core based algorithm in
@@ -73,15 +70,10 @@ Extension:
 
 Input/output:
 
-*   [drat_writer.h](/ortools/sat/drat_writer.h):
-    Write UNSAT proof in the DRAT format. This allows to check the correctness
-    of an UNSAT proof with the third party program DRAT-trim.
 *   [opb_reader.h](/ortools/sat/opb_reader.h):
     Parser for the .opb format for Pseudo-Boolean optimization problems.
 *   [sat_cnf_reader.h](/ortools/sat/sat_cnf_reader.h):
     Parser for the classic SAT .cnf format. Also parses max-SAT files.
-*   [boolean_problem.proto](/ortools/sat/boolean_problem.proto):
-    Deprecated by cp_model.proto.
 
 ## CP solver
 
@@ -109,9 +101,6 @@ CP solver built on top of the SAT solver:
     Constraint that solves an LP relaxation of a set of constraints and uses the
     dual-ray to explain an eventual infeasibility. Also implements reduced-cost
     fixing.
-*   [flow_costs.h](/ortools/sat/flow_costs.h):
-    Deprecated. Network flow constraint. We use the generic
-    linear_programming_constraint instead.
 
 ### Scheduling constraints:
 
