@@ -376,6 +376,41 @@ class CpModelHelperTest(absltest.TestCase):
                     s = cmh.LinearExpr.affine(s, 1, offset)
                 del s
 
+    def test_deep_affine_formatting(self):
+        model = cmh.CpModelProto()
+        x = cmh.IntVar(model).with_name("x")
+        depth = 25000
+        s = x
+        for _ in range(depth):
+            s = cmh.LinearExpr.affine(s, -1, -2)
+        for _ in range(depth):
+            s = cmh.LinearExpr.affine(s, 2.5, 0.5)
+        self.assertEqual(
+            str(s),
+            "(2.5 * " * depth
+            + "(-" * depth
+            + "x"
+            + " - 2)" * depth
+            + " + 0.5)" * depth,
+        )
+        self.assertEqual(
+            repr(s),
+            "FloatAffine(expr=" * depth
+            + "IntAffine(expr=" * depth
+            + repr(x)
+            + ", coeff=-1, offset=-2)" * depth
+            + ", coeff=2.5, offset=0.5)" * depth,
+        )
+
+    def test_affine_min_int_offset(self):
+        model = cmh.CpModelProto()
+        x = cmh.IntVar(model).with_name("x")
+        s = cmh.LinearExpr.affine(x, 1, -(2**63))
+        self.assertEqual(str(s), "(x - 9223372036854775808)")
+        self.assertEqual(
+            repr(s), f"IntAffine(expr={x!r}, coeff=1, offset=-9223372036854775808)"
+        )
+
     def test_destruction_preserves_shared_expression(self):
         model = cmh.CpModelProto()
         x = [cmh.IntVar(model).with_name(f"x{i}") for i in range(20)]

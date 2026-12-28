@@ -19,6 +19,7 @@
 #include <memory>
 #include <numeric>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -899,6 +900,71 @@ std::string FloatConstant::DebugString() const {
   return absl::StrCat("FloatConstant(", RoundTripDoubleFormat(value_), ")");
 }
 
+namespace {
+
+// Write nested affine expressions into one string. The root owns the entire
+// chain, so we can revisit the nodes in reverse order to close each term.
+std::string FormatAffine(const LinearExpr& root, bool debug) {
+  using Kind = LinearExpr::ExprKind;
+  std::string result;
+  std::vector<const LinearExpr*> chain;
+  const auto append_prefix = [&](const auto& affine, absl::string_view name) {
+    const auto coeff = affine.coefficient();
+    if (debug) {
+      absl::StrAppend(&result, name, "(expr=");
+    } else {
+      result.push_back('(');
+      if (coeff == -1) {
+        result.push_back('-');
+      } else if (coeff != 1) {
+        absl::StrAppend(&result, coeff, " * ");
+      }
+    }
+    return affine.expression().get();
+  };
+  const LinearExpr* expr = &root;
+  while (expr->kind() == Kind::kIntAffine ||
+         expr->kind() == Kind::kFloatAffine) {
+    chain.push_back(expr);
+    if (expr->kind() == Kind::kIntAffine) {
+      expr = append_prefix(static_cast<const IntAffine&>(*expr), "IntAffine");
+    } else {
+      expr =
+          append_prefix(static_cast<const FloatAffine&>(*expr), "FloatAffine");
+    }
+  }
+  result += debug ? expr->DebugString() : expr->ToString();
+
+  const auto append_suffix = [&](const auto& affine) {
+    const auto offset = affine.offset();
+    if (debug) {
+      absl::StrAppend(&result, ", coeff=", affine.coefficient(),
+                      ", offset=", offset);
+    } else if (offset > 0) {
+      absl::StrAppend(&result, " + ", offset);
+    } else if (offset < 0) {
+      if constexpr (std::is_integral_v<decltype(offset)>) {
+        // The magnitude of INT64_MIN only fits in an unsigned integer.
+        absl::StrAppend(&result, " - ",
+                        uint64_t{0} - static_cast<uint64_t>(offset));
+      } else {
+        absl::StrAppend(&result, " - ", -offset);
+      }
+    }
+    result.push_back(')');
+  };
+  for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+    if ((*it)->kind() == Kind::kIntAffine) {
+      append_suffix(static_cast<const IntAffine&>(**it));
+    } else {
+      append_suffix(static_cast<const FloatAffine&>(**it));
+    }
+  }
+  return result;
+}
+
+}  // namespace
+
 FloatAffine::FloatAffine(std::shared_ptr<LinearExpr> expr, double coeff,
                          double offset)
     : expr_(std::move(expr)), coeff_(coeff), offset_(offset) {}
@@ -911,26 +977,11 @@ void FloatAffine::VisitAsFloat(FloatExprVisitor& lin, double c) {
 }
 
 std::string FloatAffine::ToString() const {
-  std::string s = "(";
-  if (coeff_ == 1.0) {
-    absl::StrAppend(&s, expr_->ToString());
-  } else if (coeff_ == -1.0) {
-    absl::StrAppend(&s, "-", expr_->ToString());
-  } else {
-    absl::StrAppend(&s, coeff_, " * ", expr_->ToString());
-  }
-  if (offset_ > 0.0) {
-    absl::StrAppend(&s, " + ", offset_);
-  } else if (offset_ < 0.0) {
-    absl::StrAppend(&s, " - ", -offset_);
-  }
-  absl::StrAppend(&s, ")");
-  return s;
+  return FormatAffine(*this, /*debug=*/false);
 }
 
 std::string FloatAffine::DebugString() const {
-  return absl::StrCat("FloatAffine(expr=", expr_->DebugString(),
-                      ", coeff=", coeff_, ", offset=", offset_, ")");
+  return FormatAffine(*this, /*debug=*/true);
 }
 
 std::shared_ptr<LinearExpr> FloatAffine::AddInt(int64_t cst) {
@@ -979,26 +1030,11 @@ void IntAffine::VisitAsFloat(FloatExprVisitor& lin, double c) {
 }
 
 std::string IntAffine::ToString() const {
-  std::string s = "(";
-  if (coeff_ == 1) {
-    absl::StrAppend(&s, expr_->ToString());
-  } else if (coeff_ == -1) {
-    absl::StrAppend(&s, "-", expr_->ToString());
-  } else {
-    absl::StrAppend(&s, coeff_, " * ", expr_->ToString());
-  }
-  if (offset_ > 0) {
-    absl::StrAppend(&s, " + ", offset_);
-  } else if (offset_ < 0) {
-    absl::StrAppend(&s, " - ", -offset_);
-  }
-  absl::StrAppend(&s, ")");
-  return s;
+  return FormatAffine(*this, /*debug=*/false);
 }
 
 std::string IntAffine::DebugString() const {
-  return absl::StrCat("IntAffine(expr=", expr_->DebugString(),
-                      ", coeff=", coeff_, ", offset=", offset_, ")");
+  return FormatAffine(*this, /*debug=*/true);
 }
 
 std::shared_ptr<LinearExpr> IntAffine::AddInt(int64_t cst) {
