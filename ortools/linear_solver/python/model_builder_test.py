@@ -635,6 +635,17 @@ ENDATA
                         status = solver2.solve(model)
                         self.assertEqual(status, mb.SolveStatus.INFEASIBLE)
 
+    def test_numpy_bool_is_accepted_like_bool(self):
+        model = mb.Model()
+        z = model.new_bool_var("z")
+        ct = model.add(np.True_)
+        self.assertTrue(ct.is_under_specified)
+        enforced = model.add_enforced(np.False_, z, np.True_)
+        self.assertTrue(enforced.is_under_specified)
+        self.assertTrue(enforced.indicator_value)
+        xs = model.new_var_series("y", pd.Index([0, 1]), 0, 3, is_integral=np.True_)
+        self.assertTrue(all(v.is_integral for v in xs))
+        self.assertEqual(model.num_variables, 3)
 
 class InternalHelperTest(absltest.TestCase):
 

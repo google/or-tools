@@ -53,6 +53,8 @@ LinearExprT = Union[mbh.LinearExpr, NumberT]
 ConstraintT = Union[mbh.BoundedLinearExpression, bool]
 _IndexOrSeries = Union[pd.Index, pd.Series]
 _VariableOrConstraint = Union["LinearConstraint", mbh.Variable]
+# numpy.bool_ is not a subclass of bool, but comes out of numpy and pandas code.
+_BOOL_TYPES = (bool, np.bool_)
 
 # Forward solve statuses.
 AffineExpr = mbh.AffineExpr
@@ -88,7 +90,7 @@ def _add_linear_constraint_to_helper(
     Raises:
       TypeError: If constraint is an invalid type.
     """
-    if isinstance(bounded_expr, bool):
+    if isinstance(bounded_expr, _BOOL_TYPES):
         c = LinearConstraint(helper, is_under_specified=True)
         if name is not None:
             helper.set_constraint_name(c.index, name)
@@ -146,7 +148,7 @@ def _add_enforced_linear_constraint_to_helper(
     Raises:
       TypeError: If constraint is an invalid type.
     """
-    if isinstance(bounded_expr, bool):
+    if isinstance(bounded_expr, _BOOL_TYPES):
         # TODO(user): create indicator variable assignment instead ?
         c = EnforcedLinearConstraint(helper, is_under_specified=True)
         c.indicator_variable = var
@@ -731,7 +733,7 @@ class Model:
                 f" upper_bound={upper_bounds} for variable set={name!r}"
             )
         if (
-            isinstance(is_integral, bool)
+            isinstance(is_integral, _BOOL_TYPES)
             and is_integral
             and mbn.is_a_number(lower_bounds)
             and mbn.is_a_number(upper_bounds)
@@ -927,7 +929,7 @@ class Model:
         """
         if isinstance(ct, mbh.BoundedLinearExpression):
             return _add_linear_constraint_to_helper(ct, self.__helper, name)
-        elif isinstance(ct, bool):
+        elif isinstance(ct, _BOOL_TYPES):
             return _add_linear_constraint_to_helper(ct, self.__helper, name)
         elif isinstance(ct, pd.Series):
             return pd.Series(
@@ -1030,9 +1032,9 @@ class Model:
                 name,  # pyrefly: ignore[bad-argument-type]
             )
         elif (
-            isinstance(ct, bool)
+            isinstance(ct, _BOOL_TYPES)
             and isinstance(var, Variable)
-            and isinstance(value, bool)
+            and isinstance(value, _BOOL_TYPES)
         ):
             return _add_enforced_linear_constraint_to_helper(
                 ct, self.__helper, var, value, name
@@ -1436,7 +1438,7 @@ def _convert_to_series_and_validate_index(
       TypeError: If the type of `value_or_series` is not recognized.
       ValueError: If the index does not match.
     """
-    if mbn.is_a_number(value_or_series) or isinstance(value_or_series, bool):
+    if mbn.is_a_number(value_or_series) or isinstance(value_or_series, _BOOL_TYPES):
         result = pd.Series(data=value_or_series, index=index)
     elif isinstance(value_or_series, pd.Series):
         # Matching indexes guarantee that callers can iterate corresponding
