@@ -90,6 +90,7 @@ ortools/linear_solver/lpi_glop.cc
 ortools/dotnet/*.props
 ortools/dotnet/*.png
 ortools/dotnet/*/*.csproj
+!ortools/dotnet/CreateSigningKey/CreateSigningKey.csproj
 ortools/dotnet/*/*.fsproj
 ortools/dotnet/*/runtime.json
 ortools/dotnet/*/bin
