@@ -575,7 +575,11 @@ class CpModel(cmh.CpBaseModel):
         if len(expressions) == 0:  # pylint: disable=g-explicit-length-test
             raise ValueError("add_element expects a non-empty expressions array")
 
-        if isinstance(index, IntegralTypes):
+        # A constant index in range selects the expression directly. Anything
+        # else, including a negative or too large constant, goes through the
+        # element constraint, which makes the model infeasible like a variable
+        # index with the same value would.
+        if isinstance(index, IntegralTypes) and 0 <= int(index) < len(expressions):
             expression: LinearExprT = list(expressions)[int(index)]
             return self.add(expression == target)
 

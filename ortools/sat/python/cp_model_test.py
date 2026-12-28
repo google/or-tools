@@ -922,6 +922,15 @@ class CpModelTest(absltest.TestCase):
         self.assertEqual(1, model.proto.constraints[0].linear.coeffs[0])
         self.assertEqual([2, 2], list(model.proto.constraints[0].linear.domain))
 
+    def test_fixed_element_out_of_range(self) -> None:
+        # A negative constant index must not select from the end of the list.
+        for index in (-1, -3, 3, np.int64(-1)):
+            model = cp_model.CpModel()
+            target = model.new_int_var(0, 100, "target")
+            model.add_element(index, [10, 20, 30], target)
+            solver = cp_model.CpSolver()
+            self.assertEqual(cp_model.INFEASIBLE, solver.solve(model), msg=index)
+
     def test_affine_element(self) -> None:
         model = cp_model.CpModel()
         x = [model.new_int_var(0, 4, f"x{i}") for i in range(5)]
