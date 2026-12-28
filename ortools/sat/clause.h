@@ -167,6 +167,21 @@ class ClauseManager : public SatPropagator {
   bool IsRemovable(const SatClause* const clause) const {
     return clauses_info_.contains(clause);
   }
+  // True if a removable clause with `info` is currently protected from cleanup
+  // under the configured LBD tiers.
+  bool IsProtected(const ClauseInfo& info) const {
+    return (info.lbd <= parameters_.clause_cleanup_lbd_tier1() &&
+            info.num_cleanup_rounds_since_last_bumped <= 32) ||
+           (info.lbd <= parameters_.clause_cleanup_lbd_tier2() &&
+            info.num_cleanup_rounds_since_last_bumped <= 1);
+  }
+  // True if `clause` is either kept forever or currently protected from
+  // cleanup.
+  bool IsPermanentOrProtected(const SatClause* clause) const {
+    DCHECK(!clause->IsRemoved());
+    const auto it = clauses_info_.find(clause);
+    return it == clauses_info_.end() || IsProtected(it->second);
+  }
   int64_t num_removable_clauses() const { return clauses_info_.size(); }
   absl::flat_hash_map<const SatClause*, ClauseInfo>* mutable_clauses_info() {
     return &clauses_info_;

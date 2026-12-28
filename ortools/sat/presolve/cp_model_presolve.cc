@@ -2787,9 +2787,69 @@ FeasibilityStatus CpModelPresolver::SplitNoOverlapAndCumulativeConstraints() {
 
   int num_split_constraints = 0;
   gtl::STLSortAndRemoveDuplicates(&all_no_overlap_intervals);
+
+  // Build binary bounds only from currently active unenforced 2-variable linear
+  // constraints touching an interval start and an interval end.
+  // CpConstraintPresolver's cached linear2 map is append-only, so a precedence
+  // recorded earlier may have been rewritten (e.g., into clauses) and later
+  // deleted as redundant with a no_overlap or cumulative constraint; splitting
+  // on a stale entry would drop both constraints.
+  BestBinaryRelationBounds active_linear2;
+  {
+    const int num_vars = context_->NumVariables();
+    std::vector<bool> var_is_interval_start(num_vars, false);
+    std::vector<bool> var_is_interval_end(num_vars, false);
+    bool has_start_var = false;
+    bool has_end_var = false;
+    for (const int interval_idx : all_no_overlap_intervals) {
+      const IntervalConstraintProto& interval =
+          context_->Constraint(interval_idx).interval();
+      if (interval.start().vars().size() == 1) {
+        const int var = interval.start().vars(0);
+        DCHECK(RefIsPositive(var));
+        var_is_interval_start[var] = true;
+        has_start_var = true;
+      }
+      if (interval.end().vars().size() == 1) {
+        const int var = interval.end().vars(0);
+        DCHECK(RefIsPositive(var));
+        var_is_interval_end[var] = true;
+        has_end_var = true;
+      }
+    }
+    if (has_start_var && has_end_var) {
+      const absl::Span<const int> linear_cts =
+          context_->ConstraintsOfType(ConstraintProto::kLinear);
+      DeterministicTimer<{.scale = 1.5e-08}> timer(time_limit_,
+                                                   linear_cts.size());
+      for (const int c : linear_cts) {
+        const ConstraintProto& ct = context_->Constraint(c);
+        if (HasEnforcementLiteral(ct)) continue;
+        const LinearConstraintProto& lin = ct.linear();
+        if (lin.vars().size() != 2) continue;
+        DCHECK(!lin.domain().empty());
+        const int var0 = lin.vars(0);
+        const int var1 = lin.vars(1);
+        DCHECK(RefIsPositive(var0));
+        DCHECK(RefIsPositive(var1));
+        if (!(var_is_interval_start[var0] && var_is_interval_end[var1]) &&
+            !(var_is_interval_start[var1] && var_is_interval_end[var0])) {
+          continue;
+        }
+        const LinearExpression2 expr2 = GetLinearExpression2FromProto(
+            var0, lin.coeffs(0), var1, lin.coeffs(1));
+        const IntegerValue lb =
+            std::max(kMinIntegerValue, IntegerValue(lin.domain(0)));
+        const IntegerValue ub =
+            std::min(kMaxIntegerValue,
+                     IntegerValue(lin.domain(lin.domain().size() - 1)));
+        active_linear2.Add(expr2, lb, ub);
+      }
+    }
+  }
+
   const std::vector<std::pair<int, int>> precedences =
-      DetectIntervalPrecedences(context_->WorkingModel(),
-                                constraint_presolver_->known_model_linear2(),
+      DetectIntervalPrecedences(context_->WorkingModel(), active_linear2,
                                 all_no_overlap_intervals);
   std::vector<IndexedInterval> intervals;
   for (const int c : all_no_overlap_or_cumulative_constraints) {
