@@ -169,6 +169,8 @@ class QuadraticTermKey:
     def __eq__(
         self, other: "QuadraticTermKey"
     ) -> bool:  # pyrefly: ignore[bad-override]
+        if not isinstance(other, QuadraticTermKey):
+            return NotImplemented
         return bool(
             self._first_var == other._first_var
             and self._second_var == other._second_var

@@ -1340,6 +1340,15 @@ class QuadraticTermKey(absltest.TestCase):
         self.assertEqual(var_dict[xy], 2)
         self.assertEqual(var_dict[yy], 3)
 
+    def test_eq_other_types(self) -> None:
+        mod = model.Model()
+        x = mod.add_binary_variable(name="x")
+        xx = variables.QuadraticTermKey(x, x)
+        self.assertNotEqual(xx, None)
+        self.assertNotEqual(xx, 5)
+        self.assertNotEqual(xx, "xx")
+        self.assertNotIn(xx, [None, 5])
+
 
 class QuadraticNumberOpTestsParameters(NamedTuple):
     quadratic_type: str
