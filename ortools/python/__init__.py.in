@@ -46,7 +46,7 @@ This repository contains several component:
 '''
 
 __docformat__ = "markdown"  # explicitly disable rST processing above.
-__version__ = "@PROJECT_VERSION@"
+__version__ = "@PROJECT_VERSION@@PYTHON_RELEASE@"
 
 import os
 import logging
