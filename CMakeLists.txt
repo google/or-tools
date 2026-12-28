@@ -96,6 +96,18 @@ if(MSVC AND BUILD_SHARED_LIBS)
   set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
 
+# Control Flow Guard on every MSVC binary, including the dependencies built
+# with BUILD_DEPS (they are added below and inherit these directory options),
+# as required by BinSkim rule BA2008 for the shipped DLLs.
+if(MSVC)
+  option(ENABLE_CONTROL_FLOW_GUARD "Build MSVC binaries with /guard:cf" ON)
+  message(STATUS "MSVC Control Flow Guard: ${ENABLE_CONTROL_FLOW_GUARD}")
+  if(ENABLE_CONTROL_FLOW_GUARD)
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/guard:cf>")
+    add_link_options("/guard:cf")
+  endif()
+endif()
+
 # By default only build the C++ library which agregate all components.
 option(BUILD_PYTHON "Build Python Library" OFF)
 message(STATUS "Build Python: ${BUILD_PYTHON}")
