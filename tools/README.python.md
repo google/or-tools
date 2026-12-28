@@ -64,5 +64,5 @@ It should pull the latest version of OR-Tools.
 To run a first example:
 
 ```shell
-python examples/python/hidato_table.py
+python examples/python/hidato_sat.py
 ```

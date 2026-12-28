@@ -5,18 +5,18 @@ libraries.
 ## Examples list
 
 - Constraint Solver examples:
-  - cryptarithm.cc Demonstrates the use of basic modeling objects
+  - cryptarithm_sat.cc Demonstrates the use of basic modeling objects
     (integer variables, arithmetic constraints and expressions,
     simple search).
-  - golomb.cc Demonstrates how to handle objective functions and collect
+  - golomb_sat.cc Demonstrates how to handle objective functions and collect
     solutions found during the search.
-  - magic_square.cc Shows how to use the automatic search to solve your
+  - magic_square_sat.cc Shows how to use the automatic search to solve your
     problem.
-  - costas_array.cc Solves the problem of Costas Array (a constrained
+  - costas_array_sat.cc Solves the problem of Costas Array (a constrained
     assignment problem used for radars) with two version. On version is
     a feasibility version with hard constraints, the other version is
     an optimization version with soft constraints and violation costs.
-  - jobshop.cc Demonstrates scheduling of jobs on different machines.
+  - jobshop_sat.cc Demonstrates scheduling of jobs on different machines.
   - nqueens.cc Solves the n-queen problem. It also demonstrates how to break
     symmetries during search.
   - network_routing_sat.cc Solves a multicommodity mono-routing
@@ -29,7 +29,8 @@ libraries.
     shows how to write a simple constraint.
 
 - Routing examples:
-  - cvrptw.cc Capacitated Vehicle Routing Problem with Time Windows.
+  - [cvrptw.cc](../../ortools/routing/samples/cvrptw.cc) Capacitated Vehicle
+    Routing Problem with Time Windows.
   - pdptw.cc  Pickup and Delivery Problem with Time Windows.
 
 - Graph examples:
