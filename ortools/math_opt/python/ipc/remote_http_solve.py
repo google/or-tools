@@ -70,9 +70,7 @@ def remote_http_solve(
 
     payload = _build_json_payload(model, solver_type, params, model_params, resources)
 
-    session = create_optimization_service_session(
-        api_key, deadline_sec
-    )  # pyrefly: ignore[bad-argument-type]
+    session = create_optimization_service_session(api_key, deadline_sec)
     response = session.post(
         url=endpoint,
         json=payload,
@@ -80,17 +78,20 @@ def remote_http_solve(
     )
 
     if not response.ok:
-        http_error = json.loads(response.content)["error"]
-        raise OptimizationServiceError(
-            f'status code {http_error["code"]}: {http_error["message"]}'
-        ) from None
+        try:
+            http_error = json.loads(response.content)["error"]
+            message = f'status code {http_error["code"]}: {http_error["message"]}'
+        except (ValueError, KeyError, TypeError):
+            # Not the service's JSON error, e.g. an HTML page from a proxy.
+            message = f"status code {response.status_code}: {response.text[:500]}"
+        raise OptimizationServiceError(message) from None
 
     return _build_solve_result(response.content, model)
 
 
 def create_optimization_service_session(
     api_key: str,
-    deadline_sec: float,
+    deadline_sec: Optional[float],
 ) -> requests.Session:
     """Creates a session with the appropriate headers.
 
@@ -99,21 +100,23 @@ def create_optimization_service_session(
 
     Args:
       api_key: Key to the OR API.
-      deadline_sec: The number of seconds before the request times out.
+      deadline_sec: The number of seconds before the request times out, or None
+        for no deadline.
 
     Returns:
       requests.Session a session with the necessary headers to call the
       optimization service.
     """
     session = requests.Session()
-    server_timeout = deadline_sec * (1 - _RELATIVE_TIME_BUFFER)
     session.headers = {
         "Content-Type": "application/json",
         "Connection": "keep-alive",
-        "Keep-Alive": f"timeout={deadline_sec}, max=1",
-        "X-Server-Timeout": f"{server_timeout}",
         "X-Goog-Api-Key": api_key,
     }
+    if deadline_sec is not None:
+        server_timeout = deadline_sec * (1 - _RELATIVE_TIME_BUFFER)
+        session.headers["Keep-Alive"] = f"timeout={deadline_sec}, max=1"
+        session.headers["X-Server-Timeout"] = f"{server_timeout}"
     return session
 
 

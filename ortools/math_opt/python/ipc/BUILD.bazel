@@ -12,6 +12,7 @@
 # limitations under the License.
 
 load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -26,6 +27,16 @@ py_library(
         "//ortools/service/v1:optimization_py_pb2",
         "@pip_deps//requests",
         "@protobuf//:protobuf_python",
+    ],
+)
+
+py_test(
+    name = "remote_http_solve_test",
+    srcs = ["remote_http_solve_test.py"],
+    deps = [
+        ":remote_http_solve",
+        "//ortools/math_opt/python:mathopt",
+        "@pip_deps//absl_py",
     ],
 )
 
