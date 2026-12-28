@@ -200,6 +200,18 @@ class Objective(from_model.FromModel, metaclass=abc.ABCMeta):
                 f"Objective.add(): {type(objective).__name__!r}"
             )
 
+    def _check_variables(self, linear_terms, quadratic_terms=()) -> None:
+        """Raises a ValueError if a variable belongs to another model.
+
+        Called before the objective is modified, so that a failing call leaves
+        it unchanged.
+        """
+        for var in linear_terms:
+            from_model.model_is_same(self, var)
+        for key in quadratic_terms:
+            from_model.model_is_same(self, key.first_var)
+            from_model.model_is_same(self, key.second_var)
+
     def add_linear(self, objective: variables.LinearTypes) -> None:
         """Adds the provided linear expression `objective` to the objective function."""
         if not isinstance(objective, (variables.LinearBase, int, float)):
@@ -208,6 +220,7 @@ class Objective(from_model.FromModel, metaclass=abc.ABCMeta):
                 f"Objective.add_linear(): {type(objective).__name__!r}"
             )
         objective_expr = variables.as_flat_linear_expression(objective)
+        self._check_variables(objective_expr.terms)
         self.offset += objective_expr.offset
         for var, coefficient in objective_expr.terms.items():
             self.set_linear_coefficient(
@@ -224,6 +237,9 @@ class Objective(from_model.FromModel, metaclass=abc.ABCMeta):
                 f"Objective.add(): {type(objective).__name__!r}"
             )
         objective_expr = variables.as_flat_quadratic_expression(objective)
+        self._check_variables(
+            objective_expr.linear_terms, objective_expr.quadratic_terms
+        )
         self.offset += objective_expr.offset
         for var, coefficient in objective_expr.linear_terms.items():
             self.set_linear_coefficient(
@@ -244,8 +260,9 @@ class Objective(from_model.FromModel, metaclass=abc.ABCMeta):
                 "unsupported type in objective argument for "
                 f"set_to_linear_expression: {type(linear_expr).__name__!r}"
             )
-        self.clear()
         objective_expr = variables.as_flat_linear_expression(linear_expr)
+        self._check_variables(objective_expr.terms)
+        self.clear()
         self.offset = objective_expr.offset
         for var, coefficient in objective_expr.terms.items():
             self.set_linear_coefficient(var, coefficient)
@@ -262,8 +279,11 @@ class Objective(from_model.FromModel, metaclass=abc.ABCMeta):
                 "unsupported type in objective argument for "
                 f"set_to_quadratic_expression: {type(quadratic_expr).__name__!r}"
             )
-        self.clear()
         objective_expr = variables.as_flat_quadratic_expression(quadratic_expr)
+        self._check_variables(
+            objective_expr.linear_terms, objective_expr.quadratic_terms
+        )
+        self.clear()
         self.offset = objective_expr.offset
         for var, coefficient in objective_expr.linear_terms.items():
             self.set_linear_coefficient(var, coefficient)

@@ -261,6 +261,23 @@ class LinearObjectiveTest(parameterized.TestCase):
         with self.assertRaises(ValueError):
             obj2.get_quadratic_coefficient(other_x, x)
 
+    def test_objective_wrong_model_expression_leaves_objective_unchanged(
+        self, primary: bool
+    ) -> None:
+        mod1, _ = _model_and_objective(primary)
+        mod2, obj2 = _model_and_objective(primary)
+        x1 = mod1.add_variable()
+        y2 = mod2.add_variable()
+        obj2.set_to_linear_expression(3.0 * y2 + 7.0)
+        obj2.is_maximize = True
+        with self.assertRaises(ValueError):
+            obj2.set_to_linear_expression(y2 + x1 + 1.0)
+        with self.assertRaises(ValueError):
+            obj2.add_linear(y2 + x1 + 1.0)
+        self.assertEqual(obj2.offset, 7.0)
+        _assert_linear_terms_equal_dict(self, obj2.linear_terms(), {y2: 3.0})
+        self.assertTrue(obj2.is_maximize)
+
 
 class PrimaryObjectiveTest(absltest.TestCase):
 
@@ -444,6 +461,20 @@ class PrimaryObjectiveTest(absltest.TestCase):
             mod2.objective.set_quadratic_coefficient(x, other_x, 1.0)
         with self.assertRaises(ValueError):
             mod2.objective.set_quadratic_coefficient(other_x, x, 1.0)
+
+    def test_quadratic_wrong_model_leaves_objective_unchanged(self) -> None:
+        mod1 = model.Model()
+        x = mod1.add_variable()
+        mod2 = model.Model()
+        y = mod2.add_variable()
+        mod2.objective.set_to_quadratic_expression(2.0 * y * y + 5.0)
+        with self.assertRaises(ValueError):
+            mod2.objective.set_to_quadratic_expression(y * x + 1.0)
+        with self.assertRaises(ValueError):
+            mod2.objective.add_quadratic(y * y + x * x)
+        self.assertEqual(mod2.objective.offset, 5.0)
+        self.assertEqual(mod2.objective.get_quadratic_coefficient(y, y), 2.0)
+        self.assertEmpty(list(mod2.objective.linear_terms()))
 
 
 class AuxiliaryObjectiveTest(absltest.TestCase):
