@@ -267,7 +267,9 @@ endfunction()
 # SOURCES: List of source files
 # [TYPE]: SHARED, STATIC or INTERFACE
 # [COMPILE_DEFINITIONS]: List of **public** compile definitions
-# [COMPILE_OPTIONS]: List of **public** compile options
+# [COMPILE_OPTIONS]: List of compile options. Preprocessor definitions (-D/
+#   /D) are public; the other options are only used inside the OR-Tools build
+#   tree and are not exported to find_package(ortools) users.
 # [LINK_LIBRARIES]: List of **public** libraries to use when linking
 # [LOCAL_COMPILE_DEFINITIONS]: List of private compile definitions
 # [LOCAL_COMPILE_OPTIONS]: List of private compile options
@@ -315,6 +317,14 @@ function(ortools_cxx_library)
   endif()
   message(STATUS "Configuring library ${LIBRARY_NAME} ...")
 
+  # Only preprocessor definitions (e.g. -DNOMINMAX) are usage requirements.
+  # Warning and code generation flags apply to the OR-Tools build tree only and
+  # must not be imposed on projects using find_package(ortools).
+  set(LIBRARY_EXPORTED_COMPILE_OPTIONS ${LIBRARY_COMPILE_OPTIONS})
+  list(FILTER LIBRARY_EXPORTED_COMPILE_OPTIONS INCLUDE REGEX "^[-/]D")
+  set(LIBRARY_BUILD_COMPILE_OPTIONS ${LIBRARY_COMPILE_OPTIONS})
+  list(FILTER LIBRARY_BUILD_COMPILE_OPTIONS EXCLUDE REGEX "^[-/]D")
+
   include(GNUInstallDirs)
   if(LIBRARY_TYPE STREQUAL "INTERFACE")
     add_library(${LIBRARY_NAME} INTERFACE)
@@ -325,7 +335,9 @@ function(ortools_cxx_library)
     )
     target_compile_features(${LIBRARY_NAME} INTERFACE cxx_std_20)
     target_compile_definitions(${LIBRARY_NAME} INTERFACE ${LIBRARY_COMPILE_DEFINITIONS})
-    target_compile_options(${LIBRARY_NAME} INTERFACE ${LIBRARY_COMPILE_OPTIONS})
+    target_compile_options(${LIBRARY_NAME} INTERFACE
+      ${LIBRARY_EXPORTED_COMPILE_OPTIONS}
+      "$<BUILD_INTERFACE:${LIBRARY_BUILD_COMPILE_OPTIONS}>")
     target_link_options(${LIBRARY_NAME} INTERFACE ${LIBRARY_LINK_OPTIONS})
     target_link_libraries(${LIBRARY_NAME} INTERFACE ${LIBRARY_LINK_LIBRARIES})
   else()
@@ -343,7 +355,9 @@ function(ortools_cxx_library)
     )
     target_compile_features(${LIBRARY_NAME} PUBLIC cxx_std_20)
     target_compile_definitions(${LIBRARY_NAME} PUBLIC ${LIBRARY_COMPILE_DEFINITIONS})
-    target_compile_options(${LIBRARY_NAME} PUBLIC ${LIBRARY_COMPILE_OPTIONS})
+    target_compile_options(${LIBRARY_NAME} PUBLIC
+      ${LIBRARY_EXPORTED_COMPILE_OPTIONS}
+      "$<BUILD_INTERFACE:${LIBRARY_BUILD_COMPILE_OPTIONS}>")
     target_link_options(${LIBRARY_NAME} PUBLIC ${LIBRARY_LINK_OPTIONS})
     target_link_libraries(${LIBRARY_NAME} PUBLIC ${LIBRARY_LINK_LIBRARIES})
 
