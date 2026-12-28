@@ -706,7 +706,7 @@ $(foreach platform,${PLATFORMS},$(eval $(call test_platform,${platform})))
 test: $(addsuffix _test, ${PLATFORMS})
 
 .PHONY: clean_test
-test: $(addprefix clean_, $(addsuffix _test, ${PLATFORMS}))
+clean_test: $(addprefix clean_, $(addsuffix _test, ${PLATFORMS}))
 
 #############
 ##  CLEAN  ##
