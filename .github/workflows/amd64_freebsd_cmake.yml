@@ -8,6 +8,9 @@ concurrency:
   cancel-in-progress: true
 
 # Building using the github runner environment directly.
+permissions:
+  contents: read
+
 jobs:
   vagrant:
     strategy:

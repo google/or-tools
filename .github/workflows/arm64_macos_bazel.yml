@@ -13,6 +13,9 @@ concurrency:
   cancel-in-progress: true
 
 # Building using the github runner environment directly.
+permissions:
+  contents: read
+
 jobs:
   arm64-MacOS-Bazel-Python:
     strategy:
