@@ -1446,7 +1446,7 @@ def _convert_to_series_and_validate_index(
         else:
             raise ValueError("index does not match")
     else:
-        raise TypeError("invalid type={type(value_or_series).__name!r}")
+        raise TypeError(f"invalid type={type(value_or_series).__name__!r}")
     return result
 
 
@@ -1476,7 +1476,7 @@ def _convert_to_var_series_and_validate_index(
         else:
             raise ValueError("index does not match")
     else:
-        raise TypeError("invalid type={type(value_or_series).__name!r}")
+        raise TypeError(f"invalid type={type(var_or_series).__name__!r}")
     return result
 
 

@@ -984,13 +984,13 @@ class ModelBuilderErrorsTest(absltest.TestCase):
         with self.assertRaisesRegex(TypeError, r"Non-index object"):
             model = mb.Model()
             model.new_var_series(name="", index=pd.DataFrame())
-        with self.assertRaisesRegex(TypeError, r"invalid type"):
+        with self.assertRaisesRegex(TypeError, r"invalid type='str'"):
             model = mb.Model()
             model.new_var_series(name="x", index=pd.Index([0]), lower_bounds="0")
-        with self.assertRaisesRegex(TypeError, r"invalid type"):
+        with self.assertRaisesRegex(TypeError, r"invalid type='str'"):
             model = mb.Model()
             model.new_var_series(name="x", index=pd.Index([0]), upper_bounds="0")
-        with self.assertRaisesRegex(TypeError, r"invalid type"):
+        with self.assertRaisesRegex(TypeError, r"invalid type='str'"):
             model = mb.Model()
             model.new_var_series(name="x", index=pd.Index([0]), is_integral="True")
         with self.assertRaisesRegex(ValueError, r"not a valid identifier"):
@@ -1061,6 +1061,12 @@ class ModelBuilderErrorsTest(absltest.TestCase):
                     is_integral=is_int,
                 )
             self.assertEqual(model.num_variables, 0)
+
+    def test_add_enforced_series_invalid_var_type(self):
+        model = mb.Model()
+        xs = model.new_num_var_series("x", pd.Index([0, 1]), 0.0, 1.0)
+        with self.assertRaisesRegex(TypeError, r"invalid type='str'"):
+            model.add_enforced(xs.apply(lambda x: x >= 1.0), "z", True)
 
     def test_add_linear_constraints_errors(self):
         with self.assertRaisesRegex(TypeError, r"Not supported"):
