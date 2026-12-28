@@ -1931,25 +1931,7 @@ class LnsSolver : public SubSolver {
             solution_values.push_back(fixed_values[i]);
           }
         }
-        local_response.mutable_solution()->Assign(solution_values.begin(),
-                                                  solution_values.end());
         CHECK(!lns_fragment.has_floating_point_objective());
-        if (!helper_->ModelProto().has_objective()) {
-          // Some postsolve transformation might "polish" the solution which
-          // might lead to a better objective value. For instance, moving a
-          // free variable to one of its implied bound with best objective.
-          // So we need to recompute it.
-          const CpObjectiveProto& objective = helper_->ModelProto().objective();
-          const double objective_value = ScaleObjectiveValue(
-              objective,
-              ComputeInnerObjective(objective, local_response.solution()));
-          local_response.set_objective_value(objective_value);
-        }
-        if (helper_->ModelProto().has_floating_point_objective()) {
-          local_response.set_objective_value(ComputeFloatObjectiveValue(
-              helper_->ModelProto().floating_point_objective(),
-              local_response.solution()));
-        }
       } else {
         CHECK(local_response.solution().empty());
       }
@@ -1959,7 +1941,7 @@ class LnsSolver : public SubSolver {
 
       bool new_solution = false;
       bool display_lns_info = VLOG_IS_ON(2);
-      if (!local_response.solution().empty()) {
+      if (!solution_values.empty()) {
         // A solution that does not pass our validator indicates a bug. We
         // abort and dump the problematic model to facilitate debugging.
         //
