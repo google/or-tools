@@ -310,7 +310,7 @@ class CallbackResult:
         These two alternatives are exclusive and a combined call like:
           * add_generated_constraint(x + y <= 2.0, lb=1.0, is_lazy=True), or
           * add_generated_constraint(x + y <= 2.0, ub=math.inf, is_lazy=True)
-        will raise a ValueError. A ValueError is also raised if expr's offset is
+        will raise an AssertionError. A ValueError is raised if expr's offset is
         infinite.
 
         Args:

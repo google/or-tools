@@ -715,7 +715,7 @@ class CpModel(cmh.CpBaseModel):
         size *n*), an initial state, a set of final states, and a set of
         transitions. A transition is a triplet (*tail*, *transition*, *head*), where
         *tail* and *head* are states, and *transition* is the label of an arc from
-        *head* to *tail*, corresponding to the value of one expression in the list
+        *tail* to *head*, corresponding to the value of one expression in the list
         of
         expressions.
 
@@ -828,7 +828,7 @@ class CpModel(cmh.CpBaseModel):
           times: A list of 1-var affine expressions (a * x + b) which specify the
             time of the filling or emptying the reservoir.
           level_changes: A list of integer values that specifies the amount of the
-            emptying or filling. Currently, variable demands are not supported.
+            emptying or filling.
           min_level: At any time, the level of the reservoir must be greater or
             equal than the min level.
           max_level: At any time, the level of the reservoir must be less or equal
@@ -898,7 +898,7 @@ class CpModel(cmh.CpBaseModel):
           times: A list of 1-var affine expressions (a * x + b) which specify the
             time of the filling or emptying the reservoir.
           level_changes: A list of integer values that specifies the amount of the
-            emptying or filling. Currently, variable demands are not supported.
+            emptying or filling.
           actives: a list of boolean variables. They indicates if the
             emptying/refilling events actually take place.
           min_level: At any time, the level of the reservoir must be greater or
@@ -1035,9 +1035,6 @@ class CpModel(cmh.CpBaseModel):
 
     def add_bool_xor(self, *literals):
         """Adds `XOr(literals) == true`.
-
-        In contrast to add_bool_or and add_bool_and, it does not support
-            .only_enforce_if().
 
         Args:
           *literals: the list of literals in the constraint.

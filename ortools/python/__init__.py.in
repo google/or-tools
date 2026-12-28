@@ -33,7 +33,7 @@ This repository contains several component:
  - `ortools.sat.sat_parameters_pb2`
 
 ### Legacy linear solver wrapper
- - `ortools.linear_solver.pywraplp`,
+ - `ortools.linear_solver.python.pywraplp`,
  - `ortools.linear_solver.linear_solver_pb2`,
 
 ### Linear solver backends

@@ -453,7 +453,7 @@ class Model:
         These two alternatives are exclusive and a combined call like:
           * add_linear_constraint(x + y <= 2.0, lb=1.0), or
           * add_linear_constraint(x + y <= 2.0, ub=math.inf)
-        will raise a ValueError. A ValueError is also raised if expr's offset is
+        will raise an AssertionError. A ValueError is raised if expr's offset is
         infinite.
 
         Args:
@@ -619,7 +619,7 @@ class Model:
         These two alternatives are exclusive and a combined call like:
           * add_quadratic_constraint(x * x + y <= 2.0, lb=1.0), or
           * add_quadratic_constraint(x * x+ y <= 2.0, ub=math.inf)
-        will raise a ValueError. A ValueError is also raised if expr's offset is
+        will raise an AssertionError. A ValueError is raised if expr's offset is
         infinite.
 
         Args:
