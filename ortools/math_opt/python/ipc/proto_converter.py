@@ -33,6 +33,8 @@ _UNSUPPORTED_SOLVER_SPECIFIC_PARAMETERS = (
     "osqp",
     "glpk",
     "highs",
+    "pdlp",
+    "xpress",
 )
 
 

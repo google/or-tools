@@ -12,6 +12,7 @@
 # limitations under the License.
 
 load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -36,6 +37,17 @@ py_library(
         "//ortools/math_opt:rpc_py_pb2",
         "//ortools/math_opt/python:normalize",
         "//ortools/service/v1:optimization_py_pb2",
+        "@protobuf//:protobuf_python",
+    ],
+)
+
+py_test(
+    name = "proto_converter_test",
+    srcs = ["proto_converter_test.py"],
+    deps = [
+        ":proto_converter",
+        "//ortools/math_opt:rpc_py_pb2",
+        "@pip_deps//absl_py",
         "@protobuf//:protobuf_python",
     ],
 )
