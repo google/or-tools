@@ -36,7 +36,8 @@ ENV PATH=/usr/lib/jvm/java-21-openjdk/bin:$PATH
 
 # Update maven
 ARG MAVEN_VERSION=3.10.0
-ADD https://dlcdn.apache.org/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz /usr/local
+# dlcdn.apache.org only hosts the latest releases; the archive keeps every version.
+ADD https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz /usr/local
 RUN mkdir -p /usr/local/maven \
  && tar xzvf /usr/local/apache-maven-${MAVEN_VERSION}-bin.tar.gz --strip-components=1 -C /usr/local/maven \
  && rm /usr/local/apache-maven-${MAVEN_VERSION}-bin.tar.gz
