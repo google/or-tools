@@ -622,6 +622,19 @@ class ModelTest(compare_proto.MathOptProtoAssertions, parameterized.TestCase):
         self.assertIsNotNone(update2)
         self.assert_protos_equiv(expected2, update2)
 
+    def test_remove_update_tracker_from_other_model(self) -> None:
+        mod = model.Model(name="m1")
+        other = model.Model(name="m2")
+        t1 = mod.add_update_tracker()
+        t2 = other.add_update_tracker()
+        with self.assertRaisesRegex(ValueError, "another model"):
+            mod.remove_update_tracker(t2)
+        # Both trackers must still be usable.
+        mod.add_variable(name="x")
+        other.add_variable(name="y")
+        self.assertIsNotNone(t1.export_update())
+        self.assertIsNotNone(t2.export_update())
+
     def test_remove_tracker(self) -> None:
         mod = model.Model(name="test_model")
         x = mod.add_binary_variable(name="x")

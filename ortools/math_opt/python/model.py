@@ -955,8 +955,14 @@ class Model:
           tracker: The UpdateTracker to unregister.
 
         Raises:
-          KeyError: The tracker was created by another model or was already removed.
+          ValueError: The tracker was created by another model or was already
+            removed.
         """
+        if tracker._elemental is not self._elemental:  # pylint: disable=protected-access
+            raise ValueError(
+                "the update tracker was created by another model:"
+                f" {tracker._elemental.model_name!r}"  # pylint: disable=protected-access
+            )
         self._elemental.delete_diff(tracker.diff_id)
 
     def check_compatible(self, e: from_model.FromModel) -> None:
