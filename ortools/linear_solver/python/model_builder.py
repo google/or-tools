@@ -36,7 +36,7 @@ rather than for solving specific optimization problems.
 import math
 import numbers
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Optional, Union
 
 import numpy as np
@@ -61,6 +61,15 @@ LinearExpr = mbh.LinearExpr
 SolveStatus = mbh.SolveStatus
 Variable = mbh.Variable
 WeightedSumArray = mbh.WeightedSumArray
+
+
+def _check_variables_in_model(
+    variables: Iterable["Variable"], helper: mbh.ModelBuilderHelper
+) -> None:
+    """Raises a ValueError if one of the variables belongs to another model."""
+    for var in variables:
+        if var.helper is not helper:
+            raise ValueError(f"variable {var.name!r} does not belong to this model")
 
 
 def _add_linear_constraint_to_helper(
@@ -102,6 +111,7 @@ def _add_linear_constraint_to_helper(
             helper.set_constraint_upper_bound(c.index, -1)
         return c
     if isinstance(bounded_expr, mbh.BoundedLinearExpression):
+        _check_variables_in_model(bounded_expr.vars, helper)
         c = LinearConstraint(helper)
         # pylint: disable=protected-access
         helper.add_terms_to_constraint(c.index, bounded_expr.vars, bounded_expr.coeffs)
@@ -146,6 +156,7 @@ def _add_enforced_linear_constraint_to_helper(
     Raises:
       TypeError: If constraint is an invalid type.
     """
+    _check_variables_in_model([var], helper)
     if isinstance(bounded_expr, bool):
         # TODO(user): create indicator variable assignment instead ?
         c = EnforcedLinearConstraint(helper, is_under_specified=True)
@@ -167,6 +178,7 @@ def _add_enforced_linear_constraint_to_helper(
             helper.set_enforced_constraint_upper_bound(c.index, bound)
         return c
     if isinstance(bounded_expr, mbh.BoundedLinearExpression):
+        _check_variables_in_model(bounded_expr.vars, helper)
         c = EnforcedLinearConstraint(helper)
         c.indicator_variable = var
         c.indicator_value = value
@@ -1071,6 +1083,15 @@ class Model:
 
     def __optimize(self, linear_expr: LinearExprT, maximize: bool) -> None:
         """Defines the objective."""
+        if isinstance(linear_expr, Variable):
+            _check_variables_in_model([linear_expr], self.__helper)
+        elif isinstance(linear_expr, LinearExpr):
+            flat_expr = (
+                linear_expr
+                if isinstance(linear_expr, mbh.WeightedSumArray)
+                else mbh.WeightedSumArray(linear_expr)
+            )
+            _check_variables_in_model(flat_expr.vars, self.__helper)
         self.helper.clear_objective()
         self.__helper.set_maximize(maximize)
         if mbn.is_a_number(linear_expr):
@@ -1078,11 +1099,6 @@ class Model:
         elif isinstance(linear_expr, Variable):
             self.helper.set_var_objective_coefficient(linear_expr.index, 1.0)
         elif isinstance(linear_expr, LinearExpr):
-            flat_expr = (
-                linear_expr
-                if isinstance(linear_expr, mbh.WeightedSumArray)
-                else mbh.WeightedSumArray(linear_expr)
-            )
             # pylint: disable=protected-access
             self.helper.set_objective_offset(flat_expr.offset)
             var_indices = [var.index for var in flat_expr.vars]

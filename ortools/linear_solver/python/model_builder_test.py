@@ -1863,6 +1863,35 @@ class ModelBuilderObjectiveTest(parameterized.TestCase):
         )
 
 
+    def test_variables_from_another_model_are_rejected(self):
+        model = mb.Model()
+        x = model.new_num_var(0.0, 100.0, "x")
+        other = mb.Model()
+        other.new_num_var(0.0, 1.0, "a")
+        b = other.new_num_var(0.0, 10.0, "b")
+        z = other.new_bool_var("z")
+
+        with self.assertRaisesRegex(ValueError, "does not belong to this model"):
+            model.add(b <= 0.5)
+        with self.assertRaisesRegex(ValueError, "does not belong to this model"):
+            model.add(x + b <= 0.5)
+        self.assertEqual(model.num_constraints, 0)
+
+        with self.assertRaisesRegex(ValueError, "does not belong to this model"):
+            model.add_enforced(x <= 0.5, z, True)
+        with self.assertRaisesRegex(ValueError, "does not belong to this model"):
+            model.add_enforced(b <= 0.5, model.new_bool_var("y"), True)
+
+        model.maximize(x)
+        with self.assertRaisesRegex(ValueError, "does not belong to this model"):
+            model.minimize(b)
+        with self.assertRaisesRegex(ValueError, "does not belong to this model"):
+            model.minimize(x + 2 * b)
+        # The previous objective (maximize x) is kept.
+        solver = mb.Solver("glop")
+        self.assertEqual(mb.SolveStatus.OPTIMAL, solver.solve(model))
+        self.assertAlmostEqual(100.0, solver.objective_value)
+
 class ModelBuilderProtoTest(absltest.TestCase):
 
     def tearDown(self) -> None:
