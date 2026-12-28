@@ -17,6 +17,7 @@ import copy
 import itertools
 import sys
 import time
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -3168,6 +3169,33 @@ TRFM"""
         self.assertTrue(hasattr(model_deepcopy, "AddBoolOr"))
         self.assertTrue(hasattr(model_deepcopy, "AddBoolXOr"))
         self.assertTrue(hasattr(model_deepcopy, "AddNoOverlap2D"))
+
+    def test_deprecated_does_not_reset_warning_filters(self):
+        model = cp_model.CpModel()
+
+        with warnings.catch_warnings(record=True) as recorded:
+            warnings.simplefilter("ignore", DeprecationWarning)
+            expected_filters = list(warnings.filters)
+
+            model.NewBoolVar("x0")
+            model.NewBoolVar("x1")
+            model.Name()
+            model.Name()
+
+            self.assertEmpty(recorded)
+            self.assertEqual(list(warnings.filters), expected_filters)
+
+        with warnings.catch_warnings(record=True) as recorded:
+            warnings.simplefilter("always", DeprecationWarning)
+            expected_filters = list(warnings.filters)
+
+            model.NewBoolVar("y")
+            model.Name()
+
+            self.assertLen(recorded, 2)
+            self.assertIs(recorded[0].category, DeprecationWarning)
+            self.assertIs(recorded[1].category, DeprecationWarning)
+            self.assertEqual(list(warnings.filters), expected_filters)
 
     def test_issue_5301(self):
         model = cp_model.CpModel()
