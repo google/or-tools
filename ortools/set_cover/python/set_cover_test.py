@@ -95,6 +95,17 @@ class SetCoverTest(absltest.TestCase):
         reloaded_proto = inv.export_solution_as_proto()
         self.assertEqual(str(steepest_proto), str(reloaded_proto))
 
+    def test_invariant_model_does_not_take_ownership(self):
+        model = set_cover.SetCoverModel()
+        model.add_empty_subset(1.0)
+        model.add_element_to_last_subset(0)
+        inv = set_cover.SetCoverInvariant(model)
+        for _ in range(3):
+            self.assertEqual(inv.model.num_subsets, 1)
+        # Reading inv.model must not free or alter the caller's model.
+        self.assertEqual(list(model.subset_costs), [1.0])
+        self.assertEqual(model.num_subsets, 1)
+
     def test_initial_values(self):
         model = create_initial_cover_model()
         self.assertTrue(model.compute_feasibility())

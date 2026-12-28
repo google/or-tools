@@ -384,12 +384,13 @@ void BindInvariant(py::module& m) {
       .def_property(
           "model",
           // Expected semantics: give a pointer to Python **while
-          // keeping ownership** in C++.
-          [](SetCoverInvariant& invariant) -> std::shared_ptr<SetCoverModel> {
-            // https://pybind11.readthedocs.io/en/stable/advanced/smart_ptrs.html#std-shared-ptr
-            std::shared_ptr<SetCoverModel> ptr(invariant.model());
-            return ptr;
-          },
+          // keeping ownership** in C++. The invariant does not own the model
+          // either, so it must not be wrapped in a smart pointer here.
+          py::cpp_function(
+              [](SetCoverInvariant& invariant) -> SetCoverModel* {
+                return invariant.model();
+              },
+              py::return_value_policy::reference_internal),
           [](SetCoverInvariant& invariant, const SetCoverModel& model) {
             *invariant.model() = model;
           })
