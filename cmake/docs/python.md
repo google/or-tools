@@ -5,9 +5,9 @@
 [linux_python_svg]: ./../../../../actions/workflows/amd64_linux_cmake_python.yml/badge.svg?branch=main
 [linux_python_link]: ./../../../../actions/workflows/amd64_linux_cmake_python.yml
 [arm64_macos_python_svg]: ./../../../../actions/workflows/arm64_macos_cmake_python.yml/badge.svg?branch=main
-[arm64_macos_python_link]: ./../../../../actions/workflows/arm64_macos_cmake__python.yml
+[arm64_macos_python_link]: ./../../../../actions/workflows/arm64_macos_cmake_python.yml
 [amd64_macos_python_svg]: ./../../../../actions/workflows/amd64_macos_cmake_python.yml/badge.svg?branch=main
-[amd64_macos_python_link]: ./../../../../actions/workflows/amd64_macos_cmake__python.yml
+[amd64_macos_python_link]: ./../../../../actions/workflows/amd64_macos_cmake_python.yml
 [windows_python_svg]: ./../../../../actions/workflows/amd64_windows_cmake_python.yml/badge.svg?branch=main
 [windows_python_link]: ./../../../../actions/workflows/amd64_windows_cmake_python.yml
 

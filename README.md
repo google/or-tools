@@ -48,7 +48,7 @@ This software suite is composed of the following components:
 *   [CMakeLists.txt](CMakeLists.txt) Top-level for
     [CMake](https://cmake.org/cmake/help/latest/) based build.
 *   [cmake](cmake) Subsidiary CMake files, CI and build system documentation.
-*   [WORKSPACE](WORKSPACE) Top-level for
+*   [MODULE.bazel](MODULE.bazel) Top-level for
     [Bazel](https://bazel.build/start/bazel-intro) based build.
 *   [bazel](bazel) Subsidiary Bazel files, CI and build system documentation.
 *   [ortools](ortools) Root directory for source code.
@@ -77,7 +77,6 @@ This software suite is composed of the following components:
     *   [contrib](examples/contrib) Examples from the community.
     *   [cpp](examples/cpp) C++ examples.
     *   [dotnet](examples/dotnet) .Net examples.
-    *   [java](examples/java) Java examples.
     *   [python](examples/python) Python examples.
     *   [notebook](examples/notebook) Jupyter/IPython notebooks.
     *   [flatzinc](examples/flatzinc) FlatZinc examples.
