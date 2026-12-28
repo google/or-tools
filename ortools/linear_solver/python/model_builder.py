@@ -217,6 +217,11 @@ class LinearConstraint:
     def __hash__(self):
         return hash((self.__helper, self.__index))
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, LinearConstraint):
+            return NotImplemented
+        return self.__helper is other.helper and self.__index == other.index
+
     @property
     def index(self) -> IntegerT:
         """Returns the index of the constraint in the helper."""

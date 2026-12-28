@@ -1732,6 +1732,30 @@ class ModelBuilderLinearConstraintsTest(parameterized.TestCase):
                 expression_offsets,
             )
 
+    def test_linear_constraint_eq(self):
+        model = mb.Model()
+        x = model.new_num_var(0.0, 10.0, "x")
+        c0 = model.add(x <= 5.0, name="c0")
+        c1 = model.add(x >= 1.0, name="c1")
+        other_model = mb.Model()
+        y = other_model.new_num_var(0.0, 10.0, "y")
+        other_c0 = other_model.add(y <= 5.0, name="c0")
+
+        self.assertEqual(c0, model.linear_constraint_from_index(0))
+        self.assertEqual(hash(c0), hash(model.linear_constraint_from_index(0)))
+        self.assertNotEqual(c0, c1)
+        self.assertNotEqual(c0, other_c0)
+        self.assertNotEqual(c0, "c0")
+
+    def test_linear_constraint_series_lookup(self):
+        model = mb.Model()
+        x = model.new_num_var(0.0, 10.0, "x")
+        c0 = model.add(x <= 5.0, name="c0")
+        c1 = model.add(x >= 1.0, name="c1")
+        upper_bounds = model.get_linear_constraint_upper_bounds()
+        self.assertEqual(upper_bounds[c0], 5.0)
+        self.assertEqual(upper_bounds[c1], math.inf)
+
 
 class ModelBuilderObjectiveTest(parameterized.TestCase):
     _expressions = (
