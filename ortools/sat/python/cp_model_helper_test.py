@@ -342,6 +342,54 @@ class CpModelHelperTest(absltest.TestCase):
         self.assertFalse(e12.is_integer())
         self.assertEqual(str(e12), "(3.1 * (x + 2))")
 
+    def test_deep_sum_destruction(self):
+        model = cmh.CpModelProto()
+        x = cmh.IntVar(model)
+        depth = 50000
+        for offset, kind in ((0, cmh.IntWeightedSum), (0.5, cmh.FloatWeightedSum)):
+            for canonicalize in (False, True):
+                with self.subTest(offset=offset, canonicalize=canonicalize):
+                    s = x + offset
+                    for _ in range(depth):
+                        s = s + x
+                    self.assertIsInstance(s, kind)
+                    # Reading offset releases the chain during canonicalization.
+                    # Otherwise del must release the entire chain itself.
+                    if canonicalize:
+                        self.assertEqual(s.offset, offset)
+                        self.assertEqual(list(s.coeffs), [depth + 1])
+                    del s
+
+    def test_deep_affine_destruction(self):
+        model = cmh.CpModelProto()
+        x = cmh.IntVar(model)
+        for offset in (1, 0.5):
+            with self.subTest(offset=offset):
+                # Subtraction alternates weighted sums and affine expressions.
+                s = x + offset
+                for _ in range(50000):
+                    s = x - s
+                del s
+
+                s = x
+                for _ in range(50000):
+                    s = cmh.LinearExpr.affine(s, 1, offset)
+                del s
+
+    def test_destruction_preserves_shared_expression(self):
+        model = cmh.CpModelProto()
+        x = [cmh.IntVar(model).with_name(f"x{i}") for i in range(20)]
+        mid = x[0] + x[1]
+        for v in x[2:5]:
+            mid = mid + v
+        outer = mid
+        for v in x[5:20]:
+            outer = v - outer
+        # Both branches refer to mid, which also has a live Python owner.
+        outer = outer + (mid + x[5])
+        del outer
+        self.assertEqual(str(mid), "(x0 + x1 + x2 + x3 + x4)")
+
 
 class CpModelBuilderTest(absltest.TestCase):
 

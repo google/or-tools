@@ -40,10 +40,27 @@ namespace python {
 
 namespace {
 
+bool HasChildExprs(const LinearExpr& expr) {
+  switch (expr.kind()) {
+    case LinearExpr::ExprKind::kFloatWeightedSum:
+    case LinearExpr::ExprKind::kIntWeightedSum:
+    case LinearExpr::ExprKind::kFloatAffine:
+    case LinearExpr::ExprKind::kIntAffine:
+      return true;
+    case LinearExpr::ExprKind::kIntVar:
+    case LinearExpr::ExprKind::kNotBoolVar:
+    case LinearExpr::ExprKind::kIntConstant:
+    case LinearExpr::ExprKind::kFloatConstant:
+      return false;
+  }
+  return false;
+}
+
 template <typename CoeffT, typename VisitorT, typename ProcessFn>
 bool CanonicalizeWeightedSum(
     std::vector<std::shared_ptr<IntVar>>& vars, std::vector<CoeffT>& coeffs,
     std::vector<std::shared_ptr<LinearExpr>>& unflattened_exprs, CoeffT offset,
+    std::vector<std::shared_ptr<LinearExpr>>* to_release,
     ProcessFn&& process_visitor) {
   if (unflattened_exprs.empty()) {
     const int n = vars.size();
@@ -89,11 +106,59 @@ bool CanonicalizeWeightedSum(
     lin.AddToProcess(e, CoeffT{1});
   }
   if (!process_visitor(lin)) return false;
-  unflattened_exprs.clear();
+  unflattened_exprs.swap(*to_release);
   return true;
 }
 
 }  // namespace
+
+void LinearExpr::ReleaseAffineChild(std::shared_ptr<LinearExpr>& child) {
+  // Avoid allocating a work list for the common case of an affine variable.
+  if (!child || child.use_count() != 1 || !HasChildExprs(*child)) return;
+  std::vector<std::shared_ptr<LinearExpr>> pending;
+  pending.push_back(std::move(child));
+  ReleaseLinearExprs(pending);
+}
+
+void LinearExpr::ReleaseLinearExprs(
+    std::vector<std::shared_ptr<LinearExpr>>& pending) {
+  const auto enqueue_sum = [&pending](auto& sum) {
+    if (pending.empty()) {
+      pending.swap(sum.unflattened_exprs_);
+      return;
+    }
+    for (auto& child : sum.unflattened_exprs_) {
+      pending.push_back(std::move(child));
+    }
+    sum.unflattened_exprs_.clear();
+  };
+  while (!pending.empty()) {
+    std::shared_ptr<LinearExpr> node = std::move(pending.back());
+    pending.pop_back();
+    // Only detach children from the last owner's node. Its destructor then
+    // sees an empty expression, so destroying it cannot recurse down the chain.
+    if (!node || node.use_count() != 1) continue;
+    switch (node->kind()) {
+      case ExprKind::kFloatWeightedSum:
+        enqueue_sum(static_cast<FloatWeightedSum&>(*node));
+        break;
+      case ExprKind::kIntWeightedSum:
+        enqueue_sum(static_cast<IntWeightedSum&>(*node));
+        break;
+      case ExprKind::kFloatAffine:
+        pending.push_back(std::move(static_cast<FloatAffine&>(*node).expr_));
+        break;
+      case ExprKind::kIntAffine:
+        pending.push_back(std::move(static_cast<IntAffine&>(*node).expr_));
+        break;
+      case ExprKind::kIntVar:
+      case ExprKind::kNotBoolVar:
+      case ExprKind::kIntConstant:
+      case ExprKind::kFloatConstant:
+        break;
+    }
+  }
+}
 
 bool LinearExpr::IsInteger() {
   if (IsFloatType()) return false;
@@ -297,14 +362,23 @@ FloatWeightedSum::FloatWeightedSum(
       unflattened_exprs_(std::move(unflattened_exprs)),
       offset_(offset) {}
 
+FloatWeightedSum::~FloatWeightedSum() {
+  ReleaseLinearExprs(unflattened_exprs_);
+}
+
 void FloatWeightedSum::Canonicalize() const {
-  absl::MutexLock lock(canonicalize_mutex_);
-  if (is_canonical_) return;
-  is_canonical_ = CanonicalizeWeightedSum<double, FloatExprVisitor>(
-      vars_, coeffs_, unflattened_exprs_, offset_, [&](FloatExprVisitor& lin) {
-        offset_ = lin.Process(&vars_, &coeffs_);
-        return true;
-      });
+  std::vector<std::shared_ptr<LinearExpr>> to_release;
+  {
+    absl::MutexLock lock(canonicalize_mutex_);
+    if (is_canonical_) return;
+    is_canonical_ = CanonicalizeWeightedSum<double, FloatExprVisitor>(
+        vars_, coeffs_, unflattened_exprs_, offset_, &to_release,
+        [&](FloatExprVisitor& lin) {
+          offset_ = lin.Process(&vars_, &coeffs_);
+          return true;
+        });
+  }
+  ReleaseLinearExprs(to_release);
 }
 
 void FloatWeightedSum::AddVarCoeffInPlace(std::shared_ptr<IntVar> var,
@@ -559,16 +633,27 @@ std::shared_ptr<LinearExpr> IntWeightedSum::CreateSub(
   return res->SubInPlace(std::move(rhs));
 }
 
+IntWeightedSum::~IntWeightedSum() {
+  ReleaseLinearExprs(unflattened_exprs_);
+}
+
 bool IntWeightedSum::Canonicalize() const {
-  absl::MutexLock lock(canonicalize_mutex_);
-  if (!ok_) return false;
-  if (is_canonical_) return true;
-  ok_ = CanonicalizeWeightedSum<int64_t, IntExprVisitor>(
-      vars_, coeffs_, unflattened_exprs_, offset_, [&](IntExprVisitor& lin) {
-        return lin.Process(&vars_, &coeffs_, &offset_);
-      });
-  is_canonical_ = ok_;
-  return ok_;
+  std::vector<std::shared_ptr<LinearExpr>> to_release;
+  bool ok;
+  {
+    absl::MutexLock lock(canonicalize_mutex_);
+    if (!ok_) return false;
+    if (is_canonical_) return true;
+    ok_ = CanonicalizeWeightedSum<int64_t, IntExprVisitor>(
+        vars_, coeffs_, unflattened_exprs_, offset_, &to_release,
+        [&](IntExprVisitor& lin) {
+          return lin.Process(&vars_, &coeffs_, &offset_);
+        });
+    is_canonical_ = ok_;
+    ok = ok_;
+  }
+  ReleaseLinearExprs(to_release);
+  return ok;
 }
 
 void IntWeightedSum::AddVarCoeffInPlace(std::shared_ptr<IntVar> var,
@@ -818,6 +903,8 @@ FloatAffine::FloatAffine(std::shared_ptr<LinearExpr> expr, double coeff,
                          double offset)
     : expr_(std::move(expr)), coeff_(coeff), offset_(offset) {}
 
+FloatAffine::~FloatAffine() { ReleaseAffineChild(expr_); }
+
 void FloatAffine::VisitAsFloat(FloatExprVisitor& lin, double c) {
   lin.AddToProcess(expr_, c * coeff_);
   lin.AddConstant(offset_ * c);
@@ -877,6 +964,8 @@ std::shared_ptr<LinearExpr> FloatAffine::Neg() {
 IntAffine::IntAffine(std::shared_ptr<LinearExpr> expr, int64_t coeff,
                      int64_t offset)
     : expr_(std::move(expr)), coeff_(coeff), offset_(offset) {}
+
+IntAffine::~IntAffine() { ReleaseAffineChild(expr_); }
 
 bool IntAffine::VisitAsInt(IntExprVisitor& lin, int64_t c) {
   lin.AddToProcess(expr_, c * coeff_);

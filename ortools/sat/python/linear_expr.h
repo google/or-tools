@@ -168,6 +168,13 @@ class LinearExpr : public std::enable_shared_from_this<LinearExpr> {
       const std::shared_ptr<LinearExpr>& rhs);
   /// Returns (this) > (rhs).
   std::shared_ptr<BoundedLinearExpression> GtCst(int64_t rhs);
+
+ protected:
+  // Releases linear expressions iteratively to avoid stack overflow when
+  // destroying deeply nested expression chains.
+  static void ReleaseLinearExprs(
+      std::vector<std::shared_ptr<LinearExpr>>& pending);
+  static void ReleaseAffineChild(std::shared_ptr<LinearExpr>& child);
 };
 
 /// Compare the indices of variables.
@@ -213,6 +220,7 @@ class FloatWeightedSum : public LinearExpr {
                    std::vector<double> coeffs,
                    std::vector<std::shared_ptr<LinearExpr>> unflattened_exprs,
                    double offset, bool is_canonical);
+  ~FloatWeightedSum() override;
 
   ExprKind kind() const override { return ExprKind::kFloatWeightedSum; }
   bool IsFloatType() const override { return true; }
@@ -259,6 +267,7 @@ class FloatWeightedSum : public LinearExpr {
   }
 
  private:
+  friend class LinearExpr;
   mutable absl::Mutex canonicalize_mutex_;
   mutable bool is_canonical_ = true;
   mutable std::vector<std::shared_ptr<IntVar>> vars_;
@@ -306,6 +315,7 @@ class IntWeightedSum : public LinearExpr {
   /// operand is a float expression, otherwise IntWeightedSum) in O(1).
   static std::shared_ptr<LinearExpr> CreateSub(std::shared_ptr<LinearExpr> lhs,
                                                std::shared_ptr<LinearExpr> rhs);
+  ~IntWeightedSum() override;
 
   ExprKind kind() const override { return ExprKind::kIntWeightedSum; }
 
@@ -353,6 +363,7 @@ class IntWeightedSum : public LinearExpr {
   std::string DebugString() const override;
 
  private:
+  friend class LinearExpr;
   std::shared_ptr<FloatWeightedSum> PromoteToFloatInPlace(double extra_offset);
 
   mutable absl::Mutex canonicalize_mutex_;
@@ -368,7 +379,7 @@ class IntWeightedSum : public LinearExpr {
 class FloatAffine : public LinearExpr {
  public:
   FloatAffine(std::shared_ptr<LinearExpr> expr, double coeff, double offset);
-  ~FloatAffine() override = default;
+  ~FloatAffine() override;
 
   ExprKind kind() const override { return ExprKind::kFloatAffine; }
   bool IsFloatType() const override { return true; }
@@ -390,6 +401,7 @@ class FloatAffine : public LinearExpr {
   std::shared_ptr<LinearExpr> Neg() override;
 
  private:
+  friend class LinearExpr;
   std::shared_ptr<LinearExpr> expr_;
   double coeff_;
   double offset_;
@@ -399,7 +411,7 @@ class FloatAffine : public LinearExpr {
 class IntAffine : public LinearExpr {
  public:
   IntAffine(std::shared_ptr<LinearExpr> expr, int64_t coeff, int64_t offset);
-  ~IntAffine() override = default;
+  ~IntAffine() override;
 
   ExprKind kind() const override { return ExprKind::kIntAffine; }
   bool VisitAsInt(IntExprVisitor& lin, int64_t c) override;
@@ -422,6 +434,7 @@ class IntAffine : public LinearExpr {
   std::shared_ptr<LinearExpr> Neg() override;
 
  private:
+  friend class LinearExpr;
   std::shared_ptr<LinearExpr> expr_;
   int64_t coeff_;
   int64_t offset_;
