@@ -15,6 +15,7 @@
 """Collection of helpers to visualize cp_model solutions in colab."""
 
 # pylint: disable=g-import-not-at-top
+import datetime
 import random
 
 try:
@@ -37,7 +38,9 @@ def RunFromIPython():
 
 
 def ToDate(v):
-    return "2016-01-01 6:%02i:%02i" % (v / 60, v % 60)
+    """Returns the time v seconds after 2016-01-01 6:00:00, for plotly."""
+    t = datetime.datetime(2016, 1, 1, 6) + datetime.timedelta(seconds=int(v))
+    return f"{t:%Y-%m-%d} {t.hour}:{t:%M:%S}"
 
 
 class ColorManager:

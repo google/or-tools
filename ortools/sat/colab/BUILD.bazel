@@ -14,6 +14,7 @@
 # Colab utilities for cp_model.
 
 load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -21,4 +22,13 @@ py_library(
     name = "visualization",
     srcs = ["visualization.py"],
     visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "visualization_test",
+    srcs = ["visualization_test.py"],
+    deps = [
+        ":visualization",
+        "@pip_deps//absl_py",
+    ],
 )
