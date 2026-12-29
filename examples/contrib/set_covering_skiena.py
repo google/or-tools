@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Set covering in Google CP Solver.
+r"""Set covering in Google CP Solver.
 
 Example from Steven Skiena, The Stony Brook Algorithm Repository
 http://www.cs.sunysb.edu/~algorith/files/set-cover.shtml
