@@ -3237,6 +3237,22 @@ TRFM"""
             solver.boolean_value(b)
         with self.assertRaises(IndexError):
             solver.float_value(0.5 * b)
+    def test_deep_non_inplace_sum_destruction_no_stack_overflow(self):
+        model = cp_model.CpModel()
+        x = [model.new_int_var(0, 10, '') for _ in range(50000)]
+        s = x[0] + x[1]
+        for v in x[2:]:
+            s = s + v
+        ct = model.add(s == 10)
+        self.assertLen(ct.proto.linear.vars, 50000)
+        del s
+
+        # Deep DAG with duplicate children (`s = s + s`) must also tear down
+        # iteratively without overflowing the C++ stack.
+        d = x[0]
+        for _ in range(50000):
+            d = d + d
+        del d
 
 
 if __name__ == "__main__":

@@ -213,6 +213,7 @@ class FloatWeightedSum : public LinearExpr {
                    std::vector<double> coeffs,
                    std::vector<std::shared_ptr<LinearExpr>> unflattened_exprs,
                    double offset, bool is_canonical);
+  ~FloatWeightedSum() override;
 
   ExprKind kind() const override { return ExprKind::kFloatWeightedSum; }
   bool IsFloatType() const override { return true; }
@@ -297,6 +298,7 @@ class IntExprVisitor {
 class IntWeightedSum : public LinearExpr {
  public:
   IntWeightedSum() = default;
+  ~IntWeightedSum() override;
   /// Builds a flattened integer linear expression from the given
   /// expression.
   explicit IntWeightedSum(const std::shared_ptr<LinearExpr>& expr);
@@ -370,7 +372,7 @@ class IntWeightedSum : public LinearExpr {
 class FloatAffine : public LinearExpr {
  public:
   FloatAffine(std::shared_ptr<LinearExpr> expr, double coeff, double offset);
-  ~FloatAffine() override = default;
+  ~FloatAffine() override;
 
   ExprKind kind() const override { return ExprKind::kFloatAffine; }
   bool IsFloatType() const override { return true; }
@@ -401,7 +403,7 @@ class FloatAffine : public LinearExpr {
 class IntAffine : public LinearExpr {
  public:
   IntAffine(std::shared_ptr<LinearExpr> expr, int64_t coeff, int64_t offset);
-  ~IntAffine() override = default;
+  ~IntAffine() override;
 
   ExprKind kind() const override { return ExprKind::kIntAffine; }
   bool VisitAsInt(IntExprVisitor& lin, int64_t c) override;
