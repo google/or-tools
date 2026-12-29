@@ -301,6 +301,72 @@ FloatWeightedSum::FloatWeightedSum(
       unflattened_exprs_(std::move(unflattened_exprs)),
       offset_(offset) {}
 
+namespace {
+
+thread_local std::vector<std::shared_ptr<LinearExpr>>*
+    active_teardown_worklist = nullptr;
+
+void DrainTeardownWorklist(std::vector<std::shared_ptr<LinearExpr>>& worklist) {
+  while (!worklist.empty()) {
+    std::shared_ptr<LinearExpr> current = std::move(worklist.back());
+    worklist.pop_back();
+    // Destroying `current` at end of scope may invoke a child destructor, which
+    // appends its children to `active_teardown_worklist` instead of recursing.
+  }
+}
+
+// Iteratively tears down deep expression trees and DAGs (such as long
+// non-in-place `s = s + v` or `s = s + s` chains) without recursing through
+// `std::shared_ptr` destructors. Each destructor appends its owned children to
+// the active thread-local worklist instead of letting them destroy recursively;
+// `std::shared_ptr` reference counting handles acquire-release synchronization
+// across threads.
+void IterativeReleaseExprs(std::vector<std::shared_ptr<LinearExpr>> children) {
+  if (children.empty()) return;
+  if (active_teardown_worklist != nullptr) {
+    for (std::shared_ptr<LinearExpr>& child : children) {
+      if (child != nullptr) {
+        active_teardown_worklist->push_back(std::move(child));
+      }
+    }
+    return;
+  }
+  std::vector<std::shared_ptr<LinearExpr>> worklist = std::move(children);
+  active_teardown_worklist = &worklist;
+  DrainTeardownWorklist(worklist);
+  active_teardown_worklist = nullptr;
+}
+
+void IterativeReleaseExpr(std::shared_ptr<LinearExpr> child) {
+  if (child == nullptr) return;
+  if (active_teardown_worklist != nullptr) {
+    active_teardown_worklist->push_back(std::move(child));
+    return;
+  }
+  // Point `active_teardown_worklist` at an empty stack-local vector so simple
+  // affine destructors (e.g. `c * x` where `x` is a leaf or still referenced)
+  // perform zero heap allocations.
+  std::vector<std::shared_ptr<LinearExpr>> worklist;
+  active_teardown_worklist = &worklist;
+  child.reset();
+  DrainTeardownWorklist(worklist);
+  active_teardown_worklist = nullptr;
+}
+
+}  // namespace
+
+FloatWeightedSum::~FloatWeightedSum() {
+  IterativeReleaseExprs(std::move(unflattened_exprs_));
+}
+
+IntWeightedSum::~IntWeightedSum() {
+  IterativeReleaseExprs(std::move(unflattened_exprs_));
+}
+
+FloatAffine::~FloatAffine() { IterativeReleaseExpr(std::move(expr_)); }
+
+IntAffine::~IntAffine() { IterativeReleaseExpr(std::move(expr_)); }
+
 void FloatWeightedSum::Canonicalize() const {
   absl::MutexLock lock(canonicalize_mutex_);
   if (is_canonical_) return;
