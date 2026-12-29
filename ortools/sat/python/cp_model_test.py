@@ -3191,6 +3191,25 @@ TRFM"""
             model.NewIntVar(0, 1, 'b')
             self.assertEmpty(caught)
             self.assertEqual(warnings.filters, filters_before)
+    def test_proto_repeated_field_bounds_and_negative_index(self):
+        model = cp_model.CpModel()
+        model.new_int_var(0, 5, 'x')
+        d = model.proto.variables[0].domain
+        self.assertEqual(d[-1], 5)
+        self.assertEqual(d[-2], 0)
+        d[-1] = 7
+        self.assertEqual(d[1], 7)
+        with self.assertRaises(IndexError):
+            _ = d[-3]
+        with self.assertRaises(IndexError):
+            _ = d[2]
+        with self.assertRaises(IndexError):
+            d[10] = 99
+        with self.assertRaises(IndexError):
+            d[-3] = 99
+        self.assertEqual(model.proto.variables[-1].name, 'x')
+        with self.assertRaises(IndexError):
+            _ = model.proto.variables[-2]
 
 
 if __name__ == "__main__":

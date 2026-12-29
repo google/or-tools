@@ -25,6 +25,29 @@
 using ::operations_research::Domain;
 using ::pybind11::arg;
 
+namespace {
+
+Domain FromIntervalsChecked(
+    const std::vector<std::vector<int64_t>>& intervals) {
+  for (const std::vector<int64_t>& interval : intervals) {
+    if (interval.size() != 1 && interval.size() != 2) {
+      throw pybind11::value_error(absl::StrCat(
+          "Each interval must have size 1 or 2, got ", interval.size()));
+    }
+  }
+  return Domain::FromVectorIntervals(intervals);
+}
+
+Domain FromFlatIntervalsChecked(const std::vector<int64_t>& flat_intervals) {
+  if (flat_intervals.size() % 2 != 0) {
+    throw pybind11::value_error(absl::StrCat(
+        "flat_intervals must have even length, got ", flat_intervals.size()));
+  }
+  return Domain::FromFlatIntervals(flat_intervals);
+}
+
+}  // namespace
+
 PYBIND11_MODULE(sorted_interval_list, m) {
   pybind11::class_<Domain>(m, "Domain", DOC(operations_research, Domain))
       .def_static("all_values", &Domain::AllValues,
@@ -35,10 +58,10 @@ PYBIND11_MODULE(sorted_interval_list, m) {
                   DOC(operations_research, Domain, GreaterOrEqual))
       .def_static("from_values", &Domain::FromValues,
                   DOC(operations_research, Domain, FromValues), arg("values"))
-      .def_static("from_intervals", &Domain::FromVectorIntervals,
+      .def_static("from_intervals", &FromIntervalsChecked,
                   DOC(operations_research, Domain, FromVectorIntervals),
                   arg("intervals"))
-      .def_static("from_flat_intervals", &Domain::FromFlatIntervals,
+      .def_static("from_flat_intervals", &FromFlatIntervalsChecked,
                   DOC(operations_research, Domain, FromFlatIntervals),
                   arg("flat_intervals"))
       .def_static("lower_or_equal", &Domain::LowerOrEqual, arg("value"),
@@ -117,10 +140,10 @@ PYBIND11_MODULE(sorted_interval_list, m) {
                   DOC(operations_research, Domain, AllValues))
       .def_static("FromValues", &Domain::FromValues,
                   DOC(operations_research, Domain, FromValues), arg("values"))
-      .def_static("FromIntervals", &Domain::FromVectorIntervals,
+      .def_static("FromIntervals", &FromIntervalsChecked,
                   DOC(operations_research, Domain, FromVectorIntervals),
                   arg("intervals"))
-      .def_static("FromFlatIntervals", &Domain::FromFlatIntervals,
+      .def_static("FromFlatIntervals", &FromFlatIntervalsChecked,
                   DOC(operations_research, Domain, FromFlatIntervals),
                   arg("flat_intervals"))
       .def("FlattenedIntervals", &Domain::FlattenedIntervals,
