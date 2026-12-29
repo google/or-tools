@@ -9301,6 +9301,13 @@ CpSolverStatus CpModelPresolver::Presolve() {
     return CpSolverStatus::UNKNOWN;
   }
 
+  // Ensure constraints are expanded even when max_presolve_iterations <= 0.
+  if (!context_->ModelIsExpanded()) {
+    if (ExpandCpModelAndCanonicalizeConstraints().unsat()) {
+      return InfeasibleStatus();
+    }
+  }
+
   if (MergeNoOverlapConstraints().unsat()) return InfeasibleStatus();
   if (MergeNoOverlap2DConstraints().unsat()) return InfeasibleStatus();
 

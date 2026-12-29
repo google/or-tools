@@ -3606,6 +3606,7 @@ FeasibilityStatus ExpandCpModel(PresolveContext* context) {
             break;
           }
           if (!context->params().cp_model_presolve() ||
+              context->params().max_presolve_iterations() <= 0 ||
               context->time_limit()->LimitReached() ||
               TableNeedsNormalization(ct, *context)) {
             context->ModifyConstraint(c,
