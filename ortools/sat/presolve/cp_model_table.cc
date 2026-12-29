@@ -194,6 +194,18 @@ bool TableNeedsNormalization(const ConstraintProto& ct,
       return true;
     }
   }
+  // Domains may have shrunk since the table was normalized, leaving tuples
+  // with out-of-domain values. They must be removed before expansion, as
+  // tuple compression could otherwise merge them into a wildcard that also
+  // covers in-domain values.
+  const int num_exprs = table.exprs_size();
+  if (num_exprs == 0) return true;
+  for (int i = 0; i < table.values_size(); ++i) {
+    if (!context.DomainOf(table.exprs(i % num_exprs).vars(0))
+             .Contains(table.values(i))) {
+      return true;
+    }
+  }
   return false;
 }
 

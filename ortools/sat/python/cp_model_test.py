@@ -1018,6 +1018,47 @@ class CpModelTest(absltest.TestCase):
             [(0, 1, 2, 3, 4), (4, 3, 2, 1, 1), (0, 0, 0, 0)],
         )
 
+    def test_table_with_shrinking_domain(self) -> None:
+        # Regression test for stale out-of-domain tuples in a negated table
+        # being compressed into a wildcard during presolve.
+        def build(items: int, slots: int):
+            model = cp_model.CpModel()
+            z = [
+                [
+                    [model.new_bool_var(f"z_{i}_{s}_{k}") for k in range(2)]
+                    for s in range(slots)
+                ]
+                for i in range(items)
+            ]
+            xs = []
+            for i in range(items):
+                model.add_exactly_one(
+                    z[i][s][k] for s in range(slots) for k in range(2)
+                )
+            for s in range(slots):
+                model.add_at_most_one(
+                    z[i][s][k] for i in range(items) for k in range(2)
+                )
+                x = model.new_int_var(0, 1, f"x_{s}")
+                y = model.new_int_var(0, 3, f"y_{s}")
+                xs.append(x)
+                model.add(x == sum(z[i][s][0] for i in range(items)))
+                model.add(y == sum(z[i][s][1] for i in range(items)))
+                model.add_allowed_assignments(
+                    [x, y], [(0, 0), (0, 1), (1, 0), (1, 1), (1, 2), (1, 3)]
+                )
+            return model, xs
+
+        model, _ = build(3, 4)
+        solver = cp_model.CpSolver()
+        self.assertEqual(cp_model.OPTIMAL, solver.solve(model))
+
+        model, xs = build(3, 3)
+        model.minimize(sum(xs))
+        solver = cp_model.CpSolver()
+        self.assertEqual(cp_model.OPTIMAL, solver.solve(model))
+        self.assertEqual(0, solver.objective_value)
+
     def test_automaton(self) -> None:
         model = cp_model.CpModel()
         x = [model.new_int_var(0, 4, f"x{i}") for i in range(5)]

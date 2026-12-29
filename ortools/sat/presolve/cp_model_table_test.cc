@@ -165,6 +165,33 @@ TEST(TableTest, NormalizeNoRemove) {
   EXPECT_THAT(expected_presolved_model, testing::EqualsProto(model_proto));
 }
 
+TEST(TableTest, OutOfDomainTuplesNeedNormalization) {
+  // The domain of the second variable no longer contains 2 or 3, so both
+  // forbidden tuples are stale and must be removed before expansion.
+  CpModelProto model_proto = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        values: [ 0, 2 ]
+        values: [ 0, 3 ]
+        negated: true
+      }
+    }
+  )pb");
+
+  Model model;
+  PresolveContext context(&model, &model_proto, nullptr);
+  EXPECT_EQ(context.InitializeNewDomains(), kOk);
+  EXPECT_TRUE(TableNeedsNormalization(model_proto.constraints(0), context));
+
+  NormalizeTable(&context, model_proto.mutable_constraints(0));
+  EXPECT_TRUE(model_proto.constraints(0).table().values().empty());
+  EXPECT_FALSE(TableNeedsNormalization(model_proto.constraints(0), context));
+}
+
 TEST(CompressTuplesTest, OneAny) {
   const std::vector<int64_t> domain_sizes = {2, 2, 2, 4};
   std::vector<std::vector<int64_t>> tuples = {
