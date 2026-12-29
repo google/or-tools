@@ -185,7 +185,7 @@ class FloatExprVisitor {
   void ProcessAll();
   double Process(std::vector<std::shared_ptr<IntVar>>* vars,
                  std::vector<double>* coeffs);
-  double Evaluate(const CpSolverResponse& solution);
+  bool Evaluate(const CpSolverResponse& solution, double* value);
 
  private:
   std::vector<std::pair<std::shared_ptr<LinearExpr>, double>> to_process_;
@@ -270,13 +270,15 @@ class FloatWeightedSum : public LinearExpr {
 /// A visitor class to process an integer linear expression.
 class IntExprVisitor {
  public:
+  enum class EvalStatus { kOk, kNotAnIntegerExpr, kIndexOutOfRange };
+
   void AddToProcess(const std::shared_ptr<LinearExpr>& expr, int64_t coeff);
   void AddConstant(int64_t constant);
   void AddVarCoeff(const std::shared_ptr<IntVar>& var, int64_t coeff);
   bool ProcessAll();
   bool Process(std::vector<std::shared_ptr<IntVar>>* vars,
                std::vector<int64_t>* coeffs, int64_t* offset);
-  bool Evaluate(const CpSolverResponse& solution, int64_t* value);
+  EvalStatus Evaluate(const CpSolverResponse& solution, int64_t* value);
 
  private:
   std::vector<std::pair<std::shared_ptr<LinearExpr>, int64_t>> to_process_;

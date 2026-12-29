@@ -3210,6 +3210,33 @@ TRFM"""
         self.assertEqual(model.proto.variables[-1].name, 'x')
         with self.assertRaises(IndexError):
             _ = model.proto.variables[-2]
+    def test_value_raises_when_no_solution_or_out_of_range(self):
+        model = cp_model.CpModel()
+        x = model.new_int_var(0, 5, 'x')
+        b = model.new_bool_var('b')
+        model.add(x >= 10)
+        solver = cp_model.CpSolver()
+        self.assertEqual(solver.solve(model), cp_model.INFEASIBLE)
+        with self.assertRaises(IndexError):
+            solver.value(x)
+        with self.assertRaises(IndexError):
+            solver.value(2 * x + 1)
+        with self.assertRaises(IndexError):
+            solver.float_value(0.5 * x)
+        with self.assertRaises(IndexError):
+            solver.boolean_value(b)
+
+        # Variable from a larger model should raise when evaluated on a smaller one.
+        small = cp_model.CpModel()
+        y = small.new_int_var(0, 1, 'y')
+        self.assertEqual(solver.solve(small), cp_model.OPTIMAL)
+        self.assertIn(solver.value(y), (0, 1))
+        with self.assertRaises(IndexError):
+            solver.value(b)
+        with self.assertRaises(IndexError):
+            solver.boolean_value(b)
+        with self.assertRaises(IndexError):
+            solver.float_value(0.5 * b)
 
 
 if __name__ == "__main__":
