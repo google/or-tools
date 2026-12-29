@@ -681,6 +681,8 @@ bool MPModelProtoExporter::ExportModelAsLpFormat(
       } else {
         if (lb != -kInfinity) {
           absl::StrAppend(output, RoundTripDoubleFormat(lb), " <= ");
+        } else {
+          absl::StrAppend(output, "-inf <= ");
         }
         absl::StrAppend(output, exported_variable_names_[var_index]);
         if (ub != kInfinity) {

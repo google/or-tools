@@ -74,6 +74,7 @@
 #ifndef ORTOOLS_LP_DATA_LP_PARSER_H_
 #define ORTOOLS_LP_DATA_LP_PARSER_H_
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -122,9 +123,11 @@ class LpParserCallback {
                                      absl::Span<const LpParsedTerm> terms,
                                      double lower_bound, double upper_bound) {}
 
-  // Called when a variable's bounds are explicitly defined.
-  virtual void OnVariableBounds(absl::string_view var, double lb,
-                                double ub) = 0;
+  // Called when a variable's bounds are explicitly defined. `std::nullopt`
+  // means that bound was not specified in the statement and should retain its
+  // previous/default value.
+  virtual void OnVariableBounds(absl::string_view var, std::optional<double> lb,
+                                std::optional<double> ub) = 0;
 
   // Called when a variable is classified as a general integer.
   virtual void OnVariableInteger(absl::string_view var) = 0;
