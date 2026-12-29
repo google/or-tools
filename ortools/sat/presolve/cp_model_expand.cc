@@ -2127,18 +2127,42 @@ void ExpandNegativeTable(int c, PresolveContext* context) {
   const int num_exprs = table.exprs_size();
   DCHECK_GT(num_exprs, 0);
   const int num_original_tuples = table.values_size() / num_exprs;
-  std::vector<std::vector<int64_t>> tuples(num_original_tuples);
-  int count = 0;
-  for (int i = 0; i < num_original_tuples; ++i) {
+  std::vector<int> vars;
+  vars.reserve(num_exprs);
+  for (const LinearExpressionProto& expr : table.exprs()) {
+    vars.push_back(expr.vars(0));
+  }
+
+  // Filter out tuples containing values outside the current variable domains.
+  // Otherwise CompressTuples() could count out-of-domain values toward the
+  // current domain size and falsely compress them into kTableAnyValue.
+  std::vector<std::vector<int64_t>> tuples;
+  tuples.reserve(num_original_tuples);
+  auto cur_tuple_it = table.values().begin();
+  for (int i = 0; i < num_original_tuples; ++i, cur_tuple_it += num_exprs) {
+    bool keep = true;
     for (int j = 0; j < num_exprs; ++j) {
-      tuples[i].push_back(table.values(count++));
+      if (!context->VarCanTakeValue(vars[j], *(cur_tuple_it + j))) {
+        keep = false;
+        break;
+      }
     }
+    if (keep) {
+      tuples.emplace_back(cur_tuple_it, cur_tuple_it + num_exprs);
+    }
+  }
+
+  if (tuples.empty()) {
+    context->UpdateRuleStats("table: empty negated constraint");
+    context->ClearConstraint(c);
+    return;
   }
 
   // Compress tuples.
   std::vector<int64_t> domain_sizes;
-  for (int i = 0; i < num_exprs; ++i) {
-    domain_sizes.push_back(context->DomainOf(table.exprs(i).vars(0)).Size());
+  domain_sizes.reserve(num_exprs);
+  for (const int var : vars) {
+    domain_sizes.push_back(context->DomainOf(var).Size());
   }
   CompressTuples(domain_sizes, &tuples);
 
@@ -2150,8 +2174,7 @@ void ExpandNegativeTable(int c, PresolveContext* context) {
       const int64_t value = tuple[i];
       if (value == kTableAnyValue) continue;
 
-      const int literal =
-          context->GetOrCreateVarValueEncoding(table.exprs(i).vars(0), value);
+      const int literal = context->GetOrCreateVarValueEncoding(vars[i], value);
       clause.push_back(NegatedRef(literal));
     }
 
