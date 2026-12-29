@@ -261,14 +261,18 @@ double FloatExprVisitor::Process(std::vector<std::shared_ptr<IntVar>>* vars,
   return offset_;
 }
 
-double FloatExprVisitor::Evaluate(const CpSolverResponse& solution) {
+bool FloatExprVisitor::Evaluate(const CpSolverResponse& solution,
+                                double* value) {
   ProcessAll();
 
+  *value = offset_;
   for (const auto& [var, coeff] : canonical_terms_) {
-    if (coeff == 0) continue;
-    offset_ += coeff * solution.solution(var->index());
+    if (coeff == 0.0) continue;
+    const int index = var->index();
+    if (index < 0 || index >= solution.solution_size()) return false;
+    *value += coeff * solution.solution(index);
   }
-  return offset_;
+  return true;
 }
 
 FloatWeightedSum::FloatWeightedSum(const std::shared_ptr<LinearExpr>& expr) {
@@ -1037,16 +1041,20 @@ bool IntExprVisitor::Process(std::vector<std::shared_ptr<IntVar>>* vars,
   return true;
 }
 
-bool IntExprVisitor::Evaluate(const CpSolverResponse& solution,
-                              int64_t* value) {
-  if (!ProcessAll()) return false;
+IntExprVisitor::EvalStatus IntExprVisitor::Evaluate(
+    const CpSolverResponse& solution, int64_t* value) {
+  if (!ProcessAll()) return EvalStatus::kNotAnIntegerExpr;
 
   *value = offset_;
   for (const auto& [var, coeff] : canonical_terms_) {
     if (coeff == 0) continue;
-    *value += coeff * solution.solution(var->index());
+    const int index = var->index();
+    if (index < 0 || index >= solution.solution_size()) {
+      return EvalStatus::kIndexOutOfRange;
+    }
+    *value += coeff * solution.solution(index);
   }
-  return true;
+  return EvalStatus::kOk;
 }
 
 // TODO(user): This hash method does not distinguish between variables with

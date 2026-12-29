@@ -80,10 +80,22 @@ class ResponseHelper {
   static bool BooleanValue(std::shared_ptr<CpSolverResponse> response,
                            std::shared_ptr<Literal> lit) {
     const int index = lit->index();
+    const int var_index = index >= 0 ? index : NegatedRef(index);
+    if (response->solution_size() == 0) {
+      ThrowError(PyExc_IndexError,
+                 absl::StrCat("No solution available (status=",
+                              CpSolverStatus_Name(response->status()), ")."));
+    }
+    if (var_index < 0 || var_index >= response->solution_size()) {
+      ThrowError(PyExc_IndexError,
+                 absl::StrCat("Variable index ", var_index,
+                              " is out of range for solution of size ",
+                              response->solution_size(), "."));
+    }
     if (index >= 0) {
-      return response->solution(index) != 0;
+      return response->solution(var_index) != 0;
     } else {
-      return response->solution(NegatedRef(index)) == 0;
+      return response->solution(var_index) == 0;
     }
   }
 
@@ -100,9 +112,22 @@ class ResponseHelper {
 
   static double FloatValue(std::shared_ptr<CpSolverResponse> response,
                            std::shared_ptr<LinearExpr> expr) {
+    double value;
     FloatExprVisitor visitor;
     visitor.AddToProcess(expr, 1);
-    return visitor.Evaluate(*response);
+    if (!visitor.Evaluate(*response, &value)) {
+      if (response->solution_size() == 0) {
+        ThrowError(PyExc_IndexError,
+                   absl::StrCat("No solution available (status=",
+                                CpSolverStatus_Name(response->status()), ")."));
+      }
+      ThrowError(
+          PyExc_IndexError,
+          absl::StrCat("Failed to evaluate linear expression (variable "
+                       "index out of range for solution of size ",
+                       response->solution_size(), "): ", expr->DebugString()));
+    }
+    return value;
   }
 
   static double FixedFloatValue(std::shared_ptr<CpSolverResponse>,
@@ -115,7 +140,20 @@ class ResponseHelper {
     int64_t value;
     IntExprVisitor visitor;
     visitor.AddToProcess(expr, 1);
-    if (!visitor.Evaluate(*response, &value)) {
+    const IntExprVisitor::EvalStatus status =
+        visitor.Evaluate(*response, &value);
+    if (status == IntExprVisitor::EvalStatus::kIndexOutOfRange) {
+      if (response->solution_size() == 0) {
+        ThrowError(PyExc_IndexError,
+                   absl::StrCat("No solution available (status=",
+                                CpSolverStatus_Name(response->status()), ")."));
+      }
+      ThrowError(
+          PyExc_IndexError,
+          absl::StrCat("Variable index out of range (solution size=",
+                       response->solution_size(), "): ", expr->DebugString()));
+    }
+    if (status == IntExprVisitor::EvalStatus::kNotAnIntegerExpr) {
       ThrowError(PyExc_ValueError,
                  absl::StrCat("Failed to evaluate linear expression: ",
                               expr->DebugString()));

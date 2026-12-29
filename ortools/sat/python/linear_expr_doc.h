@@ -296,6 +296,14 @@ static const char *mkd_doc_operations_research_sat_python_IntExprVisitor_AddToPr
 
 static const char *mkd_doc_operations_research_sat_python_IntExprVisitor_AddVarCoeff = R"doc()doc";
 
+static const char *mkd_doc_operations_research_sat_python_IntExprVisitor_EvalStatus = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntExprVisitor_EvalStatus_kIndexOutOfRange = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntExprVisitor_EvalStatus_kNotAnIntegerExpr = R"doc()doc";
+
+static const char *mkd_doc_operations_research_sat_python_IntExprVisitor_EvalStatus_kOk = R"doc()doc";
+
 static const char *mkd_doc_operations_research_sat_python_IntExprVisitor_Evaluate = R"doc()doc";
 
 static const char *mkd_doc_operations_research_sat_python_IntExprVisitor_Process = R"doc()doc";
