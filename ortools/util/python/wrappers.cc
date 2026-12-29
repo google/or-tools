@@ -362,7 +362,8 @@ class Generator {
     .def("__len__", &google::protobuf::RepeatedPtrField<$0>::size)
     .def("__getitem__",
          [](google::protobuf::RepeatedPtrField<$0>* self, int index) {
-            if (index >= self->size()) {
+            if (index < 0) index += self->size();
+            if (index < 0 || index >= self->size()) {
               PyErr_SetString(PyExc_IndexError, "Index out of range");
               throw py::error_already_set();
             }
@@ -394,7 +395,8 @@ class Generator {
          })
     .def("__getitem__",
          [](const google::protobuf::RepeatedPtrField<std::string>& self, int index) {
-            if (index >= self.size()) {
+            if (index < 0) index += self.size();
+            if (index < 0 || index >= self.size()) {
               PyErr_SetString(PyExc_IndexError, "Index out of range");
               throw py::error_already_set();
             }
@@ -405,6 +407,11 @@ class Generator {
     .def("__setitem__",
          [](google::protobuf::RepeatedPtrField<std::string>* self,
             int index, const std::string& value) {
+            if (index < 0) index += self->size();
+            if (index < 0 || index >= self->size()) {
+              PyErr_SetString(PyExc_IndexError, "Index out of range");
+              throw py::error_already_set();
+            }
             self->at(index) = value;
         })
     .def("__str__", [](const google::protobuf::RepeatedPtrField<std::string>& self) {
@@ -428,14 +435,22 @@ class Generator {
              return self.size();
          })
     .def("__getitem__", [](const google::protobuf::RepeatedField<$0>& self, int index) {
-      if (index >= self.size()) {
+      if (index < 0) index += self.size();
+      if (index < 0 || index >= self.size()) {
         PyErr_SetString(PyExc_IndexError, "Index out of range");
         throw py::error_already_set();
       }
 
       return self.Get(index);
     })
-    .def("__setitem__", &google::protobuf::RepeatedField<$0>::Set)
+    .def("__setitem__", [](google::protobuf::RepeatedField<$0>* self, int index, $0 value) {
+      if (index < 0) index += self->size();
+      if (index < 0 || index >= self->size()) {
+        PyErr_SetString(PyExc_IndexError, "Index out of range");
+        throw py::error_already_set();
+      }
+      self->Set(index, value);
+    })
     .def("__str__", [](const google::protobuf::RepeatedField<$0>& self) {
             return absl::StrCat("[", absl::StrJoin(self, ", "), "]");
     });)",

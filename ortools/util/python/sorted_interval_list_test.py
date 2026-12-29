@@ -185,6 +185,18 @@ class SortedIntervalListTest(absltest.TestCase):
         self.assertIsNot(d1, d2)
         self.assertEqual(d1.flattened_intervals(), d2.flattened_intervals())
 
+    def testInvalidIntervalsRaiseValueError(self):
+        with self.assertRaises(ValueError):
+            sil.Domain.from_intervals([[]])
+        with self.assertRaises(ValueError):
+            sil.Domain.from_intervals([[1, 2, 3]])
+        with self.assertRaises(ValueError):
+            sil.Domain.from_flat_intervals([1, 2, 3])
+        with self.assertRaises(ValueError):
+            sil.Domain.FromIntervals([[]])
+        with self.assertRaises(ValueError):
+            sil.Domain.FromFlatIntervals([1, 2, 3])
+
 
 if __name__ == "__main__":
     absltest.main()
