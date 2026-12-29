@@ -17,6 +17,7 @@ import copy
 import itertools
 import sys
 import time
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -3180,6 +3181,16 @@ TRFM"""
 
         status = solver.solve(model)
         self.assertEqual(status, cp_model.OPTIMAL)
+
+    def test_deprecated_does_not_reset_warning_filters(self):
+        model = cp_model.CpModel()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('ignore', DeprecationWarning)
+            filters_before = list(warnings.filters)
+            model.NewIntVar(0, 1, 'a')
+            model.NewIntVar(0, 1, 'b')
+            self.assertEmpty(caught)
+            self.assertEqual(warnings.filters, filters_before)
 
 
 if __name__ == "__main__":

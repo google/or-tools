@@ -194,7 +194,6 @@ def deprecated(message: str) -> Callable[[Callable], Callable]:
                 category=DeprecationWarning,
                 stacklevel=2,
             )
-            warnings.simplefilter("default", DeprecationWarning)
             return func(*args, **kwargs)
 
         return deprecated_func
@@ -211,7 +210,6 @@ def deprecated_method(func, old_name: str) -> Callable:
             category=DeprecationWarning,
             stacklevel=2,
         )
-        warnings.simplefilter("default", DeprecationWarning)
         return func(*args, **kwargs)
 
     return deprecated_func
