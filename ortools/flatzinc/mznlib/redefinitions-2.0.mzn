@@ -23,9 +23,11 @@ predicate int_pow( var int: x, var int: y, var int: r ) =
   else
     let {
       array[ int, int ] of int: x2y = array2d( lb(x)..ub(x), lb(y)..ub(y),
-        [ pow( X, Y ) | X in lb(x)..ub(x), Y in lb(y)..ub(y) ] )
+        [ if (X == 0 /\ Y < 0) \/ not (X in dom(x)) \/ not (Y in dom(y)) then 0
+          else pow( X, Y ) endif
+          | X in lb(x)..ub(x), Y in lb(y)..ub(y) ] )
     } in
-      r == x2y[ x, y ]
+      (y >= 0 \/ x != 0) /\ r == x2y[ x, y ]
   endif;
 
 % Non shifted elements
