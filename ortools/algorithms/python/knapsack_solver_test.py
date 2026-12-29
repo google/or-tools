@@ -260,6 +260,117 @@ class PyWrapAlgorithmsKnapsackSolverTest(absltest.TestCase):
         profit = self.SolveKnapsackProblem(profits, weights, capacities)
         self.assertEqual(optimal_profit, profit)
 
+    def testInvalidInputsRaiseExceptions(self):
+        solver = knapsack_solver.KnapsackSolver(
+            knapsack_solver.SolverType.KNAPSACK_MULTIDIMENSION_BRANCH_AND_BOUND_SOLVER,
+            "solver",
+        )
+        with self.assertRaises(ValueError):
+            solver.solve()
+        with self.assertRaises(IndexError):
+            solver.best_solution_contains(10**6)
+        with self.assertRaises(ValueError):
+            solver.init([1, 2], [[1]], [5])
+        with self.assertRaises(ValueError):
+            solver.init([1], [[1], [1]], [5])
+        with self.assertRaises(ValueError):
+            solver.init([1], [[1]], [-1])
+        with self.assertRaises(ValueError):
+            solver.init([1], [[-1]], [5])
+
+        dp = knapsack_solver.KnapsackSolver(
+            knapsack_solver.SolverType.KNAPSACK_DYNAMIC_PROGRAMMING_SOLVER,
+            "dp",
+        )
+        with self.assertRaises(ValueError):
+            dp.init([1], [[1]], [-1])
+        with self.assertRaises(ValueError):
+            dp.init([1], [[1], [1]], [5, 5])
+
+        bf = knapsack_solver.KnapsackSolver(
+            knapsack_solver.SolverType.KNAPSACK_BRUTE_FORCE_SOLVER,
+            "bf",
+        )
+        with self.assertRaises(ValueError):
+            bf.init([1] * 31, [[1] * 31], [10])
+
+        s64 = knapsack_solver.KnapsackSolver(
+            knapsack_solver.SolverType.KNAPSACK_64ITEMS_SOLVER,
+            "s64",
+        )
+        with self.assertRaises(ValueError):
+            s64.init([1] * 65, [[1] * 65], [10])
+
+        solver.init([10, 20], [[1, 2]], [2])
+        with self.assertRaises(ValueError):
+            solver.best_solution_contains(0)
+        self.assertEqual(solver.solve(), 20)
+        self.assertFalse(solver.best_solution_contains(0))
+        self.assertTrue(solver.best_solution_contains(1))
+        with self.assertRaises(IndexError):
+            solver.best_solution_contains(-1)
+        with self.assertRaises(IndexError):
+            solver.best_solution_contains(2)
+        with self.assertRaises(IndexError):
+            solver.best_solution_contains(10**6)
+
+        with self.assertRaises(ValueError):
+            solver.init([-1, -6], [[1, 3]], [2])
+        with self.assertRaises(ValueError):
+            solver.init([1 << 53, 1], [[1, 0]], [0])
+        with self.assertRaises(ValueError):
+            solver.init([10], [], [])
+        with self.assertRaises(ValueError):
+            s64.init([1, 2, 3], [[1 << 62, 1 << 61, 1 << 61]], [1 << 62])
+        with self.assertRaises(ValueError):
+            dp.init([1], [[1]], [10**9])
+        with self.assertRaises(ValueError):
+            solver.set_time_limit(-1.0)
+        with self.assertRaises(ValueError):
+            solver.set_time_limit(float("nan"))
+
+        solver.init([1 << 51, 1 << 51], [[1, 1 << 60]], [1 << 59])
+        self.assertEqual(solver.solve(), 1 << 51)
+
+        solver.set_use_reduction(True)
+        solver.init(
+            [
+                2748779069442,
+                2814749767106560,
+                2817498546176003,
+                2817498546176003,
+                1,
+            ],
+            [[
+                1125899906843443,
+                1152921504606847103,
+                1155173304420533989,
+                1155173304420533989,
+                1155173304420533989,
+            ]],
+            [1155173304420533989],
+        )
+        self.assertEqual(solver.solve(), 2817498546176003)
+
+        s64.set_use_reduction(False)
+        s64.init([100, 2, 1], [[1, 98, 49]], [50])
+        self.assertEqual(s64.solve(), 101)
+        self.assertTrue(s64.best_solution_contains(0))
+        self.assertFalse(s64.best_solution_contains(1))
+        self.assertTrue(s64.best_solution_contains(2))
+
+        s64.set_use_reduction(False)
+        s64.init([], [[]], [10])
+        self.assertEqual(s64.solve(), 0)
+        self.assertTrue(s64.is_solution_optimal())
+
+        solver.set_use_reduction(False)
+        solver.init([10, 20], [[1, 2]], [2])
+        self.assertEqual(solver.solve(), 20)
+        solver.set_use_reduction(True)
+        self.assertFalse(solver.best_solution_contains(0))
+        self.assertTrue(solver.best_solution_contains(1))
+
 
 if __name__ == "__main__":
     absltest.main()

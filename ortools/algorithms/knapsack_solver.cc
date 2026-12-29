@@ -25,6 +25,7 @@
 
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/numeric/int128.h"
 #include "absl/strings/string_view.h"
 #include "absl/time/time.h"
 #include "ortools/base/stl_util.h"
@@ -79,33 +80,26 @@ typedef std::priority_queue<
     CompareKnapsackSearchNodePtrInDecreasingUpperBoundOrder>
     SearchQueue;
 
-// Returns true when value_1 * value_2 may overflow int64_t.
-inline bool WillProductOverflow(int64_t value_1, int64_t value_2) {
-  const int MostSignificantBitPosition1 = MostSignificantBitPosition64(value_1);
-  const int MostSignificantBitPosition2 = MostSignificantBitPosition64(value_2);
-  // The sum should be less than 61 to be safe as we are only considering the
-  // most significant bit and dealing with int64_t instead of uint64_t.
-  const int kOverflow = 61;
-  return MostSignificantBitPosition1 + MostSignificantBitPosition2 > kOverflow;
-}
-
-// Returns an upper bound of (numerator_1 * numerator_2) / denominator
+// Returns floor((numerator_1 * numerator_2) / denominator), clamped to
+// int64_t::max(). Uses exact 128-bit integer arithmetic to avoid both int64_t
+// overflow and floating-point rounding errors.
 int64_t UpperBoundOfRatio(int64_t numerator_1, int64_t numerator_2,
                           int64_t denominator) {
   DCHECK_GT(denominator, int64_t{0});
-  if (!WillProductOverflow(numerator_1, numerator_2)) {
-    const int64_t numerator = numerator_1 * numerator_2;
-    // Round to zero.
-    const int64_t result = numerator / denominator;
-    return result;
-  } else {
-    const double ratio =
-        (static_cast<double>(numerator_1) * static_cast<double>(numerator_2)) /
-        static_cast<double>(denominator);
-    // Round near.
-    const int64_t result = static_cast<int64_t>(floor(ratio + 0.5));
-    return result;
+  if (numerator_1 <= 0 || numerator_2 <= 0) {
+    return 0;
   }
+  const absl::uint128 product =
+      absl::uint128(static_cast<uint64_t>(numerator_1)) *
+      absl::uint128(static_cast<uint64_t>(numerator_2));
+  const absl::uint128 quotient =
+      product / absl::uint128(static_cast<uint64_t>(denominator));
+  constexpr uint64_t kMaxInt64 =
+      static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+  if (quotient > absl::uint128(kMaxInt64)) {
+    return std::numeric_limits<int64_t>::max();
+  }
+  return static_cast<int64_t>(static_cast<uint64_t>(quotient));
 }
 
 }  // namespace
@@ -864,9 +858,9 @@ void Knapsack64ItemsSolver::GetLowerAndUpperBound(int64_t* lower_bound,
   *upper_bound = *lower_bound;
   const int64_t consumed_capacity = sum_weights_[break_item_id];
   const int64_t remaining_capacity = available_capacity - consumed_capacity;
-  const double efficiency = sorted_items_[break_item_id].efficiency;
   const int64_t additional_profit =
-      static_cast<int64_t>(remaining_capacity * efficiency);
+      UpperBoundOfRatio(remaining_capacity, sorted_items_[break_item_id].profit,
+                        sorted_items_[break_item_id].weight);
   *upper_bound += additional_profit;
 }
 
@@ -923,7 +917,10 @@ void Knapsack64ItemsSolver::BuildBestSolution() {
       check_profit += sorted_items_[i].profit;
       best_solution_ = best_solution_ | OneBit64(i);
     } else {
-      best_solution_ = best_solution_ & ~OneBit64(i);
+      for (int j = i; j < num_items; ++j) {
+        best_solution_ = best_solution_ & ~OneBit64(j);
+      }
+      break;
     }
   }
   CHECK_EQ(best_solution_profit_, check_profit);
