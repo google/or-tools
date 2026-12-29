@@ -2848,6 +2848,14 @@ class ModelBuilderExamplesTest(absltest.TestCase):
         self.assertEqual(s.solve(m), mb.SolveStatus.OPTIMAL)
         self.assertEqual(s.objective_value, 10.0)
 
+    def testExportLpInfiniteLowerBoundWithFiniteUpperBound(self):
+        m = mb.Model()
+        x = m.new_num_var(-math.inf, 5.0, 'x')
+        m.add(x >= -20.0)
+        m.minimize(x)
+        lp_str = m.export_to_lp_string()
+        self.assertIn('-inf <= x <= 5', lp_str)
+
 
 if __name__ == "__main__":
     absltest.main()

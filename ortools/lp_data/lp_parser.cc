@@ -14,6 +14,7 @@
 #include "ortools/lp_data/lp_parser.h"
 
 #include <algorithm>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -1032,8 +1033,11 @@ bool ParseBoundStatement(absl::string_view* sp, LpParserCallback* callback) {
     token = ConsumeBlankSeparatedToken(&next_sp);
   }
 
-  if (token.type == CplexLpTokenType::NUMBER) {
-    double fb = token.value;
+  const bool is_left_inf =
+      token.type == CplexLpTokenType::WORD &&
+      (IsKeyword(token.text, "inf") || IsKeyword(token.text, "infinity"));
+  if (token.type == CplexLpTokenType::NUMBER || is_left_inf) {
+    double fb = is_left_inf ? kInfinity : token.value;
     fb = is_negative ? -fb : fb;
 
     *sp = next_sp;
@@ -1054,7 +1058,7 @@ bool ParseBoundStatement(absl::string_view* sp, LpParserCallback* callback) {
     *sp = next_sp;
 
     double lb = fb;
-    double ub = kInfinity;
+    std::optional<double> ub;
 
     CplexLpToken rel2 = ConsumeBlankSeparatedToken(&next_sp);
     if (rel2.type == CplexLpTokenType::LESS_OR_EQUAL) {
@@ -1068,20 +1072,21 @@ bool ParseBoundStatement(absl::string_view* sp, LpParserCallback* callback) {
         val2 = ConsumeBlankSeparatedToken(&next_sp);
       }
 
+      double ub_val = 0.0;
       if (val2.type == CplexLpTokenType::NUMBER) {
-        ub = val2.value;
+        ub_val = val2.value;
       } else if (val2.type == CplexLpTokenType::WORD &&
                  (IsKeyword(val2.text, "inf") ||
                   IsKeyword(val2.text, "infinity"))) {
-        ub = kInfinity;
+        ub_val = kInfinity;
       } else {
         return false;
       }
-      ub = is_negative2 ? -ub : ub;
+      ub = is_negative2 ? -ub_val : ub_val;
       *sp = next_sp;
     }
 
-    if (lb > ub) {
+    if (!AreBoundsValid(lb, ub.value_or(kInfinity))) {
       return false;
     }
 
@@ -1132,8 +1137,8 @@ bool ParseBoundStatement(absl::string_view* sp, LpParserCallback* callback) {
     num_val = is_negative3 ? -num_val : num_val;
     *sp = next_sp;
 
-    double lb = -kInfinity;
-    double ub = kInfinity;
+    std::optional<double> lb;
+    std::optional<double> ub;
     if (rel.type == CplexLpTokenType::LESS_OR_EQUAL) {
       ub = num_val;
     } else if (rel.type == CplexLpTokenType::GREATER_OR_EQUAL) {
@@ -1141,6 +1146,10 @@ bool ParseBoundStatement(absl::string_view* sp, LpParserCallback* callback) {
     } else if (rel.type == CplexLpTokenType::EQUAL) {
       lb = num_val;
       ub = num_val;
+    }
+
+    if (!AreBoundsValid(lb.value_or(-kInfinity), ub.value_or(kInfinity))) {
+      return false;
     }
 
     callback->OnVariableBounds(var_name, lb, ub);
@@ -1342,17 +1351,17 @@ class LinearProgramBuilderCallback : public LpParserCallback {
   }
 
   // Configures variable bounds.
-  void OnVariableBounds(absl::string_view var, double lb, double ub) override {
+  void OnVariableBounds(absl::string_view var, std::optional<double> lb,
+                        std::optional<double> ub) override {
     const ColIndex col = lp_->FindOrCreateVariable(var);
-    if (lb == -kInfinity && ub == kInfinity) {
-      lp_->SetVariableBounds(col, -kInfinity, kInfinity);
-    } else if (lb == -kInfinity && ub != kInfinity) {
-      lp_->SetVariableBounds(col, lp_->variable_lower_bounds()[col], ub);
-    } else if (lb != -kInfinity && ub == kInfinity) {
-      lp_->SetVariableBounds(col, lb, lp_->variable_upper_bounds()[col]);
-    } else {
-      lp_->SetVariableBounds(col, lb, ub);
+    const double new_lb = lb.value_or(lp_->variable_lower_bounds()[col]);
+    const double new_ub = ub.value_or(lp_->variable_upper_bounds()[col]);
+    if (!AreBoundsValid(new_lb, new_ub)) {
+      status_ =
+          absl::InvalidArgumentError(absl::StrCat("Invalid bounds for ", var));
+      return;
     }
+    lp_->SetVariableBounds(col, new_lb, new_ub);
   }
 
   // Standard integer flag setting.

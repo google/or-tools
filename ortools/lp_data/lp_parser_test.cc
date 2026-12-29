@@ -13,6 +13,7 @@
 
 #include "ortools/lp_data/lp_parser.h"
 
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -936,6 +937,51 @@ TEST(CplexLpParserTest, RejectsMalformedBounds) {
       End)",
                             &lp));
 
+  // Invalid infinite bounds and conflicting merged bounds.
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        inf <= x
+      End)",
+                            &lp));
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        -inf <= x <= -inf
+      End)",
+                            &lp));
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        x >= inf
+      End)",
+                            &lp));
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        x <= -inf
+      End)",
+                            &lp));
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        x <= -1
+      End)",
+                            &lp));
+  EXPECT_FALSE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        5 <= x
+        x <= 2
+      End)",
+                            &lp));
+
   // Non-numeric bound value.
   EXPECT_FALSE(ParseCplexLp(R"(
       Minimize
@@ -953,6 +999,20 @@ TEST(CplexLpParserTest, RejectsMalformedBounds) {
         5 <= x <= 0
       End)",
                             &lp));
+}
+
+TEST(CplexLpParserTest, ParsesNegativeInfinityLowerBound) {
+  LinearProgram lp;
+  ASSERT_TRUE(ParseCplexLp(R"(
+      Minimize
+        obj: x
+      Bounds
+        -inf <= x <= 5
+      End)",
+                           &lp));
+  const ColIndex x = lp.FindOrCreateVariable("x");
+  EXPECT_EQ(lp.variable_lower_bounds()[x], -kInfinity);
+  EXPECT_EQ(lp.variable_upper_bounds()[x], 5.0);
 }
 
 TEST(CplexLpParserTest, RejectsMalformedVariableLists) {
@@ -995,8 +1055,8 @@ class MockLpParserCallback : public LpParserCallback {
   void OnConstraint(absl::string_view /*name*/,
                     absl::Span<const LpParsedTerm> /*terms*/,
                     double /*lower_bound*/, double /*upper_bound*/) override {}
-  void OnVariableBounds(absl::string_view /*var*/, double /*lb*/,
-                        double /*ub*/) override {}
+  void OnVariableBounds(absl::string_view /*var*/, std::optional<double> /*lb*/,
+                        std::optional<double> /*ub*/) override {}
   void OnVariableInteger(absl::string_view /*var*/) override {}
   void OnVariableBinary(absl::string_view /*var*/) override {}
 
