@@ -57,6 +57,7 @@ namespace {
 using ::google::protobuf::contrib::parse_proto::ParseTestProto;
 using ::testing::AllOf;
 using ::testing::Each;
+using ::testing::ElementsAre;
 using ::testing::EqualsProto;
 using ::testing::Ge;
 using ::testing::IsEmpty;
@@ -4506,6 +4507,200 @@ TEST(PresolveCpModelTest, ExpandObjectiveRecanonicalizesAfterObjectiveFixing) {
   const CpSolverResponse response = SolveWithParameters(initial_model, params);
   EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
   EXPECT_EQ(response.objective_value(), 1.0);
+}
+
+TEST(PresolveCpModelTest, ExpandsConstraintsWithZeroPresolveIterations) {
+  // Regression test for b/599901238 / google/or-tools#5842:
+  // When max_presolve_iterations=0, presolve must still expand constraints such
+  // as table/element/inverse/automaton so LoadBaseModel() does not reject them
+  // as unsupported and return false INFEASIBLE (or OPTIMAL on a suboptimal
+  // hint).
+  const CpModelProto base_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ 0, 1 ] }
+    constraints {
+      table {
+        exprs { vars: 0 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        values: [ 0, 0, 1, 1 ]
+      }
+    }
+    objective { vars: 0 coeffs: 1 }
+  )pb");
+
+  SatParameters params;
+  params.set_max_presolve_iterations(0);
+
+  // Without hint: must not return false INFEASIBLE.
+  {
+    const CpSolverResponse response = SolveWithParameters(base_model, params);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), 0.0);
+    EXPECT_THAT(response.solution(), ElementsAre(0, 0));
+  }
+
+  // With suboptimal complete hint (1, 1): must not return OPTIMAL with obj 1.
+  {
+    CpModelProto model_with_hint = base_model;
+    model_with_hint.mutable_solution_hint()->add_vars(0);
+    model_with_hint.mutable_solution_hint()->add_values(1);
+    model_with_hint.mutable_solution_hint()->add_vars(1);
+    model_with_hint.mutable_solution_hint()->add_values(1);
+    const CpSolverResponse response =
+        SolveWithParameters(model_with_hint, params);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), 0.0);
+    EXPECT_THAT(response.solution(), ElementsAre(0, 0));
+  }
+
+  // Also check other expanded constraints (element, inverse, automaton) and
+  // canonicality of the presolved model when max_presolve_iterations=0.
+  const CpModelProto multi_expanded_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 2 ] }  # x0: index / value
+    variables { domain: [ 0, 2 ] }  # x1: target
+    variables { domain: [ 0, 1 ] }  # x2: inv[0]
+    variables { domain: [ 0, 1 ] }  # x3: inv[1]
+    variables { domain: [ 0, 1 ] }  # x4: finv[0]
+    variables { domain: [ 0, 1 ] }  # x5: finv[1]
+    variables { domain: [ 0, 1 ] }  # x6: aut[0]
+    variables { domain: [ 0, 1 ] }  # x7: aut[1]
+    constraints {
+      element {
+        linear_index { vars: 0 coeffs: 1 }
+        linear_target { vars: 1 coeffs: 1 }
+        exprs { offset: 10 }
+        exprs { offset: 2 }
+        exprs { offset: 0 }
+      }
+    }
+    constraints {
+      inverse {
+        f_expr_direct { vars: 2 coeffs: 1 }
+        f_expr_direct { vars: 3 coeffs: 1 }
+        f_expr_inverse { vars: 4 coeffs: 1 }
+        f_expr_inverse { vars: 5 coeffs: 1 }
+      }
+    }
+    constraints {
+      automaton {
+        starting_state: 0
+        final_states: [ 1 ]
+        transition_tail: [ 0, 0 ]
+        transition_head: [ 0, 1 ]
+        transition_label: [ 0, 1 ]
+        exprs { vars: 6 coeffs: 1 }
+        exprs { vars: 7 coeffs: 1 }
+      }
+    }
+    objective {
+      vars: [ 1, 2, 7 ]
+      coeffs: [ 1, 1, 1 ]
+    }
+  )pb");
+  const CpModelProto presolved = PresolveForTest(multi_expanded_model, params);
+  EXPECT_EQ(ValidateCpModel(presolved, CpModelValidationMode::kPresolvedModel),
+            "");
+  EXPECT_TRUE(ModelProtoIsCanonical(presolved));
+  const CpSolverResponse multi_response =
+      SolveWithParameters(multi_expanded_model, params);
+  EXPECT_EQ(multi_response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(multi_response.objective_value(), 1.0);
+}
+
+TEST(PresolveCpModelTest, NormalizesTablesWithZeroPresolveIterations) {
+  SatParameters params;
+  params.set_max_presolve_iterations(0);
+
+  // Negated table with all out-of-domain tuples: every assignment is feasible.
+  {
+    const CpModelProto model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        table {
+          negated: true
+          exprs { vars: 0 coeffs: 1 }
+          exprs { vars: 1 coeffs: 1 }
+          values: [ 0, 2, 0, 3, 1, 2, 1, 3 ]
+        }
+      }
+      objective {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, 1 ]
+      }
+    )pb");
+    const CpSolverResponse response = SolveWithParameters(model, params);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), 0.0);
+    EXPECT_THAT(response.solution(), ElementsAre(0, 0));
+  }
+
+  // Negated table with mixed in-domain and out-of-domain tuples: (0, 1) must
+  // remain feasible.
+  {
+    const CpModelProto model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        table {
+          negated: true
+          exprs { vars: 0 coeffs: 1 }
+          exprs { vars: 1 coeffs: 1 }
+          values: [ 0, 0, 0, 2 ]
+        }
+      }
+      objective {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+      }
+    )pb");
+    const CpSolverResponse response = SolveWithParameters(model, params);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), -1.0);
+    EXPECT_THAT(response.solution(), ElementsAre(0, 1));
+  }
+
+  // 2-variable positive table with duplicate tuples: (0, 1) and (1, 0) must
+  // still be forbidden.
+  {
+    const CpModelProto model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        table {
+          exprs { vars: 0 coeffs: 1 }
+          exprs { vars: 1 coeffs: 1 }
+          values: [ 0, 0, 0, 0, 1, 1, 1, 1 ]
+        }
+      }
+      objective {
+        vars: [ 0, 1 ]
+        coeffs: [ 1, -1 ]
+      }
+    )pb");
+    const CpSolverResponse response = SolveWithParameters(model, params);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), 0.0);
+    EXPECT_EQ(response.solution(0), response.solution(1));
+  }
+
+  // Positive table with only out-of-domain tuples: must be infeasible during
+  // expansion.
+  {
+    const CpModelProto model = ParseTestProto(R"pb(
+      variables { domain: [ 0, 1 ] }
+      variables { domain: [ 0, 1 ] }
+      constraints {
+        table {
+          exprs { vars: 0 coeffs: 1 }
+          exprs { vars: 1 coeffs: 1 }
+          values: [ 0, 2 ]
+        }
+      }
+    )pb");
+    const CpSolverResponse response = SolveWithParameters(model, params);
+    EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
+  }
 }
 
 TEST(PresolveCpModelTest, CircuitConstraint) {
