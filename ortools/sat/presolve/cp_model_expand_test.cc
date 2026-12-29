@@ -2441,6 +2441,85 @@ TEST(ExpandTableTest, EnforcedNegativeTable) {
   EXPECT_EQ(count, 51);
 }
 
+// Regression tests for https://github.com/google/or-tools/issues/5948:
+// When presolve turns a table into a negated table and a later presolve pass
+// shrinks a variable's domain, ExpandNegativeTable() must filter out-of-domain
+// tuples before CompressTuples() so stale tuples cannot merge into
+// kTableAnyValue.
+CpModelProto BuildNegativeTableShrunkDomainModel(int num_items, int num_slots,
+                                                 bool minimize_x) {
+  CpModelProto model;
+  auto add_var = [&model](int64_t lb, int64_t ub) {
+    const int idx = model.variables_size();
+    IntegerVariableProto* var = model.add_variables();
+    var->add_domain(lb);
+    var->add_domain(ub);
+    return idx;
+  };
+  std::vector<std::vector<std::vector<int>>> z(
+      num_items, std::vector<std::vector<int>>(num_slots, std::vector<int>(2)));
+  for (int i = 0; i < num_items; ++i) {
+    ConstraintProto* exo = model.add_constraints();
+    for (int s = 0; s < num_slots; ++s) {
+      for (int k = 0; k < 2; ++k) {
+        z[i][s][k] = add_var(0, 1);
+        exo->mutable_exactly_one()->add_literals(z[i][s][k]);
+      }
+    }
+  }
+  for (int s = 0; s < num_slots; ++s) {
+    ConstraintProto* amo = model.add_constraints();
+    const int x = add_var(0, 1);
+    const int y = add_var(0, 3);
+    LinearConstraintProto* lin_x = model.add_constraints()->mutable_linear();
+    lin_x->add_domain(0);
+    lin_x->add_domain(0);
+    lin_x->add_vars(x);
+    lin_x->add_coeffs(-1);
+    LinearConstraintProto* lin_y = model.add_constraints()->mutable_linear();
+    lin_y->add_domain(0);
+    lin_y->add_domain(0);
+    lin_y->add_vars(y);
+    lin_y->add_coeffs(-1);
+    for (int i = 0; i < num_items; ++i) {
+      amo->mutable_at_most_one()->add_literals(z[i][s][0]);
+      amo->mutable_at_most_one()->add_literals(z[i][s][1]);
+      lin_x->add_vars(z[i][s][0]);
+      lin_x->add_coeffs(1);
+      lin_y->add_vars(z[i][s][1]);
+      lin_y->add_coeffs(1);
+    }
+    TableConstraintProto* table = model.add_constraints()->mutable_table();
+    table->add_vars(x);
+    table->add_vars(y);
+    for (const int64_t v : {0, 0, 0, 1, 1, 0, 1, 1, 1, 2, 1, 3}) {
+      table->add_values(v);
+    }
+    if (minimize_x) {
+      model.mutable_objective()->add_vars(x);
+      model.mutable_objective()->add_coeffs(1);
+    }
+  }
+  return model;
+}
+
+TEST(ExpandTableTest, NegativeTableWithShrunkDomainFeasibility) {
+  const CpSolverResponse response =
+      Solve(BuildNegativeTableShrunkDomainModel(/*num_items=*/3,
+                                                /*num_slots=*/4,
+                                                /*minimize_x=*/false));
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+}
+
+TEST(ExpandTableTest, NegativeTableWithShrunkDomainMinimization) {
+  const CpSolverResponse response =
+      Solve(BuildNegativeTableShrunkDomainModel(/*num_items=*/3,
+                                                /*num_slots=*/3,
+                                                /*minimize_x=*/true));
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 0);
+}
+
 TEST(ExpandTableTest, UnsatTable) {
   const CpModelProto model_proto = ParseTestProto(R"pb(
     variables { domain: [ 0, 4 ] }
