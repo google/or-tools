@@ -15,6 +15,7 @@
 
 #include <string>
 
+#include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "ortools/linear_solver/linear_solver.pb.h"
@@ -25,6 +26,10 @@
 namespace operations_research::math_opt {
 
 absl::StatusOr<std::string> ModelProtoToLp(const ModelProto& model) {
+  if (!model.auxiliary_objectives().empty()) {
+    return absl::InvalidArgumentError(
+        "Auxiliary objectives are not supported in LP format.");
+  }
   ABSL_ASSIGN_OR_RETURN(const MPModelProto mp_model_proto,
                         MathOptModelToMPModelProto(model));
   return ExportModelAsLpFormat(mp_model_proto, {.show_unused_variables = true});

@@ -15,6 +15,7 @@
 
 #include <string>
 
+#include "absl/status/status.h"
 #include "absl/status/status_macros.h"
 #include "absl/status/statusor.h"
 #include "absl/strings/string_view.h"
@@ -27,6 +28,10 @@
 namespace operations_research::math_opt {
 
 absl::StatusOr<std::string> ModelProtoToMps(const ModelProto& model) {
+  if (!model.auxiliary_objectives().empty()) {
+    return absl::InvalidArgumentError(
+        "Auxiliary objectives are not supported in MPS format.");
+  }
   ABSL_ASSIGN_OR_RETURN(const MPModelProto mp_model_proto,
                         MathOptModelToMPModelProto(model));
   return ExportModelAsMpsFormat(mp_model_proto,

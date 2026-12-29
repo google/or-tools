@@ -73,6 +73,7 @@ or_cc_library(
         "//ortools/linear_solver:model_exporter",
         "//ortools/lp_data:mps_reader",
         "//ortools/math_opt:model_cc_proto",
+        "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
@@ -92,6 +93,7 @@ or_cc_test(
         "no_test_wasm",
     ],
     deps = [
+        ":lp_converter",
         ":mps_converter",
         "//ortools/base:gmock_main",
         "//ortools/math_opt/cpp:math_opt",
@@ -129,6 +131,7 @@ or_cc_library(
         "//ortools/linear_solver:linear_solver_cc_proto",
         "//ortools/linear_solver:model_exporter",
         "//ortools/math_opt:model_cc_proto",
+        "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_macros",
         "@abseil-cpp//absl/status:statusor",
     ],
