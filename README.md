@@ -134,6 +134,17 @@ submit the Contributor License Agreement before sending any pull requests (PRs).
 Of course, if you're new to the project, it's usually best to discuss any
 proposals and reach consensus before sending your first PR.
 
+### LLM-generated bug fixes
+
+We prefer not to accept LLM-generated bug-fix pull requests. OR-Tools is
+maintained internally at Google with extensive private test suites, benchmarks,
+and solver invariants that external PRs cannot easily validate, and reviewing
+AI-generated patches creates significant overhead.
+
+Instead, we are very happy to receive **detailed bug reports** as GitHub
+issues—ideally with a minimal, self-contained reproducer and clear expected vs.
+actual behavior. See [CONTRIBUTING.md](CONTRIBUTING.md) for more details.
+
 ## License
 
 The OR-Tools software suite is licensed under the terms of the Apache License 2.0.

@@ -22,6 +22,28 @@ use GitHub pull requests for this purpose. Consult
 [GitHub Help](https://help.github.com/articles/about-pull-requests/) for more
 information on using pull requests.
 
+## LLM-generated bug fixes
+
+We prefer not to accept LLM-generated bug-fix pull requests.
+
+OR-Tools is developed primarily inside Google's internal repository and
+validated against large internal test suites, fuzzers, and performance
+benchmarks that are not visible externally. As a result, external AI-generated
+patches often miss subtle solver invariants or duplicate work handled by our
+internal workflows, and reviewing them takes more maintainer time than fixing
+the issue directly.
+
+If you find a bug—whether manually or with the help of an AI tool—please open a
+**detailed GitHub issue** instead of a pull request. The most helpful reports
+include:
+
+*   A minimal, self-contained reproducer (code snippet or model file).
+*   The OR-Tools version, language, solver, and OS.
+*   Expected vs. actual behavior (and any root-cause analysis you have).
+
+We are always happy to receive thorough bug reports and will address them
+internally and mirror the fix to GitHub.
+
 ## Community Guidelines
 
 This project follows
