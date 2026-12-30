@@ -1626,16 +1626,17 @@ bool DisjunctiveNotLast::Push(const TaskSet& task_set, int t,
     }
   }
 
-  // If largest_ct_start_max == kMinIntegerValue, we have a conflict. This might
-  // happen because the task is known to be after all the others, and thus it
-  // cannot be "not last".
+  // If largest_ct_start_max == kMinIntegerValue, the task is known to be after
+  // all the others and thus cannot be "not last". It must be absent (or we have
+  // a conflict if it is present).
   if (largest_ct_start_max == kMinIntegerValue) {
     for (int i = critical_index; i < sorted_tasks.size(); ++i) {
       const int ct = sorted_tasks[i].task;
       if (ct == t) continue;
       helper_->AddReasonForBeingBeforeAssumingNoOverlap(ct, t);
     }
-    return helper_->ReportConflict();
+    ++stats_.num_propagations;
+    return helper_->PushTaskAbsence(t);
   }
 
   // Explain the start max.
