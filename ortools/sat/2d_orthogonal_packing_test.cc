@@ -480,6 +480,69 @@ TEST(OrthogonalPacking, InvertDFF) {
                                             ItemIs(2, 8, 5), ItemIs(3, 8, 5)));
 }
 
+TEST(OrthogonalPacking, InvertDFFWithRescaledSizes) {
+  absl::BitGen random;
+  SharedStatistics stats;
+  OrthogonalPackingInfeasibilityDetector opp_solver(random, &stats);
+
+  auto verify_rescaled_conflict =
+      [&](absl::Span<const IntegerValue> sizes_x,
+          absl::Span<const IntegerValue> sizes_y,
+          std::pair<IntegerValue, IntegerValue> bb_sizes,
+          int brute_force_threshold) {
+        const OrthogonalPackingResult result = opp_solver.TestFeasibility(
+            sizes_x, sizes_y, bb_sizes,
+            OrthogonalPackingOptions{
+                .use_pairwise = false,
+                .use_dff_f0 = false,
+                .use_dff_f2 = true,
+                .brute_force_threshold = brute_force_threshold});
+        ASSERT_EQ(result.GetResult(), DetectorStatus::INFEASIBLE);
+        std::vector<IntegerValue> relaxed_x;
+        std::vector<IntegerValue> relaxed_y;
+        for (const auto& item : result.GetItemsParticipatingOnConflict()) {
+          EXPECT_GT(item.size_x, 0);
+          EXPECT_GT(item.size_y, 0);
+          EXPECT_LE(item.size_x, sizes_x[item.index]);
+          EXPECT_LE(item.size_y, sizes_y[item.index]);
+          relaxed_x.push_back(item.size_x);
+          relaxed_y.push_back(item.size_y);
+        }
+        // Verify independently (without DFF f_2) that the returned relaxed
+        // sizes remain infeasible in the original bounding box.
+        EXPECT_EQ(opp_solver
+                      .TestFeasibility(
+                          relaxed_x, relaxed_y, bb_sizes,
+                          OrthogonalPackingOptions{.use_pairwise = true,
+                                                   .use_dff_f0 = true,
+                                                   .use_dff_f2 = false,
+                                                   .brute_force_threshold = 7})
+                      .GetResult(),
+                  DetectorStatus::INFEASIBLE);
+      };
+
+  // Large X bounding box (>= uint16_t::max(), log2_k = 5).
+  verify_rescaled_conflict(
+      {560000, 560000, 560000, 255000, 255000, 255000, 255000},
+      {1, 1, 1, 1, 1, 1, 1}, {1000000, 3}, /*brute_force_threshold=*/0);
+  verify_rescaled_conflict(
+      {560000, 560000, 560000, 255000, 255000, 255000, 255000},
+      {1, 1, 1, 1, 1, 1, 1}, {1000000, 3}, /*brute_force_threshold=*/7);
+
+  // Exact uint16_t::max() boundary on Y bounding box (log2_k = 2).
+  verify_rescaled_conflict({1, 1, 1, 1, 1, 1, 1},
+                           {37000, 37000, 37000, 17000, 17000, 17000, 17000},
+                           {3, 65535}, /*brute_force_threshold=*/0);
+
+  // Very large bounding box exercising log2_k = 32 in power-of-two rescaling.
+  verify_rescaled_conflict(
+      {int64_t{560} << 37, int64_t{560} << 37, int64_t{560} << 37,
+       int64_t{255} << 37, int64_t{255} << 37, int64_t{255} << 37,
+       int64_t{255} << 37},
+      {1, 1, 1, 1, 1, 1, 1}, {int64_t{1000} << 37, 3},
+      /*brute_force_threshold=*/7);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

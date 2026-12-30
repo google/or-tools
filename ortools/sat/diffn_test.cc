@@ -363,6 +363,41 @@ TEST(NonOverlappingRectanglesTest,
   EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
   EXPECT_EQ(response.num_branches(), 0);
 }
+
+TEST(NonOverlappingRectanglesTest,
+     FeasibleDiffnWithLargeSizesDoesNotReportInfeasible) {
+  constexpr int kNumBoxes = 7;
+  constexpr int kWinX = 1000000;
+  constexpr int kDomX = 1120000;
+  constexpr int kDomY = 3;
+  const std::vector<int> sx = {560000, 560000, 560000, 255000,
+                               255000, 255000, 255000};
+
+  CpModelBuilder cp_model;
+  const BoolVar b = cp_model.NewBoolVar();
+  NoOverlap2DConstraint diffn = cp_model.AddNoOverlap2D();
+  for (int i = 0; i < kNumBoxes; ++i) {
+    const IntVar x = cp_model.NewIntVar({0, kDomX - sx[i]});
+    const IntVar y = cp_model.NewIntVar({0, kDomY - 1});
+    diffn.AddRectangle(cp_model.NewFixedSizeIntervalVar(x, sx[i]),
+                       cp_model.NewFixedSizeIntervalVar(y, 1));
+    cp_model.AddLessOrEqual(x + sx[i], kWinX).OnlyEnforceIf(b);
+  }
+  cp_model.Maximize(b);
+  const CpModelProto model_proto = cp_model.Build();
+
+  for (const std::string& subsolver : {"reduced_costs", "probing"}) {
+    SCOPED_TRACE(subsolver);
+    Model model;
+    SatParameters* params = model.GetOrCreate<SatParameters>();
+    params->set_num_workers(1);
+    params->add_subsolvers(subsolver);
+    const CpSolverResponse response = SolveCpModel(model_proto, &model);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), 0);
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research

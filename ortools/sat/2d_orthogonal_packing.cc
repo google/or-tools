@@ -460,6 +460,8 @@ OrthogonalPackingInfeasibilityDetector::CheckFeasibilityWithDualFunction2(
   if (x_bb_size == 1) {
     return OrthogonalPackingResult();
   }
+  const absl::Span<const IntegerValue> original_sizes_x = sizes_x;
+  std::optional<RoundingDualFeasibleFunctionPowerOfTwo> rescale_dff;
   std::vector<IntegerValue> sizes_x_rescaled;
   if (x_bb_size >= std::numeric_limits<uint16_t>::max()) {
     // To do fast division we want our sizes to fit in a uint16_t. The simplest
@@ -467,7 +469,8 @@ OrthogonalPackingInfeasibilityDetector::CheckFeasibilityWithDualFunction2(
     // power-of-two value of the parameter.
     const int log2_k =
         absl::bit_width(static_cast<uint64_t>(x_bb_size.value() + 1)) - 16 + 1;
-    const RoundingDualFeasibleFunctionPowerOfTwo dff(x_bb_size, log2_k);
+    const RoundingDualFeasibleFunctionPowerOfTwo& dff =
+        rescale_dff.emplace(x_bb_size, log2_k);
     sizes_x_rescaled.resize(sizes_x.size());
     for (int i = 0; i < sizes_x.size(); i++) {
       sizes_x_rescaled[i] = dff(sizes_x[i]);
@@ -550,6 +553,17 @@ OrthogonalPackingInfeasibilityDetector::CheckFeasibilityWithDualFunction2(
       // correspond to smaller items.
       DCHECK_EQ(composed_dff(item.size_x), composed_dff(sizes_x[item.index]));
       DCHECK_LE(item.size_x, sizes_x[item.index]);
+
+      if (rescale_dff.has_value()) {
+        // Map the relaxed size back to the original (unrescaled) domain.
+        // Because both DFFs are nondecreasing and LowestInverse(y) returns the
+        // smallest x with dff(x) >= y, this yields the smallest original size
+        // preserving composed_dff(rescale_dff(x)).
+        item.size_x = rescale_dff->LowestInverse(item.size_x);
+        DCHECK_EQ(composed_dff((*rescale_dff)(item.size_x)),
+                  composed_dff(sizes_x[item.index]));
+        DCHECK_LE(item.size_x, original_sizes_x[item.index]);
+      }
 
       item.size_y = sizes_y[item.index];
     }
