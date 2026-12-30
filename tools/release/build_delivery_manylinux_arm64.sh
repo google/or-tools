@@ -26,7 +26,7 @@ ${BOLD}SYNOPSIS${RESET}
 ${BOLD}DESCRIPTION${RESET}
 \tBuild Google OR-Tools deliveries.
 \tYou ${BOLD}MUST${RESET} define the following variables before running this script:
-\t* ORTOOLS_TOKEN: secret use to decrypt keys to sign .Net and Java packages.
+\t* ORTOOLS_TOKEN: secret use to decrypt keys to sign .Net and Java packages (required for dotnet and java).
 
 ${BOLD}OPTIONS${RESET}
 \t-h --help: display this help text (default)
@@ -117,8 +117,16 @@ function build_delivery() {
   build_env
   build_devel
 
-  assert_defined ORTOOLS_TOKEN
   assert_defined ORTOOLS_DELIVERY
+
+  local -a SECRET_ARGS=()
+  case "${ORTOOLS_DELIVERY}" in
+    dotnet|java)
+      assert_defined ORTOOLS_TOKEN
+      log "ORTOOLS_TOKEN: FOUND"
+      SECRET_ARGS+=(--secret "id=ortools_token,env=ORTOOLS_TOKEN")
+      ;;
+  esac
 
   cd "${RELEASE_DIR}" || exit 2
 
@@ -132,7 +140,7 @@ function build_delivery() {
     --tag "${ORTOOLS_IMG}":"${ORTOOLS_DELIVERY}" \
     --build-arg ORTOOLS_GIT_BRANCH="${ORTOOLS_BRANCH}" \
     --build-arg ORTOOLS_GIT_SHA1="${ORTOOLS_SHA1}" \
-    --build-arg ORTOOLS_TOKEN="${ORTOOLS_TOKEN}" \
+    "${SECRET_ARGS[@]}" \
     --build-arg ORTOOLS_DELIVERY="${ORTOOLS_DELIVERY}" \
     --target=delivery \
     -f "${DOCKERFILE}" .
@@ -273,9 +281,6 @@ function main() {
   log "ORTOOLS_BRANCH: '${ORTOOLS_BRANCH}'"
   local -r ORTOOLS_SHA1=$(git rev-parse --verify HEAD)
   log "ORTOOLS_SHA1: '${ORTOOLS_SHA1}'"
-
-  assert_defined ORTOOLS_TOKEN
-  log "ORTOOLS_TOKEN: FOUND"
 
   local -r RELEASE_DIR="$(cd -P -- "$(dirname -- "$0")" && pwd -P)"
   log "RELEASE_DIR: '${RELEASE_DIR}'"
