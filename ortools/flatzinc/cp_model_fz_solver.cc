@@ -1460,20 +1460,22 @@ void CpModelProtoWithMapping::SetCardConstraint(const fz::Constraint& fz_ct,
 void CpModelProtoWithMapping::SetInConstraint(const fz::Constraint& fz_ct,
                                               ConstraintProto* ct) {
   DCHECK_GE(fz_ct.arguments.size(), 2);
-  auto* arg = ct->mutable_linear();
-  arg->add_vars(LookupVar(fz_ct.arguments[0]));
-  arg->add_coeffs(1);
+  Domain domain;
   if (fz_ct.arguments[1].type == fz::Argument::INT_LIST) {
-    FillDomainInProto(Domain::FromValues(std::vector<int64_t>{
-                          fz_ct.arguments[1].values.begin(),
-                          fz_ct.arguments[1].values.end()}),
-                      arg);
+    domain = Domain::FromValues(fz_ct.arguments[1].values);
   } else if (fz_ct.arguments[1].type == fz::Argument::INT_INTERVAL) {
-    FillDomainInProto(fz_ct.arguments[1].values[0],
-                      fz_ct.arguments[1].values[1], arg);
+    domain = Domain(fz_ct.arguments[1].values[0], fz_ct.arguments[1].values[1]);
   } else {
     LOG(FATAL) << "Wrong format";
   }
+  if (domain.IsEmpty()) {
+    ct->mutable_bool_or();
+    return;
+  }
+  auto* const arg = ct->mutable_linear();
+  arg->add_vars(LookupVar(fz_ct.arguments[0]));
+  arg->add_coeffs(1);
+  FillDomainInProto(domain, arg);
 }
 
 void CpModelProtoWithMapping::SetInNegatedConstraint(
@@ -3045,11 +3047,18 @@ void CpModelProtoWithMapping::SetCardConstraint(const fz::Constraint& fz_ct) {
 void CpModelProtoWithMapping::SetInConstraint(const fz::Constraint& fz_ct) {
   DCHECK_GE(fz_ct.arguments.size(), 2);
   const VarOrValue var_or_value = LookupVarOrValue(fz_ct.arguments[0]);
-  std::shared_ptr<SetVariable> set_var = LookupSetVar(fz_ct.arguments[1]);
+  const std::shared_ptr<const SetVariable> set_var =
+      LookupSetVar(fz_ct.arguments[1]);
+  if (set_var->sorted_values.empty()) {
+    proto.add_constraints()->mutable_bool_or();
+    return;
+  }
   if (var_or_value.var == kNoVar) {
     const int index = set_var->find_value_index(var_or_value.value);
-    // TODO(user): Improve behavior and reporting when failing.
-    CHECK_NE(index, -1);
+    if (index == -1) {
+      proto.add_constraints()->mutable_bool_or();
+      return;
+    }
     AddImplication({}, set_var->var_indices[index]);
   } else if (set_var->fixed_card.has_value() &&
              set_var->fixed_card.value() == 1) {
@@ -3103,9 +3112,14 @@ void CpModelProtoWithMapping::SetInConstraint(const fz::Constraint& fz_ct) {
 
 void CpModelProtoWithMapping::SetInReifConstraint(const fz::Constraint& fz_ct) {
   DCHECK_GE(fz_ct.arguments.size(), 3);
-  VarOrValue var_or_value = LookupVarOrValue(fz_ct.arguments[0]);
-  std::shared_ptr<const SetVariable> set_var = LookupSetVar(fz_ct.arguments[1]);
+  const VarOrValue var_or_value = LookupVarOrValue(fz_ct.arguments[0]);
+  const std::shared_ptr<const SetVariable> set_var =
+      LookupSetVar(fz_ct.arguments[1]);
   const int enforcement_literal = LookupVar(fz_ct.arguments[2]);
+  if (set_var->sorted_values.empty()) {
+    AddImplication({}, NegatedRef(enforcement_literal));
+    return;
+  }
   if (var_or_value.var == kNoVar) {
     const int index = set_var->find_value_index(var_or_value.value);
     if (index == -1) {
