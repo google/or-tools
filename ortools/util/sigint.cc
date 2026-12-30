@@ -55,6 +55,10 @@ struct CallbackEntry {
 struct SignalRegistry {
   std::mutex mutex;
   std::condition_variable cv;
+  // The OS-level handler this registry installed. Kept after unregister so
+  // that a queued signal dropped by the dispatcher can tell whether the
+  // current disposition is still ours (see RunLatestCallback).
+  SignalHandler installed_handler = nullptr;
 #if !defined(_WIN32)
   struct sigaction previous_action{};
   bool os_handler_installed = false;
@@ -91,12 +95,42 @@ void PurgeStaleCallbacksAfterFork(SignalRegistry& registry) {
     registry.fork_epoch = epoch;
   }
 }
+
+// Returns true iff the current OS disposition for `sig` is exactly
+// `handler`. A disposition installed by the embedding application (or by
+// another copy of this library) after we registered compares unequal, as
+// does an SA_SIGINFO handler.
+bool CurrentDispositionIs(int sig, SignalHandler handler) {
+  struct sigaction current {};
+  if (sigaction(sig, nullptr, &current) != 0) return false;
+  return current.sa_handler == handler;
+}
+
+// Restores the disposition captured at registration time, but only if the
+// current disposition is still the handler this registry installed. If the
+// embedding application replaced the handler while a solve was running,
+// restoring the captured disposition would silently clobber the
+// application's handler (in the worst case restoring a stale SIG_IGN, so
+// the process would ignore SIGTERM). In that case the application's
+// disposition is left untouched. The check and the restore are not atomic
+// with respect to a concurrent sigaction() from another thread; that race
+// is inherent to process-wide signal dispositions and is unchanged.
+void RestorePreviousDispositionIfStillInstalled(int sig,
+                                                SignalRegistry& registry) {
+  if (!registry.os_handler_installed) return;
+  if (CurrentDispositionIs(sig, registry.installed_handler)) {
+    sigaction(sig, &registry.previous_action, nullptr);
+  }
+  registry.os_handler_installed = false;
+}
 #endif
 
 void RunLatestCallback(int sig, uint64_t generation, bool check_generation,
                        SignalHandler os_handler) {
   std::shared_ptr<CallbackEntry> entry;
   std::function<void()> callback;
+  bool redeliver_to_current_disposition = false;
+  SignalHandler installed_handler = nullptr;
   const std::thread::id self = std::this_thread::get_id();
   {
     SignalRegistry& registry = GetSignalRegistry(sig);
@@ -104,18 +138,47 @@ void RunLatestCallback(int sig, uint64_t generation, bool check_generation,
 #if !defined(_WIN32)
     PurgeStaleCallbacksAfterFork(registry);
 #endif
-    if (registry.callbacks.empty()) return;
+    installed_handler = registry.installed_handler;
+    if (registry.callbacks.empty()) {
+      // A signal that was queued while a callback was registered, but is
+      // only dequeued after the last callback unregistered, must not be
+      // silently dropped: the process received it and nobody handled it.
+      redeliver_to_current_disposition = check_generation;
+    } else {
 #if defined(_WIN32)
-    signal(sig, os_handler);
+      signal(sig, os_handler);
 #else
-    (void)os_handler;
+      (void)os_handler;
 #endif
-    const auto& top = registry.callbacks.back();
-    if (check_generation && top->generation != generation) return;
-    entry = top;
-    callback = top->callback;
-    entry->in_flight_threads.push_back(self);
+      const auto& top = registry.callbacks.back();
+      if (check_generation && top->generation != generation) {
+        redeliver_to_current_disposition = true;
+      } else {
+        entry = top;
+        callback = top->callback;
+        entry->in_flight_threads.push_back(self);
+      }
+    }
   }
+  if (redeliver_to_current_disposition) {
+#if !defined(_WIN32)
+    // Re-raise so the signal reaches whoever owns the disposition now:
+    // the restored previous handler, a handler the application installed
+    // during the solve, SIG_DFL, or SIG_IGN. If the current disposition is
+    // still this registry's own handler, re-raising would just queue the
+    // same stale message again, so the signal is dropped in that case
+    // (the previous handler could not be restored, e.g. another copy of
+    // this library owns the disposition but has no callback registered).
+    if (installed_handler != nullptr &&
+        !CurrentDispositionIs(sig, installed_handler)) {
+      raise(sig);
+    }
+#else
+    (void)installed_handler;
+#endif
+    return;
+  }
+  if (entry == nullptr) return;
   if (callback != nullptr) callback();
   {
     SignalRegistry& registry = GetSignalRegistry(sig);
@@ -158,10 +221,7 @@ void UnlockAllInParent() {
 void ResetRegistryInChild(int sig) {
   SignalRegistry& registry = GetSignalRegistry(sig);
   GetActiveGeneration(sig).store(0, std::memory_order_release);
-  if (registry.os_handler_installed) {
-    sigaction(sig, &registry.previous_action, nullptr);
-    registry.os_handler_installed = false;
-  }
+  RestorePreviousDispositionIfStillInstalled(sig, registry);
 }
 
 void ResetAllInChild() {
@@ -272,6 +332,7 @@ bool RegisterSignalCallback(int sig, const void* key,
       return false;
     }
     registry.os_handler_installed = true;
+    registry.installed_handler = os_handler;
 #else
     const SignalHandler prev = signal(sig, os_handler);
     if (prev == SIG_ERR) {
@@ -280,6 +341,7 @@ bool RegisterSignalCallback(int sig, const void* key,
       return false;
     }
     registry.previous_handler = prev;
+    registry.installed_handler = os_handler;
 #endif
   }
   return true;
@@ -305,11 +367,10 @@ void UnregisterSignalCallback(int sig, const void* key) {
   if (registry.callbacks.empty()) {
     GetActiveGeneration(sig).store(0, std::memory_order_release);
 #if !defined(_WIN32)
-    if (registry.os_handler_installed) {
-      sigaction(sig, &registry.previous_action, nullptr);
-      registry.os_handler_installed = false;
-    }
+    RestorePreviousDispositionIfStillInstalled(sig, registry);
 #else
+    // Windows has no non-destructive way to query the current disposition
+    // through signal(), so the POSIX guard above is not replicated here.
     signal(sig, registry.previous_handler);
     registry.previous_handler = SIG_ERR;
 #endif
@@ -356,6 +417,12 @@ void DispatchSignalCallback(int sig, SignalHandler os_handler) {
 }  // namespace
 
 void SigintHandler::Register(const std::function<void()>& f) {
+  // The press count is per registration (i.e. per solve), not per handler
+  // object: a handler object reused across successive solves must not carry
+  // presses over, or one press in each of three solves would terminate the
+  // process on the first press of the third solve. This matches
+  // g_sigint_presses, which is already reset on register/unregister.
+  num_calls_.store(0, std::memory_order_release);
   const auto handler = [this, f]() -> void {
     const int num_calls = ++num_calls_;
     if (num_calls < 3) {
