@@ -81,6 +81,7 @@ std::vector<int64_t> SetEval(
       return {arg.Value()};
     }
     case Argument::INT_INTERVAL: {
+      if (arg.values[0] > arg.values[1]) return {};
       std::vector<int64_t> result;
       result.reserve(arg.values[1] - arg.values[0] + 1);
       for (int64_t i = arg.values[0]; i <= arg.values[1]; ++i) {
@@ -141,6 +142,7 @@ int64_t SetSize(
       return 1;
     }
     case Argument::INT_INTERVAL: {
+      if (arg.values[0] > arg.values[1]) return 0;
       return arg.values[1] - arg.values[0] + 1;
     }
     case Argument::INT_LIST: {
