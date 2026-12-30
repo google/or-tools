@@ -490,6 +490,13 @@ go_binary(
 )
 
 py_test(
+    name = "lexicographic_optimization_sample_sat_py3",
+    srcs = ["lexicographic_optimization_sample_sat.py"],
+    main = "lexicographic_optimization_sample_sat.py",
+    deps = ["//ortools/sat/python:cp_model"],
+)
+
+py_test(
     name = "literal_sample_sat_py3",
     srcs = ["literal_sample_sat.py"],
     main = "literal_sample_sat.py",

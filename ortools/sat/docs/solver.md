@@ -1204,3 +1204,73 @@ public class StopAfterNSolutionsSampleSat {
   }
 }
 ```
+
+## Optimizing multiple objectives in lexicographic order
+
+CP-SAT optimizes a single objective. To optimize two objectives in
+lexicographic order (i.e. to find the best value of the second objective among
+the optimal solutions of the first one), you must solve the model twice:
+
+-   solve the model with the first objective
+-   add a constraint that fixes the first objective to its optimal value
+-   add the solution as a hint, as it is feasible for the new model
+-   replace the objective with the second one, and solve again
+
+Note that Solve() is stateless: the second solve starts from scratch, and the
+hint gives it a first solution.
+
+The same method works with more than two objectives.
+
+### Python code
+
+```python
+# Snippet from ortools/sat/samples/lexicographic_optimization_sample_sat.py
+from ortools.sat.python import cp_model
+
+
+def lexicographic_optimization_sample_sat():
+  """Maximizes a first objective, then a second one without degrading it."""
+  # Creates the model.
+  model = cp_model.CpModel()
+
+  # Creates the variables.
+  x = model.new_int_var(0, 10, 'x')
+  y = model.new_int_var(0, 10, 'y')
+  z = model.new_int_var(0, 10, 'z')
+
+  # Creates the constraints.
+  model.add(x + y + z <= 15)
+  model.add(x - y <= 2)
+
+  # Solves with the first objective.
+  first_objective = x + y + z
+  model.maximize(first_objective)
+  solver = cp_model.CpSolver()
+  status = solver.solve(model)
+  if status != cp_model.OPTIMAL:
+    print(f'Status = {solver.status_name(status)}')
+    return
+  first_value = round(solver.objective_value)
+  print(f'First objective = {first_value}')
+  print(f'  x={solver.value(x)} y={solver.value(y)} z={solver.value(z)}')
+
+  # Keeps the first objective at its optimal value.
+  model.add(first_objective == first_value)
+
+  # The first solution is feasible for the new model: uses it as a hint.
+  model.clear_hints()
+  for var in [x, y, z]:
+    model.add_hint(var, solver.value(var))
+
+  # Solves with the second objective. It replaces the first one.
+  model.maximize(2 * x + z)
+  status = solver.solve(model)
+  if status != cp_model.OPTIMAL:
+    print(f'Status = {solver.status_name(status)}')
+    return
+  print(f'Second objective = {round(solver.objective_value)}')
+  print(f'  x={solver.value(x)} y={solver.value(y)} z={solver.value(z)}')
+
+
+lexicographic_optimization_sample_sat()
+```
