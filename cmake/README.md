@@ -265,6 +265,7 @@ CMake Option                    | Default Value   | Note
 `BUILD_pybind11`                | `BUILD_DEPS`    | Static build the pybind11 libraries<br>**Forced** to ON if `BUILD_DEPS=ON`<br>Only available if `BUILD_PYTHON=ON`
 `BUILD_pybind11_abseil`         | `BUILD_DEPS`    | Static build the pybind11_abseil libraries<br>**Forced** to ON if `BUILD_DEPS=ON`<br>Only available if `BUILD_PYTHON=ON`
 `BUILD_pybind11_protobuf`       | `BUILD_DEPS`    | Static build the pybind11_protobuf libraries<br>**Forced** to ON if `BUILD_DEPS=ON`<br>Only available if `BUILD_PYTHON=ON`
+`VENDOR_PYBIND11_ABSEIL`        | ON             | Stage the pybind11_abseil Python module next to the ortools package and bundle it into the wheel<br>Distributions that ship pybind11_abseil as a separate runtime package (e.g. Debian) should set it to OFF<br>Only available if `BUILD_PYTHON=ON`
 `GENERATE_PYTHON_STUB`          | ON              | Generate python stub files<br>Only available if `BUILD_PYTHON=ON`
 `BUILD_VENV`                    | `BUILD_PYTHON_TESTING` | Create python venv in `BINARY_DIR/python/venv`<br>**Forced** to ON if `BUILD_PYTHON_TESTING=ON`<br>Only available if `BUILD_PYTHON=ON`
 `VENV_USE_SYSTEM_SITE_PACKAGES` | OFF             | Python venv can use system site package (e.g. `py3-numpy` on Alpine)<br>Only available if `BUILD_PYTHON=ON` and `BUILD_VENV=ON`
