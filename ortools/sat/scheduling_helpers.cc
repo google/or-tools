@@ -1080,7 +1080,10 @@ bool SchedulingDemandHelper::DemandIsFixed(int t) const {
 
 bool SchedulingDemandHelper::DecreaseEnergyMax(int t, IntegerValue value) {
   if (helper_->IsAbsent(t)) return true;
-  if (value < EnergyMin(t)) return helper_->PushTaskAbsence(t);
+  if (value < EnergyMin(t)) {
+    AddEnergyMinReason(t);
+    return helper_->PushTaskAbsence(t);
+  }
 
   if (!decomposed_energies_[t].empty()) {
     for (const auto [lit, fixed_size, fixed_demand] : decomposed_energies_[t]) {

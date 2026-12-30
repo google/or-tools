@@ -309,6 +309,92 @@ TEST(SchedulingConstraintHelperTest,
   }
 }
 
+TEST(SchedulingDemandHelperTest, DecreaseEnergyMaxIncludesEnergyMinReason) {
+  {
+    Model model;
+    SatSolver* sat_solver = model.GetOrCreate<SatSolver>();
+    IntegerEncoder* encoder = model.GetOrCreate<IntegerEncoder>();
+    auto* repo = model.GetOrCreate<IntervalsRepository>();
+
+    const IntegerVariable start_var = model.Add(NewIntegerVariable(0, 10));
+    const IntegerVariable size_var = model.Add(NewIntegerVariable(1, 2));
+    const IntegerVariable end_var = model.Add(NewIntegerVariable(0, 10));
+    const IntegerVariable demand_var = model.Add(NewIntegerVariable(1, 2));
+    const Literal present = Literal(model.Add(NewBooleanVariable()), true);
+    const IntervalVariable inter = repo->CreateInterval(
+        AffineExpression(start_var), AffineExpression(end_var),
+        AffineExpression(size_var), present.Index(),
+        /*add_linear_relation=*/false);
+
+    SchedulingConstraintHelper* helper =
+        repo->GetOrCreateHelper(/*enforcement_literals=*/{}, {inter});
+    SchedulingDemandHelper demands_helper({AffineExpression(demand_var)},
+                                          helper, &model);
+
+    const Literal size_ge_2 = encoder->GetOrCreateAssociatedLiteral(
+        IntegerLiteral::GreaterOrEqual(size_var, IntegerValue(2)));
+    sat_solver->EnqueueDecisionAndBackjumpOnConflict(size_ge_2);
+    ASSERT_EQ(sat_solver->CurrentDecisionLevel(), 1);
+    ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+    ASSERT_TRUE(demands_helper.CacheAllEnergyValues());
+    ASSERT_EQ(demands_helper.EnergyMin(0), IntegerValue(2));
+
+    helper->ResetReason();
+    EXPECT_TRUE(demands_helper.DecreaseEnergyMax(0, IntegerValue(1)));
+    EXPECT_TRUE(
+        model.GetOrCreate<Trail>()->Assignment().LiteralIsFalse(present));
+    std::vector<IntegerLiteral> integer_reason;
+    std::vector<Literal> literal_reason;
+    helper->AppendAndResetReason(&integer_reason, &literal_reason);
+    EXPECT_FALSE(integer_reason.empty());
+
+    // Backtracking the size decision must allow the interval to be present.
+    sat_solver->Backtrack(0);
+    sat_solver->EnqueueDecisionAndBackjumpOnConflict(present);
+    ASSERT_EQ(sat_solver->CurrentDecisionLevel(), 1);
+    EXPECT_FALSE(sat_solver->ModelIsUnsat());
+    EXPECT_TRUE(
+        model.GetOrCreate<Trail>()->Assignment().LiteralIsTrue(present));
+  }
+  {
+    Model model;
+    SatSolver* sat_solver = model.GetOrCreate<SatSolver>();
+    auto* repo = model.GetOrCreate<IntervalsRepository>();
+
+    const Literal present = Literal(model.Add(NewBooleanVariable()), true);
+    const IntervalVariable inter = repo->CreateInterval(
+        AffineExpression(model.Add(NewIntegerVariable(0, 10))),
+        AffineExpression(model.Add(NewIntegerVariable(0, 10))),
+        AffineExpression(model.Add(NewIntegerVariable(1, 2))), present.Index(),
+        /*add_linear_relation=*/false);
+    SchedulingConstraintHelper* helper =
+        repo->GetOrCreateHelper(/*enforcement_literals=*/{}, {inter});
+    SchedulingDemandHelper demands_helper(
+        {AffineExpression(model.Add(NewIntegerVariable(1, 2)))}, helper,
+        &model);
+    const Literal alt1 = Literal(model.Add(NewBooleanVariable()), true);
+    const Literal alt2 = Literal(model.Add(NewBooleanVariable()), true);
+    demands_helper.OverrideDecomposedEnergies(
+        {{{alt1, IntegerValue(2), IntegerValue(2)},
+          {alt2, IntegerValue(1), IntegerValue(1)}}});
+
+    sat_solver->EnqueueDecisionAndBackjumpOnConflict(alt1);
+    ASSERT_EQ(sat_solver->CurrentDecisionLevel(), 1);
+    ASSERT_TRUE(helper->SynchronizeAndSetTimeDirection(true));
+    ASSERT_TRUE(demands_helper.CacheAllEnergyValues());
+    ASSERT_EQ(demands_helper.EnergyMin(0), IntegerValue(4));
+
+    helper->ResetReason();
+    EXPECT_TRUE(demands_helper.DecreaseEnergyMax(0, IntegerValue(3)));
+    EXPECT_TRUE(
+        model.GetOrCreate<Trail>()->Assignment().LiteralIsFalse(present));
+    std::vector<IntegerLiteral> integer_reason;
+    std::vector<Literal> literal_reason;
+    helper->AppendAndResetReason(&integer_reason, &literal_reason);
+    EXPECT_EQ(literal_reason, std::vector<Literal>{alt1.Negated()});
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
