@@ -35,9 +35,9 @@ class SigintHandler {
 
  private:
   std::atomic<int> num_calls_ = 0;
+  bool handler_is_registered_ = false;
 
   static void SigHandler(int s);
-  thread_local static std::function<void()> handler_;
 };
 
 class SigtermHandler {
@@ -50,8 +50,9 @@ class SigtermHandler {
   void Register(const std::function<void()>& f);
 
  private:
+  bool handler_is_registered_ = false;
+
   static void SigHandler(int s);
-  thread_local static std::function<void()> handler_;
 };
 
 }  // namespace operations_research
