@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -2977,35 +2978,97 @@ void CpModelProtoWithMapping::FznDisjointConstraint(
 
 void CpModelProtoWithMapping::FznPartitionSetConstraint(
     const fz::Constraint& fz_ct) {
-  DCHECK_GE(fz_ct.arguments.size(), 2);
-  const int num_vars = fz_ct.arguments[0].Size();
-  if (num_vars == 0) return;
+  CHECK_GE(fz_ct.arguments.size(), 2);
+  const fz::Argument& sets_arg = fz_ct.arguments[0];
+  CHECK(sets_arg.type == fz::Argument::VAR_REF_ARRAY ||
+        sets_arg.type == fz::Argument::DOMAIN_LIST ||
+        sets_arg.type == fz::Argument::VOID_ARGUMENT ||
+        (sets_arg.type == fz::Argument::INT_LIST && sets_arg.values.empty()));
+  const int num_vars = sets_arg.Size();
 
-  absl::flat_hash_set<int64_t> universe;
-  if (fz_ct.arguments[1].type == fz::Argument::INT_INTERVAL) {
-    for (int64_t v = fz_ct.arguments[1].values[0];
-         v <= fz_ct.arguments[1].values[1]; ++v) {
-      universe.insert(v);
+  const fz::Argument& universe_arg = fz_ct.arguments[1];
+  const bool is_interval = (universe_arg.type == fz::Argument::INT_INTERVAL);
+  int64_t interval_lb = 0;
+  int64_t interval_ub = -1;
+  bool full_int64_range = false;
+  uint64_t universe_size = 0;
+  absl::flat_hash_set<int64_t> universe_set;
+  if (is_interval) {
+    CHECK_EQ(universe_arg.values.size(), 2);
+    interval_lb = universe_arg.values[0];
+    interval_ub = universe_arg.values[1];
+    if (interval_lb <= interval_ub) {
+      const uint64_t diff = static_cast<uint64_t>(interval_ub) -
+                            static_cast<uint64_t>(interval_lb);
+      if (diff == std::numeric_limits<uint64_t>::max()) {
+        full_int64_range = true;
+      } else {
+        universe_size = diff + 1;
+      }
     }
   } else {
-    CHECK_EQ(fz_ct.arguments[1].type, fz::Argument::INT_LIST);
-    universe = absl::flat_hash_set<int64_t>(fz_ct.arguments[1].values.begin(),
-                                            fz_ct.arguments[1].values.end());
+    CHECK_EQ(universe_arg.type, fz::Argument::INT_LIST);
+    universe_set = absl::flat_hash_set<int64_t>(universe_arg.values.begin(),
+                                                universe_arg.values.end());
+    universe_size = universe_set.size();
   }
+
+  if (sets_arg.type == fz::Argument::DOMAIN_LIST) {
+    const Domain universe_domain =
+        is_interval
+            ? (interval_lb <= interval_ub ? Domain(interval_lb, interval_ub)
+                                          : Domain())
+            : Domain::FromValues(universe_arg.values);
+    Domain covered;
+    for (const fz::Domain& fz_domain : sets_arg.domains) {
+      Domain set_domain;
+      if (fz_domain.is_interval) {
+        if (fz_domain.values.empty()) {
+          set_domain = Domain::AllValues();
+        } else {
+          CHECK_EQ(fz_domain.values.size(), 2);
+          if (fz_domain.values[0] <= fz_domain.values[1]) {
+            set_domain = Domain(fz_domain.values[0], fz_domain.values[1]);
+          }
+        }
+      } else {
+        set_domain = Domain::FromValues(fz_domain.values);
+      }
+      if (!covered.IntersectionWith(set_domain).IsEmpty()) {
+        proto.add_constraints()->mutable_bool_or();
+        return;
+      }
+      covered = covered.UnionWith(set_domain);
+    }
+    if (covered != universe_domain) {
+      proto.add_constraints()->mutable_bool_or();
+    }
+    return;
+  }
+
+  auto in_universe = [&](int64_t value) {
+    return is_interval ? (value >= interval_lb && value <= interval_ub)
+                       : universe_set.contains(value);
+  };
 
   absl::btree_map<int64_t, std::vector<int>> value_to_candidates;
   for (int i = 0; i < num_vars; ++i) {
-    const std::shared_ptr<SetVariable> set_var =
-        LookupSetVarAt(fz_ct.arguments[0], i);
+    const std::shared_ptr<SetVariable> set_var = LookupSetVarAt(sets_arg, i);
     for (int j = 0; j < set_var->sorted_values.size(); ++j) {
       const int64_t value = set_var->sorted_values[j];
       const int literal = set_var->var_indices[j];
-      if (!universe.contains(value)) {
+      if (!in_universe(value)) {
         AddImplication({}, NegatedRef(literal));
       } else {
         value_to_candidates[value].push_back(literal);
       }
     }
+  }
+  if (full_int64_range || value_to_candidates.size() != universe_size) {
+    // At least one element of `universe` is outside the upper bound of every
+    // set variable, so no valid partition exists.
+    proto.add_constraints()->mutable_bool_or();
+    return;
   }
   for (const auto& [value, candidates] : value_to_candidates) {
     BoolArgumentProto* ex1 = proto.add_constraints()->mutable_exactly_one();
@@ -4096,7 +4159,8 @@ CpSolverResponse SolveFzWithCpModelProto(const fz::Model& fz_model,
   // Second pass: translate the constraints.
   for (fz::Constraint* fz_ct : fz_model.constraints()) {
     if (fz_ct == nullptr || !fz_ct->active) continue;
-    if (m.ConstraintContainsSetVariables(*fz_ct)) {
+    if (m.ConstraintContainsSetVariables(*fz_ct) ||
+        fz_ct->type == "fzn_partition_set") {
       m.ExtractSetConstraint(*fz_ct);
     } else {
       if (absl::EndsWith(fz_ct->type, "_reif") ||
