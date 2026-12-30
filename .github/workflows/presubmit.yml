@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
-    - uses: jidicula/clang-format-action@v4.18.0
+    - uses: jidicula/clang-format-action@654a770daa28443dd111d133e4083e21c1075674 # v4.18.0
       with:
         exclude-regex: '\.tab\.hh$'
 ###############################################################################
@@ -47,7 +47,7 @@ jobs:
     - uses: actions/setup-python@v7
       with:
         python-version: ${{env.PYTHON_VERSION}}
-    - uses: bazel-contrib/setup-bazel@0.19.2
+    - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
     - name: Build
       run: bazel build --config=ci //ortools/... //tools/... //examples/...
     - name: Test
