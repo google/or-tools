@@ -13,6 +13,7 @@
 # limitations under the License.
 """Simple unit tests to check version."""
 
+import importlib.metadata
 import unittest
 import ortools
 from ortools.init.python import init
@@ -28,7 +29,10 @@ class VersionApi(unittest.TestCase):
 
     def test_version(self):
         print("test_version")
-        self.assertEqual("@PROJECT_VERSION@", ortools.__version__)
+        self.assertEqual("@PROJECT_VERSION@@PYTHON_RELEASE@", ortools.__version__)
+        self.assertEqual(
+            importlib.metadata.version("@PYTHON_PROJECT@"), ortools.__version__
+        )
 
 
 if __name__ == "__main__":
