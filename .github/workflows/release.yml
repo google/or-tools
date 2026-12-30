@@ -18,7 +18,6 @@ env:
   # Disable auth (and caching) when running from a fork.
   # By default, secrets are not passed to workflows triggered from forks, including Dependabot.
   USE_GOOGLE_CLOUD_STORAGE: ${{! (github.event.pull_request.head.repo.fork || false)}}
-  ORTOOLS_TOKEN: ${{secrets.ORTOOLS_TOKEN}}
   OR_TOOLS_PATCH: 0
 jobs:
 ###############################################################################
@@ -138,9 +137,13 @@ jobs:
         version: ${{matrix.target.version}}
     - name: Build Unix ${{matrix.target.name}} Delivery
       if: ${{matrix.platform.os == 'linux' || matrix.platform.os == 'macos'}}
+      env:
+        ORTOOLS_TOKEN: ${{secrets.ORTOOLS_TOKEN}}
       run: ./tools/release/build_delivery_unix.sh ${{matrix.target.lang}} ${{matrix.target.version}}
     - name: Build Windows ${{matrix.target.name}} Delivery
       if: ${{matrix.platform.os == 'windows'}}
+      env:
+        ORTOOLS_TOKEN: ${{secrets.ORTOOLS_TOKEN}}
       run: ./tools/release/build_delivery_windows.cmd ${{matrix.target.lang}} ${{matrix.target.version}}
     - name: Check export dir
       run: ls -R export
@@ -232,6 +235,8 @@ jobs:
     - name: Check Export dir
       run: ls -R export
     - name: Build ${{matrix.target.name}} Meta Delivery
+      env:
+        ORTOOLS_TOKEN: ${{secrets.ORTOOLS_TOKEN}}
       run: ./tools/release/build_delivery_meta.sh ${{matrix.target.lang}}
     - name: Check export_meta
       run: ls -R export_meta
@@ -332,6 +337,8 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - name: retrieve or-tools.snk
+      env:
+        ORTOOLS_TOKEN: ${{secrets.ORTOOLS_TOKEN}}
       run: >
         openssl aes-256-cbc -iter 42 -pass pass:"$ORTOOLS_TOKEN"
         -in "tools/release/or-tools.snk.enc"
