@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # To build it on x86_64 please read
 # https://github.com/multiarch/qemu-user-static#getting-started
 FROM quay.io/pypa/manylinux_2_28_aarch64:latest AS env
@@ -66,12 +67,14 @@ RUN git clone -b "${ORTOOLS_GIT_BRANCH}" --single-branch https://github.com/goog
 FROM devel AS delivery
 WORKDIR /root/or-tools
 
-ARG ORTOOLS_TOKEN
-ENV ORTOOLS_TOKEN=${ORTOOLS_TOKEN}
 ARG ORTOOLS_DELIVERY
 ENV ORTOOLS_DELIVERY=${ORTOOLS_DELIVERY:-help}
-RUN ./tools/release/build_delivery_unix.sh "${ORTOOLS_DELIVERY}"
+RUN --mount=type=secret,id=ortools_token,env=ORTOOLS_TOKEN \
+    ./tools/release/build_delivery_unix.sh "${ORTOOLS_DELIVERY}" \
+ && rm -rf /root/.gnupg
 
 # Publish delivery
 FROM delivery AS publish
-RUN ./tools/release/publish_delivery_unix.sh "${ORTOOLS_DELIVERY}"
+RUN --mount=type=secret,id=ortools_token,env=ORTOOLS_TOKEN \
+    ./tools/release/publish_delivery_unix.sh "${ORTOOLS_DELIVERY}" \
+ && rm -rf /root/.gnupg
