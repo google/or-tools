@@ -23,11 +23,6 @@ call :PRINT_HELP
 exit /B
 )
 
-if "%ORTOOLS_TOKEN%"=="" (
-echo ORTOOLS_TOKEN: NOT FOUND | tee.exe -a build.log
-exit /B 1
-)
-
 FOR /F "tokens=* USEBACKQ" %%F IN (`git rev-parse --abbrev-ref HEAD`) DO (SET BRANCH=%%F)
 FOR /F "tokens=* USEBACKQ" %%F IN (`git rev-parse --verify HEAD`) DO (SET SHA1=%%F)
 echo BRANCH: %BRANCH% | tee.exe -a build.log
@@ -87,7 +82,7 @@ echo   %PRG% [help] cpp^|dotnet^|java^|python^|archive^|examples^|reset
 echo DESCRIPTION
 echo   Build Google OR-Tools deliveries.
 echo   You MUST define the following variables before running this script:
-echo   * ORTOOLS_TOKEN: secret use to decrypt key to sign dotnet and java package.
+echo   * ORTOOLS_TOKEN: secret use to decrypt key to sign dotnet and java package (required for dotnet and java).
 echo.
 echo OPTIONS
 echo   help: show this help text (default)
@@ -143,6 +138,10 @@ exit /B 0
 REM Build .Net
 :BUILD_DOTNET
 title Build .Net
+if "%ORTOOLS_TOKEN%"=="" (
+echo ORTOOLS_TOKEN: NOT FOUND | tee.exe -a build.log
+exit /B 1
+)
 set HASH=
 FOR /F "tokens=* delims=" %%x IN (build_dotnet.log) do (set HASH=%%x)
 if "%HASH%"=="%BRANCH% %SHA1%" (
@@ -176,6 +175,8 @@ FOR %%i IN (temp_dotnet\dotnet\packages\*.nupkg*) do (
   copy %%i export\.
   echo Copy %%i to export...DONE | tee.exe -a build.log
 )
+if exist or-tools.snk del /f /q or-tools.snk
+if exist temp_dotnet\dotnet\or-tools.snk del /f /q temp_dotnet\dotnet\or-tools.snk
 echo %BRANCH% %SHA1%>build_dotnet.log
 exit /B 0
 
@@ -183,6 +184,10 @@ exit /B 0
 REM Build Java
 :BUILD_JAVA
 title Build Java
+if "%ORTOOLS_TOKEN%"=="" (
+echo ORTOOLS_TOKEN: NOT FOUND | tee.exe -a build.log
+exit /B 1
+)
 set HASH=
 FOR /F "tokens=* delims=" %%x IN (build_java.log) do (set HASH=%%x)
 if "%HASH%"=="%BRANCH% %SHA1%" (
@@ -240,6 +245,7 @@ FOR %%i IN (temp_java\java\ortools-win32-x86-64\target\central-publishing\*.zip)
   echo Copy %%i to export...DONE | tee.exe -a build.log
 )
 
+if exist "%userprofile%\.m2\settings.xml" del /f /q "%userprofile%\.m2\settings.xml"
 echo %BRANCH% %SHA1%>build_java.log
 exit /B 0
 

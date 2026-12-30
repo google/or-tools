@@ -14,6 +14,15 @@
 
 set -eo pipefail
 
+CLEANUP_FILES=()
+# shellcheck disable=SC2329
+function cleanup() {
+  if (( ${#CLEANUP_FILES[@]} > 0 )); then
+    rm -f "${CLEANUP_FILES[@]}"
+  fi
+}
+trap cleanup EXIT
+
 function help() {
   local -r NAME=$(basename "$0")
   local -r BOLD="\e[1m"
@@ -59,6 +68,9 @@ function log() {
 # .Net build
 # shellcheck disable=SC2329
 function build_dotnet() {
+  assert_defined ORTOOLS_TOKEN
+  log "ORTOOLS_TOKEN: FOUND"
+
   if echo "${ORTOOLS_BRANCH} ${ORTOOLS_SHA1}" | cmp --silent "${ROOT_DIR}/export_meta/meta_dotnet_build" -; then
     log "build .Net up to date!"
     return 0
@@ -83,6 +95,10 @@ function build_dotnet() {
   echo -n "check ${OPENSSL_PRG}..."
   command -v "${OPENSSL_PRG}" | xargs echo "openssl: " | tee -a build.log
 
+  CLEANUP_FILES+=(
+    "${ROOT_DIR}/export_meta/or-tools.snk"
+    "${ROOT_DIR}/temp_meta_dotnet/dotnet/or-tools.snk"
+  )
   $OPENSSL_PRG aes-256-cbc -iter 42 -pass pass:"$ORTOOLS_TOKEN" \
     -in "${RELEASE_DIR}/or-tools.snk.enc" \
     -out "${ROOT_DIR}/export_meta/or-tools.snk" -d
@@ -115,6 +131,9 @@ function build_dotnet() {
 # Java build
 # shellcheck disable=SC2329
 function build_java() {
+  assert_defined ORTOOLS_TOKEN
+  log "ORTOOLS_TOKEN: FOUND"
+
   if echo "${ORTOOLS_BRANCH} ${ORTOOLS_SHA1}" | cmp --silent "${ROOT_DIR}/export_meta/meta_java_build" -; then
     log "build Java up to date!"
     return 0
@@ -155,18 +174,23 @@ function build_java() {
 
   # Install Java GPG
   log -n "Install Java GPG..."
+  CLEANUP_FILES+=(
+    "${ROOT_DIR}/private-key.gpg"
+    "${HOME}/.m2/settings.xml"
+  )
   $OPENSSL_PRG aes-256-cbc -iter 42 -pass pass:"$ORTOOLS_TOKEN" \
   -in tools/release/private-key.gpg.enc \
-  -out private-key.gpg -d
-  gpg --batch --import private-key.gpg
+  -out "${ROOT_DIR}/private-key.gpg" -d
+  gpg --batch --import "${ROOT_DIR}/private-key.gpg"
+  rm -f "${ROOT_DIR}/private-key.gpg"
   # Don't need to trust the key
   #expect -c "spawn gpg --edit-key "corentinl@google.com" trust quit; send \"5\ry\r\"; expect eof"
 
   # Install the maven settings.xml having the GPG passphrase
-  mkdir -p ~/.m2
+  mkdir -p "${HOME}/.m2"
   $OPENSSL_PRG aes-256-cbc -iter 42 -pass pass:"$ORTOOLS_TOKEN" \
   -in tools/release/settings.xml.enc \
-  -out ~/.m2/settings.xml -d
+  -out "${HOME}/.m2/settings.xml" -d
   log "DONE"
 
   log "Clear maven local package cache..."
@@ -255,9 +279,6 @@ function main() {
   log "ORTOOLS_BRANCH: '${ORTOOLS_BRANCH}'"
   local -r ORTOOLS_SHA1=$(git rev-parse --verify HEAD)
   log "ORTOOLS_SHA1: '${ORTOOLS_SHA1}'"
-
-  assert_defined ORTOOLS_TOKEN
-  log "ORTOOLS_TOKEN: FOUND"
 
   local -r RELEASE_DIR="$(cd -P -- "$(dirname -- "$0")" && pwd -P)"
   log "RELEASE_DIR: '${RELEASE_DIR}'"

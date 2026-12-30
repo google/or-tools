@@ -23,11 +23,6 @@ call :PRINT_HELP
 exit /B
 )
 
-if "%ORTOOLS_TOKEN%"=="" (
-echo ORTOOLS_TOKEN: NOT FOUND | tee.exe -a publish.log
-exit /B 1
-)
-
 FOR /F "tokens=* USEBACKQ" %%F IN (`git rev-parse --abbrev-ref HEAD`) DO (SET BRANCH=%%F)
 FOR /F "tokens=* USEBACKQ" %%F IN (`git rev-parse --verify HEAD`) DO (SET SHA1=%%F)
 echo BRANCH: %BRANCH% | tee.exe -a publish.log
@@ -57,7 +52,7 @@ echo   %PRG% [help] java^|python
 echo DESCRIPTION
 echo   Publish Google OR-Tools deliveries.
 echo   You MUST define the following variables before running this script:
-echo   * ORTOOLS_TOKEN: secret use to decrypt key to sign dotnet and java package.
+echo   * ORTOOLS_TOKEN: secret use to decrypt key to sign java package (required for java).
 echo.
 echo OPTIONS
 echo   help: show this help text (default)
@@ -71,6 +66,10 @@ exit /B 0
 REM Publish Java
 :PUBLISH_JAVA
 title Publish Java
+if "%ORTOOLS_TOKEN%"=="" (
+echo ORTOOLS_TOKEN: NOT FOUND | tee.exe -a publish.log
+exit /B 1
+)
 set HASH=
 FOR /F "tokens=* delims=" %%x IN (publish_java.log) do (set HASH=%%x)
 if "%HASH%"=="%BRANCH% %SHA1%" (
@@ -108,6 +107,7 @@ echo Publish native Java... | tee.exe -a publish.log
 cmake --build temp_java --config Release --target java_native_deploy -v
 echo Publish native Java...DONE | tee.exe -a publish.log
 
+if exist "%userprofile%\.m2\settings.xml" del /f /q "%userprofile%\.m2\settings.xml"
 echo %BRANCH% %SHA1%>build_java.log
 exit /B 0
 
