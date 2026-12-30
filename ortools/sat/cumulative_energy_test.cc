@@ -896,6 +896,92 @@ TEST(CumulativeDualFeasibleEnergyConstraintTest,
   }
 }
 
+// Regression test for b/600508026
+// (https://github.com/google/or-tools/issues/5855).
+// When DecreaseEnergyMax() pushes an optional task absent because
+// value < EnergyMin(t), it must include AddEnergyMinReason(t); otherwise the
+// learned clause omits the variable duration/demand bounds and unsoundly
+// forbids the task even after backtracking to shorter durations.
+TEST(OverloadCheckerTest, OptionalVariableDurationOptimalObjective) {
+  CpModelProto model_proto;
+  struct TaskSpec {
+    int64_t earliest_start;
+    int64_t longest_duration;
+    int64_t demand;
+    bool mandatory;
+    int64_t value;
+  };
+  const TaskSpec tasks[] = {
+      {0, 2, 1, false, 5},
+      {0, 2, 2, true, 6},
+      {0, 2, 1, false, 2},
+      {1, 1, 1, false, 6},
+  };
+
+  auto* cumul = model_proto.add_constraints()->mutable_cumulative();
+  cumul->mutable_capacity()->set_offset(2);
+  auto* strategy = model_proto.add_search_strategy();
+  strategy->set_variable_selection_strategy(
+      DecisionStrategyProto::CHOOSE_FIRST);
+  strategy->set_domain_reduction_strategy(
+      DecisionStrategyProto::SELECT_MAX_VALUE);
+
+  auto* obj = model_proto.mutable_objective();
+  obj->set_scaling_factor(-1.0);
+
+  for (const TaskSpec& task : tasks) {
+    const int start_var = model_proto.variables_size();
+    auto* start = model_proto.add_variables();
+    start->add_domain(task.earliest_start);
+    start->add_domain(2);
+
+    const int duration_var = model_proto.variables_size();
+    auto* duration = model_proto.add_variables();
+    duration->add_domain(1);
+    duration->add_domain(task.longest_duration);
+
+    const int end_var = model_proto.variables_size();
+    auto* end = model_proto.add_variables();
+    end->add_domain(task.earliest_start);
+    end->add_domain(2);
+
+    const int present_var = model_proto.variables_size();
+    auto* present = model_proto.add_variables();
+    present->add_domain(task.mandatory ? 1 : 0);
+    present->add_domain(1);
+
+    const int interval_idx = model_proto.constraints_size();
+    auto* ct = model_proto.add_constraints();
+    ct->add_enforcement_literal(present_var);
+    auto* interval = ct->mutable_interval();
+    interval->mutable_start()->add_vars(start_var);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_size()->add_vars(duration_var);
+    interval->mutable_size()->add_coeffs(1);
+    interval->mutable_end()->add_vars(end_var);
+    interval->mutable_end()->add_coeffs(1);
+
+    cumul->add_intervals(interval_idx);
+    cumul->add_demands()->set_offset(task.demand);
+
+    strategy->add_variables(duration_var);
+
+    obj->add_vars(present_var);
+    obj->add_coeffs(-task.value);
+  }
+
+  Model model;
+  SatParameters params;
+  params.set_num_workers(1);
+  params.set_search_branching(SatParameters::FIXED_SEARCH);
+  params.set_use_overload_checker_in_cumulative(true);
+  model.Add(NewSatParameters(params));
+
+  const CpSolverResponse response = SolveCpModel(model_proto, &model);
+  EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(response.objective_value(), 17.0);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
