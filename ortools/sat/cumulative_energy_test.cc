@@ -814,6 +814,88 @@ TEST(CumulativeDualFeasibleEnergyConstraintTest, NegativeStartMinNoOverflow) {
   EXPECT_EQ(response.solution(1), 0);
 }
 
+TEST(CumulativeDualFeasibleEnergyConstraintTest,
+     FeasibleCumulativeWithLargeCapacityDoesNotReportInfeasible) {
+  constexpr int kNumTasks = 7;
+  constexpr int kCap = 65535;
+  const std::vector<int> d_hi = {37000, 37000, 37000, 17000,
+                                 17000, 17000, 17000};
+  const std::vector<int> d_lo = {18500, 18500, 18500, 8500, 8500, 8500, 8500};
+
+  CpModelProto model_proto;
+  // Variable 0: Boolean b.
+  auto* b = model_proto.add_variables();
+  b->add_domain(0);
+  b->add_domain(1);
+
+  auto* cumul = model_proto.add_constraints()->mutable_cumulative();
+  cumul->mutable_capacity()->set_offset(kCap);
+
+  for (int i = 0; i < kNumTasks; ++i) {
+    const int s_var = model_proto.variables_size();
+    auto* s = model_proto.add_variables();
+    s->add_domain(0);
+    s->add_domain(2);
+
+    const int d_var = model_proto.variables_size();
+    auto* d = model_proto.add_variables();
+    d->add_domain(d_lo[i]);
+    d->add_domain(d_hi[i]);
+
+    // b => d[i] == d_hi[i].
+    {
+      auto* ct = model_proto.add_constraints();
+      ct->add_enforcement_literal(0);
+      auto* lin = ct->mutable_linear();
+      lin->add_vars(d_var);
+      lin->add_coeffs(1);
+      lin->add_domain(d_hi[i]);
+      lin->add_domain(d_hi[i]);
+    }
+    // !b => d[i] == d_lo[i].
+    {
+      auto* ct = model_proto.add_constraints();
+      ct->add_enforcement_literal(-1);
+      auto* lin = ct->mutable_linear();
+      lin->add_vars(d_var);
+      lin->add_coeffs(1);
+      lin->add_domain(d_lo[i]);
+      lin->add_domain(d_lo[i]);
+    }
+
+    const int interval_idx = model_proto.constraints_size();
+    auto* interval = model_proto.add_constraints()->mutable_interval();
+    interval->mutable_start()->add_vars(s_var);
+    interval->mutable_start()->add_coeffs(1);
+    interval->mutable_end()->add_vars(s_var);
+    interval->mutable_end()->add_coeffs(1);
+    interval->mutable_end()->set_offset(1);
+    interval->mutable_size()->set_offset(1);
+
+    cumul->add_intervals(interval_idx);
+    auto* demand = cumul->add_demands();
+    demand->add_vars(d_var);
+    demand->add_coeffs(1);
+  }
+
+  // Maximize b.
+  auto* obj = model_proto.mutable_objective();
+  obj->add_vars(0);
+  obj->add_coeffs(-1);
+  obj->set_scaling_factor(-1.0);
+
+  for (const std::string& subsolver : {"reduced_costs", "lb_tree_search"}) {
+    SCOPED_TRACE(subsolver);
+    Model model;
+    SatParameters* params = model.GetOrCreate<SatParameters>();
+    params->set_num_workers(1);
+    params->add_subsolvers(subsolver);
+    const CpSolverResponse response = SolveCpModel(model_proto, &model);
+    EXPECT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.objective_value(), 0);
+  }
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
