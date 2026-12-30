@@ -13,9 +13,25 @@
 
 #include "ortools/util/sigint.h"
 
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <utility>
+#include <vector>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <pthread.h>
+#include <unistd.h>
+
+#include <cerrno>
+#endif
 
 #include "absl/log/log.h"
 #include "ortools/base/macros/os_support.h"
@@ -25,8 +41,322 @@ static_assert(operations_research::kTargetOsSupportsThreads);
 
 namespace operations_research {
 
+namespace {
+
+using SignalHandler = void (*)(int);
+
+struct CallbackEntry {
+  const void* key = nullptr;
+  uint64_t generation = 0;
+  std::function<void()> callback;
+  std::vector<std::thread::id> in_flight_threads;
+};
+
+struct SignalRegistry {
+  std::mutex mutex;
+  std::condition_variable cv;
+#if !defined(_WIN32)
+  struct sigaction previous_action{};
+  bool os_handler_installed = false;
+  uint64_t fork_epoch = 0;
+#else
+  SignalHandler previous_handler = SIG_ERR;
+#endif
+  std::vector<std::shared_ptr<CallbackEntry>> callbacks;
+};
+
+std::atomic<uint64_t> g_active_sigint_generation{0};
+std::atomic<uint64_t> g_active_sigterm_generation{0};
+#if !defined(_WIN32)
+std::atomic<uint64_t> g_fork_epoch{0};
+std::atomic<int> g_sigint_presses{0};
+#endif
+
+std::atomic<uint64_t>& GetActiveGeneration(int sig) {
+  return sig == SIGINT ? g_active_sigint_generation
+                       : g_active_sigterm_generation;
+}
+
+SignalRegistry& GetSignalRegistry(int sig) {
+  static auto* const sigint_registry = new SignalRegistry();
+  static auto* const sigterm_registry = new SignalRegistry();
+  return sig == SIGINT ? *sigint_registry : *sigterm_registry;
+}
+
+#if !defined(_WIN32)
+void PurgeStaleCallbacksAfterFork(SignalRegistry& registry) {
+  const uint64_t epoch = g_fork_epoch.load(std::memory_order_acquire);
+  if (registry.fork_epoch != epoch) {
+    registry.callbacks.clear();
+    registry.fork_epoch = epoch;
+  }
+}
+#endif
+
+void RunLatestCallback(int sig, uint64_t generation, bool check_generation,
+                       SignalHandler os_handler) {
+  std::shared_ptr<CallbackEntry> entry;
+  std::function<void()> callback;
+  const std::thread::id self = std::this_thread::get_id();
+  {
+    SignalRegistry& registry = GetSignalRegistry(sig);
+    std::lock_guard<std::mutex> lock(registry.mutex);
+#if !defined(_WIN32)
+    PurgeStaleCallbacksAfterFork(registry);
+#endif
+    if (registry.callbacks.empty()) return;
+#if defined(_WIN32)
+    signal(sig, os_handler);
+#else
+    (void)os_handler;
+#endif
+    const auto& top = registry.callbacks.back();
+    if (check_generation && top->generation != generation) return;
+    entry = top;
+    callback = top->callback;
+    entry->in_flight_threads.push_back(self);
+  }
+  if (callback != nullptr) callback();
+  {
+    SignalRegistry& registry = GetSignalRegistry(sig);
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    const auto it = std::find(entry->in_flight_threads.begin(),
+                              entry->in_flight_threads.end(), self);
+    if (it != entry->in_flight_threads.end()) {
+      entry->in_flight_threads.erase(it);
+    }
+    registry.cv.notify_all();
+  }
+}
+
+#if !defined(_WIN32)
+struct SignalMessage {
+  int64_t sig = 0;
+  uint64_t generation = 0;
+};
+
+std::atomic<int> g_signal_pipe_read_fd{-1};
+std::atomic<int> g_signal_pipe_write_fd{-1};
+
+std::mutex& GetDispatcherMutex() {
+  static auto* const mu = new std::mutex();
+  return *mu;
+}
+
+void LockAllForFork() {
+  GetDispatcherMutex().lock();
+  GetSignalRegistry(SIGINT).mutex.lock();
+  GetSignalRegistry(SIGTERM).mutex.lock();
+}
+
+void UnlockAllInParent() {
+  GetSignalRegistry(SIGTERM).mutex.unlock();
+  GetSignalRegistry(SIGINT).mutex.unlock();
+  GetDispatcherMutex().unlock();
+}
+
+void ResetRegistryInChild(int sig) {
+  SignalRegistry& registry = GetSignalRegistry(sig);
+  GetActiveGeneration(sig).store(0, std::memory_order_release);
+  if (registry.os_handler_installed) {
+    sigaction(sig, &registry.previous_action, nullptr);
+    registry.os_handler_installed = false;
+  }
+}
+
+void ResetAllInChild() {
+  g_fork_epoch.fetch_add(1, std::memory_order_release);
+  g_sigint_presses.store(0, std::memory_order_release);
+  ResetRegistryInChild(SIGTERM);
+  ResetRegistryInChild(SIGINT);
+  const int wfd =
+      g_signal_pipe_write_fd.exchange(-1, std::memory_order_acq_rel);
+  const int rfd = g_signal_pipe_read_fd.exchange(-1, std::memory_order_acq_rel);
+  if (wfd >= 0) close(wfd);
+  if (rfd >= 0) close(rfd);
+  GetSignalRegistry(SIGTERM).mutex.unlock();
+  GetSignalRegistry(SIGINT).mutex.unlock();
+  GetDispatcherMutex().unlock();
+}
+
+bool EnsureSignalDispatcherStarted() {
+  std::lock_guard<std::mutex> lock(GetDispatcherMutex());
+  if (g_signal_pipe_write_fd.load(std::memory_order_acquire) >= 0) {
+    return true;
+  }
+  // Ensure registries are constructed before installing atfork handlers.
+  (void)GetSignalRegistry(SIGINT);
+  (void)GetSignalRegistry(SIGTERM);
+  static const bool atfork_registered = []() {
+    pthread_atfork(&LockAllForFork, &UnlockAllInParent, &ResetAllInChild);
+    return true;
+  }();
+  (void)atfork_registered;
+  int fds[2];
+  if (pipe(fds) != 0) return false;
+  for (const int fd : fds) {
+    const int fd_flags = fcntl(fd, F_GETFD);
+    if (fd_flags >= 0) fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC);
+  }
+  const int write_flags = fcntl(fds[1], F_GETFL);
+  if (write_flags >= 0) fcntl(fds[1], F_SETFL, write_flags | O_NONBLOCK);
+  try {
+    std::thread([read_fd = fds[0]]() {
+      SignalMessage msg{};
+      while (true) {
+        const ssize_t n = read(read_fd, &msg, sizeof(msg));
+        if (n == static_cast<ssize_t>(sizeof(msg))) {
+          RunLatestCallback(static_cast<int>(msg.sig), msg.generation, true,
+                            nullptr);
+        } else if (n < 0 && errno == EINTR) {
+          continue;
+        } else {
+          break;
+        }
+      }
+    }).detach();
+  } catch (...) {
+    close(fds[0]);
+    close(fds[1]);
+    return false;
+  }
+  g_signal_pipe_read_fd.store(fds[0], std::memory_order_release);
+  g_signal_pipe_write_fd.store(fds[1], std::memory_order_release);
+  return true;
+}
+#endif
+
+bool RegisterSignalCallback(int sig, const void* key,
+                            std::function<void()> callback,
+                            SignalHandler os_handler) {
+#if !defined(_WIN32)
+  if (!EnsureSignalDispatcherStarted()) return false;
+#endif
+  static std::atomic<uint64_t> next_generation{1};
+  const uint64_t generation =
+      next_generation.fetch_add(1, std::memory_order_relaxed);
+  SignalRegistry& registry = GetSignalRegistry(sig);
+  std::lock_guard<std::mutex> lock(registry.mutex);
+#if !defined(_WIN32)
+  PurgeStaleCallbacksAfterFork(registry);
+  if (sig == SIGINT) {
+    g_sigint_presses.store(0, std::memory_order_release);
+  }
+#endif
+  for (auto& entry : registry.callbacks) {
+    if (entry->key == key) {
+      entry->callback = std::move(callback);
+      entry->generation = generation;
+      if (entry == registry.callbacks.back()) {
+        GetActiveGeneration(sig).store(generation, std::memory_order_release);
+      }
+      return true;
+    }
+  }
+  auto entry = std::make_shared<CallbackEntry>();
+  entry->key = key;
+  entry->generation = generation;
+  entry->callback = std::move(callback);
+  const bool was_empty = registry.callbacks.empty();
+  registry.callbacks.push_back(std::move(entry));
+  GetActiveGeneration(sig).store(generation, std::memory_order_release);
+  if (was_empty) {
+#if !defined(_WIN32)
+    struct sigaction new_action{};
+    new_action.sa_handler = os_handler;
+    sigemptyset(&new_action.sa_mask);
+    new_action.sa_flags = 0;
+    if (sigaction(sig, &new_action, &registry.previous_action) != 0) {
+      registry.callbacks.pop_back();
+      GetActiveGeneration(sig).store(0, std::memory_order_release);
+      return false;
+    }
+    registry.os_handler_installed = true;
+#else
+    const SignalHandler prev = signal(sig, os_handler);
+    if (prev == SIG_ERR) {
+      registry.callbacks.pop_back();
+      GetActiveGeneration(sig).store(0, std::memory_order_release);
+      return false;
+    }
+    registry.previous_handler = prev;
+#endif
+  }
+  return true;
+}
+
+void UnregisterSignalCallback(int sig, const void* key) {
+  SignalRegistry& registry = GetSignalRegistry(sig);
+  std::unique_lock<std::mutex> lock(registry.mutex);
+#if !defined(_WIN32)
+  PurgeStaleCallbacksAfterFork(registry);
+#endif
+  const auto it =
+      std::find_if(registry.callbacks.begin(), registry.callbacks.end(),
+                   [key](const auto& entry) { return entry->key == key; });
+  if (it == registry.callbacks.end()) return;
+  std::shared_ptr<CallbackEntry> entry = std::move(*it);
+  registry.callbacks.erase(it);
+#if !defined(_WIN32)
+  if (sig == SIGINT) {
+    g_sigint_presses.store(0, std::memory_order_release);
+  }
+#endif
+  if (registry.callbacks.empty()) {
+    GetActiveGeneration(sig).store(0, std::memory_order_release);
+#if !defined(_WIN32)
+    if (registry.os_handler_installed) {
+      sigaction(sig, &registry.previous_action, nullptr);
+      registry.os_handler_installed = false;
+    }
+#else
+    signal(sig, registry.previous_handler);
+    registry.previous_handler = SIG_ERR;
+#endif
+  } else {
+    GetActiveGeneration(sig).store(registry.callbacks.back()->generation,
+                                   std::memory_order_release);
+  }
+  const std::thread::id self = std::this_thread::get_id();
+  registry.cv.wait(lock, [&]() {
+    return std::all_of(entry->in_flight_threads.begin(),
+                       entry->in_flight_threads.end(),
+                       [self](std::thread::id id) { return id == self; });
+  });
+}
+
+void DispatchSignalCallback(int sig, SignalHandler os_handler) {
+#if !defined(_WIN32)
+  (void)os_handler;
+  const int saved_errno = errno;
+  const uint64_t generation =
+      GetActiveGeneration(sig).load(std::memory_order_acquire);
+  if (generation == 0) {
+    errno = saved_errno;
+    return;
+  }
+  if (sig == SIGINT &&
+      g_sigint_presses.fetch_add(1, std::memory_order_relaxed) + 1 >= 3) {
+    _exit(EXIT_FAILURE);
+  }
+  const int fd = g_signal_pipe_write_fd.load(std::memory_order_acquire);
+  if (fd >= 0) {
+    SignalMessage msg{};
+    msg.sig = sig;
+    msg.generation = generation;
+    const ssize_t written = write(fd, &msg, sizeof(msg));
+    (void)written;
+  }
+  errno = saved_errno;
+#else
+  RunLatestCallback(sig, 0, false, os_handler);
+#endif
+}
+
+}  // namespace
+
 void SigintHandler::Register(const std::function<void()>& f) {
-  handler_ = [this, f]() -> void {
+  const auto handler = [this, f]() -> void {
     const int num_calls = ++num_calls_;
     if (num_calls < 3) {
       LOG(INFO)
@@ -40,35 +370,47 @@ void SigintHandler::Register(const std::function<void()>& f) {
       // Another thread is already running exit(), do nothing.
     }
   };
-  signal(SIGINT, &SigHandler);
+  handler_is_registered_ =
+      RegisterSignalCallback(SIGINT, this, handler, &SigHandler);
+  if (!handler_is_registered_) {
+    LOG(WARNING) << "Failed to register SIGINT (^C) handler.";
+  }
 }
 
 // This method will be called by the system after the SIGINT signal.
 // The parameter is the signal received.
-void SigintHandler::SigHandler(int) { handler_(); }
+void SigintHandler::SigHandler(int) {
+  DispatchSignalCallback(SIGINT, &SigHandler);
+}
 
 // Unregister the signal handlers.
 SigintHandler::~SigintHandler() {
-  if (handler_ != nullptr) signal(SIGINT, SIG_DFL);
+  if (handler_is_registered_) {
+    UnregisterSignalCallback(SIGINT, this);
+  }
 }
 
-thread_local std::function<void()> SigintHandler::handler_;
-
 void SigtermHandler::Register(const std::function<void()>& f) {
-  handler_ = [f]() -> void { f(); };
-  signal(SIGTERM, &SigHandler);
+  const auto handler = [f]() -> void { f(); };
+  handler_is_registered_ =
+      RegisterSignalCallback(SIGTERM, this, handler, &SigHandler);
+  if (!handler_is_registered_) {
+    LOG(WARNING) << "Failed to register SIGTERM handler.";
+  }
 }
 
 // This method will be called by the system after the SIGTERM signal.
 // The parameter is the signal received.
-void SigtermHandler::SigHandler(int) { handler_(); }
+void SigtermHandler::SigHandler(int) {
+  DispatchSignalCallback(SIGTERM, &SigHandler);
+}
 
 // Unregister the signal handlers.
 SigtermHandler::~SigtermHandler() {
-  if (handler_ != nullptr) signal(SIGTERM, SIG_DFL);
+  if (handler_is_registered_) {
+    UnregisterSignalCallback(SIGTERM, this);
+  }
 }
-
-thread_local std::function<void()> SigtermHandler::handler_;
 
 }  // namespace operations_research
 
