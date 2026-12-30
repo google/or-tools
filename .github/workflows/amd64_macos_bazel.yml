@@ -45,7 +45,7 @@ jobs:
           python-version: ${{matrix.python.version}}
       - name: Check Python
         run: python --version
-      - uses: bazel-contrib/setup-bazel@0.19.2
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
       - name: Check Bazel
         run: bazel version
       - name: Change Python in .bazelrc

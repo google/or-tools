@@ -15,12 +15,12 @@ inputs:
 runs:
   using: "composite"
   steps:
-    - uses: 'google-github-actions/auth@v3'
+    - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
       if: inputs.enable == 'true'
       with:
         credentials_json: ${{inputs.credentials_json}}
     - name: Install sccache-cache
-      uses: mozilla-actions/sccache-action@v0.0.11
+      uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       if: inputs.enable == 'true' && inputs.set_cmake_sccache_launcher == 'true'
       env:
         SCCACHE_GCS_KEY_PATH: ${{env.GOOGLE_GHA_CREDS_PATH}}
