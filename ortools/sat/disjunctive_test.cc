@@ -578,6 +578,86 @@ TEST(DisjunctiveTest, NegativeMaxSizeDoesNotCreatePrecedenceLiterals) {
   EXPECT_EQ(model.GetOrCreate<SatSolver>()->NumVariables(), 0);
 }
 
+TEST(DisjunctiveTest, NotLastWithOptionalTaskAfterAllCriticalTasks) {
+  Model model;
+  const IntegerVariable start0 = model.Add(NewIntegerVariable(0, 14));
+  const IntegerVariable end0 = model.Add(NewIntegerVariable(0, 14));
+  const IntegerVariable start1 = model.Add(NewIntegerVariable(0, 14));
+  const IntegerVariable end1 = model.Add(NewIntegerVariable(0, 14));
+  const IntegerVariable start2 = model.Add(NewIntegerVariable(0, 14));
+  const IntegerVariable end2 = model.Add(NewIntegerVariable(0, 14));
+  const Literal is_short = Literal(model.Add(NewBooleanVariable()), true);
+
+  IntervalsRepository* const intervals_repo =
+      model.GetOrCreate<IntervalsRepository>();
+  const std::vector<IntervalVariable> intervals = {
+      intervals_repo->CreateInterval(start0, end0, kNoIntegerVariable,
+                                     IntegerValue(1), is_short.Index()),
+      intervals_repo->CreateInterval(start0, end0, kNoIntegerVariable,
+                                     IntegerValue(7),
+                                     is_short.Negated().Index()),
+      intervals_repo->CreateInterval(start1, end1, kNoIntegerVariable,
+                                     IntegerValue(5), kNoLiteralIndex),
+      intervals_repo->CreateInterval(start2, end2, kNoIntegerVariable,
+                                     IntegerValue(5), kNoLiteralIndex),
+  };
+  AddDisjunctive(/*enforcement_literals=*/{}, intervals, &model);
+  AddLowerOrEqualWithOffset(AffineExpression(end0), start1, 0, &model);
+  AddLowerOrEqualWithOffset(AffineExpression(end0), start2, 1, &model);
+
+  SatSolver* const sat_solver = model.GetOrCreate<SatSolver>();
+  ASSERT_TRUE(sat_solver->Propagate());
+  EXPECT_TRUE(sat_solver->Assignment().LiteralIsTrue(is_short));
+  EXPECT_EQ(SolveIntegerProblemWithLazyEncoding(&model),
+            SatSolver::Status::FEASIBLE);
+}
+
+TEST(DisjunctiveTest, NotLastPushesOptionalTaskAbsenceUnderAssumption) {
+  Model model;
+  const IntegerVariable start0 = model.Add(NewIntegerVariable(0, 16));
+  const IntegerVariable end0 = model.Add(NewIntegerVariable(0, 16));
+  const IntegerVariable start1 = model.Add(NewIntegerVariable(0, 16));
+  const IntegerVariable end1 = model.Add(NewIntegerVariable(0, 16));
+  const IntegerVariable start2 = model.Add(NewIntegerVariable(0, 16));
+  const IntegerVariable end2 = model.Add(NewIntegerVariable(0, 16));
+  const Literal is_present = Literal(model.Add(NewBooleanVariable()), true);
+  const Literal trigger = Literal(model.Add(NewBooleanVariable()), true);
+
+  IntervalsRepository* const intervals_repo =
+      model.GetOrCreate<IntervalsRepository>();
+  const std::vector<IntervalVariable> intervals = {
+      intervals_repo->CreateInterval(start0, end0, kNoIntegerVariable,
+                                     IntegerValue(6), is_present.Index()),
+      intervals_repo->CreateInterval(start1, end1, kNoIntegerVariable,
+                                     IntegerValue(5), kNoLiteralIndex),
+      intervals_repo->CreateInterval(start2, end2, kNoIntegerVariable,
+                                     IntegerValue(5), kNoLiteralIndex),
+  };
+  AddDisjunctive(/*enforcement_literals=*/{}, intervals, &model);
+  AddLowerOrEqualWithOffset(AffineExpression(end0), start1, 0, &model);
+  AddLowerOrEqualWithOffset(AffineExpression(end0), start2, 1, &model);
+  AddImplication({trigger},
+                 IntegerLiteral::LowerOrEqual(end1, IntegerValue(15)), &model);
+  AddImplication({trigger},
+                 IntegerLiteral::LowerOrEqual(end2, IntegerValue(15)), &model);
+
+  SatSolver* const sat_solver = model.GetOrCreate<SatSolver>();
+  ASSERT_TRUE(sat_solver->Propagate());
+  EXPECT_FALSE(sat_solver->Assignment().LiteralIsAssigned(is_present));
+
+  // Under trigger = true, DisjunctiveNotLast deduces the optional task must
+  // be absent rather than reporting a conflict on trigger.
+  EXPECT_EQ(sat_solver->EnqueueDecisionAndBacktrackOnConflict(trigger),
+            SatSolver::FEASIBLE);
+  EXPECT_TRUE(sat_solver->Assignment().LiteralIsFalse(is_present));
+
+  // Backtracking to level 0 leaves is_present unassigned and still feasible.
+  sat_solver->Backtrack(0);
+  EXPECT_FALSE(sat_solver->Assignment().LiteralIsAssigned(is_present));
+  EXPECT_EQ(sat_solver->EnqueueDecisionAndBacktrackOnConflict(is_present),
+            SatSolver::FEASIBLE);
+}
+
 }  // namespace
 }  // namespace sat
 }  // namespace operations_research
