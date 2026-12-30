@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,7 +55,8 @@ int64_t Eval(const Argument& arg,
 }
 
 int Length(const Argument& arg) {
-  return std::max(arg.values.size(), arg.variables.size());
+  return std::max(
+      {arg.values.size(), arg.variables.size(), arg.domains.size()});
 }
 
 int64_t EvalAt(const Argument& arg, int pos,
@@ -775,24 +777,75 @@ bool CheckPartitionSet(
     const Constraint& ct, const std::function<int64_t(Variable*)>& evaluator,
     const std::function<std::vector<int64_t>(Variable*)>& set_evaluator) {
   if (ct.arguments.size() < 2) return false;
-  absl::flat_hash_set<int64_t> visited;
-  for (int i = 0; i < Length(ct.arguments[0]); ++i) {
-    for (const int64_t value : SetEvalAt(ct.arguments[0], i, set_evaluator)) {
-      if (visited.contains(value)) {
-        return false;
-      }
-      visited.insert(value);
-    }
-  }
-  const std::vector<int64_t> universe = SetEval(ct.arguments[1], set_evaluator);
-  if (universe.size() != visited.size()) return false;
-  for (const int64_t value : universe) {
-    if (!visited.contains(value)) {
-      return false;
-    }
-  }
 
-  return true;
+  auto merge_intervals = [](std::vector<std::pair<int64_t, int64_t>> intervals,
+                            bool require_disjoint)
+      -> std::pair<bool, std::vector<std::pair<int64_t, int64_t>>> {
+    std::sort(intervals.begin(), intervals.end());
+    std::vector<std::pair<int64_t, int64_t>> merged;
+    for (const auto& [lb, ub] : intervals) {
+      if (lb > ub) continue;
+      if (!merged.empty()) {
+        auto& prev = merged.back();
+        if (lb <= prev.second) {
+          if (require_disjoint) return {false, {}};
+          prev.second = std::max(prev.second, ub);
+          continue;
+        }
+        if (prev.second < std::numeric_limits<int64_t>::max() &&
+            lb == prev.second + 1) {
+          prev.second = ub;
+          continue;
+        }
+      }
+      merged.emplace_back(lb, ub);
+    }
+    return {true, std::move(merged)};
+  };
+
+  std::vector<std::pair<int64_t, int64_t>> covered_intervals;
+  if (ct.arguments[0].type == Argument::DOMAIN_LIST) {
+    for (const Domain& domain : ct.arguments[0].domains) {
+      if (domain.is_interval) {
+        if (domain.values.empty()) {
+          covered_intervals.emplace_back(std::numeric_limits<int64_t>::min(),
+                                         std::numeric_limits<int64_t>::max());
+        } else if (domain.values.size() == 2 &&
+                   domain.values[0] <= domain.values[1]) {
+          covered_intervals.emplace_back(domain.values[0], domain.values[1]);
+        }
+      } else {
+        for (const int64_t value : domain.values) {
+          covered_intervals.emplace_back(value, value);
+        }
+      }
+    }
+  } else {
+    for (int i = 0; i < Length(ct.arguments[0]); ++i) {
+      for (const int64_t value : SetEvalAt(ct.arguments[0], i, set_evaluator)) {
+        covered_intervals.emplace_back(value, value);
+      }
+    }
+  }
+  const auto [disjoint_ok, covered_merged] =
+      merge_intervals(std::move(covered_intervals), /*require_disjoint=*/true);
+  if (!disjoint_ok) return false;
+
+  std::vector<std::pair<int64_t, int64_t>> universe_intervals;
+  if (ct.arguments[1].type == Argument::INT_INTERVAL) {
+    if (ct.arguments[1].values.size() != 2) return false;
+    if (ct.arguments[1].values[0] <= ct.arguments[1].values[1]) {
+      universe_intervals.emplace_back(ct.arguments[1].values[0],
+                                      ct.arguments[1].values[1]);
+    }
+  } else {
+    for (const int64_t value : SetEval(ct.arguments[1], set_evaluator)) {
+      universe_intervals.emplace_back(value, value);
+    }
+  }
+  const auto [unused_ok, universe_merged] = merge_intervals(
+      std::move(universe_intervals), /*require_disjoint=*/false);
+  return covered_merged == universe_merged;
 }
 
 bool CheckFalseConstraint(
