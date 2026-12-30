@@ -55,6 +55,7 @@ struct CallbackEntry {
 struct SignalRegistry {
   std::mutex mutex;
   std::condition_variable cv;
+  SignalHandler installed_handler = nullptr;
 #if !defined(_WIN32)
   struct sigaction previous_action{};
   bool os_handler_installed = false;
@@ -129,6 +130,32 @@ void RunLatestCallback(int sig, uint64_t generation, bool check_generation,
   }
 }
 
+void RestorePreviousDispositionIfStillInstalled(int sig,
+                                                SignalRegistry& registry) {
+#if !defined(_WIN32)
+  if (registry.os_handler_installed) {
+    struct sigaction current_action{};
+    if (sigaction(sig, nullptr, &current_action) == 0 &&
+        (current_action.sa_flags & SA_SIGINFO) == 0 &&
+        current_action.sa_handler == registry.installed_handler) {
+      sigaction(sig, &registry.previous_action, nullptr);
+    }
+    registry.os_handler_installed = false;
+    registry.installed_handler = nullptr;
+  }
+#else
+  if (registry.installed_handler != nullptr) {
+    const SignalHandler prev = signal(sig, registry.previous_handler);
+    if (prev != SIG_ERR && prev != SIG_DFL &&
+        prev != registry.installed_handler) {
+      signal(sig, prev);
+    }
+    registry.previous_handler = SIG_ERR;
+    registry.installed_handler = nullptr;
+  }
+#endif
+}
+
 #if !defined(_WIN32)
 struct SignalMessage {
   int64_t sig = 0;
@@ -158,10 +185,7 @@ void UnlockAllInParent() {
 void ResetRegistryInChild(int sig) {
   SignalRegistry& registry = GetSignalRegistry(sig);
   GetActiveGeneration(sig).store(0, std::memory_order_release);
-  if (registry.os_handler_installed) {
-    sigaction(sig, &registry.previous_action, nullptr);
-    registry.os_handler_installed = false;
-  }
+  RestorePreviousDispositionIfStillInstalled(sig, registry);
 }
 
 void ResetAllInChild() {
@@ -272,6 +296,7 @@ bool RegisterSignalCallback(int sig, const void* key,
       return false;
     }
     registry.os_handler_installed = true;
+    registry.installed_handler = os_handler;
 #else
     const SignalHandler prev = signal(sig, os_handler);
     if (prev == SIG_ERR) {
@@ -280,6 +305,7 @@ bool RegisterSignalCallback(int sig, const void* key,
       return false;
     }
     registry.previous_handler = prev;
+    registry.installed_handler = os_handler;
 #endif
   }
   return true;
@@ -304,15 +330,7 @@ void UnregisterSignalCallback(int sig, const void* key) {
 #endif
   if (registry.callbacks.empty()) {
     GetActiveGeneration(sig).store(0, std::memory_order_release);
-#if !defined(_WIN32)
-    if (registry.os_handler_installed) {
-      sigaction(sig, &registry.previous_action, nullptr);
-      registry.os_handler_installed = false;
-    }
-#else
-    signal(sig, registry.previous_handler);
-    registry.previous_handler = SIG_ERR;
-#endif
+    RestorePreviousDispositionIfStillInstalled(sig, registry);
   } else {
     GetActiveGeneration(sig).store(registry.callbacks.back()->generation,
                                    std::memory_order_release);
@@ -356,6 +374,7 @@ void DispatchSignalCallback(int sig, SignalHandler os_handler) {
 }  // namespace
 
 void SigintHandler::Register(const std::function<void()>& f) {
+  num_calls_.store(0, std::memory_order_relaxed);
   const auto handler = [this, f]() -> void {
     const int num_calls = ++num_calls_;
     if (num_calls < 3) {
