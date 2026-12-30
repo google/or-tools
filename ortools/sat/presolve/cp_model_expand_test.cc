@@ -1909,6 +1909,160 @@ TEST(AutomatonExpandTest, EverythingZeroWithEnforcementLiteral) {
   EXPECT_THAT(initial_model, testing::EqualsProto(expected_model));
 }
 
+TEST(AutomatonExpandTest, RepeatedVariableWithLightEncoding) {
+  // Regression test for https://github.com/google/or-tools/issues/5970.
+  // The automaton reads x four times; no value of x is accepted, so b must be
+  // false.
+  const CpModelProto enforced_model = ParseTestProto(R"pb(
+    variables { domain: [ 0, 1 ] }
+    variables { domain: [ -3, -2, 1, 1, 4, 4, 6, 6 ] }
+    constraints {
+      enforcement_literal: 0
+      automaton {
+        starting_state: 4
+        final_states: [ 0 ]
+        transition_tail: [ 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4, 4 ]
+        transition_label: [
+          -3,
+          4,
+          6,
+          -3,
+          1,
+          4,
+          6,
+          -3,
+          4,
+          6,
+          -2,
+          6,
+          -3,
+          -2,
+          4,
+          6
+        ]
+        transition_head: [ 0, 2, 1, 4, 0, 4, 1, 4, 0, 2, 1, 4, 1, 0, 3, 4 ]
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+        exprs { vars: 1 coeffs: 1 }
+      }
+    }
+    objective { vars: 0 coeffs: -1 }
+  )pb");
+
+  for (const absl::string_view params :
+       {"num_workers: 1", "num_workers: 1 cp_model_presolve: false"}) {
+    SCOPED_TRACE(params);
+    Model model;
+    model.Add(NewSatParameters(params));
+    const CpSolverResponse response = SolveCpModel(enforced_model, &model);
+    ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+    EXPECT_EQ(response.solution(0), 0);
+  }
+
+  CpModelProto unenforced_model = enforced_model;
+  unenforced_model.mutable_constraints(0)->clear_enforcement_literal();
+  unenforced_model.clear_objective();
+  Model model;
+  model.Add(NewSatParameters("num_workers: 1 cp_model_presolve: false"));
+  const CpSolverResponse response = SolveCpModel(unenforced_model, &model);
+  EXPECT_EQ(response.status(), CpSolverStatus::INFEASIBLE);
+}
+
+TEST(AutomatonExpandTest, EnumerateAllSolutionsNoDuplicates) {
+  // Five days, a day off (0) or one of three shifts (1..3), at most three
+  // working days in a row. Uses light encoding in ExpandAutomaton().
+  CpModelProto proto;
+  for (int i = 0; i < 5; ++i) {
+    auto* var = proto.add_variables();
+    var->add_domain(0);
+    var->add_domain(3);
+  }
+  auto* automaton = proto.add_constraints()->mutable_automaton();
+  automaton->set_starting_state(0);
+  for (int s = 0; s < 4; ++s) automaton->add_final_states(s);
+  for (int k = 0; k < 4; ++k) {
+    automaton->add_transition_tail(k);
+    automaton->add_transition_label(0);
+    automaton->add_transition_head(0);
+  }
+  for (int k = 0; k < 3; ++k) {
+    for (int shift = 1; shift <= 3; ++shift) {
+      automaton->add_transition_tail(k);
+      automaton->add_transition_label(shift);
+      automaton->add_transition_head(k + 1);
+    }
+  }
+  for (int i = 0; i < 5; ++i) {
+    auto* expr = automaton->add_exprs();
+    expr->add_vars(i);
+    expr->add_coeffs(1);
+  }
+
+  Model model;
+  model.Add(NewSatParameters("num_workers: 1 enumerate_all_solutions: true"));
+  int total_reported = 0;
+  absl::btree_set<std::vector<int64_t>> unique_solutions;
+  model.Add(NewFeasibleSolutionObserver([&](const CpSolverResponse& r) {
+    ++total_reported;
+    unique_solutions.emplace(r.solution().begin(), r.solution().end());
+  }));
+  const CpSolverResponse response = SolveCpModel(proto, &model);
+  ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(unique_solutions.size(), 619);
+  EXPECT_EQ(total_reported, 619);
+}
+
+TEST(AutomatonExpandTest, EnforcedAutomatonEnumerateAllSolutionsNoDuplicates) {
+  // Three days, a day off (0) or one of three shifts (1..3), at most two
+  // working days in a row, enforced by boolean b.
+  CpModelProto proto;
+  auto* b_var = proto.add_variables();
+  b_var->add_domain(0);
+  b_var->add_domain(1);
+  for (int i = 0; i < 3; ++i) {
+    auto* var = proto.add_variables();
+    var->add_domain(0);
+    var->add_domain(3);
+  }
+  auto* ct = proto.add_constraints();
+  ct->add_enforcement_literal(0);
+  auto* automaton = ct->mutable_automaton();
+  automaton->set_starting_state(0);
+  for (int s = 0; s < 3; ++s) automaton->add_final_states(s);
+  for (int k = 0; k < 3; ++k) {
+    automaton->add_transition_tail(k);
+    automaton->add_transition_label(0);
+    automaton->add_transition_head(0);
+  }
+  for (int k = 0; k < 2; ++k) {
+    for (int shift = 1; shift <= 3; ++shift) {
+      automaton->add_transition_tail(k);
+      automaton->add_transition_label(shift);
+      automaton->add_transition_head(k + 1);
+    }
+  }
+  for (int i = 0; i < 3; ++i) {
+    auto* expr = automaton->add_exprs();
+    expr->add_vars(i + 1);
+    expr->add_coeffs(1);
+  }
+
+  Model model;
+  model.Add(NewSatParameters("num_workers: 1 enumerate_all_solutions: true"));
+  int total_reported = 0;
+  absl::btree_set<std::vector<int64_t>> unique_solutions;
+  model.Add(NewFeasibleSolutionObserver([&](const CpSolverResponse& r) {
+    ++total_reported;
+    unique_solutions.emplace(r.solution().begin(), r.solution().end());
+  }));
+  const CpSolverResponse response = SolveCpModel(proto, &model);
+  ASSERT_EQ(response.status(), CpSolverStatus::OPTIMAL);
+  // b = 0: 4^3 = 64 solutions; b = 1: 4^3 - 3^3 = 37 solutions. Total = 101.
+  EXPECT_EQ(unique_solutions.size(), 101);
+  EXPECT_EQ(total_reported, 101);
+}
+
 TEST(AutomatonExpandTest, EnforcedAutomatonPreservesHintWhenUnenforced) {
   const CpModelProto initial_model = ParseTestProto(R"pb(
     variables { domain: [ 0, 1 ] }
