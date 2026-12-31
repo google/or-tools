@@ -6,7 +6,13 @@
 
 predicate fzn_inverse(array [int] of var int: f,
                       array [int] of var int: invf) =
-  ortools_inverse(f, invf, min(index_set(f)), min(index_set(invf)));
+  if length(f) != length(invf) then
+    false
+  elseif length(f) = 0 then
+    true
+  else
+    ortools_inverse(f, invf, min(index_set(f)), min(index_set(invf)))
+  endif;
 
 predicate ortools_inverse(array [int] of var int: f,
                           array [int] of var int: invf,
@@ -15,3 +21,4 @@ predicate ortools_inverse(array [int] of var int: f,
 
 %-----------------------------------------------------------------------------%
 %-----------------------------------------------------------------------------%
+
