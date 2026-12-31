@@ -207,8 +207,8 @@ echo Install Java GPG: ... | tee.exe -a build.log
 openssl aes-256-cbc -iter 42 -pass pass:%ORTOOLS_TOKEN% -in tools\release\private-key.gpg.enc -out private-key.gpg -d
 gpg --batch --import private-key.gpg
 del private-key.gpg
-mkdir -p %userprofile%/.m2
-openssl aes-256-cbc -iter 42 -pass pass:%ORTOOLS_TOKEN% -in tools\release\settings.xml.enc -out %userprofile%/.m2/settings.xml -d
+if not exist "%userprofile%\.m2" mkdir "%userprofile%\.m2"
+openssl aes-256-cbc -iter 42 -pass pass:%ORTOOLS_TOKEN% -in tools\release\settings.xml.enc -out "%userprofile%\.m2\settings.xml" -d || exit 1
 echo Install Java GPG: DONE | tee -a build.log
 
 echo Cleaning Java... | tee.exe -a build.log
@@ -405,7 +405,7 @@ FOR %%v IN (10 11 12 13 14) DO (
       ortools\graph\python\min_cost_flow.pyi
       ortools\init\python\init.pyi
       ortools\linear_solver\python\model_builder_helper.pyi
-      ortools\linear_solver\pywraplp.pyi
+      ortools\linear_solver\python\pywraplp.pyi
       ortools\pdlp\python\pdlp.pyi
       ortools\sat\python\cp_model_helper.pyi
       ortools\scheduling\python\rcpsp.pyi
