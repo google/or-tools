@@ -18,7 +18,7 @@
 [windows_svg]: ./../../../actions/workflows/amd64_windows_bazel.yml/badge.svg?branch=main
 [windows_link]: ./../../../actions/workflows/amd64_windows_bazel.yml
 
-Dockers [Alpine, Archlinux, Centos, Debian, Fedora, OpenSuse, Ubuntu]: [![Status][docker_svg]][docker_link]
+Dockers [AlmaLinux, Alpine, Archlinux, Debian, Fedora, OpenSuse, RockyLinux, Ubuntu]: [![Status][docker_svg]][docker_link]
 
 [docker_svg]: ./../../../actions/workflows/amd64_docker_bazel.yml/badge.svg?branch=main
 [docker_link]: ./../../../actions/workflows/amd64_docker_bazel.yml
@@ -34,19 +34,21 @@ Dockers [Alpine, Archlinux, Centos, Debian, Fedora, OpenSuse, Ubuntu]: [![Status
 <a href="docs/ci.md">CI</a> |
 </nav>
 
-OR-Tools comes with a Bazel based build ([WORKSPACE](../WORKSPACE)) that can be
+OR-Tools comes with a Bazel based build ([MODULE.bazel](../MODULE.bazel)) that can be
 used on a wide range of platforms. If you don't have Bazel installed already,
 you can download it for free from <https://bazel.build/>.
 
-**warning: Currently OR-Tools Bazel doesn't support Python, Java nor .Net,
-please use the Makefile or CMake based build instead.**
+**warning: The Bazel based build supports C++, Python and Java. For .Net,
+please use the CMake based build instead.**
 
 ## Requirement
 
 You'll need:
 
-* `Bazel >= 5.4.0`.
-* A compiler with C++17 support.
+* Bazel, at the version pinned in [.bazelversion](../.bazelversion) (`8.7.0`
+  today). [Bazelisk](https://github.com/bazelbuild/bazelisk) picks it up
+  automatically.
+* A compiler with C++20 support.
 
 ## Solvers supported
 
@@ -55,6 +57,7 @@ Here the list of supported solvers:
 *   CP-SAT
 *   GLOP
 *   GLPK
+*   HiGHS
 *   PDLP
 *   SCIP
 
