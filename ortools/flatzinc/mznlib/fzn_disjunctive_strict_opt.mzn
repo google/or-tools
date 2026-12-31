@@ -9,4 +9,5 @@ predicate fzn_disjunctive_strict_opt(array[int] of var opt int: s,
                                  then 0
                                  else deopt(si)
                                  endif | si in s];
-} in ortools_disjunctive_strict_opt(os, ds, d);
+} in forall(i in index_set(d))(d[i] >= 0) /\
+     ortools_disjunctive_strict_opt(os, ds, d);

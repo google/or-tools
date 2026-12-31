@@ -2271,6 +2271,18 @@ void CpModelProtoWithMapping::OrToolsDisjunctiveStrictOpt(
   const std::vector<VarOrValue> durations =
       LookupVarsOrValues(fz_ct.arguments[2]);
 
+  for (int i = 0; i < durations.size(); ++i) {
+    if (durations[i].var == kNoVar) {
+      if (durations[i].value < 0) {
+        // An empty clause is always false.
+        ct->mutable_bool_or();
+        return;
+      }
+    } else {
+      AddLinearConstraint({}, Domain(0, kint64max), {{durations[i].var, 1}});
+    }
+  }
+
   auto* arg = ct->mutable_no_overlap();
   for (int i = 0; i < starts.size(); ++i) {
     arg->add_intervals(
