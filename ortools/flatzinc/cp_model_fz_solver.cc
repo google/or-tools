@@ -593,11 +593,17 @@ void CpModelProtoWithMapping::AddLexOrdering(absl::Span<const int> x,
                                              int enforcement_literal,
                                              bool accepts_equals) {
   const int min_size = std::min(x.size(), y.size());
+  const bool hold_sentinel_is_true =
+      x.size() < y.size() || (x.size() == y.size() && accepts_equals);
+  if (min_size == 0) {
+    if (!hold_sentinel_is_true) {
+      AddImplication({}, NegatedRef(enforcement_literal));
+    }
+    return;
+  }
   std::vector<int> hold(min_size + 1);  // Variables indices.
   hold[0] = enforcement_literal;
   for (int i = 1; i < min_size; ++i) hold[i] = NewBoolVar();
-  const bool hold_sentinel_is_true =
-      x.size() < y.size() || (x.size() == y.size() && accepts_equals);
   hold[min_size] = LookupConstant(hold_sentinel_is_true ? 1 : 0);
 
   if (!sat_enumeration && absl::GetFlag(FLAGS_fz_use_light_encoding)) {
