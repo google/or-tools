@@ -71,7 +71,7 @@ enabled `DeprecationWarning` for legacy CamelCase methods**, **C++
 
 *   **Platform & dependency bumps**: C++20 required, JDK 21+ required, Python
     3.10–3.15 (Python 3.9 dropped), `.NET 8.0` LTS (official NuGet packages drop
-    `net462`/`net472`), Protobuf v35.1 (`protobuf>=7.35.0,<8.0` in Python),
+    `net462`/`net472`), Protobuf v35.1 (`protobuf>=7.35.1,<8.0` in Python),
     Abseil `20260817.0`, and Boost removed.
 *   **Java CP-SAT protos migrated to SWIG wrappers (#5066)**: `CpModelProto`,
     `CpSolverResponse`, and related `cp_model.proto` types are now
@@ -147,7 +147,7 @@ enabled `DeprecationWarning` for legacy CamelCase methods**, **C++
 :            :                               : `cp_model.proto`               :
 | **Python** | Python 3.9–3.14, `pybind11`   | **Python 3.10–3.15**,          |
 :            : v2.13, `protobuf` 6.33.x      : **`pybind11` v3.1**,           :
-:            :                               : `protobuf>=7.35.0,<8.0`        :
+:            :                               : `protobuf>=7.35.1,<8.0`        :
 
 --------------------------------------------------------------------------------
 
@@ -922,7 +922,7 @@ java_binary(
 ### 1. Python Version, Protobuf, and pybind11 Requirements
 
 *   **Python 3.10–3.15** is supported (Python 3.9 was dropped).
-*   **`protobuf>=7.35.0,<8.0`** (major bump from `6.33.x`).
+*   **`protobuf>=7.35.1,<8.0`** (major bump from `6.33.x`).
 *   **`pybind11` v3.1** and `Py_ssize_t` updates under the hood, with
     accelerated `LinearExpr.weighted_sum` and groundwork for free-threaded
     Python (`3.14t` / `3.15t`).

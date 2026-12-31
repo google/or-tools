@@ -42,7 +42,7 @@ languages:
 | **C++** | C++17 (Linux/macOS), CMake >= 3.24 | **C++20 required** (GCC >= 10, MSVC >= 2022); CMake >= 3.25; Bazel 8.7.0 |
 | **.NET** | `.NET 8.0`, `.NET Framework` (`net462`/`net472`) | **`.NET 8.0` LTS** (official NuGet packages drop `net462`/`net472`); `Google.Protobuf` 3.35.1 |
 | **Java** | JDK 8 / 11 / 17 | **JDK 21+ required**; `protobuf-java` 4.35.1 |
-| **Python** | Python 3.9–3.14, SWIG (`pywrapcp`), `protobuf` 6.33.x | **Python 3.10–3.15**, **pybind11** (SWIG removed), `protobuf>=7.35.0,<8.0` |
+| **Python** | Python 3.9–3.14, SWIG (`pywrapcp`), `protobuf` 6.33.x | **Python 3.10–3.15**, **pybind11** (SWIG removed), `protobuf>=7.35.1,<8.0` |
 
 ---
 

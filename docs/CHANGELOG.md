@@ -54,7 +54,7 @@
 
 *   **SWIG is completely removed from Python** (#5517); all Python wrappers now
     use `pybind11` (`v3.1.0` in CMake / `pybind11_bazel=3.0.1` in Bazel).
-*   `protobuf>=7.35.0,<7.36` (major bump from `6.33.x`).
+*   `protobuf>=7.35.1,<7.36` (major bump from `6.33.x`).
 
 ### Java
 
