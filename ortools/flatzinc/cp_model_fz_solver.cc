@@ -14,6 +14,7 @@
 #include "ortools/flatzinc/cp_model_fz_solver.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -4165,8 +4166,39 @@ void OutputFlatzincStats(const CpSolverResponse& response,
 }  // namespace
 
 void ProcessFloatingPointOVariablesAndObjective(fz::Model* fz_model) {
-  // Scan the model, rename int2float to int_eq, change type of the floating
-  // point variables to integer.
+  auto is_exact_int64 = [](double value) {
+    // All integers with |v| <= 2^53 are represented exactly in IEEE-754 double.
+    constexpr double kMaxExactDoubleInt = static_cast<double>(int64_t{1} << 53);
+    return std::isfinite(value) && std::trunc(value) == value &&
+           std::abs(value) <= kMaxExactDoubleInt;
+  };
+
+  // Scan the model, rename safe int2float constraints to int_eq, and convert
+  // their float variable domains to integer only when all bounds/values are
+  // exact integers. Unsupported float constraints/domains are left untouched so
+  // SolveFzWithCpModelProto() rejects the model as MODEL_INVALID.
+  for (fz::Constraint* ct : fz_model->constraints()) {
+    if (!ct->active) continue;
+    if (ct->type != "int2float") continue;
+    if (ct->arguments.size() != 2 ||
+        ct->arguments[0].type != fz::Argument::VAR_REF ||
+        ct->arguments[0].variables.size() != 1 ||
+        ct->arguments[1].type != fz::Argument::VAR_REF ||
+        ct->arguments[1].variables.size() != 1) {
+      return;
+    }
+    const fz::Domain& int_domain = ct->arguments[0].variables[0]->domain;
+    if (int_domain.is_float || int_domain.is_a_set) return;
+    const fz::Domain& float_domain = ct->arguments[1].variables[0]->domain;
+    if (!float_domain.is_float || float_domain.is_a_set) return;
+    if (float_domain.is_interval && float_domain.float_values.size() == 2 &&
+        float_domain.float_values[0] > float_domain.float_values[1]) {
+      return;
+    }
+    for (const double float_value : float_domain.float_values) {
+      if (!is_exact_int64(float_value)) return;
+    }
+  }
   for (fz::Constraint* ct : fz_model->constraints()) {
     if (!ct->active) continue;
     if (ct->type == "int2float") {
@@ -4180,47 +4212,110 @@ void ProcessFloatingPointOVariablesAndObjective(fz::Model* fz_model) {
     }
   }
 
-  // Scan the model to find the float objective variable and the float objective
-  // constraint if defined.
-  fz::Variable* float_objective_var = nullptr;
+  // Only extract a floating-point objective when the model actually optimizes
+  // a single active float objective variable defined by a single float_lin_eq.
+  fz::Variable* const float_objective_var = fz_model->objective();
+  if (float_objective_var == nullptr || !float_objective_var->active ||
+      !float_objective_var->domain.is_float) {
+    return;
+  }
+
   for (fz::Variable* var : fz_model->variables()) {
     if (!var->active) continue;
-    if (var->domain.is_float) {
-      CHECK(float_objective_var == nullptr);
-      float_objective_var = var;
+    if (var->domain.is_float && var != float_objective_var) {
+      return;
     }
   }
 
   fz::Constraint* float_objective_ct = nullptr;
-  if (float_objective_var != nullptr) {
-    for (fz::Constraint* ct : fz_model->constraints()) {
-      if (!ct->active) continue;
-      if (ct->type == "float_lin_eq") {
-        CHECK(float_objective_ct == nullptr);
-        float_objective_ct = ct;
-        break;
+  for (fz::Constraint* ct : fz_model->constraints()) {
+    if (!ct->active) continue;
+    bool references_float_obj = false;
+    bool has_float_arg = false;
+    for (const fz::Argument& arg : ct->arguments) {
+      if (arg.type == fz::Argument::FLOAT_VALUE ||
+          arg.type == fz::Argument::FLOAT_LIST ||
+          arg.type == fz::Argument::FLOAT_INTERVAL) {
+        has_float_arg = true;
       }
+      for (fz::Variable* var : arg.variables) {
+        if (var == float_objective_var) {
+          references_float_obj = true;
+        }
+      }
+    }
+    if (ct->type == "float_lin_eq") {
+      if (float_objective_ct != nullptr) return;
+      float_objective_ct = ct;
+    } else if (references_float_obj || has_float_arg ||
+               absl::StartsWith(ct->type, "float_")) {
+      return;
     }
   }
 
-  if (float_objective_ct != nullptr || float_objective_var != nullptr) {
-    CHECK(float_objective_ct != nullptr);
-    CHECK(float_objective_var != nullptr);
-    const int arity = float_objective_ct->arguments[0].Size();
-    CHECK_EQ(float_objective_ct->arguments[1].variables[arity - 1],
-             float_objective_var);
-    CHECK_EQ(float_objective_ct->arguments[0].floats[arity - 1], -1.0);
-    for (int i = 0; i + 1 < arity; ++i) {
-      fz_model->AddFloatingPointObjectiveTerm(
-          float_objective_ct->arguments[1].variables[i],
-          float_objective_ct->arguments[0].floats[i]);
-    }
-    fz_model->SetFloatingPointObjectiveOffset(
-        -float_objective_ct->arguments[2].floats[0]);
-    fz_model->ClearObjective();
-    float_objective_var->active = false;
-    float_objective_ct->active = false;
+  if (float_objective_ct == nullptr ||
+      float_objective_ct->arguments.size() != 3 ||
+      float_objective_ct->arguments[0].type != fz::Argument::FLOAT_LIST ||
+      float_objective_ct->arguments[1].type != fz::Argument::VAR_REF_ARRAY ||
+      float_objective_ct->arguments[2].type != fz::Argument::FLOAT_VALUE) {
+    return;
   }
+  const int arity = float_objective_ct->arguments[0].Size();
+  if (arity < 2 || float_objective_ct->arguments[1].variables.size() != arity ||
+      float_objective_ct->arguments[0].floats.size() != arity ||
+      float_objective_ct->arguments[2].floats.size() != 1 ||
+      float_objective_ct->arguments[1].variables[arity - 1] !=
+          float_objective_var ||
+      float_objective_ct->arguments[0].floats[arity - 1] != -1.0) {
+    return;
+  }
+  for (int i = 0; i + 1 < arity; ++i) {
+    fz::Variable* const var = float_objective_ct->arguments[1].variables[i];
+    if (!var->active || var == float_objective_var || var->domain.is_float ||
+        var->domain.is_a_set) {
+      return;
+    }
+  }
+
+  // Reject if the float objective variable has finite domain bounds that are
+  // not implied by the integer variable domains (CP-SAT does not enforce
+  // floating-point bounds).
+  const fz::Domain& obj_domain = float_objective_var->domain;
+  if (!obj_domain.is_interval) return;
+  if (!obj_domain.float_values.empty()) {
+    if (obj_domain.float_values.size() != 2) return;
+    double expr_min = -float_objective_ct->arguments[2].floats[0];
+    double expr_max = expr_min;
+    for (int i = 0; i + 1 < arity; ++i) {
+      const fz::Domain& var_domain =
+          float_objective_ct->arguments[1].variables[i]->domain;
+      if (var_domain.empty() || var_domain.values.empty()) return;
+      const double coeff = float_objective_ct->arguments[0].floats[i];
+      const double var_min = static_cast<double>(var_domain.Min());
+      const double var_max = static_cast<double>(var_domain.Max());
+      if (coeff >= 0.0) {
+        expr_min += coeff * var_min;
+        expr_max += coeff * var_max;
+      } else {
+        expr_min += coeff * var_max;
+        expr_max += coeff * var_min;
+      }
+    }
+    const double lb = obj_domain.float_values[0];
+    const double ub = obj_domain.float_values[1];
+    if (expr_min < lb || expr_max > ub) return;
+  }
+
+  for (int i = 0; i + 1 < arity; ++i) {
+    fz_model->AddFloatingPointObjectiveTerm(
+        float_objective_ct->arguments[1].variables[i],
+        float_objective_ct->arguments[0].floats[i]);
+  }
+  fz_model->SetFloatingPointObjectiveOffset(
+      -float_objective_ct->arguments[2].floats[0]);
+  fz_model->ClearObjective();
+  float_objective_var->active = false;
+  float_objective_ct->active = false;
 }
 
 CpSolverResponse SolveFzWithCpModelProto(const fz::Model& fz_model,
@@ -4234,14 +4329,27 @@ CpSolverResponse SolveFzWithCpModelProto(const fz::Model& fz_model,
   CpModelProtoWithMapping m(enumerate_all_solutions_of_a_sat_problem);
   m.proto.set_name(fz_model.name());
 
+  auto return_model_invalid = [&](std::string_view error) {
+    SOLVER_LOG(logger, "Model invalid: ", error);
+    if (p.minizinc_io_mode && solution_logger != nullptr) {
+      SOLVER_LOG(solution_logger, "=====MODEL INVALID=====");
+    }
+    CpSolverResponse response;
+    response.set_status(CpSolverStatus::MODEL_INVALID);
+    response.set_solution_info(std::string(error));
+    return response;
+  };
+
   // The translation is easy, we create one variable
   // per flatzinc variable, plus eventually a bunch
   // of constant variables that will be created
   // lazily.
   for (fz::Variable* fz_var : fz_model.variables()) {
     if (!fz_var->active) continue;
-    CHECK(!fz_var->domain.is_float) << "CP-SAT does not support float "
-                                       "variables";
+    if (fz_var->domain.is_float) {
+      return return_model_invalid(absl::StrCat(
+          "Float variable '", fz_var->name, "' is not supported by CP-SAT."));
+    }
 
     if (fz_var->domain.is_a_set) {
       std::shared_ptr<SetVariable> set_var = std::make_shared<SetVariable>();
@@ -4249,16 +4357,8 @@ CpSolverResponse SolveFzWithCpModelProto(const fz::Model& fz_model,
       // Fill values.
       if (fz_var->domain.is_interval) {
         if (fz_var->domain.values.empty()) {
-          const std::string error = absl::StrCat(
-              "Unbounded set variable '", fz_var->name, "' is not supported.");
-          SOLVER_LOG(logger, "Model invalid: ", error);
-          if (p.minizinc_io_mode && solution_logger != nullptr) {
-            SOLVER_LOG(solution_logger, "=====MODEL INVALID=====");
-          }
-          CpSolverResponse response;
-          response.set_status(CpSolverStatus::MODEL_INVALID);
-          response.set_solution_info(error);
-          return response;
+          return return_model_invalid(absl::StrCat(
+              "Unbounded set variable '", fz_var->name, "' is not supported."));
         }
         set_var->sorted_values.reserve(fz_var->domain.values[1] -
                                        fz_var->domain.values[0] + 1);
@@ -4321,6 +4421,21 @@ CpSolverResponse SolveFzWithCpModelProto(const fz::Model& fz_model,
   // Second pass: translate the constraints.
   for (fz::Constraint* fz_ct : fz_model.constraints()) {
     if (fz_ct == nullptr || !fz_ct->active) continue;
+    bool has_float_arg = false;
+    for (const fz::Argument& arg : fz_ct->arguments) {
+      if (arg.type == fz::Argument::FLOAT_VALUE ||
+          arg.type == fz::Argument::FLOAT_LIST ||
+          arg.type == fz::Argument::FLOAT_INTERVAL) {
+        has_float_arg = true;
+        break;
+      }
+    }
+    if (has_float_arg || fz_ct->type == "int2float" ||
+        absl::StartsWith(fz_ct->type, "float_") ||
+        absl::StrContains(fz_ct->type, "_float_")) {
+      return return_model_invalid(absl::StrCat(
+          "Float constraint '", fz_ct->type, "' is not supported by CP-SAT."));
+    }
     if (m.ConstraintContainsSetVariables(*fz_ct) ||
         fz_ct->type == "fzn_partition_set") {
       m.ExtractSetConstraint(*fz_ct);
@@ -4677,7 +4792,9 @@ CpSolverResponse SolveFzWithCpModelProto(const fz::Model& fz_model,
       }
       const bool should_print_optimal =
           response.status() == CpSolverStatus::OPTIMAL &&
-          (fz_model.objective() != nullptr || p.search_all_solutions);
+          (fz_model.objective() != nullptr ||
+           !fz_model.float_objective_variables().empty() ||
+           p.search_all_solutions);
 
       if (should_print_optimal) {
         SOLVER_LOG(solution_logger, "==========");
