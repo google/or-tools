@@ -4,9 +4,14 @@
 %-----------------------------------------------------------------------------%
 
 predicate fzn_circuit(array[int] of var int: x) =
-  ortools_circuit(array1d(x), min(index_set(x)));
+  if length(x) = 0 then
+    true
+  else
+    ortools_circuit(array1d(x), min(index_set(x)))
+  endif;
 
 predicate ortools_circuit(array[int] of var int: x, int: base);
 
 %-----------------------------------------------------------------------------%
 %-----------------------------------------------------------------------------%
+
