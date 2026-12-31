@@ -35,6 +35,7 @@
 #include "absl/flags/flag.h"
 #include "absl/log/check.h"
 #include "absl/log/log.h"
+#include "absl/numeric/int128.h"
 #include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_join.h"
@@ -2298,6 +2299,149 @@ void CpModelProtoWithMapping::FznDiffn(const fz::Constraint& fz_ct,
   const std::vector<VarOrValue> y = LookupVarsOrValues(fz_ct.arguments[1]);
   const std::vector<VarOrValue> dx = LookupVarsOrValues(fz_ct.arguments[2]);
   const std::vector<VarOrValue> dy = LookupVarsOrValues(fz_ct.arguments[3]);
+  CHECK_EQ(x.size(), y.size());
+  CHECK_EQ(x.size(), dx.size());
+  CHECK_EQ(x.size(), dy.size());
+
+  if (!is_strict) {
+    bool has_empty_domain = false;
+    auto has_negative_lb = [&](const std::vector<VarOrValue>& sizes) {
+      for (const VarOrValue& size : sizes) {
+        if (size.var == kNoVar) {
+          if (size.value < 0) return true;
+        } else {
+          const Domain domain = ReadDomainFromProto(proto.variables(size.var));
+          if (domain.IsEmpty()) {
+            has_empty_domain = true;
+            return false;
+          }
+          if (domain.Min() < 0) return true;
+        }
+      }
+      return false;
+    };
+
+    const bool use_pairwise = has_negative_lb(dx) || has_negative_lb(dy);
+    if (has_empty_domain) {
+      // An empty variable domain makes the model unsatisfiable.
+      ct->mutable_bool_or();
+      return;
+    }
+    if (use_pairwise) {
+      // CP-SAT intervals require nonnegative sizes. Fall back to MiniZinc's
+      // standard pairwise decomposition when any size can be negative:
+      //   dx[i] = 0 ∨ dx[j] = 0 ∨ dy[i] = 0 ∨ dy[j] = 0 ∨
+      //   x[i] + dx[i] <= x[j] ∨ x[j] + dx[j] <= x[i] ∨
+      //   y[i] + dy[i] <= y[j] ∨ y[j] + dy[j] <= y[i].
+      const int n = x.size();
+      auto make_zero_lits = [&](const std::vector<VarOrValue>& sizes) {
+        std::vector<int> zero_lits(n, kNoVar);
+        for (int i = 0; i < n; ++i) {
+          if (sizes[i].var == kNoVar) continue;
+          const Domain domain =
+              ReadDomainFromProto(proto.variables(sizes[i].var));
+          if (!domain.Contains(0)) continue;
+          const int lit = NewBoolVar();
+          AddLinearConstraint({lit}, Domain(0), {{sizes[i].var, 1}});
+          if (sat_enumeration) {
+            AddLinearConstraint(
+                {NegatedRef(lit)},
+                Domain::FromIntervals({{kint64min, -1}, {1, kint64max}}),
+                {{sizes[i].var, 1}});
+          }
+          zero_lits[i] = lit;
+        }
+        return zero_lits;
+      };
+      const std::vector<int> dx_is_zero = make_zero_lits(dx);
+      const std::vector<int> dy_is_zero = make_zero_lits(dy);
+
+      auto is_const_zero = [](const VarOrValue& v) {
+        return v.var == kNoVar && v.value == 0;
+      };
+
+      // Returns true if (a_start + a_size <= b_start) holds unconditionally;
+      // otherwise appends a literal enforcing it (if satisfiable) to `lits`.
+      auto add_sep_lit =
+          [&](const VarOrValue& a_start, const VarOrValue& a_size,
+              const VarOrValue& b_start, std::vector<int>* lits) -> bool {
+        absl::int128 offset = 0;
+        std::vector<std::pair<int, int64_t>> terms;
+        auto add_term = [&](const VarOrValue& v, int64_t coeff) {
+          if (v.var == kNoVar) {
+            offset += absl::int128(coeff) * absl::int128(v.value);
+            return;
+          }
+          for (auto& [var, existing_coeff] : terms) {
+            if (var == v.var) {
+              existing_coeff += coeff;
+              return;
+            }
+          }
+          terms.push_back({v.var, coeff});
+        };
+        add_term(a_start, 1);
+        add_term(a_size, 1);
+        add_term(b_start, -1);
+        terms.erase(std::remove_if(terms.begin(), terms.end(),
+                                   [](const std::pair<int, int64_t>& term) {
+                                     return term.second == 0;
+                                   }),
+                    terms.end());
+        if (terms.empty()) {
+          return offset <= 0;
+        }
+        const absl::int128 neg_offset = -offset;
+        if (neg_offset < absl::int128(kint64min)) {
+          return false;
+        }
+        const int64_t rhs = neg_offset > absl::int128(kint64max)
+                                ? kint64max
+                                : static_cast<int64_t>(neg_offset);
+        const int lit = NewBoolVar();
+        AddLinearConstraint({lit}, Domain(kint64min, rhs), terms);
+        if (sat_enumeration) {
+          if (rhs < kint64max) {
+            AddLinearConstraint({NegatedRef(lit)}, Domain(rhs + 1, kint64max),
+                                terms);
+          } else {
+            AddImplication({}, lit);
+          }
+        }
+        lits->push_back(lit);
+        return false;
+      };
+
+      for (int i = 0; i < n; ++i) {
+        if (is_const_zero(dx[i]) || is_const_zero(dy[i])) continue;
+        for (int j = i + 1; j < n; ++j) {
+          if (is_const_zero(dx[j]) || is_const_zero(dy[j])) continue;
+          std::vector<int> lits;
+          if (dx_is_zero[i] != kNoVar) lits.push_back(dx_is_zero[i]);
+          if (dx_is_zero[j] != kNoVar) lits.push_back(dx_is_zero[j]);
+          if (dy_is_zero[i] != kNoVar) lits.push_back(dy_is_zero[i]);
+          if (dy_is_zero[j] != kNoVar) lits.push_back(dy_is_zero[j]);
+          if (add_sep_lit(x[i], dx[i], x[j], &lits) ||
+              add_sep_lit(x[j], dx[j], x[i], &lits) ||
+              add_sep_lit(y[i], dy[i], y[j], &lits) ||
+              add_sep_lit(y[j], dy[j], y[i], &lits)) {
+            continue;
+          }
+          if (lits.empty()) {
+            // An empty clause is always false.
+            ct->mutable_bool_or();
+            return;
+          }
+          auto* clause = proto.add_constraints()->mutable_bool_or();
+          for (const int lit : lits) {
+            clause->add_literals(lit);
+          }
+        }
+      }
+      return;
+    }
+  }
+
   const std::vector<int> x_intervals =
       is_strict ? CreateIntervals(x, dx)
                 : CreateNonZeroOrOptionalIntervals(x, dx);
