@@ -758,10 +758,11 @@ bool CheckOrToolsDisjunctiveStrictOpt(
   CHECK_EQ(size, Length(ct.arguments[2]));
   std::vector<std::pair<int64_t, int64_t>> start_durations_pairs;
   start_durations_pairs.reserve(size);
-  for (int i = 0; i + 1 < size; ++i) {
+  for (int i = 0; i < size; ++i) {
+    const int64_t duration = EvalAt(ct.arguments[2], i, evaluator);
+    if (duration < 0) return false;
     if (EvalAt(ct.arguments[0], i, evaluator) == 0) continue;
     const int64_t start = EvalAt(ct.arguments[1], i, evaluator);
-    const int64_t duration = EvalAt(ct.arguments[2], i, evaluator);
     start_durations_pairs.push_back({start, duration});
   }
   std::sort(start_durations_pairs.begin(), start_durations_pairs.end());
