@@ -1197,6 +1197,32 @@ class ConstraintSolverTest(absltest.TestCase):
         self.assertFalse(solver.solve(limited_once_db))
         self.assertLessEqual(solver.num_failures, 5)
 
+    def test_custom_limit(self):
+        solver = cp.Solver("test_custom_limit")
+        x = [solver.new_int_var(0, 5, f"x{i}") for i in range(6)]
+        solver.add_all_different(x)
+        db = solver.phase(
+            x,
+            cp.IntVarStrategy.CHOOSE_FIRST_UNBOUND,
+            cp.IntValueStrategy.ASSIGN_MIN_VALUE,
+        )
+        checks = 0
+
+        def crossed():
+            nonlocal checks
+            checks += 1
+            return checks > 5
+
+        limit = solver.custom_limit(crossed)
+        collector = solver.all_solution_collector()
+        collector.add(x)
+        solver.solve(db, [limit, collector])
+        self.assertTrue(limit.crossed())
+        self.assertEqual(checks, 6)
+        self.assertLess(collector.solution_count, 720)
+        with self.assertRaises(TypeError):
+            solver.custom_limit(None)
+
 
 class IntVarLocalSearchOperatorTest(absltest.TestCase):
 

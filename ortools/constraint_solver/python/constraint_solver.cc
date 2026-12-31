@@ -1940,6 +1940,10 @@ PYBIND11_MODULE(constraint_solver, m) {
            py::arg("solutions"), py::arg("smart_time_check") = false,
            py::arg("cumulative") = false,
            py::return_value_policy::reference_internal)
+      .def("custom_limit", &Solver::MakeCustomLimit,
+           py::arg("limiter").none(false),
+           DOC(operations_research, Solver, MakeCustomLimit),
+           py::return_value_policy::reference_internal)
       .def("element_function",
            py::overload_cast<Solver::IndexEvaluator1, IntVar*>(
                &Solver::MakeElement),
