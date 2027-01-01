@@ -22,6 +22,15 @@ else()
   set(PYTHON_RELEASE "rc${RC_VERSION}")
 endif()
 
+# When ON (the default), the pybind11_abseil Python module is staged next to
+# the ortools package and bundled into the wheel so that a bare
+# `pip install ortools` is self-contained. Distributions that ship
+# pybind11_abseil as a separate runtime package (e.g. Debian, which provides
+# python3-pybind11-abseil) must turn this OFF to avoid shipping a second copy
+# of pybind11_abseil/status.*.cpython-*.so.
+option(VENDOR_PYBIND11_ABSEIL
+  "Stage the pybind11_abseil Python module into the ortools wheel" ON)
+
 # Use latest Python3 module (3.18)
 cmake_minimum_required(VERSION 3.18)
 
@@ -516,7 +525,7 @@ foreach(_proto_file IN LISTS ORTOOLS_PYTHON_PROTOS)
   get_filename_component(_proto_dir "${_proto_file}" DIRECTORY)
   _ortools_register_python_dir("${_proto_dir}")
 endforeach()
-if(TARGET status_py_extension_stub)
+if(VENDOR_PYBIND11_ABSEIL AND TARGET status_py_extension_stub)
   _ortools_register_python_dir("pybind11_abseil")
 endif()
 
@@ -741,7 +750,7 @@ add_custom_command(
   COMMAND_EXPAND_LISTS)
 
 set(_pybind11_copy_cmds)
-if(TARGET status_py_extension_stub)
+if(VENDOR_PYBIND11_ABSEIL AND TARGET status_py_extension_stub)
   list(APPEND _pybind11_copy_cmds
     COMMAND ${CMAKE_COMMAND} -E copy
       $<TARGET_FILE:status_py_extension_stub> ${PYTHON_PROJECT}/../pybind11_abseil)
