@@ -245,6 +245,11 @@ absl::StatusOr<std::string> ExportModelAsMpsFormat(
   if (model.general_constraint_size() > 0) {
     return absl::InvalidArgumentError("General constraints are not supported.");
   }
+  if (model.has_quadratic_objective() &&
+      model.quadratic_objective().qvar1_index_size() > 0) {
+    return absl::InvalidArgumentError(
+        "Quadratic objectives are not supported in MPS format.");
+  }
   MPModelProtoExporter exporter(model);
   std::string output;
   if (!exporter.ExportModelAsMpsFormat(options, &output)) {

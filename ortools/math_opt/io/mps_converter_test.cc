@@ -20,6 +20,7 @@
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
 #include "ortools/math_opt/cpp/math_opt.h"
+#include "ortools/math_opt/io/lp_converter.h"
 #include "ortools/util/data_path_resolver.h"
 
 namespace operations_research::math_opt {
@@ -118,6 +119,28 @@ BOUNDS
  LI BOUND   y            4
 ENDATA
 )mps"));
+}
+
+TEST(ModelProtoToMpsTest, QuadraticObjectiveNotSupported) {
+  Model model;
+  const Variable x = model.AddContinuousVariable(0, 1, "x");
+  model.Minimize(x * x);
+  EXPECT_THAT(ModelProtoToMps(model.ExportModel()),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Quadratic objectives are not supported")));
+}
+
+TEST(ModelProtoToMpsTest, AuxiliaryObjectiveNotSupported) {
+  Model model;
+  const Variable x = model.AddContinuousVariable(0, 1, "x");
+  model.Minimize(x);
+  model.AddMinimizationObjective(x, 1, "auxiliary");
+  EXPECT_THAT(ModelProtoToMps(model.ExportModel()),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Auxiliary objectives are not supported")));
+  EXPECT_THAT(ModelProtoToLp(model.ExportModel()),
+              StatusIs(absl::StatusCode::kInvalidArgument,
+                       HasSubstr("Auxiliary objectives are not supported")));
 }
 
 }  // namespace
