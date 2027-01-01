@@ -96,12 +96,16 @@ class BindingsTest(compare_proto.MathOptProtoAssertions, absltest.TestCase):
         e = cpp_elemental.CppElemental()
         ids = e.add_named_elements(
             _LINEAR_CONSTRAINT,
-            np.array(["c", "name", "a somewhat long name", "a 💩 name"]),
+            np.array(["", "c", "name", "a somewhat long name", "a 💩 name"]),
         )
         np.testing.assert_array_equal(
             e.get_element_names(_LINEAR_CONSTRAINT, ids),
-            np.array(["c", "name", "a somewhat long name", "a 💩 name"]),
+            np.array(["", "c", "name", "a somewhat long name", "a 💩 name"]),
             strict=True,
+        )
+        self.assertEqual(
+            [e.get_element_name(_LINEAR_CONSTRAINT, int(i)) for i in ids],
+            ["", "c", "name", "a somewhat long name", "a 💩 name"],
         )
         with self.assertRaisesRegex(ValueError, "got 1d array of dtype l"):
             e.add_named_elements(_LINEAR_CONSTRAINT, np.array([1, 2, 3]))

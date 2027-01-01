@@ -661,10 +661,14 @@ PYBIND11_MODULE(cpp_elemental, py_module) {
         py::array_t<int64_t> result(names.size());
         auto ids = result.mutable_unchecked<1>();
         for (int i = 0; i < num_elements; ++i) {
-          ids(i) = e.AddElementUntyped(
-              elem_type,
-              Utf8String(unicode_data + i * itemsize_bytes, itemsize_bytes)
-                  .view());
+          const char* item = unicode_data + i * itemsize_bytes;
+          Py_ssize_t len = itemsize_bytes;
+          // UTF-32: 4 bytes per code point; strip trailing U+0000 padding.
+          while (len >= 4 && item[len - 1] == 0 && item[len - 2] == 0 &&
+                 item[len - 3] == 0 && item[len - 4] == 0) {
+            len -= 4;
+          }
+          ids(i) = e.AddElementUntyped(elem_type, Utf8String(item, len).view());
         }
         return result;
       },
