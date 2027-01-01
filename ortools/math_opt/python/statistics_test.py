@@ -166,12 +166,11 @@ class ComputeModelRangesTest(absltest.TestCase):
         mdl = model.Model(name="model")
         x = mdl.add_variable(lb=0.0, ub=0.0, name="x")
         y = mdl.add_variable(lb=-math.inf, ub=1e-3, name="y")
-        mdl.add_variable(lb=-3e2, ub=math.inf, name="z")
+        z = mdl.add_variable(lb=-3e2, ub=math.inf, name="z")
 
         mdl.objective.is_maximize = False
         mdl.objective.set_linear_coefficient(x, -5.0e4)
-        # TODO(b/225219234): add the quadratic term `1.0e-6 * z * x` when the
-        # support of quadratic objective is added to the Python API.
+        mdl.objective.set_quadratic_coefficient(z, x, 1.0e-6)
         mdl.objective.set_linear_coefficient(y, 3.0)
 
         c = mdl.add_linear_constraint(lb=0.0, name="c")
@@ -184,9 +183,7 @@ class ComputeModelRangesTest(absltest.TestCase):
         self.assertEqual(
             statistics.compute_model_ranges(mdl),
             statistics.ModelRanges(
-                # TODO(b/225219234): update this to Range(1.0e-6, 5.0e4) once the
-                # quadratic term is added.
-                objective_terms=statistics.Range(3.0, 5.0e4),
+                objective_terms=statistics.Range(1.0e-6, 5.0e4),
                 variable_bounds=statistics.Range(1e-3, 3e2),
                 linear_constraint_bounds=statistics.Range(1e-5, 3e4),
                 linear_constraint_coefficients=statistics.Range(1.25e-3, 4.5e3),
