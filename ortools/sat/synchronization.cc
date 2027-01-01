@@ -422,11 +422,17 @@ void SharedResponseManager::TestGapLimitsIfNeeded() {
   if (inner_objective_lower_bound_ > inner_objective_upper_bound_) return;
 
   const CpObjectiveProto& obj = *objective_or_null_;
+  DCHECK_GE(best_solution_objective_value_, inner_objective_lower_bound_);
+  // Compute the gap from the exact integer difference first so large
+  // objectives (> 2^53) or large offsets do not cancel to 0.0 in double.
+  const uint64_t inner_gap =
+      static_cast<uint64_t>(best_solution_objective_value_) -
+      static_cast<uint64_t>(inner_objective_lower_bound_);
+  const double scaling =
+      obj.scaling_factor() == 0.0 ? 1.0 : std::abs(obj.scaling_factor());
+  const double gap = static_cast<double>(inner_gap) * scaling;
   const double user_best =
       ScaleObjectiveValue(obj, best_solution_objective_value_);
-  const double user_bound =
-      ScaleObjectiveValue(obj, inner_objective_lower_bound_);
-  const double gap = std::abs(user_best - user_bound);
   if (gap <= absolute_gap_limit_) {
     SOLVER_LOG(logger_, "Absolute gap limit of ", absolute_gap_limit_,
                " reached.");

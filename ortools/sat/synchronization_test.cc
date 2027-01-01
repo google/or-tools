@@ -30,6 +30,7 @@
 #include "ortools/sat/cp_model_utils.h"
 #include "ortools/sat/integer_base.h"
 #include "ortools/sat/model.h"
+#include "ortools/sat/sat_parameters.pb.h"
 #include "ortools/sat/util.h"
 #include "ortools/util/random_engine.h"
 
@@ -1444,6 +1445,69 @@ TEST(SharedLinear2BoundsTest, CompressesOnlyWhenHalfTheUpdatesWereRead) {
   EXPECT_EQ(shared.NewlyUpdatedBounds(slow).size(), 6);
   EXPECT_TRUE(shared.NewlyUpdatedBounds(fast).empty());
   EXPECT_EQ(shared.NumUnreadUpdates(), 0);
+}
+
+TEST(SharedResponseManagerTest, GapLimitDoesNotRoundToZeroAboveTwoTo53) {
+  // With objective values above 2^53, 2^54 and 2^54 + 1 round to the same
+  // double, but the true integer gap is 1 (> absolute_gap_limit = 1e-4).
+  constexpr int64_t kBase = int64_t{1} << 54;
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    objective: {
+      vars: [ 0 ]
+      coeffs: [ 1 ]
+    })pb");
+
+  Model model;
+  SatParameters params;
+  params.set_absolute_gap_limit(1e-4);
+  params.set_relative_gap_limit(0.0);
+  auto* shared_response = model.GetOrCreate<SharedResponseManager>();
+  shared_response->InitializeObjective(model_proto);
+  shared_response->SetGapLimitsFromParameters(params);
+  shared_response->UpdateInnerObjectiveBounds("", IntegerValue(kBase),
+                                              IntegerValue(kBase + 1));
+  shared_response->NewSolution({kBase + 1}, "hint");
+  shared_response->Synchronize();
+
+  EXPECT_EQ(shared_response->GetResponse().status(), CpSolverStatus::FEASIBLE);
+  EXPECT_FALSE(shared_response->ProblemIsSolved());
+
+  // Reaching the exact lower bound still proves OPTIMAL.
+  shared_response->NewSolution({kBase}, "opt");
+  shared_response->Synchronize();
+  EXPECT_EQ(shared_response->GetResponse().status(), CpSolverStatus::OPTIMAL);
+  EXPECT_EQ(shared_response->GetResponse().inner_objective_value(), kBase);
+}
+
+TEST(SharedResponseManagerTest, GapLimitWithLargeOffsetAndScaling) {
+  const CpModelProto model_proto = ParseTestProto(R"pb(
+    objective: {
+      vars: [ 0 ]
+      coeffs: [ 1 ]
+      offset: 1e18
+      scaling_factor: 1e-5
+    })pb");
+
+  Model model;
+  SatParameters params;
+  params.set_absolute_gap_limit(1e-4);
+  params.set_relative_gap_limit(0.0);
+  auto* shared_response = model.GetOrCreate<SharedResponseManager>();
+  shared_response->InitializeObjective(model_proto);
+  shared_response->SetGapLimitsFromParameters(params);
+
+  // Integer gap 20 * 1e-5 = 2e-4 > 1e-4: must remain FEASIBLE despite 1e18
+  // offset.
+  shared_response->UpdateInnerObjectiveBounds("", IntegerValue(0),
+                                              IntegerValue(100));
+  shared_response->NewSolution({20}, "s1");
+  shared_response->Synchronize();
+  EXPECT_EQ(shared_response->GetResponse().status(), CpSolverStatus::FEASIBLE);
+
+  // Integer gap 5 * 1e-5 = 5e-5 <= 1e-4: must reach OPTIMAL.
+  shared_response->NewSolution({5}, "s2");
+  shared_response->Synchronize();
+  EXPECT_EQ(shared_response->GetResponse().status(), CpSolverStatus::OPTIMAL);
 }
 }  // namespace
 }  // namespace sat

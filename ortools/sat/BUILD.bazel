@@ -765,6 +765,7 @@ or_cc_test(
         ":cp_model_utils",
         ":integer_base",
         ":model",
+        ":sat_parameters_cc_proto",
         ":synchronization",
         ":util",
         "//ortools/base:gmock_main",
