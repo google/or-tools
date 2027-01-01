@@ -429,6 +429,7 @@ void BasisFactorization::LeftSolveForUnitRow(ColIndex j,
     y->non_zeros.push_back(j);
     eta_factorization_.SparseLeftSolve(&y->values, &y->non_zeros);
     lu_factorization_.LeftSolve(&y->values);
+    y->non_zeros.clear();
     deterministic_timer_.Stop(
         DeterministicTimeUnitsForSolve(y->NumNonZerosEstimate()));
     return;

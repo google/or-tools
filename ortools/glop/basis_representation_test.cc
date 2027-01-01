@@ -24,6 +24,7 @@
 #include "absl/random/random.h"
 #include "gtest/gtest.h"
 #include "ortools/base/gmock.h"
+#include "ortools/glop/parameters.pb.h"
 #include "ortools/lp_data/lp_types.h"
 #include "ortools/lp_data/lp_types_testing.h"
 #include "ortools/lp_data/lp_utils.h"
@@ -169,6 +170,35 @@ INSTANTIATE_TEST_SUITE_P(All, EtaMatrixTest,
                                            0.7, 0.8, 0.9, 1.0));
 
 // TODO(user): add unit tests on BasisFactorization.
+
+TEST(BasisFactorizationTest, LeftSolveForUnitRowWithoutMiddleProductForm) {
+  const ColIndex kSize(21);
+  SparseMatrix matrix;
+  matrix.PopulateFromIdentity(kSize);
+  matrix.mutable_column(ColIndex(1))->SetCoefficient(RowIndex(0), 2.0);
+  matrix.CleanUp();
+  RowToColMapping basis(ColToRowIndex(kSize), kInvalidCol);
+  for (RowIndex row(0); row < matrix.num_rows(); ++row) {
+    basis[row] = RowToColIndex(row);
+  }
+  const CompactSparseMatrix compact_matrix(matrix);
+  BasisFactorization factorization(&compact_matrix, &basis);
+  GlopParameters parameters;
+  parameters.set_use_middle_product_form_update(false);
+  factorization.SetParameters(parameters);
+  ASSERT_THAT(factorization.ForceRefactorization(), AbnormalityStatusIsOK());
+
+  ScatteredRow solution;
+  factorization.LeftSolveForUnitRow(ColIndex(0), &solution);
+  EXPECT_DOUBLE_EQ(solution[ColIndex(0)], 1.0);
+  EXPECT_DOUBLE_EQ(solution[ColIndex(1)], -2.0);
+  EXPECT_TRUE(solution.non_zeros.empty());
+
+  factorization.LeftSolveForUnitRow(ColIndex(2), &solution);
+  EXPECT_DOUBLE_EQ(solution[ColIndex(2)], 1.0);
+  EXPECT_DOUBLE_EQ(solution[ColIndex(0)], 0.0);
+  EXPECT_DOUBLE_EQ(solution[ColIndex(1)], 0.0);
+}
 
 TEST(BasisFactorizationTest, ConditionNumber) {
   const Fractional kEps = 0.0001;
