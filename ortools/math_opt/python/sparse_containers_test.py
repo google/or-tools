@@ -131,6 +131,17 @@ class ParseVariableMapTest(
         actual = adapter.parse_map(sparse_containers_pb2.SparseDoubleVectorProto(), mod)
         self.assertDictEqual(actual, {})
 
+    def test_parse_map_mismatched_lengths(self, adapter: _ADAPTERS) -> None:
+        mod = model.Model()
+        adapter.add_element(mod)
+        for values in ([], [1.0, 2.0]):
+            with self.subTest(values=values):
+                proto = sparse_containers_pb2.SparseDoubleVectorProto(
+                    ids=[0], values=values
+                )
+                with self.assertRaisesRegex(ValueError, "ids and values"):
+                    adapter.parse_map(proto, mod)
+
     def test_parse_var_map_bad_var(self, adapter: _ADAPTERS) -> None:
         mod = model.Model()
         bad_proto = sparse_containers_pb2.SparseDoubleVectorProto(ids=[2], values=[4.0])
