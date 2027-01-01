@@ -23,6 +23,11 @@
 
 namespace operations_research {
 
+namespace internal_scheduling {
+template <typename IntegerType>
+struct ThetaLambdaTreeBuilder;
+}  // namespace internal_scheduling
+
 // The Theta-Lambda tree can be used to implement several scheduling algorithms.
 //
 // This template class is instantiated only for IntegerValue and int64_t.
@@ -106,13 +111,8 @@ class ThetaLambdaTree {
   // This updates the tree in O(log n).
   void AddOrUpdateEvent(int event, IntegerType initial_envelope,
                         IntegerType energy_min, IntegerType energy_max) {
-    DCHECK_LE(0, energy_min);
-    DCHECK_LE(energy_min, energy_max);
     const int node = GetLeafFromEvent(event);
-    tree_[node] = {.envelope = initial_envelope + energy_min,
-                   .envelope_opt = initial_envelope + energy_max,
-                   .sum_of_energy_min = energy_min,
-                   .max_of_energy_delta = energy_max - energy_min};
+    tree_[node] = EventNode(initial_envelope, energy_min, energy_max);
     RefreshNode(node);
   }
 
@@ -123,12 +123,8 @@ class ThetaLambdaTree {
   // This updates the tree in O(log n).
   void AddOrUpdateOptionalEvent(int event, IntegerType initial_envelope_opt,
                                 IntegerType energy_max) {
-    DCHECK_LE(0, energy_max);
     const int node = GetLeafFromEvent(event);
-    tree_[node] = {.envelope = std::numeric_limits<IntegerType>::min(),
-                   .envelope_opt = initial_envelope_opt + energy_max,
-                   .sum_of_energy_min = IntegerType{0},
-                   .max_of_energy_delta = energy_max};
+    tree_[node] = OptionalEventNode(initial_envelope_opt, energy_max);
     RefreshNode(node);
   }
 
@@ -201,12 +197,33 @@ class ThetaLambdaTree {
   }
 
  private:
+  friend struct internal_scheduling::ThetaLambdaTreeBuilder<IntegerType>;
+
   struct TreeNode {
     IntegerType envelope;
     IntegerType envelope_opt;
     IntegerType sum_of_energy_min;
     IntegerType max_of_energy_delta;
   };
+
+  static TreeNode EventNode(IntegerType initial_envelope,
+                            IntegerType energy_min, IntegerType energy_max) {
+    DCHECK_LE(0, energy_min);
+    DCHECK_LE(energy_min, energy_max);
+    return {.envelope = initial_envelope + energy_min,
+            .envelope_opt = initial_envelope + energy_max,
+            .sum_of_energy_min = energy_min,
+            .max_of_energy_delta = energy_max - energy_min};
+  }
+
+  static TreeNode OptionalEventNode(IntegerType initial_envelope,
+                                    IntegerType energy_max) {
+    DCHECK_LE(0, energy_max);
+    return {.envelope = std::numeric_limits<IntegerType>::min(),
+            .envelope_opt = initial_envelope + energy_max,
+            .sum_of_energy_min = IntegerType{0},
+            .max_of_energy_delta = energy_max};
+  }
 
   TreeNode ComposeTreeNodes(const TreeNode& left, const TreeNode& right) {
     return {
@@ -266,6 +283,45 @@ class ThetaLambdaTree {
   // Envelopes and energies of nodes.
   std::vector<TreeNode> tree_;
 };
+
+namespace internal_scheduling {
+
+// Linear-time initialization when all events are known before the first
+// query. EventAt is called once per event, in increasing event order.
+template <typename IntegerType>
+struct ThetaLambdaTreeBuilder {
+  struct Event {
+    IntegerType initial_envelope;
+    IntegerType energy;
+    bool optional;
+
+    // An optional event with no energy and no envelope contributes
+    // exactly the same node as RemoveEvent(), without moving other leaves.
+    static Event Empty() {
+      return {std::numeric_limits<IntegerType>::min(), IntegerType{0}, true};
+    }
+  };
+
+  template <typename EventAt>
+  static void Build(ThetaLambdaTree<IntegerType>* tree, int num_events,
+                    EventAt event_at) {
+    // Reset also clears the padding leaf when num_events is odd.
+    tree->Reset(num_events);
+    auto* const nodes = tree->tree_.data();
+    for (int i = 0; i < num_events; ++i) {
+      const Event e = event_at(i);
+      nodes[tree->GetLeafFromEvent(i)] =
+          e.optional ? tree->OptionalEventNode(e.initial_envelope, e.energy)
+                     : tree->EventNode(e.initial_envelope, e.energy, e.energy);
+    }
+    // Both children have larger indices, even with leaves at two depths.
+    for (int i = tree->num_leaves_ - 1; i > 0; --i) {
+      nodes[i] = tree->ComposeTreeNodes(nodes[2 * i], nodes[2 * i + 1]);
+    }
+  }
+};
+
+}  // namespace internal_scheduling
 
 template <typename IntegerType>
 void ThetaLambdaTree<IntegerType>::Reset(int num_events) {

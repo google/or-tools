@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <random>
+#include <vector>
 
 #include "benchmark/benchmark.h"
 #include "ortools/util/random_engine.h"
@@ -25,6 +26,46 @@ namespace sat {
 namespace {
 
 DEFINE_STRONG_INT64_TYPE(IntegerValue);
+
+// Compare building the same mixed window before its first query.
+// Generate the input outside the timed loop and reuse storage in both cases.
+template <bool batch>
+static void BM_Build(benchmark::State& state) {
+  using Builder = internal_scheduling::ThetaLambdaTreeBuilder<IntegerValue>;
+  const int size = static_cast<int>(state.range(0));
+  std::vector<Builder::Event> events;
+  for (int i = 0; i < size; ++i) {
+    events.push_back({IntegerValue(i / 2), IntegerValue(1 + i % 7),
+                      /*optional=*/i % 3 == 1});
+  }
+  ThetaLambdaTree<IntegerValue> tree;
+  for (auto _ : state) {
+    if constexpr (batch) {
+      Builder::Build(&tree, size, [&](int i) { return events[i]; });
+    } else {
+      tree.Reset(size);
+      for (int i = 0; i < size; ++i) {
+        const auto [start, energy, optional] = events[i];
+        if (optional) {
+          tree.AddOrUpdateOptionalEvent(i, start, energy);
+        } else {
+          tree.AddOrUpdateEvent(i, start, energy, energy);
+        }
+      }
+    }
+    benchmark::DoNotOptimize(tree);
+    benchmark::ClobberMemory();
+  }
+  state.SetItemsProcessed(state.iterations() * size);
+}
+
+BENCHMARK_TEMPLATE(BM_Build, false)
+    ->Arg(3)
+    ->Arg(10)
+    ->Arg(21)
+    ->Arg(64)
+    ->Arg(255);
+BENCHMARK_TEMPLATE(BM_Build, true)->Arg(3)->Arg(10)->Arg(21)->Arg(64)->Arg(255);
 
 static void BM_update(benchmark::State& state) {
   random_engine_t random_;
