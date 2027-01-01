@@ -151,9 +151,9 @@ function check_wheel() {
     # if no files found do nothing
     [[ -e "$FILE" ]] || continue
     auditwheel show "$FILE" || true
-    auditwheel -v repair --plat "musllinux_1_2_$PLATFORM" "$FILE" -w "$export_root"
-    #auditwheel -v repair --plat musllinux_1_2_x86_64 "$FILE" -w "$export_root"
-    #auditwheel -v repair --plat musllinux_1_2_aarch64 "$FILE" -w "$export_root"
+    auditwheel -v repair --plat "musllinux_1_2_$PLATFORM" "$FILE" -w .
+    #auditwheel -v repair --plat musllinux_1_2_x86_64 "$FILE" -w .
+    #auditwheel -v repair --plat musllinux_1_2_aarch64 "$FILE" -w .
   done
   popd
 }
