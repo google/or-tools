@@ -105,10 +105,6 @@ if(USE_HIGHS)
   set(HIGHS_DEPS highs::highs)
 endif()
 
-if(USE_PDLP AND BUILD_PDLP)
-  set(PDLP_DEPS Eigen3::Eigen)
-endif()
-
 if(USE_SCIP)
   if(NOT TARGET SCIP::libscip)
     message(FATAL_ERROR "Target SCIP::libscip not available.")
