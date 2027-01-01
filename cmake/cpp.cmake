@@ -778,6 +778,14 @@ if(USE_SCIP)
     COMPONENT Devel)
 endif()
 
+if(USE_CPLEX)
+  install(
+    FILES
+    "${PROJECT_SOURCE_DIR}/cmake/FindCPLEX.cmake"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}/modules"
+    COMPONENT Devel)
+endif()
+
 install(FILES "${PROJECT_SOURCE_DIR}/LICENSE"
   DESTINATION "${CMAKE_INSTALL_DOCDIR}"
   COMPONENT Devel)
