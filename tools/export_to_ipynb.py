@@ -105,6 +105,24 @@ line_start = [c.lineno - 1 for c in all_blocks]
 line_start[0] = 0
 lines = text.split("\n")
 
+NOTEBOOK_FLAGS = """
+class flags:
+    \"\"\"Stand-in for absl.flags in this notebook: flags keep their default.\"\"\"
+
+    class _Flag:
+        def __init__(self, value):
+            self.value = value
+
+    @staticmethod
+    def _define(name, default, *args, **kwargs):
+        return flags._Flag(default)
+
+    define_bool = define_boolean = define_enum = define_enum_class = _define
+    define_float = define_integer = define_list = define_string = _define
+    FLAGS = None
+
+"""
+
 FULL_TEXT = ""
 for idx, (c_block, s, e) in enumerate(
     zip(all_blocks, line_start, line_start[1:] + [len(lines)])
@@ -140,23 +158,18 @@ for idx, (c_block, s, e) in enumerate(
         nbook["cells"].append(
             v4.new_markdown_cell(source=filtered_text, id="description")
         )
-    # Remove absl app import
-    elif (
-        isinstance(c_block, ast.ImportFrom)
-        and c_block.module == "absl"
-        and c_block.names[0].name == "app"
-    ):
-        print(f"Removing import {c_block.module}.{c_block.names[0].name}...")
-    # rewrite absl flag import
-    elif (
-        isinstance(c_block, ast.ImportFrom)
-        and c_block.module == "absl"
-        and c_block.names[0].name == "flags"
-    ):
-        print(f"Rewrite import {c_block.module}.{c_block.names[0].name}...")
-        FULL_TEXT += "from ortools.sat.colab import flags\n"
+    # Rewrite absl imports: `from absl import app`, `from absl import flags`
+    # and `from absl import app, flags`. absl.app is dropped since main() is
+    # called directly below, and absl.flags is replaced by a small stand-in
+    # that keeps the default values (re-running the cell must not raise
+    # DuplicateFlagError, and the notebook has no command line to parse).
+    elif isinstance(c_block, ast.ImportFrom) and c_block.module == "absl":
+        names = [alias.name for alias in c_block.names]
+        print(f"Rewriting import from absl: {names}...")
+        if "flags" in names:
+            FULL_TEXT += NOTEBOOK_FLAGS
     # Unwrap __main__ function
-    elif isinstance(c_block, ast.If) and c_block.test.comparators[0].s == "__main__":
+    elif isinstance(c_block, ast.If) and c_block.test.comparators[0].value == "__main__":
         print("Unwrapping main function...")
         c_lines = lines[s + 1 : e]
         # remove start and de-indent lines
@@ -177,7 +190,7 @@ for idx, (c_block, s, e) in enumerate(
             filter(lambda l: not re.search(r"# \[END .*\]$", l), filtered_lines)
         )
         filtered_lines = [
-            re.sub(r"app.run\((.*)\)$", r"\1()", s) for s in filtered_lines
+            re.sub(r"app\.run\((.*)\)$", r"\1([])", s) for s in filtered_lines
         ]
         FULL_TEXT += "\n".join(filtered_lines) + "\n"
     # Others
@@ -199,5 +212,5 @@ nbook["cells"].append(v4.new_code_cell(source=FULL_TEXT, id="code"))
 jsonform = v4.writes(nbook) + "\n"
 
 print(f"writing {output_file}")
-with open(output_file, mode="w", encoding="utf-8") as fpout:
+with open(output_file, mode="w", encoding="utf-8", newline="\n") as fpout:
     fpout.write(jsonform)
